@@ -590,8 +590,9 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
 
     resume_events: list[JSONValue] = []
     asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
-    resumed, = resume_events
+    resumed, completed = resume_events
     assert isinstance(resumed, dict)
+    assert isinstance(completed, dict) and completed["type"] == "rloo_completed"
     assert resumed["completed_rounds"] == 1
     assert resumed["critic_move_vocabulary_id"] == move_id
     assert resumed["combat_policy_share"] == 0.65

@@ -51,6 +51,7 @@ class FakeS3Client:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.uploads: list[str] = []
         self.batch_deletes: list[list[str]] = []
+        self.delete_errors: dict[str, dict[str, str]] = {}
 
     def get_paginator(self, operation: str) -> _FakePaginator:
         assert operation == "list_objects_v2"
@@ -123,12 +124,18 @@ class FakeS3Client:
         with self._lock:
             self.objects.pop((Bucket, Key), None)
 
-    def delete_objects(self, *, Bucket: str, Delete: dict[str, Any]) -> None:
+    def delete_objects(self, *, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
         keys = [str(obj["Key"]) for obj in Delete.get("Objects", ())]
+        errors: list[dict[str, str]] = []
         with self._lock:
             self.batch_deletes.append(keys)
             for key in keys:
-                self.objects.pop((Bucket, key), None)
+                err = self.delete_errors.get(key)
+                if err is not None:
+                    errors.append({"Key": key, **err})
+                else:
+                    self.objects.pop((Bucket, key), None)
+        return {"Errors": errors} if errors else {}
 
 
 class _FakePaginator:
@@ -894,3 +901,423 @@ def test_s3_checkpoint_store_sync_training_reuploads_updated_rounds(tmp_path: Pa
     store2 = S3CheckpointStore(backend, "exp1", {"rounds": 8192}, restored=ckpt1, sync_training=True)
     assert store2.sync(ckpt2) is True
     assert json.loads(fake.objects[("bucket", "experiments/exp1/checkpoints/training.json")])["rounds"] == 8192
+
+
+def test_storage_rm_panel_uses_exact_listed_key_when_json_suffix_coexists(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire import storage as storage_mod
+    from autospire.cli import main as cli_main
+
+    fake = FakeS3Client()
+    monkeypatch.setattr(storage_mod, "_make_s3_client", lambda *, timeout=600.0: fake)
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://autospire")
+
+    r1_payloads = {
+        ("autospire", "dashboard/meta/R1.json"): b'{"id":"R1","bytes":"keep-meta"}',
+        ("autospire", "dashboard/runs/R1.json.gz"): b"keep-runs-r1",
+        ("autospire", "dashboard/models/R1.json"): b'{"model":"keep-r1"}',
+    }
+    r1_json_payloads = {
+        ("autospire", "dashboard/meta/R1.json.json"): b'{"id":"R1.json","bytes":"drop-meta"}',
+        ("autospire", "dashboard/runs/R1.json.json.gz"): b"drop-runs-r1-json",
+        ("autospire", "dashboard/models/R1.json.json"): b'{"model":"drop-r1-json"}',
+    }
+    fake.objects.update(r1_payloads)
+    fake.objects.update(r1_json_payloads)
+
+    assert cli_main(["storage", "ls", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["panel"] == ["R1", "R1.json"]
+
+    assert cli_main(["storage", "rm-panel", "R1.json"]) == 0
+    for key in r1_json_payloads:
+        assert key not in fake.objects
+    for key, expected_bytes in r1_payloads.items():
+        assert fake.objects[key] == expected_bytes
+
+
+def test_storage_isolates_training_and_benchmark_panel_namespaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire import storage as storage_mod
+    from autospire.cli import main as cli_main
+
+    fake = FakeS3Client()
+    monkeypatch.setattr(storage_mod, "_make_s3_client", lambda *, timeout=600.0: fake)
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://autospire")
+
+    bench_key = dashboard_run_key("bench", "trial")
+    train_key = dashboard_run_key("bench--trial")
+    nested_key = dashboard_run_key("exp--bench--trial")
+    assert len({bench_key, train_key, nested_key}) == 3
+    assert bench_key == "bench--trial"
+    assert dashboard_run_key("R1") == "R1"
+
+    loc = parse_storage("s3://autospire")
+    assert loc is not None
+    backend = S3Backend(loc, client=fake)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "events.jsonl").write_text(
+        json.dumps({"type": "rloo_round_committed", "round": 1, "summary": {"valid_runs": 4}}) + "\n",
+        encoding="utf-8",
+    )
+
+    pub_train = DashboardPublisher(backend, "bench--trial", "run-1", run_dir)
+    pub_train.close()
+    pub_nested = DashboardPublisher(backend, "exp--bench--trial", "run-2", run_dir)
+    pub_nested.close()
+    publish_benchmark_snapshot(backend, "trial", run_dir)
+
+    fake.objects[("autospire", "experiments/bench--trial/checkpoints/training.json")] = b'{"rounds":10}'
+    fake.objects[("autospire", "experiments/exp--bench--trial/checkpoints/training.json")] = b'{"rounds":20}'
+    fake.objects[("autospire", "bench/trial/benchmark.json")] = b'{"bench":true}'
+
+    train_meta_before = fake.objects[("autospire", f"dashboard/meta/{train_key}.json")]
+    train_runs_before = fake.objects[("autospire", f"dashboard/runs/{train_key}.json.gz")]
+    nested_meta_before = fake.objects[("autospire", f"dashboard/meta/{nested_key}.json")]
+
+    assert cli_main(["storage", "ls", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["panel"] == sorted([bench_key, train_key, nested_key])
+
+    # Removing benchmark 'trial' must not touch training experiment 'bench--trial' or its panel.
+    assert cli_main(["storage", "rm-bench", "trial", "--yes"]) == 0
+    assert ("autospire", "bench/trial/benchmark.json") not in fake.objects
+    assert ("autospire", f"dashboard/meta/{bench_key}.json") not in fake.objects
+    assert ("autospire", f"dashboard/runs/{bench_key}.json.gz") not in fake.objects
+    assert fake.objects[("autospire", f"dashboard/meta/{train_key}.json")] == train_meta_before
+    assert fake.objects[("autospire", f"dashboard/runs/{train_key}.json.gz")] == train_runs_before
+    assert fake.objects[("autospire", "experiments/bench--trial/checkpoints/training.json")] == b'{"rounds":10}'
+    assert fake.objects[("autospire", f"dashboard/meta/{nested_key}.json")] == nested_meta_before
+
+    # Removing training experiment 'bench--trial' removes its own escaped panel and preserves 'exp--bench--trial'.
+    assert cli_main(["storage", "rm", "bench--trial", "--yes"]) == 0
+    assert ("autospire", "experiments/bench--trial/checkpoints/training.json") not in fake.objects
+    assert ("autospire", f"dashboard/meta/{train_key}.json") not in fake.objects
+    assert fake.objects[("autospire", f"dashboard/meta/{nested_key}.json")] == nested_meta_before
+    assert fake.objects[("autospire", "experiments/exp--bench--trial/checkpoints/training.json")] == b'{"rounds":20}'
+
+
+def test_storage_rm_bench_preserves_sibling_when_json_suffix_coexists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import storage as storage_mod
+    from autospire.cli import main as cli_main
+
+    fake = FakeS3Client()
+    monkeypatch.setattr(storage_mod, "_make_s3_client", lambda *, timeout=600.0: fake)
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://autospire")
+
+    keep = {
+        ("autospire", "bench/b1/benchmark.json"): b'{"id":"b1"}',
+        ("autospire", "dashboard/meta/bench--b1.json"): b'{"id":"bench--b1"}',
+        ("autospire", "dashboard/runs/bench--b1.json.gz"): b"keep-b1",
+    }
+    drop = {
+        ("autospire", "bench/b1.json/benchmark.json"): b'{"id":"b1.json"}',
+        ("autospire", "dashboard/meta/bench--b1.json.json"): b'{"id":"bench--b1.json"}',
+        ("autospire", "dashboard/runs/bench--b1.json.json.gz"): b"drop-b1-json",
+    }
+    fake.objects.update(keep)
+    fake.objects.update(drop)
+
+    assert cli_main(["storage", "rm-bench", "b1.json", "--yes"]) == 0
+    for key in drop:
+        assert key not in fake.objects
+    for key, payload in keep.items():
+        assert fake.objects[key] == payload
+
+
+def test_s3_batch_delete_and_purge_raise_on_partial_errors() -> None:
+    fake = FakeS3Client()
+    loc = parse_storage("s3://autospire/sub")
+    assert loc is not None
+    backend = S3Backend(loc, client=fake)
+
+    fake.objects[("autospire", "sub/dashboard/meta/R1.json")] = b"{}"
+    fake.objects[("autospire", "sub/dashboard/runs/R1.json.gz")] = b"gz"
+    fake.objects[("autospire", "sub/experiments/R1/checkpoints/round-1/model.pt")] = b"m"
+    fake.objects[("autospire", "sub/experiments/R1/checkpoints/round-1/checkpoint.json")] = b"{}"
+
+    fake.delete_errors["sub/dashboard/runs/R1.json.gz"] = {
+        "Code": "AccessDenied",
+        "Message": "Denied by bucket policy",
+    }
+    with pytest.raises(StorageError, match=r"sub/dashboard/runs/R1\.json\.gz.*AccessDenied"):
+        backend.delete_files(["dashboard/meta/R1.json", "dashboard/runs/R1.json.gz"])
+    assert ("autospire", "sub/dashboard/meta/R1.json") not in fake.objects
+    assert ("autospire", "sub/dashboard/runs/R1.json.gz") in fake.objects
+
+    fake.delete_errors["sub/experiments/R1/checkpoints/round-1/model.pt"] = {
+        "Code": "InternalError",
+        "Message": "Transient backend fault",
+    }
+    with pytest.raises(StorageError, match=r"sub/experiments/R1/checkpoints/round-1/model\.pt.*InternalError"):
+        backend.purge("experiments/R1")
+    assert ("autospire", "sub/experiments/R1/checkpoints/round-1/checkpoint.json") not in fake.objects
+    assert ("autospire", "sub/experiments/R1/checkpoints/round-1/model.pt") in fake.objects
+
+
+def test_list_storage_local_and_s3_agree_on_complete_checkpoint_rounds(tmp_path: Path) -> None:
+    from autospire.storage import list_storage
+
+    layout: dict[str, dict[int, tuple[str, ...]]] = {
+        "exp-complete": {
+            1: (_MANIFEST, _WEIGHTS, _OPTIMIZER),
+            2: (_MANIFEST, _WEIGHTS),  # missing optimizer.pt
+            3: (_MANIFEST,),  # manifest only
+            4: (_WEIGHTS, _OPTIMIZER),  # missing checkpoint.json
+            5: (),  # empty dir
+        },
+        "exp-empty": {},
+        "exp-manifest-only": {
+            7: (_MANIFEST,),
+        },
+        "exp-zero": {
+            0: (_MANIFEST, _WEIGHTS, _OPTIMIZER),
+        },
+    }
+
+    local_root = tmp_path / "local-storage"
+    local_root.mkdir()
+    fake = FakeS3Client()
+    s3_loc = parse_storage("s3://autospire")
+    assert s3_loc is not None
+    backend = S3Backend(s3_loc, client=fake)
+
+    for exp_name, rounds in layout.items():
+        exp_dir = local_root / exp_name
+        exp_dir.mkdir()
+        fake.objects[("autospire", f"experiments/{exp_name}/checkpoints/training.json")] = b"{}"
+        if rounds:
+            ckpts_dir = exp_dir / "checkpoints"
+            ckpts_dir.mkdir()
+            for round_num, files in rounds.items():
+                rdir = ckpts_dir / f"round-{round_num}"
+                rdir.mkdir()
+                for fname in files:
+                    (rdir / fname).write_bytes(b"x")
+                    fake.objects[("autospire", f"experiments/{exp_name}/checkpoints/round-{round_num}/{fname}")] = b"x"
+
+    local_loc = parse_storage(local_root)
+    assert local_loc is not None
+    local_listed = list_storage(local_loc)
+    s3_listed = list_storage(s3_loc, backend=backend)
+
+    expected = [
+        {"name": "exp-complete", "latest_round": 1},
+        {"name": "exp-empty", "latest_round": None},
+        {"name": "exp-manifest-only", "latest_round": None},
+        {"name": "exp-zero", "latest_round": 0},
+    ]
+    assert local_listed["experiments"] == expected
+    assert s3_listed["experiments"] == expected
+
+
+def _put_complete_ckpt_with_policy(
+    fake: FakeS3Client,
+    experiment: str,
+    round_number: int,
+    *,
+    policy_id: str | None = None,
+) -> None:
+    manifest = {"completedRounds": round_number}
+    if policy_id is not None:
+        manifest["onlinePolicyID"] = policy_id
+    fake.objects[("bucket", f"experiments/{experiment}/checkpoints/round-{round_number}/{_WEIGHTS}")] = b"w"
+    fake.objects[("bucket", f"experiments/{experiment}/checkpoints/round-{round_number}/{_OPTIMIZER}")] = b"o"
+    fake.objects[("bucket", f"experiments/{experiment}/checkpoints/round-{round_number}/{_MANIFEST}")] = (
+        json.dumps(manifest).encode("utf-8")
+    )
+
+
+def _write_gz_events(fake: FakeS3Client, key: str, events: list[dict[str, Any]]) -> None:
+    raw = ("\n".join(json.dumps(e) for e in events) + "\n").encode("utf-8")
+    fake.objects[("bucket", key)] = gzip.compress(raw)
+
+
+def test_watch_without_dashboard_detects_completed_from_archive_and_checkpoint(tmp_path: Path) -> None:
+    from autospire.storage import inspect_remote_experiment, watch_remote_experiment
+
+    fake = FakeS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=fake)
+
+    # 1. archive_run_to_remote emits explicit status.json alongside events.jsonl.gz.
+    run_dir = tmp_path / "run-128"
+    run_dir.mkdir()
+    events = [
+        {"type": "rloo_started", "run_id": "train-128", "rounds": 128, "completed_rounds": 0, "policy_id": "sessA:0"},
+        {"type": "rloo_round_committed", "round": 128, "policy_id": "sessA:128", "summary": {"valid_runs": 8}},
+        {"type": "rloo_completed", "run_id": "train-128", "round": 128, "target_rounds": 128, "policy_id": "sessA:128"},
+    ]
+    (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    archive_run_to_remote(backend, "exp-nodash", "train-128", run_dir)
+
+    status_key = ("bucket", "experiments/exp-nodash/runs/train-128/status.json")
+    assert status_key in fake.objects
+    status_doc = json.loads(fake.objects[status_key].decode("utf-8"))
+    assert status_doc["completed"] is True
+    assert status_doc["explicit_completed"] is True
+    assert status_doc["latest_round"] == 128
+    assert status_doc["target_rounds"] == 128
+    assert status_doc["policy_id"] == "sessA:128"
+
+    fake.objects[("bucket", "experiments/exp-nodash/checkpoints/training.json")] = json.dumps({"rounds": 128}).encode()
+    _put_complete_ckpt_with_policy(fake, "exp-nodash", 128, policy_id="sessA:128")
+
+    # Dashboard is disabled/split-bucket (no dashboard/meta object), yet watch detects completed.
+    snap = inspect_remote_experiment(backend, "exp-nodash")
+    assert snap["meta_present"] is False
+    assert snap["latest_checkpoint_round"] == 128
+    assert snap["latest_round"] == 128
+    assert snap["run_archived"] is True
+
+    once_res = watch_remote_experiment(location, "exp-nodash", once=True, backend=backend)
+    assert once_res["status"] == "completed"
+    assert once_res["exit_code"] == 0
+
+    cont_res = watch_remote_experiment(location, "exp-nodash", once=False, backend=backend, sleep=lambda _dt: None)
+    assert cont_res["status"] == "completed"
+    assert cont_res["exit_code"] == 0
+
+    # 2. Fallback when only events.jsonl.gz (no status.json, no training.json) + explicit target_rounds=128 exist.
+    fake2 = FakeS3Client()
+    backend2 = S3Backend(location, client=fake2)
+    _put_complete_ckpt_with_policy(fake2, "exp-events-only", 128)
+    _write_gz_events(
+        fake2,
+        "experiments/exp-events-only/runs/train-1/events.jsonl.gz",
+        [
+            {"type": "rloo_started", "rounds": 128, "completed_rounds": 0},
+            {"type": "rloo_round_committed", "round": 128, "summary": {"valid_runs": 4}},
+        ],
+    )
+    res2 = watch_remote_experiment(location, "exp-events-only", target_rounds=128, once=True, backend=backend2)
+    assert res2["status"] == "completed"
+    assert res2["exit_code"] == 0
+
+
+def test_watch_without_dashboard_returns_unknown_and_prevents_old_run_misclassification() -> None:
+    from autospire.storage import watch_remote_experiment
+
+    location = parse_storage("s3://bucket")
+    assert location is not None
+
+    # A. Complete checkpoint at 128 without dashboard or archive -> unknown (not running, not stalled).
+    fake_a = FakeS3Client()
+    backend_a = S3Backend(location, client=fake_a)
+    _put_complete_ckpt_with_policy(fake_a, "exp-a", 128, policy_id="sess:128")
+    once_a = watch_remote_experiment(location, "exp-a", target_rounds=128, once=True, backend=backend_a)
+    assert once_a["status"] == "unknown"
+    assert once_a["exit_code"] == 3
+
+    t = [0.0]
+    cont_a = watch_remote_experiment(
+        location, "exp-a", target_rounds=128, interval_seconds=60.0, stall_timeout_seconds=120.0,
+        backend=backend_a, sleep=lambda dt: t.__setitem__(0, t[0] + dt), monotonic=lambda: t[0], wall_time=lambda: t[0],
+    )
+    assert cont_a["status"] == "unknown"
+    assert cont_a["exit_code"] == 3
+
+    # B. Old archived run at round 64 must not satisfy target 128 or trigger stopped_early when checkpoint is 64 or 128.
+    fake_b = FakeS3Client()
+    backend_b = S3Backend(location, client=fake_b)
+    fake_b.objects[("bucket", "experiments/exp-b/checkpoints/training.json")] = json.dumps({"rounds": 128}).encode()
+    _put_complete_ckpt_with_policy(fake_b, "exp-b", 64, policy_id="old:64")
+    fake_b.objects[("bucket", "experiments/exp-b/runs/train-old/status.json")] = json.dumps({
+        "run_id": "train-old", "completed": True, "explicit_completed": True, "interrupted": False,
+        "latest_round": 64, "target_rounds": 64, "policy_id": "old:64",
+    }).encode()
+    res_b1 = watch_remote_experiment(location, "exp-b", target_rounds=128, once=True, backend=backend_b)
+    assert res_b1["status"] == "unknown"
+    assert res_b1["exit_code"] == 3
+
+    _put_complete_ckpt_with_policy(fake_b, "exp-b", 128, policy_id="new:128")
+    res_b2 = watch_remote_experiment(location, "exp-b", target_rounds=128, once=True, backend=backend_b)
+    assert res_b2["status"] == "unknown"
+    assert res_b2["exit_code"] == 3
+
+    # C. Old archived run reaching round 128 with a DIFFERENT policy_id must not match new round-128 checkpoint.
+    fake_c = FakeS3Client()
+    backend_c = S3Backend(location, client=fake_c)
+    _put_complete_ckpt_with_policy(fake_c, "exp-c", 128, policy_id="new-sess:128")
+    fake_c.objects[("bucket", "experiments/exp-c/runs/train-old/status.json")] = json.dumps({
+        "run_id": "train-old", "completed": True, "explicit_completed": True, "interrupted": False,
+        "latest_round": 128, "target_rounds": 128, "policy_id": "old-sess:128",
+    }).encode()
+    res_c = watch_remote_experiment(location, "exp-c", target_rounds=128, once=True, backend=backend_c)
+    assert res_c["status"] == "unknown"
+    assert res_c["exit_code"] == 3
+
+    # D. Interrupted run archive at round 128 without dashboard must not be marked completed.
+    fake_d = FakeS3Client()
+    backend_d = S3Backend(location, client=fake_d)
+    _put_complete_ckpt_with_policy(fake_d, "exp-d", 128, policy_id="sess:128")
+    _write_gz_events(
+        fake_d,
+        "experiments/exp-d/runs/train-int/events.jsonl.gz",
+        [
+            {"type": "rloo_started", "rounds": 128, "completed_rounds": 0},
+            {"type": "rloo_round_committed", "round": 128, "policy_id": "sess:128"},
+            {"type": "rloo_stopping"},
+        ],
+    )
+    res_d = watch_remote_experiment(location, "exp-d", target_rounds=128, once=True, backend=backend_d)
+    assert res_d["status"] == "unknown"
+    assert res_d["exit_code"] == 3
+
+    # E. Stale dashboard metadata from completed 64-round run + resumed run without dashboard completing 128.
+    fake_e = FakeS3Client()
+    backend_e = S3Backend(location, client=fake_e)
+    _put_watch_meta(fake_e, "exp-e", run_id="train-old", latest_round=64, target_rounds=64, updated_at=100.0)
+    fake_e.objects[("bucket", "experiments/exp-e/runs/train-old/status.json")] = json.dumps({
+        "run_id": "train-old", "completed": True, "explicit_completed": True, "interrupted": False,
+        "latest_round": 64, "target_rounds": 64, "policy_id": "old:64",
+    }).encode()
+    _put_complete_ckpt_with_policy(fake_e, "exp-e", 64, policy_id="old:64")
+
+    # Watching for a higher target (128) while only old 64-round run finished must report unknown, not stopped_early.
+    res_e_wait = watch_remote_experiment(
+        location, "exp-e", target_rounds=128, once=True, backend=backend_e, wall_time=lambda: 200.0,
+    )
+    assert res_e_wait["status"] == "unknown"
+    assert res_e_wait["exit_code"] == 3
+
+    # Once resumed run without dashboard publishes round 128 checkpoint + archive, watch reports completed.
+    _put_complete_ckpt_with_policy(fake_e, "exp-e", 128, policy_id="new:128")
+    fake_e.objects[("bucket", "experiments/exp-e/runs/resume-new/status.json")] = json.dumps({
+        "run_id": "resume-new", "completed": True, "explicit_completed": True, "interrupted": False,
+        "latest_round": 128, "target_rounds": 128, "policy_id": "new:128",
+    }).encode()
+    res_e_done = watch_remote_experiment(
+        location, "exp-e", target_rounds=128, once=True, backend=backend_e, wall_time=lambda: 200.0,
+    )
+    assert res_e_done["status"] == "completed"
+    assert res_e_done["exit_code"] == 0
+    assert res_e_done["run_id"] == "resume-new"
+
+    # F. Continuous watch without dashboard observes checkpoint progress and finishes as completed.
+    fake_f = FakeS3Client()
+    backend_f = S3Backend(location, client=fake_f)
+    _put_complete_ckpt_with_policy(fake_f, "exp-f", 64, policy_id="sess:64")
+    t_f = [0.0]
+
+    def sleep_advance(dt: float) -> None:
+        t_f[0] += dt
+        _put_complete_ckpt_with_policy(fake_f, "exp-f", 128, policy_id="sess:128")
+        fake_f.objects[("bucket", "experiments/exp-f/runs/train-f/status.json")] = json.dumps({
+            "run_id": "train-f", "completed": True, "explicit_completed": True, "interrupted": False,
+            "latest_round": 128, "target_rounds": 128, "policy_id": "sess:128",
+        }).encode()
+
+    res_f = watch_remote_experiment(
+        location, "exp-f", target_rounds=128, interval_seconds=30.0, stall_timeout_seconds=300.0,
+        backend=backend_f, sleep=sleep_advance, monotonic=lambda: t_f[0], wall_time=lambda: t_f[0],
+    )
+    assert res_f["status"] == "completed"
+    assert res_f["exit_code"] == 0

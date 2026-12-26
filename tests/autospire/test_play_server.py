@@ -14,7 +14,14 @@ from unittest.mock import patch
 import pytest
 
 from autospire.cli import build_parser
-from autospire.cli.play import _SPECTATOR_HTML, LivePlayController, _run_play, make_play_server, score_public_frame
+from autospire.cli.play import (
+    _SPECTATOR_HTML,
+    LivePlayController,
+    _run_play,
+    make_play_server,
+    resolve_local_play_checkpoint,
+    score_public_frame,
+)
 from autospire.config import ModelConfig
 from autospire.engine import critic_move_vocabulary
 from autospire.engine.native import load_native_extension
@@ -285,3 +292,124 @@ def test_play_loads_only_manifest_and_model(
         assert sorted(Path(call.args[1]).name for call in download.call_args_list) == (
             ["checkpoint.json", "model.pt"] if remote else []
         )
+
+
+def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed_vocab: InstalledVocabulary,
+) -> None:
+    from autospire.storage import parse_storage
+    from autospire.training.checkpoint import save_checkpoint
+
+    ext = load_native_extension(FORK)
+    monkeypatch.chdir(tmp_path)
+    model = ModelConfig(16, 2, "A | B")
+    weights = sampling_policy(installed_vocab.table_size, model, device="cpu").state_dict()
+    vocab_meta = {"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size}
+
+    def _save_at(ckpt_dir: Path, round_number: int) -> Path:
+        saved = save_checkpoint(
+            ckpt_dir,
+            round_number,
+            model_configuration=model.to_json(),
+            vocabulary=vocab_meta,
+            weights=weights,
+            optimizer_configuration={},
+            optimizer_state={},
+        )
+        return saved.directory
+
+    # Populate three distinct roots with the same name "R1":
+    # 1) Bare default run dir: .local/runs/train/R1/checkpoints (round 1)
+    # 2) Explicit ./R1/checkpoints (round 2)
+    # 3) Local --storage archive/R1/checkpoints (round 3)
+    bare_dir = tmp_path / ".local/runs/train/R1/checkpoints"
+    explicit_dir = tmp_path / "R1/checkpoints"
+    archive_root = tmp_path / "archive"
+    archive_dir = archive_root / "R1/checkpoints"
+    _save_at(bare_dir, 1)
+    _save_at(explicit_dir, 2)
+    _save_at(archive_dir, 3)
+
+    assert resolve_local_play_checkpoint("R1", None).resolve() == bare_dir.resolve()
+    assert resolve_local_play_checkpoint("./R1", None).resolve() == explicit_dir.resolve()
+    local_storage = parse_storage(archive_root)
+    assert local_storage is not None
+    assert resolve_local_play_checkpoint("R1", local_storage).resolve() == archive_dir.resolve()
+
+    with pytest.raises(ValueError, match="Invalid experiment name"):
+        resolve_local_play_checkpoint("../escape", local_storage)
+    s3_storage = parse_storage("s3://bucket")
+    assert s3_storage is not None
+    with pytest.raises(ValueError, match="local or unset storage"):
+        resolve_local_play_checkpoint("R1", s3_storage)
+
+    # Verify _run_play end-to-end picks the right round for bare, ./R1, and --storage <local>.
+    for argv, expected_round in (
+        (["play", "R1"], 1),
+        (["play", "./R1"], 2),
+        (["play", "R1", "--storage", str(archive_root)], 3),
+    ):
+        args = build_parser().parse_args(argv)
+        seen_rounds: list[int] = []
+        from autospire.training.checkpoint_store import latest_complete_checkpoint as real_latest
+
+        def _capture_latest(directory: Path, *, sink: list[int] = seen_rounds) -> object:
+            meta = real_latest(directory)
+            sink.append(meta.completed_rounds)
+            return meta
+
+        with (
+            patch("autospire.engine.native.load_native_extension", return_value=ext),
+            patch("autospire.training.checkpoint_store.latest_complete_checkpoint", side_effect=_capture_latest),
+            patch.object(InstalledVocabulary, "load", return_value=installed_vocab),
+            patch("autospire.cli.play.make_play_server") as server,
+        ):
+            assert _run_play(args) == 0
+            server.return_value.serve_forever.assert_called_once()
+        assert seen_rounds == [expected_round]
+
+
+def test_play_unavailable_critic_value_renders_dash_without_privileged_inputs(
+    installed_vocab: InstalledVocabulary,
+) -> None:
+    import re
+    import subprocess
+
+    ext = load_native_extension(FORK)
+    monster_id = next(d for d in installed_vocab.definitions if d.startswith("MONSTER."))
+    model_cfg = ModelConfig.from_json({"width": 32, "heads": 2, "sceneLayers": "[A-B] | C", "precision": "float32"})
+    model = sampling_policy(installed_vocab.table_size, model_cfg, device="cpu")
+    # Critic weights from a full training checkpoint must still be filtered out without error.
+    weights_with_critic = dict(model.state_dict())
+    weights_with_critic["critic.head.weight"] = model.state_dict()[next(iter(model.state_dict()))]
+    model.load_weights(weights_with_critic)
+    model.eval()
+
+    frame = ext.encode_public_frame(installed_vocab._raw, json.dumps(_sample_public_state(monster_id)))
+    logits, value = score_public_frame(model, frame, "CHARACTER.FOOL", ext=ext)
+    assert len(logits) == 2
+    assert value is None
+
+    controller = LivePlayController(
+        ext,
+        installed_vocab,
+        lambda f, _n, ch: score_public_frame(model, f, ch, ext=ext),
+        greedy=True,
+    )
+    decision = controller.decide(_sample_public_state(monster_id))
+    assert decision["critic"] == {"value": None}
+
+    # Verify the spectator frontend formats missing critic value as "—" rather than "0.000".
+    assert "(c.value ?? 0)" not in _SPECTATOR_HTML
+    script_match = re.search(r"<script>([\s\S]*?)</script>", _SPECTATOR_HTML)
+    assert script_match is not None
+    js_check = (
+        "const fn = ("
+        + re.search(r"function fmtCriticValue\(v\)\s*\{[\s\S]*?\}", script_match.group(1)).group(0)  # type: ignore[union-attr]
+        + ");\n"
+        + "console.log(JSON.stringify(["
+        + "fn(null), fn(undefined), fn(NaN), fn(0), fn(0.72)"
+        + "]));"
+    )
+    out = subprocess.check_output(["node", "-e", js_check], text=True).strip()
+    assert json.loads(out) == ["—", "—", "—", "0.000", "0.720"]

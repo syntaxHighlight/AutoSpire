@@ -13,7 +13,7 @@ from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
-from autospire.rollouts.trajectory import act_floor_fractions
+from autospire.rollouts.trajectory import act_floor_fractions, native_progress_score
 from autospire.training._support import Emit, FloorStats, PolicyVersion
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
@@ -84,6 +84,7 @@ class _GroupOutcome:
     planned_runs: int
     eligible: bool
     scores: list[float]
+    native_progress: list[float]
     wins: int
     act1_boss_wins: int
     floors: FloorStats
@@ -195,7 +196,8 @@ def _group_objectives(
     floor_anneal_threshold: float = 0.45,
     efficiency_penalty: float = 0.03,
 ) -> list[Rollout[RecipeStep]]:
-    scores = []
+    scores: list[float] = []
+    native_progress_scores: list[float] = []
     group_floors = FloorStats()
     group_wins = group_act1_boss_wins = group_act2_boss_wins = group_decisions = 0
     group = []
@@ -225,11 +227,13 @@ def _group_objectives(
             boss_cleared, final_floors, len(episode.steps), decision_budget, value_weights,
             efficiency_penalty=efficiency_penalty,
         )
+        native_progress = native_progress_score(episode.progress, plan.start.ascension)
         if act_clear_obs is not None:
             act_clear_obs.append((
                 plan.start.character, plan.start.ascension, boss_cleared[0], boss_cleared[1], victory,
             ))
         scores.append(reward)
+        native_progress_scores.append(native_progress)
         group_wins += int(victory)
         group_act1_boss_wins += int(boss_cleared[0])
         group_act2_boss_wins += int(boss_cleared[1])
@@ -250,8 +254,8 @@ def _group_objectives(
             auxiliary.append(episode.steps)
     mean_dec = group_decisions / len(scores) if scores else None
     outcomes.append(_GroupOutcome(
-        plan.start, len(collection.reports), eligible, scores, group_wins, group_act1_boss_wins,
-        group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
+        plan.start, len(collection.reports), eligible, scores, native_progress_scores,
+        group_wins, group_act1_boss_wins, group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
     ))
     return group
 
@@ -261,6 +265,7 @@ def _round_summary(
 ) -> tuple[JSONObject, list[CurriculumObservation]]:
     eligible_sizes: list[int] = []
     all_scores: list[float] = []
+    all_native_progress: list[float] = []
     eligible_sds: list[float] = []
     observations: list[CurriculumObservation] = []
     floors = FloorStats()
@@ -268,7 +273,7 @@ def _round_summary(
     planned_runs = wins = act1_boss_wins = act2_boss_wins = 0
     for index, result in enumerate(outcomes, 1):
         start, eligible = result.start, result.eligible
-        scores, group_floors = result.scores, result.floors
+        scores, native_scores, group_floors = result.scores, result.native_progress, result.floors
         group_wins, group_act1_boss_wins, group_act2_boss_wins = (
             result.wins, result.act1_boss_wins, result.act2_boss_wins,
         )
@@ -286,13 +291,18 @@ def _round_summary(
         floors.merge(group_floors)
         opening.floors.merge(group_floors)
         all_scores.extend(scores)
+        all_native_progress.extend(native_scores)
+        group_mean_return = sum(scores) / len(scores) if scores else None
+        group_mean_native_progress = sum(native_scores) / len(native_scores) if native_scores else None
         emit({
             "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
             "path": str(evidence), "game_seed": start.seed,
             "character": start.character, "ascension": start.ascension,
             "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
             "act1_boss_wins": group_act1_boss_wins, "act2_boss_wins": group_act2_boss_wins,
-            "mean_progress": sum(scores) / len(scores) if scores else None,
+            "mean_native_progress": group_mean_native_progress,
+            "mean_return": group_mean_return,
+            "mean_progress": group_mean_return,
             "score_sd": group_sd, **group_floors.to_json(),
         })
         if eligible:
@@ -303,6 +313,10 @@ def _round_summary(
             observations.append(CurriculumObservation(
                 RunTarget(start.character, start.ascension), group_wins, len(scores), result.mean_decisions,
             ))
+    round_mean_return = sum(all_scores) / len(all_scores) if all_scores else None
+    round_mean_native_progress = (
+        sum(all_native_progress) / len(all_native_progress) if all_native_progress else None
+    )
     summary: JSONObject = {
         "planned_runs": planned_runs, "valid_runs": len(all_scores), "wins": wins,
         "act1_boss_wins": act1_boss_wins, "act2_boss_wins": act2_boss_wins,
@@ -314,7 +328,9 @@ def _round_summary(
              **opening.floors.to_json()}
             for (character, ascension), opening in by_opening.items()
         ],
-        "mean_progress": sum(all_scores) / len(all_scores) if all_scores else None,
+        "mean_native_progress": round_mean_native_progress,
+        "mean_return": round_mean_return,
+        "mean_progress": round_mean_return,
         "eligible_groups": len(eligible_sizes), "min_valid_group_size": min(eligible_sizes, default=None),
         "mean_within_group_score_sd": sum(eligible_sds) / len(eligible_sds) if eligible_sds else None,
     }

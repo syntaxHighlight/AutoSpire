@@ -45,8 +45,9 @@ def _run_storage(args: argparse.Namespace) -> int:
                 print(f"  - {key}")
         return 0
     if action == "rm-panel":
-        remove_panel_entry(location, args.target)
-        print(f"Removed panel entry: {args.target}")
+        key = args.target.strip()
+        remove_panel_entry(location, key)
+        print(f"Removed panel entry: {key}")
         return 0
     if action == "rm":
         if not args.yes:
@@ -115,7 +116,7 @@ def register(subparsers: Any) -> None:
     storage_ls = storage_sub.add_parser("ls", help="list stored experiments, benchmarks, and dashboard panel entries")
     storage_ls.add_argument("--json", action="store_true", help="output machine-readable JSON")
     storage_rm_panel = storage_sub.add_parser("rm-panel", help="remove one entry from the remote dashboard panel only")
-    storage_rm_panel.add_argument("target", help="panel entry key shown by 'autospire storage ls'")
+    storage_rm_panel.add_argument("target", help="exact panel entry key shown by 'autospire storage ls' (passed verbatim)")
     storage_rm = storage_sub.add_parser("rm", help="permanently remove an experiment and its panel entries")
     storage_rm.add_argument("target", help="experiment name")
     storage_rm.add_argument("--yes", action="store_true", help="confirm permanent deletion")

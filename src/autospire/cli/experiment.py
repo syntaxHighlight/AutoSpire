@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import sys
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -170,13 +170,10 @@ def _experiment(args: argparse.Namespace) -> None:
     # Separate working directories may still refer to the same persistent store.
     if remote is not None:
         lock_key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
-        lock: Any = ExperimentLock(Path(".local/runtime/locks") / lock_key)
-    elif mirror is not None:
+    else:
         assert store is not None
         lock_key = sha256(os.fsencode(store.resolve())).hexdigest()
-        lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
-    else:
-        lock = nullcontext()
+    lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
 
     with lock:
         if args.command == "train":
@@ -198,7 +195,7 @@ def _experiment(args: argparse.Namespace) -> None:
             model, training, metadata = restored.model_path, restored.training_path, restored.metadata
         else:
             assert store is not None
-            latest_complete_checkpoint(store)
+            metadata = latest_complete_checkpoint(store)
             model, training = store / "model.json", store / "training.json"
 
         sync_training = False
@@ -208,11 +205,8 @@ def _experiment(args: argparse.Namespace) -> None:
             from autospire.config import TrainingConfig
             from autospire.json_types import write_json
 
-            if metadata is not None:
-                completed = metadata.completed_rounds
-            else:
-                assert store is not None
-                completed = latest_complete_checkpoint(store).completed_rounds
+            assert metadata is not None
+            completed = metadata.completed_rounds
             training_data = dict(read_config(override_training if override_training is not None else training))
             if override_rounds is not None:
                 training_data["rounds"] = int(override_rounds)
@@ -246,11 +240,21 @@ def _experiment(args: argparse.Namespace) -> None:
             if archive:
                 archive.mkdir(parents=True)
                 (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            train_mirror = (
-                CheckpointStore(mirror, directory, read_config(training), sync_training=sync_training)
-                if mirror is not None and sync_training
-                else mirror
-            )
+            if mirror is not None and sync_training:
+                from autospire.config import integer
+
+                training_fields = read_config(training)
+                effective_archive_every = (
+                    checkpoint_archive_every_rounds
+                    if checkpoint_archive_every_rounds is not None
+                    else integer(training_fields, "checkpointArchiveEveryRounds", 512, minimum=0)
+                )
+                train_mirror = CheckpointStore(
+                    mirror, directory, training_fields,
+                    sync_training=sync_training, archive_every_rounds=effective_archive_every,
+                )
+            else:
+                train_mirror = mirror
 
         publisher: DashboardPublisher | None = None
         if ctx.dashboard_remote is not None:
@@ -292,9 +296,13 @@ def _run_experiment(args: argparse.Namespace) -> int:
 
 
 def register(subparsers: Any) -> None:
-    train = subparsers.add_parser("train", help="start a new online training experiment")
-    resume = subparsers.add_parser("resume", help="continue the latest checkpoint with its saved configuration")
-    evaluate = subparsers.add_parser("eval", help="evaluate the latest complete checkpoint on fixed openings")
+    train = subparsers.add_parser("train", help="start a new online training experiment", allow_abbrev=False)
+    resume = subparsers.add_parser(
+        "resume", help="continue the latest checkpoint with its saved configuration", allow_abbrev=False,
+    )
+    evaluate = subparsers.add_parser(
+        "eval", help="evaluate the latest complete checkpoint on fixed openings", allow_abbrev=False,
+    )
     for subcommand in (train, resume, evaluate):
         subcommand.add_argument("experiment", help="experiment name or local directory")
         subcommand.add_argument("--checkpoint-store", type=Path, help="external checkpoint directory for cross-machine runs")

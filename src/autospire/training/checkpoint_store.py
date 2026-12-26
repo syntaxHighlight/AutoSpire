@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -11,18 +12,19 @@ from pathlib import Path
 from typing import Literal
 
 from autospire.json_types import JSONObject, _sync_directory, load_json, write_json
-from autospire.storage import _CHECKPOINT_FILES_SET, _ROUND_DIR_RE, S3Backend, run_batch
+from autospire.storage import _CHECKPOINT_FILES_SET, _ROUND_DIR_RE, S3Backend, StorageError, run_batch
 from autospire.training.checkpoint import (
     MANIFEST_NAME,
     OPTIMIZER_NAME,
     WEIGHTS_NAME,
     CheckpointError,
     CheckpointMetadata,
-    checkpoint_rounds,
+    inspect_checkpoint_rounds,
     parse_checkpoint_metadata,
     publish_progress,
     read_checkpoint_metadata,
     round_directory,
+    select_latest_complete_checkpoint,
     stage_checkpoint,
     verify_checkpoint_progress_update,
 )
@@ -59,6 +61,7 @@ def _prune_rounds(
     is_complete: Callable[[int], bool],
     remove: Callable[[int], None],
     archive_every_rounds: int = 0,
+    is_archived: Callable[[int], bool] | None = None,
 ) -> None:
     complete: list[int] = []
     for index in rounds:
@@ -71,7 +74,10 @@ def _prune_rounds(
     keep_from = complete[-1]
     for index in rounds:
         if index < keep_from:
-            if archive_every_rounds > 0 and index > 0 and index % archive_every_rounds == 0 and is_complete(index):
+            if is_complete(index) and (
+                (archive_every_rounds > 0 and index > 0 and index % archive_every_rounds == 0)
+                or (is_archived is not None and is_archived(index))
+            ):
                 continue
             remove(index)
 
@@ -128,32 +134,52 @@ def save_configuration(directory: Path, model: JSONObject, training: JSONObject)
     write_json(directory / "training.json", training, durable=True, overwrite=True, sort_keys=True)
 
 
-def _valid_round(store: Path, completed_rounds: int) -> CheckpointMetadata | None:
-    directory = round_directory(store, completed_rounds)
-    if not all((directory / name).is_file() for name in _CHECKPOINT_FILES):
-        return None
-    try:
-        return read_checkpoint_metadata(store, completed_rounds)
-    except CheckpointError:
-        return None
+def _prune_older(store: Path, current_round: int, *, archive_every_rounds: int = 0) -> None:
+    inspections = {entry.completed_rounds: entry for entry in inspect_checkpoint_rounds(store)}
+    for entry in inspections.values():
+        if entry.status == "read_error":
+            if entry.errno is not None:
+                raise OSError(entry.errno, entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
+            raise OSError(entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
 
+    def remove(index: int) -> None:
+        entry = inspections.get(index)
+        if entry is not None and entry.status == "corrupt":
+            return
+        shutil.rmtree(round_directory(store, index))
 
-def _prune_older(store: Path, current_round: int) -> None:
     _prune_rounds(
-        sorted(checkpoint_rounds(store), reverse=True),
+        sorted(inspections, reverse=True),
         current_round,
-        is_complete=lambda index: _valid_round(store, index) is not None,
-        remove=lambda index: shutil.rmtree(round_directory(store, index)),
+        is_complete=lambda index: (entry := inspections.get(index)) is not None and entry.status == "complete",
+        is_archived=lambda index: (
+            (entry := inspections.get(index)) is not None
+            and entry.metadata is not None
+            and entry.metadata.archived
+        ),
+        remove=remove,
+        archive_every_rounds=archive_every_rounds,
     )
 
 
 class CheckpointStore:
     """Mirror each locally published round-N/ directory and retain the last two complete copies."""
 
-    def __init__(self, store: Path, experiment: Path, training: JSONObject, *, sync_training: bool = False) -> None:
+    def __init__(
+        self,
+        store: Path,
+        experiment: Path,
+        training: JSONObject,
+        *,
+        sync_training: bool = False,
+        archive_every_rounds: int = 0,
+    ) -> None:
+        if archive_every_rounds < 0:
+            raise ValueError("archive_every_rounds must be >= 0")
         require_distinct(store, experiment)
         self.directory = store
         self.training = training
+        self.archive_every_rounds = archive_every_rounds
         self._sync_training = sync_training
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
@@ -163,36 +189,27 @@ class CheckpointStore:
         if not all((self.directory / name).is_file() for name in ("model.json", "training.json")):
             save_configuration(self.directory, checkpoint.model_configuration, self.training)
             self._sync_training = False
-        elif self._sync_training:
-            write_json(self.directory / "training.json", self.training, durable=True, overwrite=True, sort_keys=True)
-            self._sync_training = False
         if not os.path.lexists(destination):
             with stage_checkpoint(destination) as stage:
                 _copy_round(checkpoint.directory, stage)
         elif _incomplete_round(destination):
             _repair_round(checkpoint.directory, destination)
         else:
-            try:
-                previous = read_checkpoint_metadata(self.directory, checkpoint.completed_rounds)
-            except (CheckpointError, OSError, ValueError):
-                _repair_round(checkpoint.directory, destination)
-            else:
-                publish_progress(previous, checkpoint)
-        _prune_older(self.directory, checkpoint.completed_rounds)
+            previous = read_checkpoint_metadata(self.directory, checkpoint.completed_rounds)
+            publish_progress(previous, checkpoint)
+        if self._sync_training:
+            write_json(self.directory / "training.json", self.training, durable=True, overwrite=True, sort_keys=True)
+            self._sync_training = False
+        _prune_older(self.directory, checkpoint.completed_rounds, archive_every_rounds=self.archive_every_rounds)
         return True
 
 
 def latest_complete_checkpoint(store: Path) -> CheckpointMetadata:
     """Ignore unfinished uploads, as in cross-session restore."""
-    try:
-        rounds = sorted(checkpoint_rounds(store), reverse=True)
-    except FileNotFoundError:
-        rounds = []
-    for completed_rounds in rounds:
-        metadata = _valid_round(store, completed_rounds)
-        if metadata is not None:
-            return metadata
-    raise CheckpointError(f"No complete checkpoint in {store}")
+    metadata = select_latest_complete_checkpoint(store)
+    if metadata is None:
+        raise CheckpointError(f"No complete checkpoint in {store}")
+    return metadata
 
 
 def restore_checkpoint(store: Path, experiment: Path) -> CheckpointMetadata:
@@ -247,8 +264,12 @@ class S3CheckpointStore:
         self.archive_every_rounds = archive_every_rounds
         self._published = restored
         self._sync_training = sync_training
+        self._archived_cache: dict[int, bool] = (
+            {restored.completed_rounds: restored.archived} if restored is not None else {}
+        )
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
+        del reason
         if checkpoint.completed_rounds == 0:
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
@@ -262,20 +283,27 @@ class S3CheckpointStore:
             verify_checkpoint_progress_update(self._published, checkpoint)
         else:
             # A reopened store may already contain this round, even before its first sync here.
-            manifest = load_json(self.backend.read_bytes(f"{round_prefix}/{MANIFEST_NAME}"))
+            raw = self.backend.read_bytes(f"{round_prefix}/{MANIFEST_NAME}")
+            try:
+                manifest = load_json(raw)
+            except ValueError as error:
+                raise CheckpointError(f"Could not read checkpoint manifest: {round_prefix}") from error
             previous = parse_checkpoint_metadata(checkpoint.directory, checkpoint.completed_rounds, manifest)
             verify_checkpoint_progress_update(previous, checkpoint)
+        self.backend.upload_file(checkpoint.directory / MANIFEST_NAME, f"{round_prefix}/{MANIFEST_NAME}")
         if self._sync_training:
             self.backend.upload_json(self.training, f"{self.prefix}/training.json")
             self._sync_training = False
-        self.backend.upload_file(checkpoint.directory / MANIFEST_NAME, f"{round_prefix}/{MANIFEST_NAME}")
-        self._published = checkpoint
-        self._prune_older(checkpoint.completed_rounds)
+        self._archived_cache[checkpoint.completed_rounds] = checkpoint.archived
+        if self._published is None or checkpoint.completed_rounds >= self._published.completed_rounds:
+            self._published = checkpoint
+        self._prune_older(self._published.completed_rounds)
         return True
 
     def _upload_round(self, checkpoint: CheckpointMetadata, round_prefix: str) -> None:
-        # Upload tensor files and configuration concurrently first, and checkpoint.json last
-        # so interrupted uploads are ignored on restore.
+        # Upload tensor files and initial configuration concurrently first, and checkpoint.json last
+        # so interrupted uploads are ignored on restore. Overridden training.json is uploaded only
+        # after checkpoint.json commits so a failed upload cannot pollute the prior committed round.
         pre_manifest_tasks: list[Callable[[], None]] = [
             lambda name=name: self.backend.upload_file(checkpoint.directory / name, f"{round_prefix}/{name}")
             for name in (WEIGHTS_NAME, OPTIMIZER_NAME)
@@ -284,18 +312,48 @@ class S3CheckpointStore:
             pre_manifest_tasks.append(
                 lambda: self.backend.upload_json(checkpoint.model_configuration, f"{self.prefix}/model.json")
             )
-        if self._published is None or self._sync_training:
-            pre_manifest_tasks.append(
-                lambda: self.backend.upload_json(self.training, f"{self.prefix}/training.json")
-            )
+            if not self._sync_training:
+                pre_manifest_tasks.append(
+                    lambda: self.backend.upload_json(self.training, f"{self.prefix}/training.json")
+                )
         run_batch(pre_manifest_tasks)
-        self._sync_training = False
+
+    def _is_remote_archived(self, round_number: int) -> bool:
+        cached = self._archived_cache.get(round_number)
+        if cached is not None:
+            return cached
+        manifest_key = f"{self.prefix}/round-{round_number}/{MANIFEST_NAME}"
+        try:
+            raw = self.backend.read_bytes(manifest_key)
+        except (OSError, StorageError) as error:
+            print(
+                f"[storage] skipping prune for round {round_number}: could not read archive flag ({error})",
+                file=sys.stderr, flush=True,
+            )
+            return True
+        try:
+            manifest = load_json(raw)
+            metadata = parse_checkpoint_metadata(Path(f"round-{round_number}"), round_number, manifest)
+        except (CheckpointError, ValueError):
+            return False
+        self._archived_cache[round_number] = metadata.archived
+        return metadata.archived
 
     def _prune_older(self, current_round: int) -> None:
+        complete_cache: dict[int, bool] = {}
+
+        def is_complete(index: int) -> bool:
+            result = complete_cache.get(index)
+            if result is None:
+                result = _remote_round_complete(self.backend, self.prefix, index)
+                complete_cache[index] = result
+            return result
+
         _prune_rounds(
             _remote_round_numbers(self.backend, self.prefix),
             current_round,
-            is_complete=lambda index: _remote_round_complete(self.backend, self.prefix, index),
+            is_complete=is_complete,
+            is_archived=self._is_remote_archived,
             remove=lambda index: self.backend.purge(f"{self.prefix}/round-{index}"),
             archive_every_rounds=self.archive_every_rounds,
         )

@@ -392,7 +392,7 @@ async def _load_restored_checkpoint(
             partial(load_latest_checkpoint, checkpoints, model_configuration=model_configuration),
         )
     else:
-        if restored.directory.parent != checkpoints:
+        if restored.directory.parent.resolve() != checkpoints.resolve():
             raise ValueError("Restored checkpoint must belong to the locked experiment")
         verify_checkpoint_compatibility(restored, model_configuration=model_configuration)
         checkpoint = await loop.run_in_executor(learner, partial(load_checkpoint_tensors, restored))

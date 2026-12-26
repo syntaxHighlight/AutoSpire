@@ -722,3 +722,227 @@ test("performance optimizations memoize getRunEta, reuse Cmd+K catalog, and skip
   await ctx.refreshAll({ fromPoll: true });
   assert.equal(fetches, 1, "Visible poll must fetch normally");
 });
+
+test("checkpoint sidebar labels complete checkpoints only when all three files are present", async () => {
+  const ctx = loadUiSandbox();
+  await new Promise((resolve) => setImmediate(resolve));
+  const { state } = ctx.__test;
+  state.selected = ["R1"];
+  state.runs = [{ id: "R1", experiment: "R1" }];
+
+  const remoteBox = { innerHTML: "" };
+  const body = ctx.document.getElementById("ckptSideBody");
+  body.querySelector = (sel) => {
+    if (sel === "#ckptRemoteBox") return remoteBox;
+    return null;
+  };
+  ctx.fetch = async (url) => {
+    assert.match(String(url), /\/api\/checkpoints\?exp=R1$/);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get() { return "application/json"; } },
+      json: async () => ({
+        experiment: "R1",
+        shared_files: [
+          { name: "model.json", path: "model.json", size: 100, role: "inference" },
+          { name: "training.json", path: "training.json", size: 200, role: "resume" },
+        ],
+        rounds: [
+          {
+            round: 128,
+            complete: false,
+            missing_files: ["optimizer.pt"],
+            files: [
+              { name: "checkpoint.json", path: "round-128/checkpoint.json", size: 300, role: "inference" },
+              { name: "model.pt", path: "round-128/model.pt", size: 1024, role: "inference" },
+            ],
+          },
+          {
+            round: 96,
+            files: [
+              { name: "optimizer.pt", path: "round-96/optimizer.pt", size: 2048, role: "resume" },
+            ],
+          },
+          {
+            round: 64,
+            complete: true,
+            missing_files: [],
+            files: [
+              { name: "checkpoint.json", path: "round-64/checkpoint.json", size: 300, role: "inference" },
+              { name: "model.pt", path: "round-64/model.pt", size: 1024, role: "inference" },
+              { name: "optimizer.pt", path: "round-64/optimizer.pt", size: 2048, role: "resume" },
+            ],
+          },
+        ],
+        archived_logs: [],
+      }),
+    };
+  };
+
+  await ctx.loadSidebarCheckpoints(true);
+  const cards = remoteBox.innerHTML.split('<div class="ckpt-round">').slice(1);
+  assert.equal(cards.length, 3);
+
+  // R128 missing optimizer.pt: must NOT display 完整检查点 even though shared training.json exists
+  assert.match(cards[0], /R128/);
+  assert.match(cards[0], /不完整检查点/);
+  assert.match(cards[0], /optimizer\.pt/);
+  assert.equal(cards[0].includes("完整检查点") && !cards[0].includes("不完整检查点"), false);
+
+  // R96 only has optimizer.pt (without worker complete flag): must still detect missing files
+  assert.match(cards[1], /R96/);
+  assert.match(cards[1], /不完整检查点/);
+  assert.match(cards[1], /checkpoint\.json/);
+  assert.match(cards[1], /model\.pt/);
+
+  // R64 has all 3 files: must display 完整检查点 and NOT 不完整检查点
+  assert.match(cards[2], /R64/);
+  assert.match(cards[2], /<div class="ckpt-group-label">完整检查点<\/div>/);
+  assert.equal(cards[2].includes("不完整"), false);
+});
+
+test("computeChartDataSig detects middle-point replacement and adjustment round changes while preserving deferred interaction refresh", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+  state.selected = ["R1"];
+  state.smoothing = 0;
+
+  const spec = { id: "core_win", tab: "core", title: "训练通关率", kind: "round", key: "core/win_rate", fmt: "pct", y_bounds: [0, 1] };
+
+  // Counterexample 1: same xs, same endpoints, same weighted linear sum (0.2*1+0.4*2+0.8*3 === 0.4*1+0.3*2+0.8*3 === 3.4)
+  state.seriesByRun = { R1: { round_steps: [1, 2, 3], round_metrics: { "core/win_rate": [0.2, 0.4, 0.8] }, adjustments: [] } };
+  const seriesA = [{ label: "R1", xs: [1, 2, 3], ys: [0.2, 0.4, 0.8], color: "--c-run-0" }];
+  const seriesB = [{ label: "R1", xs: [1, 2, 3], ys: [0.4, 0.3, 0.8], color: "--c-run-0" }];
+  const sigA = ctx.computeChartDataSig(spec, seriesA, "dark", false, 10);
+  const sigA2 = ctx.computeChartDataSig(spec, seriesA, "dark", false, 10);
+  const sigB = ctx.computeChartDataSig(spec, seriesB, "dark", false, 10);
+  assert.equal(sigA, sigA2, "Identical chart inputs must produce an identical signature");
+  assert.notEqual(sigA, sigB, "Replacing [0.2, 0.4, 0.8] with [0.4, 0.3, 0.8] must invalidate chart cache signature");
+
+  const optA = ctx.makeEChartOption(spec, seriesA, { containerWidth: 400 });
+  const optB = ctx.makeEChartOption(spec, seriesB, { containerWidth: 400 });
+  assert.notDeepEqual(JSON.parse(JSON.stringify(optA.series[0].data)), JSON.parse(JSON.stringify(optB.series[0].data)));
+
+  // Counterexample 2: moving the single adjustment mark from R1 to R2 (adjustments.length stays 1)
+  state.seriesByRun = {
+    R1: {
+      round_steps: [1, 2, 3],
+      round_metrics: { "core/win_rate": [0.2, 0.4, 0.8] },
+      adjustments: [{ round: 1, changes: [{ key: "learning_rate", before: 1e-4, after: 2e-4 }], note: "lr" }],
+    },
+  };
+  const sigAdjR1 = ctx.computeChartDataSig(spec, seriesA, "dark", false, 10);
+  const optAdjR1 = ctx.makeEChartOption(spec, seriesA, { containerWidth: 400 });
+  assert.equal(optAdjR1.series[0].markLine.data[0].xAxis, 1);
+
+  state.seriesByRun.R1.adjustments = [{ round: 2, changes: [{ key: "learning_rate", before: 1e-4, after: 2e-4 }], note: "lr" }];
+  const sigAdjR2 = ctx.computeChartDataSig(spec, seriesA, "dark", false, 10);
+  const optAdjR2 = ctx.makeEChartOption(spec, seriesA, { containerWidth: 400 });
+  assert.equal(optAdjR2.series[0].markLine.data[0].xAxis, 2);
+  assert.notEqual(sigAdjR1, sigAdjR2, "Moving an adjustment mark from R1 to R2 must change chart signature");
+
+  // Editing an adjustment note at the same round must also invalidate the signature
+  state.seriesByRun.R1.adjustments = [{ round: 2, changes: [{ key: "learning_rate", before: 1e-4, after: 2e-4 }], note: "lr-v2" }];
+  const sigAdjNote = ctx.computeChartDataSig(spec, seriesA, "dark", false, 10);
+  assert.notEqual(sigAdjR2, sigAdjNote, "Changing an adjustment note must change chart signature");
+
+  // Verify renderCharts redraws on signature change, skips when unchanged, and defers while isInteracting === true
+  const setOptionCalls = [];
+  const fakeChart = {
+    setOption(opt, opts) { setOptionCalls.push({ opt, opts }); },
+    dispatchAction() {},
+    resize() {},
+    dispose() {},
+    on() {},
+    getOption() { return { dataZoom: [] }; },
+  };
+  const echartsStub = {
+    init() { return fakeChart; },
+    connect() {},
+  };
+  ctx.echarts = echartsStub;
+  ctx.window.echarts = echartsStub;
+  const grid = ctx.document.getElementById("chartsGrid");
+  grid.children = [];
+  grid.clientWidth = 400;
+  grid.removeChild = (el) => {
+    const i = grid.children.indexOf(el);
+    if (i >= 0) grid.children.splice(i, 1);
+  };
+  grid.insertBefore = (el, ref) => {
+    const existingIdx = grid.children.indexOf(el);
+    if (existingIdx >= 0) grid.children.splice(existingIdx, 1);
+    const refIdx = ref ? grid.children.indexOf(ref) : -1;
+    if (refIdx >= 0) grid.children.splice(refIdx, 0, el);
+    else grid.children.push(el);
+    el.parentNode = grid;
+  };
+  const contentEl = ctx.document.getElementById("content");
+  contentEl.scrollTop = 0;
+
+  // Pre-seed a single chart entry using the real dashboard.json spec and buildChartSeries output
+  const coreWinSpec = DASHBOARD_CFG.charts.find((c) => c.id === "core_win");
+  state.tab = "core";
+  state.runs = [{ id: "R1", name: "R1" }];
+  state.seriesByRun = {
+    R1: {
+      round_steps: [1, 2, 3],
+      round_metrics: { "core/win_rate": [0.2, 0.4, 0.8] },
+      adjustments: [{ round: 1, changes: [{ key: "learning_rate", before: 1e-4, after: 2e-4 }], note: "lr" }],
+    },
+  };
+  const initialSig = ctx.computeChartDataSig(coreWinSpec, ctx.buildChartSeries(coreWinSpec), "dark", false, 10);
+  const card = {
+    dataset: { chartId: coreWinSpec.id },
+    parentNode: grid,
+    removeChild() {},
+  };
+  grid.children.push(card);
+  const entry = {
+    card,
+    latestEl: { textContent: "" },
+    box: { clientWidth: 400, classList: { toggle() {}, remove() {} } },
+    chart: fakeChart,
+    spec: coreWinSpec,
+    dataSig: initialSig,
+    theme: "dark",
+    gridTop: 24,
+    yZoomRange: null,
+    boxZoomActive: false,
+    legendSelected: null,
+    lastPointer: null,
+    isPointerInside: false,
+    isInteracting: false,
+    pendingUpdate: null,
+  };
+  state.charts.clear();
+  state.charts.set(coreWinSpec.id, entry);
+
+  // 1. Unchanged data -> must NOT call setOption
+  ctx.renderCharts();
+  assert.equal(setOptionCalls.length, 0);
+
+  // 2. Replace middle point [0.2, 0.4, 0.8] -> [0.4, 0.3, 0.8] -> MUST trigger setOption immediately
+  state.seriesByRun.R1.round_metrics["core/win_rate"] = [0.4, 0.3, 0.8];
+  ctx.renderCharts();
+  assert.equal(setOptionCalls.length, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(setOptionCalls[0].opt.series[0].data)),
+    [[1, 0.4], [2, 0.3], [3, 0.8]],
+  );
+
+  // 3. Move adjustment mark from R1 to R2 while user is interacting -> defer into pendingUpdate, flush on release
+  entry.isInteracting = true;
+  state.seriesByRun.R1.adjustments = [{ round: 2, changes: [{ key: "learning_rate", before: 1e-4, after: 2e-4 }], note: "lr" }];
+  ctx.renderCharts();
+  assert.equal(setOptionCalls.length, 1, "Update must be deferred while entry.isInteracting is true");
+  assert.ok(entry.pendingUpdate, "Deferred update must be queued on entry.pendingUpdate");
+
+  ctx.releaseChartInteractions();
+  assert.equal(entry.isInteracting, false);
+  assert.equal(entry.pendingUpdate, null);
+  assert.equal(setOptionCalls.length, 2, "Pending update must flush once interaction ends");
+  assert.equal(setOptionCalls[1].opt.series[0].markLine.data[0].xAxis, 2);
+});

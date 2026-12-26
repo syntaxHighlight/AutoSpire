@@ -9,10 +9,13 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from autospire.cli.common import add_storage_option
+from autospire.cli.common import _run_directory, add_storage_option
+
+if TYPE_CHECKING:
+    from autospire.storage import StorageLocation
 
 _MAX_POST_BYTES = 4 * 1024 * 1024
 _REQUEST_TIMEOUT_SECONDS = 15.0
@@ -48,6 +51,9 @@ window._paused = false;
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+function fmtCriticValue(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(3) : '—';
+}
 async function ctrl(body) {
   await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   refresh();
@@ -65,7 +71,7 @@ async function refresh() {
   const c = d.latest.critic || {};
   document.getElementById('summary').innerHTML =
     `<b>${esc(p.character || '?')}</b> A${esc(p.ascension ?? 0)} · Act ${esc(p.act ?? 1)} Floor ${esc(p.floor ?? 0)} · HP ${esc(p.hp ?? 0)}/${esc(p.max_hp ?? 0)} · Gold ${esc(p.gold ?? 0)}<br>` +
-    `<span class="muted">Chosen: <b>${esc(d.latest.action_label)}</b> | Critic value: ${esc((c.value ?? 0).toFixed(3))}</span>`;
+    `<span class="muted">Chosen: <b>${esc(d.latest.action_label)}</b> | Critic value: ${esc(fmtCriticValue(c.value))}</span>`;
   document.getElementById('topk').innerHTML = '<b>Top-K Candidates</b>' + (d.latest.top_k || []).map(it => {
     const pct = Math.max(0, Math.min(100, (Number(it.prob) || 0) * 100)).toFixed(1);
     return `<div>${esc(it.label)} (${pct}%)<div class="bar"><div class="fill" style="width:${pct}%"></div></div></div>`;
@@ -298,6 +304,22 @@ def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", po
     return server
 
 
+def resolve_local_play_checkpoint(checkpoint: str, storage: StorageLocation | None) -> Path:
+    """Resolve a local play checkpoint root using the same rules as train/resume/eval."""
+    from autospire.storage import validate_experiment_name
+
+    if storage is not None:
+        if storage.is_remote:
+            raise ValueError("resolve_local_play_checkpoint requires local or unset storage")
+        assert storage.path is not None
+        experiment = validate_experiment_name(checkpoint)
+        return storage.path / experiment / "checkpoints"
+    ckpt_root = _run_directory("train", checkpoint)
+    if (ckpt_root / "checkpoints").is_dir():
+        return ckpt_root / "checkpoints"
+    return ckpt_root
+
+
 def _run_play(args: argparse.Namespace) -> int:
     import tempfile
     from contextlib import ExitStack
@@ -323,9 +345,7 @@ def _run_play(args: argparse.Namespace) -> int:
             restore_root = Path(tmp_dir) / "restored"
             metadata = restore_remote_checkpoint(S3Backend(loc), experiment, restore_root, purpose="play").metadata
         else:
-            ckpt_root = Path(args.checkpoint)
-            if (ckpt_root / "checkpoints").is_dir():
-                ckpt_root = ckpt_root / "checkpoints"
+            ckpt_root = resolve_local_play_checkpoint(args.checkpoint, loc)
             metadata = latest_complete_checkpoint(ckpt_root)
 
         model_cfg = ModelConfig.from_json(metadata.model_configuration)
@@ -374,7 +394,11 @@ def _run_play(args: argparse.Namespace) -> int:
 
 
 def register(subparsers: Any) -> None:
-    play = subparsers.add_parser("play", help="serve a checkpoint over localhost HTTP for live Steam STS2 play and spectating")
+    play = subparsers.add_parser(
+        "play",
+        help="serve a checkpoint over localhost HTTP for live Steam STS2 play and spectating",
+        allow_abbrev=False,
+    )
     play.add_argument("checkpoint", help="experiment name (with --storage) or local checkpoint directory")
     add_storage_option(play)
     play.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")

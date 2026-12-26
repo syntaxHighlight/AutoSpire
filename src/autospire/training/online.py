@@ -438,8 +438,14 @@ async def train_configured_online(
                     nonlocal installed_event, last_commit, process_peak, releasing
                     off_policy, round_opts = batch.prepare_commit(round_index, state, options)
                     summary = batch.summary
-                    emit({"type": "rloo_update_started", "round": round_index,
-                          "valid_runs": summary["valid_runs"], "mean_progress": summary["mean_progress"]})
+                    emit({
+                        "type": "rloo_update_started",
+                        "round": round_index,
+                        "valid_runs": summary["valid_runs"],
+                        "mean_native_progress": summary["mean_native_progress"],
+                        "mean_return": summary["mean_return"],
+                        "mean_progress": summary["mean_progress"],
+                    })
 
                     wait_event = installed_event
                     installed_event = None
@@ -564,6 +570,14 @@ async def train_configured_online(
                     await drain_commit()
                     await drain_releasing()
                     await evaluate()
+                    emit({
+                        "type": "rloo_completed",
+                        "round": training_state.version.completed_rounds,
+                        "target_rounds": rounds,
+                        "policy_id": training_state.version.policy_id,
+                        "optimizer_updates": training_state.version.optimizer_updates,
+                        **({"run_id": run_id} if run_id is not None else {}),
+                    })
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
                     if committing is not None:

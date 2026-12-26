@@ -1,7 +1,7 @@
 ---
 id: task-038
 title: 修正存储监控、观战路径、面板进度口径与图表刷新缓存
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: [task-030]
@@ -19,11 +19,11 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] 训练归档提供明确的完成证据；关闭面板或面板分桶时，`autospire storage watch` 仍能准确识别已完成状态，证据不足时显示未知，且不把旧 run 误判为新 run。
-- [ ] `play` 共用本地实验解析（覆盖裸名、显式 `./` 路径、本地 `--storage` 根与 S3）；无估值时界面显示不可用（如 `—`），不伪造 `0.000`，同时维持采样权重过滤不引入特权输入。
-- [ ] 日志与仪表盘明确分列“原生进度”与“训练回报”，同一轨迹在不同通关率下原生进度保持不变。
-- [ ] `run_metrics.py` 按最新训练段替换当前配置并保留历史段快照，扩展 `tests/autospire/test_dashboard.py` 覆盖关闭 `target_kl`/自适应熵后的续训展示。
-- [ ] 修复 `dashboard_ui.html` 图表数据签名/版本机制，使中间点数值替换与调整标记轮次变更必触发重绘；在 `dashboard_ui.test.mjs` 补齐对应反例并保留交互中延迟刷新的行为。
+- [x] 训练归档提供明确的完成证据；关闭面板或面板分桶时，`autospire storage watch` 仍能准确识别已完成状态，证据不足时显示未知，且不把旧 run 误判为新 run。
+- [x] `play` 共用本地实验解析（覆盖裸名、显式 `./` 路径、本地 `--storage` 根与 S3）；无估值时界面显示不可用（如 `—`），不伪造 `0.000`，同时维持采样权重过滤不引入特权输入。
+- [x] 日志与仪表盘明确分列“原生进度”与“训练回报”，同一轨迹在不同通关率下原生进度保持不变。
+- [x] `run_metrics.py` 按最新训练段替换当前配置并保留历史段快照，扩展 `tests/autospire/test_dashboard.py` 覆盖关闭 `target_kl`/自适应熵后的续训展示。
+- [x] 修复 `dashboard_ui.html` 图表数据签名/版本机制，使中间点数值替换与调整标记轮次变更必触发重绘；在 `dashboard_ui.test.mjs` 补齐对应反例并保留交互中延迟刷新的行为。
 
 ## 验证入口
 

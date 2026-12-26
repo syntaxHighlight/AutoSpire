@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol
 from autospire.training._support import Emit, PolicyVersion, _cpu_snapshot, _training_optimizer_state
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.checkpoint import (
+    CheckpointError,
     CheckpointMetadata,
     prune_checkpoints,
     save_checkpoint,
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     import torch
 
     from autospire.config import TrainingConfig
-    from autospire.json_types import JSONObject
+    from autospire.json_types import JSONObject, JSONValue
     from autospire.training.adaptive_entropy import AdaptiveEntropyState
     from autospire.training.critic_credit import ActClearRates
     from autospire.training.curriculum import CurriculumState
@@ -73,6 +74,7 @@ class _CheckpointSnapshot:
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
+    archived: bool = False
 
 
 @dataclass(slots=True, kw_only=True)
@@ -95,10 +97,22 @@ class CheckpointPublisher:
     _mirror_task: asyncio.Task[None] | None = field(default=None, init=False)
     _save_task: asyncio.Task[None] | None = field(default=None, init=False)
     _mirror_queue: deque[tuple[CheckpointMetadata, str]] = field(default_factory=deque, init=False)
+    _failed_archives: dict[int, tuple[CheckpointMetadata, str, str]] = field(default_factory=dict, init=False)
     _uploading_round: int | None = field(default=None, init=False)
     _saving_round: int | None = field(default=None, init=False)
     _config_synced: bool = field(default=False, init=False)
     _prune_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+
+    @property
+    def failed_archive_rounds(self) -> frozenset[int]:
+        return frozenset(self._failed_archives)
+
+    def _is_archive_round(self, completed_rounds: int) -> bool:
+        return (
+            self.checkpoint_archive_every_rounds > 0
+            and completed_rounds > 0
+            and completed_rounds % self.checkpoint_archive_every_rounds == 0
+        )
 
     async def publish_if_due(
         self, state: TrainingState, *, final: bool, promoted: bool = False,
@@ -111,11 +125,7 @@ class CheckpointPublisher:
             # A resumed evaluation can complete the round already saved on interrupt.
             return await self.publish(state, "evaluation")
         completed = state.version.completed_rounds
-        if (
-            self.checkpoint_archive_every_rounds > 0
-            and completed > 0
-            and completed % self.checkpoint_archive_every_rounds == 0
-        ):
+        if self._is_archive_round(completed):
             return await self.publish(state, "milestone")
         every = self.checkpoint_every_rounds if self.checkpoint_every_rounds is not None else _DEFAULT_CHECKPOINT_EVERY_ROUNDS
         if every > 0 and completed > 0 and completed % every == 0:
@@ -124,6 +134,7 @@ class CheckpointPublisher:
 
     def _protected_rounds(self) -> frozenset[int]:
         rounds = {m.completed_rounds for m, _ in self._mirror_queue}
+        rounds.update(self._failed_archives)
         if self._uploading_round is not None:
             rounds.add(self._uploading_round)
         if self._saving_round is not None:
@@ -137,13 +148,19 @@ class CheckpointPublisher:
 
     def _prune_locked(self, checkpoint: CheckpointMetadata, *, keep_rounds: frozenset[int]) -> None:
         with self._prune_lock:
-            prune_checkpoints(checkpoint, keep_rounds=keep_rounds)
+            if getattr(self, "mirror", None) is None:
+                prune_checkpoints(checkpoint, keep_rounds=keep_rounds)
+            else:
+                prune_checkpoints(checkpoint, keep_rounds=keep_rounds, keep_archived=False)
 
     def _snapshot_state(self, state: TrainingState) -> _CheckpointSnapshot:
         """Clone model and optimizer tensors onto CPU on their owning learner thread."""
         version = state.version
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
+        archived = self._is_archive_round(completed) or (
+            self.local is not None and self.local.completed_rounds == completed and self.local.archived
+        )
         return _CheckpointSnapshot(
             completed_rounds=completed,
             online_policy_id=version.policy_id,
@@ -157,12 +174,10 @@ class CheckpointPublisher:
             weights=_cpu_snapshot(self.model.state_dict()),
             optimizer_state=_training_optimizer_state(self.model, self.optimizer),
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
+            archived=archived,
         )
 
     def _write_snapshot(self, snapshot: _CheckpointSnapshot, keep_rounds: frozenset[int]) -> CheckpointMetadata:
-        if snapshot.write_config:
-            save_configuration(self.directory, self.model_configuration, self.configuration.fields)
-            self._config_synced = True
         saved = save_checkpoint(
             self.directory, snapshot.completed_rounds, model_configuration=self.model_configuration,
             vocabulary=self.vocabulary, optimizer_configuration=self.optimizer_configuration,
@@ -173,7 +188,11 @@ class CheckpointPublisher:
             act_clear_rates=snapshot.act_clear_rates,
             adaptive_entropy_state=snapshot.adaptive_entropy_state,
             adaptive_schedule_state=snapshot.adaptive_schedule_state,
+            archived=snapshot.archived,
         )
+        if snapshot.write_config:
+            save_configuration(self.directory, self.model_configuration, self.configuration.fields)
+            self._config_synced = True
         self._prune_locked(saved, keep_rounds=keep_rounds)
         return saved
 
@@ -183,17 +202,20 @@ class CheckpointPublisher:
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
         if self.local is not None and self.local.completed_rounds == completed:
-            if self.mirror is None and not self._config_synced:
-                save_configuration(self.directory, self.model_configuration, self.configuration.fields)
-                self._config_synced = True
-            return update_checkpoint_progress(
+            archived = self.local.archived or self._is_archive_round(completed)
+            updated = update_checkpoint_progress(
                 self.directory, completed, online_policy_id=version.policy_id,
                 optimizer_updates=version.optimizer_updates, curriculum_state=progress,
                 evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
                 act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
                 adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
                 adaptive_schedule_state=state.adaptive_schedules.to_json(),
+                archived=archived,
             )
+            if self.mirror is None and not self._config_synced:
+                save_configuration(self.directory, self.model_configuration, self.configuration.fields)
+                self._config_synced = True
+            return updated
         return self._write_snapshot(self._snapshot_state(state), keep_rounds)
 
     async def _drain_save_task(self) -> None:
@@ -230,12 +252,29 @@ class CheckpointPublisher:
             self._saving_round = None
 
     def _enqueue_mirror(self, checkpoint: CheckpointMetadata, reason: str) -> None:
-        if reason == "periodic" and len(self._mirror_queue) >= 2 and self._mirror_queue[-1][1] == "periodic":
+        if (
+            reason == "periodic"
+            and not checkpoint.archived
+            and len(self._mirror_queue) >= 2
+            and self._mirror_queue[-1][1] == "periodic"
+            and not self._mirror_queue[-1][0].archived
+        ):
             self._mirror_queue[-1] = (checkpoint, reason)
         else:
             self._mirror_queue.append((checkpoint, reason))
         if self._mirror_task is None or self._mirror_task.done():
             self._mirror_task = asyncio.create_task(self._drain_mirror_loop())
+
+    def _record_confirmed(self, target: CheckpointMetadata, *, wall_seconds: float) -> None:
+        assert self.mirror is not None
+        self._failed_archives.pop(target.completed_rounds, None)
+        if self.confirmed is None or target.completed_rounds >= self.confirmed.completed_rounds:
+            self.confirmed = target
+        self.emit({
+            "type": "rloo_checkpoint_synced", "round": target.completed_rounds,
+            "checkpoint_store": str(self.mirror.directory),
+            "checkpoint_store_wall_seconds": wall_seconds,
+        })
 
     async def _drain_mirror_loop(self) -> None:
         from autospire.storage import StorageError
@@ -247,29 +286,59 @@ class CheckpointPublisher:
             target, reason = self._mirror_queue.popleft()
             if self.confirmed is target:
                 continue
+            is_archive = target.archived or reason == "milestone"
             self._uploading_round = target.completed_rounds
             start = perf_counter()
             try:
                 synced = await loop.run_in_executor(executor, partial(self.mirror.sync, target, reason=reason))
             except (OSError, StorageError) as error:
+                if is_archive:
+                    self._failed_archives[target.completed_rounds] = (target, reason, str(error))
+                self.emit({
+                    "type": "rloo_checkpoint_mirror_failed",
+                    "round": target.completed_rounds,
+                    "reason": reason,
+                    "archived": is_archive,
+                    "error": str(error),
+                })
                 print(
                     f"[storage] checkpoint mirror failed (round {target.completed_rounds}): {error}",
                     file=sys.stderr, flush=True,
                 )
             else:
                 if synced:
-                    self.confirmed = target
-                    self.emit({
-                        "type": "rloo_checkpoint_synced", "round": target.completed_rounds,
-                        "checkpoint_store": str(self.mirror.directory),
-                        "checkpoint_store_wall_seconds": perf_counter() - start,
-                    })
+                    self._record_confirmed(target, wall_seconds=perf_counter() - start)
             finally:
                 self._uploading_round = None
                 if self.local is not None and target.completed_rounds < self.local.completed_rounds:
                     keep = self._protected_rounds()
                     with contextlib.suppress(OSError):
                         await loop.run_in_executor(executor, partial(self._prune_locked, self.local, keep_rounds=keep))
+
+    async def _retry_failed_archives(self) -> None:
+        from autospire.storage import StorageError
+
+        if self.mirror is None or not self._failed_archives:
+            return
+        loop = asyncio.get_running_loop()
+        executor = self._ensure_mirror_executor()
+        for round_num in sorted(self._failed_archives):
+            target, reason, _ = self._failed_archives[round_num]
+            self._uploading_round = round_num
+            start = perf_counter()
+            try:
+                synced = await loop.run_in_executor(executor, partial(self.mirror.sync, target, reason=reason))
+            except (OSError, StorageError) as error:
+                self._failed_archives[round_num] = (target, reason, str(error))
+                print(
+                    f"[storage] archive checkpoint retry failed (round {round_num}): {error}",
+                    file=sys.stderr, flush=True,
+                )
+            else:
+                if synced:
+                    self._record_confirmed(target, wall_seconds=perf_counter() - start)
+            finally:
+                self._uploading_round = None
 
     async def flush(self) -> None:
         await self._drain_save_task()
@@ -296,6 +365,12 @@ class CheckpointPublisher:
         if self._mirror_executor is not None:
             self._mirror_executor.shutdown(wait=True)
             self._mirror_executor = None
+        if self._failed_archives:
+            rounds_str = ", ".join(str(r) for r in sorted(self._failed_archives))
+            print(
+                f"[storage] WARNING: unconfirmed archive checkpoint(s) preserved locally: rounds {rounds_str}",
+                file=sys.stderr, flush=True,
+            )
 
     async def publish(self, state: TrainingState, reason: str) -> tuple[Path | None, float]:
         # A thread executing the rename or upload outlives cancellation of its asyncio future.
@@ -308,18 +383,22 @@ class CheckpointPublisher:
             raise
 
     async def _publish(self, state: TrainingState, reason: str) -> tuple[Path | None, float]:
+        from autospire.storage import StorageError
+
         loop = asyncio.get_running_loop()
         await self._drain_save_task()
         local = self.local
         path = None
         seconds = 0.0
+        should_archive = self._is_archive_round(state.version.completed_rounds)
         needs_save = (
             local is None
             or local.completed_rounds != state.version.completed_rounds
             or local.evaluated_round != state.evaluated_round
             or local.evaluation_receipts != state.evaluation_receipts
+            or (should_archive and not local.archived)
         )
-        if needs_save and reason == "periodic" and (
+        if needs_save and reason == "periodic" and not should_archive and (
             local is None or local.completed_rounds != state.version.completed_rounds
         ):
             start = perf_counter()
@@ -341,18 +420,40 @@ class CheckpointPublisher:
         # Each publication has its own immutable metadata object, including same-round revisions.
         if self.mirror is not None and local is not None:
             if reason in _BLOCKING_REASONS:
-                self._mirror_queue = deque(item for item in self._mirror_queue if item[1] != "periodic")
+                self._mirror_queue = deque(
+                    item for item in self._mirror_queue if item[1] != "periodic" or item[0].archived
+                )
                 await self.flush()
+                await self._retry_failed_archives()
+                executor = self._ensure_mirror_executor()
                 if self.confirmed is not local:
-                    executor = self._ensure_mirror_executor()
                     start = perf_counter()
-                    if await loop.run_in_executor(executor, partial(self.mirror.sync, local, reason=reason)):
-                        self.confirmed = local
-                        self.emit({
-                            "type": "rloo_checkpoint_synced", "round": local.completed_rounds,
-                            "checkpoint_store": str(self.mirror.directory),
-                            "checkpoint_store_wall_seconds": perf_counter() - start,
-                        })
+                    try:
+                        synced = await loop.run_in_executor(executor, partial(self.mirror.sync, local, reason=reason))
+                    except (OSError, StorageError) as error:
+                        if local.archived or reason == "milestone":
+                            self._failed_archives[local.completed_rounds] = (local, reason, str(error))
+                        raise
+                    if synced:
+                        self._record_confirmed(local, wall_seconds=perf_counter() - start)
+                keep = self._protected_rounds()
+                with contextlib.suppress(OSError):
+                    await loop.run_in_executor(executor, partial(self._prune_locked, local, keep_rounds=keep))
+                if self._failed_archives:
+                    failed_rounds: list[JSONValue] = list(sorted(self._failed_archives))
+                    details = ", ".join(
+                        f"round-{r} ({err})" for r, (_, _, err) in sorted(self._failed_archives.items())
+                    )
+                    self.emit({
+                        "type": "rloo_checkpoint_archive_incomplete",
+                        "rounds": failed_rounds,
+                        "error": details,
+                    })
+                    print(
+                        f"[storage] unconfirmed archive checkpoint upload(s) failed: {details}",
+                        file=sys.stderr, flush=True,
+                    )
+                    raise CheckpointError(f"Unconfirmed archive checkpoint upload(s) failed: {details}")
             elif self.confirmed is not local:
                 self._enqueue_mirror(local, reason)
         return path, seconds

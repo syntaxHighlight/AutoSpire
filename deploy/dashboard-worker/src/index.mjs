@@ -6,6 +6,8 @@ const SAFE_TAB_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const SAFE_CHECKPOINT_FILE = /^(?:model\.json|training\.json|round-\d+\/(?:checkpoint\.json|model\.pt|optimizer\.pt))$/;
 const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/events\.jsonl\.gz$/;
 const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
+const REQUIRED_CHECKPOINT_FILES = ["checkpoint.json", "model.pt", "optimizer.pt"];
+const REQUIRED_INFERENCE_FILES = ["checkpoint.json", "model.pt"];
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const jwksCache = new Map();
 const metadataByRoot = new Map();
@@ -333,10 +335,20 @@ async function handleCheckpoints(bucket, url, prefix) {
 
   const rounds = Array.from(roundsMap.entries())
     .sort((a, b) => b[0] - a[0])
-    .map(([round, files]) => ({
-      round,
-      files: files.sort((a, b) => a.name.localeCompare(b.name)),
-    }));
+    .map(([round, files]) => {
+      const sortedFiles = files.sort((a, b) => a.name.localeCompare(b.name));
+      const names = new Set(sortedFiles.map((f) => f.name));
+      const missing_files = REQUIRED_CHECKPOINT_FILES.filter((name) => !names.has(name));
+      const complete = missing_files.length === 0;
+      const inference_ready = REQUIRED_INFERENCE_FILES.every((name) => names.has(name));
+      return {
+        round,
+        complete,
+        inference_ready,
+        missing_files,
+        files: sortedFiles,
+      };
+    });
   sharedFiles.sort((a, b) => a.name.localeCompare(b.name));
 
   const runsPrefix = `${prefix}experiments/${exp}/runs/`;

@@ -36,7 +36,8 @@ _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
 _INTERESTING_EVENT_MARKERS = tuple(f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES)
 
 _HANDLED_SUMMARY_KEYS = frozenset({
-    "mean_floors_reached", "max_floors_reached", "mean_progress", "valid_runs", "planned_runs",
+    "mean_floors_reached", "max_floors_reached", "mean_progress", "mean_return",
+    "mean_native_progress", "native_progress", "valid_runs", "planned_runs",
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
     "did_update", "optimizer_updates", "round",
@@ -411,7 +412,9 @@ class RunCache:
         raw_model_cfg = event.get("model_configuration")
         if isinstance(raw_model_cfg, dict):
             self.model_configuration = dict(raw_model_cfg)
-        segment_config: dict[str, Any] = _extract_model_scale(raw_model_cfg)
+        segment_config: dict[str, Any] = _extract_model_scale(
+            raw_model_cfg if isinstance(raw_model_cfg, dict) else self.model_configuration
+        )
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
@@ -448,7 +451,7 @@ class RunCache:
                         sanitized_dict[k] = finite_v
                 if valid_dict:
                     segment_config[key] = sanitized_dict
-        self.config.update(segment_config)
+        self.config = dict(segment_config)
         snapshot_cfg = {k: v for k, v in sorted(segment_config.items()) if k not in _NON_DIFF_CONFIG_KEYS}
         if snapshot_cfg:
             prev_cfg = self.adjustments[-1].get("config") if self.adjustments else None
@@ -612,7 +615,12 @@ class RunCache:
         values: dict[str, float | None] = {}
         values["core/mean_floors"] = _finite(summary.get("mean_floors_reached"))
         values["core/max_floors"] = _finite(summary.get("max_floors_reached"))
-        values["core/mean_progress"] = _finite(summary.get("mean_progress"))
+        mean_return = _finite(summary.get("mean_return"))
+        values["core/mean_progress"] = mean_return if mean_return is not None else _finite(summary.get("mean_progress"))
+        mean_native = _finite(summary.get("mean_native_progress"))
+        if mean_native is None:
+            mean_native = _finite(summary.get("native_progress"))
+        values["core/mean_native_progress"] = mean_native
 
         valid = _finite(summary.get("valid_runs"))
         if valid is not None and valid > 0:

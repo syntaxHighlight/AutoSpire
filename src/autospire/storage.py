@@ -10,7 +10,8 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
@@ -22,6 +23,14 @@ _SAFE_RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 _ROUND_DIR_RE = re.compile(r"^round-(\d+)$")
 _CHECKPOINT_MANIFEST = "checkpoint.json"
 _CHECKPOINT_FILES_SET = frozenset({"model.pt", "optimizer.pt", _CHECKPOINT_MANIFEST})
+_RUN_STATUS_FILE = "status.json"
+_RUN_EVENTS_FILE = "events.jsonl.gz"
+_RUN_EVENT_MARKERS = (
+    b'"rloo_started"',
+    b'"rloo_round_committed"',
+    b'"rloo_completed"',
+    b'"rloo_stopping"',
+)
 _DEFAULT_BATCH_WORKERS = 4
 
 
@@ -95,17 +104,35 @@ def resolve_dashboard_storage(explicit: str | None, storage: StorageLocation | N
     return parsed
 
 
-def dashboard_run_key(experiment: str, run_id: str = "") -> str:
-    """Flat, URL-safe key under dashboard/meta/ and dashboard/runs/."""
-    if experiment and run_id:
-        raw = f"{experiment}--{run_id}"
-    else:
-        raw = experiment or run_id
+_BENCH_PANEL_PREFIX = "bench--"
+_EXP_PANEL_ESCAPE_PREFIX = "exp--"
+
+
+def _sanitize_panel_segment(raw: str) -> str:
     sanitized = re.sub(r"[^a-zA-Z0-9._-]", "_", raw)
     while ".." in sanitized:
         sanitized = sanitized.replace("..", "_")
     if not sanitized or not sanitized[0].isalnum():
         sanitized = f"r{sanitized}"
+    return sanitized
+
+
+def dashboard_run_key(experiment: str, run_id: str = "") -> str:
+    """Flat, URL-safe key under dashboard/meta/ and dashboard/runs/.
+
+    Benchmarks live in the ``bench--`` namespace while non-benchmark keys
+    whose sanitized form starts with ``bench--`` or ``exp--`` are prefixed
+    with ``exp--`` so training experiments and benchmarks never collide.
+    """
+    if experiment == "bench" and run_id:
+        return f"{_BENCH_PANEL_PREFIX}{_sanitize_panel_segment(run_id)}"
+    if experiment and run_id:
+        raw = f"{experiment}--{run_id}"
+    else:
+        raw = experiment or run_id
+    sanitized = _sanitize_panel_segment(raw)
+    if sanitized.startswith((_BENCH_PANEL_PREFIX, _EXP_PANEL_ESCAPE_PREFIX)):
+        return f"{_EXP_PANEL_ESCAPE_PREFIX}{sanitized}"
     return sanitized
 
 
@@ -344,9 +371,34 @@ class S3Backend:
         except (BotoCoreError, ClientError) as error:
             raise StorageError(f"S3 delete failed for {self.target(relpath)}: {error}") from error
 
-    def delete_files(self, relpaths: Sequence[str]) -> None:
+    def _delete_keys(self, keys: Sequence[str], *, operation: str, target: str) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
 
+        if not keys:
+            return
+        failed: list[str] = []
+        try:
+            for start in range(0, len(keys), 1000):
+                batch = [{"Key": k} for k in keys[start:start + 1000]]
+                response = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True})
+                if isinstance(response, dict):
+                    for err in response.get("Errors") or ():
+                        if isinstance(err, dict):
+                            key = str(err.get("Key", "<unknown>"))
+                            code = str(err.get("Code", ""))
+                            msg = str(err.get("Message", ""))
+                            detail = ": ".join(part for part in (code, msg) if part)
+                            failed.append(f"{key} ({detail})" if detail else key)
+                        else:
+                            failed.append(str(err))
+        except (BotoCoreError, ClientError) as error:
+            raise StorageError(f"{operation} failed for {target}: {error}") from error
+        if failed:
+            sample = ", ".join(failed[:10])
+            suffix = f" (+{len(failed) - 10} more)" if len(failed) > 10 else ""
+            raise StorageError(f"{operation} reported {len(failed)} error(s) for {target}: {sample}{suffix}")
+
+    def delete_files(self, relpaths: Sequence[str]) -> None:
         keys: list[str] = []
         seen: set[str] = set()
         for relpath in relpaths:
@@ -354,14 +406,7 @@ class S3Backend:
             if full_key and full_key not in seen:
                 seen.add(full_key)
                 keys.append(full_key)
-        if not keys:
-            return
-        try:
-            for start in range(0, len(keys), 1000):
-                batch = [{"Key": k} for k in keys[start:start + 1000]]
-                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True})
-        except (BotoCoreError, ClientError) as error:
-            raise StorageError(f"S3 batch delete failed for {self.target()}: {error}") from error
+        self._delete_keys(keys, operation="S3 batch delete", target=self.target())
 
     def purge(self, relpath: str) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
@@ -376,34 +421,132 @@ class S3Backend:
                     found = str(obj.get("Key", ""))
                     if not base or found == base or found.startswith(prefix):
                         keys.append(found)
-            for start in range(0, len(keys), 1000):
-                batch = [{"Key": k} for k in keys[start:start + 1000]]
-                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True})
         except (BotoCoreError, ClientError) as error:
             raise StorageError(f"S3 purge failed for {self.target(relpath)}: {error}") from error
+        self._delete_keys(keys, operation="S3 purge", target=self.target(relpath))
+
+
+def _summarize_run_events(lines: Iterable[bytes]) -> dict[str, Any]:
+    started_round: int | None = None
+    target_rounds: int | None = None
+    latest_round: int | None = None
+    policy_id: str | None = None
+    run_id: str | None = None
+    explicit_completed = False
+    interrupted = False
+    for line in lines:
+        if not any(marker in line for marker in _RUN_EVENT_MARKERS):
+            continue
+        try:
+            event = json.loads(line)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "rloo_started":
+            raw_completed = event.get("completed_rounds")
+            if type(raw_completed) is int and raw_completed >= 0:
+                started_round = raw_completed
+                latest_round = raw_completed if latest_round is None else max(latest_round, raw_completed)
+            raw_rounds = event.get("rounds")
+            if type(raw_rounds) is int and raw_rounds > 0:
+                target_rounds = raw_rounds
+            raw_pid = event.get("policy_id")
+            if isinstance(raw_pid, str) and raw_pid:
+                policy_id = raw_pid
+            raw_rid = event.get("run_id")
+            if isinstance(raw_rid, str) and raw_rid:
+                run_id = raw_rid
+        elif kind == "rloo_round_committed":
+            raw_round = event.get("round")
+            if type(raw_round) is int and raw_round >= 0:
+                latest_round = raw_round if latest_round is None else max(latest_round, raw_round)
+            raw_pid = event.get("policy_id")
+            if isinstance(raw_pid, str) and raw_pid:
+                policy_id = raw_pid
+        elif kind == "rloo_completed":
+            explicit_completed = True
+            raw_round = event.get("round")
+            if type(raw_round) is int and raw_round >= 0:
+                latest_round = raw_round if latest_round is None else max(latest_round, raw_round)
+            raw_target = event.get("target_rounds")
+            if type(raw_target) is int and raw_target > 0:
+                target_rounds = raw_target
+            raw_pid = event.get("policy_id")
+            if isinstance(raw_pid, str) and raw_pid:
+                policy_id = raw_pid
+            raw_rid = event.get("run_id")
+            if isinstance(raw_rid, str) and raw_rid:
+                run_id = raw_rid
+        elif kind == "rloo_stopping":
+            interrupted = True
+    completed = explicit_completed or (
+        not interrupted
+        and target_rounds is not None
+        and latest_round is not None
+        and latest_round >= target_rounds
+    )
+    return {
+        "run_id": run_id,
+        "completed": completed,
+        "explicit_completed": explicit_completed,
+        "interrupted": interrupted,
+        "started_round": started_round,
+        "latest_round": latest_round,
+        "target_rounds": target_rounds,
+        "policy_id": policy_id,
+    }
 
 
 def archive_run_to_remote(backend: S3Backend, experiment: str, run_id: str, directory: Path) -> None:
-    """Compress full events.jsonl and archive run artifacts to S3/R2 in a concurrent batch."""
+    """Compress full events.jsonl and archive run artifacts + completion status to S3/R2."""
     archive_prefix = f"experiments/{experiment}/runs/{run_id}"
     events = directory / "events.jsonl"
     tmp_path: Path | None = None
     uploads: list[tuple[Path, str]] = []
+    status_payload: dict[str, Any] | None = None
     try:
         if events.is_file():
             with tempfile.NamedTemporaryFile(prefix="autospire-events-", suffix=".jsonl.gz", delete=False) as tmp:
                 tmp_path = Path(tmp.name)
+
+            def _compress_and_iter(src_stream: Any, dst_stream: Any) -> Iterator[bytes]:
+                for line in src_stream:
+                    dst_stream.write(line)
+                    yield line
+
             with events.open("rb") as src, gzip.open(tmp_path, "wb", compresslevel=6) as dst:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
-            uploads.append((tmp_path, f"{archive_prefix}/events.jsonl.gz"))
+                summary = _summarize_run_events(_compress_and_iter(src, dst))
+            status_payload = {
+                "schema_version": 1,
+                "experiment": experiment,
+                "run_id": run_id,
+                "completed": bool(summary["completed"]),
+                "explicit_completed": bool(summary["explicit_completed"]),
+                "interrupted": bool(summary["interrupted"]),
+                "started_round": summary["started_round"],
+                "latest_round": summary["latest_round"],
+                "target_rounds": summary["target_rounds"],
+                "policy_id": summary["policy_id"],
+                "archived_at": time.time(),
+            }
+            uploads.append((tmp_path, f"{archive_prefix}/{_RUN_EVENTS_FILE}"))
         for filename in ("gpu-summary.json", "version.json"):
             path = directory / filename
             if path.is_file():
                 uploads.append((path, f"{archive_prefix}/{filename}"))
         backend.upload_files(uploads)
+        if status_payload is not None:
+            backend.upload_json(status_payload, f"{archive_prefix}/{_RUN_STATUS_FILE}")
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+
+
+def _latest_complete_checkpoint_round(round_files: Mapping[int, set[str]]) -> int | None:
+    complete = [r for r, files in round_files.items() if _CHECKPOINT_FILES_SET.issubset(files)]
+    return max(complete) if complete else None
 
 
 def list_storage(location: StorageLocation, *, backend: S3Backend | None = None) -> dict[str, Any]:
@@ -423,13 +566,18 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                 if entry.name in ("colab-cache", "dashboard"):
                     continue
                 ckpts = entry / "checkpoints"
-                rounds: list[int] = []
+                round_files: dict[int, set[str]] = {}
                 if ckpts.is_dir():
                     for sub in ckpts.iterdir():
                         m = _ROUND_DIR_RE.fullmatch(sub.name)
-                        if m and sub.is_dir() and (sub / _CHECKPOINT_MANIFEST).is_file():
-                            rounds.append(int(m.group(1)))
-                experiments.append({"name": entry.name, "latest_round": max(rounds) if rounds else None})
+                        if m and sub.is_dir():
+                            present = {name for name in _CHECKPOINT_FILES_SET if (sub / name).is_file()}
+                            if present:
+                                round_files[int(m.group(1))] = present
+                experiments.append({
+                    "name": entry.name,
+                    "latest_round": _latest_complete_checkpoint_round(round_files),
+                })
         return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": []}
 
     s3 = backend or S3Backend(location)
@@ -453,11 +601,10 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                     exp_rounds.setdefault(exp_name, {}).setdefault(int(m.group(1)), set()).add(parts[3])
     except (BotoCoreError, ClientError) as error:
         raise StorageError(f"S3 list failed for {s3.target('experiments')}: {error}") from error
-    experiments = []
-    for exp_name in sorted(exp_names):
-        rounds = exp_rounds.get(exp_name, {})
-        complete = [r for r, files in rounds.items() if _CHECKPOINT_FILES_SET.issubset(files)]
-        experiments.append({"name": exp_name, "latest_round": max(complete) if complete else None})
+    experiments = [
+        {"name": exp_name, "latest_round": _latest_complete_checkpoint_round(exp_rounds.get(exp_name, {}))}
+        for exp_name in sorted(exp_names)
+    ]
     benchmarks = s3.list_prefixes("bench")
     panel = sorted(
         name.removesuffix(".json")
@@ -478,7 +625,7 @@ def _panel_files(key: str) -> tuple[str, str, str]:
 def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backend | None = None) -> None:
     if not location.is_remote:
         raise ValueError("rm-panel is only applicable to remote storage (e.g. s3://autospire)")
-    cleaned = key.removesuffix(".json").strip()
+    cleaned = key.strip()
     if not _SAFE_RUN_ID_RE.fullmatch(cleaned) or ".." in cleaned:
         raise ValueError(f"Invalid panel key: {key!r}")
     s3 = backend or S3Backend(location)
@@ -537,8 +684,115 @@ def _extract_run_id(path_value: Any) -> str | None:
     return tail
 
 
+def _read_optional_json_dict(backend: S3Backend, relpath: str) -> dict[str, Any] | None:
+    raw = backend.read_bytes_optional(relpath)
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _read_run_archive_status(
+    backend: S3Backend,
+    experiment: str,
+    run_id: str,
+    files: set[str],
+    *,
+    parse_events: bool = True,
+) -> dict[str, Any]:
+    prefix = f"experiments/{experiment}/runs/{run_id}"
+    if _RUN_STATUS_FILE in files:
+        parsed = _read_optional_json_dict(backend, f"{prefix}/{_RUN_STATUS_FILE}")
+        if parsed is not None:
+            raw_latest = parsed.get("latest_round")
+            raw_target = parsed.get("target_rounds")
+            raw_pid = parsed.get("policy_id")
+            raw_archived_at = parsed.get("archived_at")
+            archived_at = (
+                float(raw_archived_at)
+                if isinstance(raw_archived_at, (int, float))
+                and not isinstance(raw_archived_at, bool)
+                and math.isfinite(float(raw_archived_at))
+                else None
+            )
+            return {
+                "run_id": run_id,
+                "completed": bool(parsed.get("completed", False)),
+                "explicit_completed": bool(parsed.get("explicit_completed", False)),
+                "interrupted": bool(parsed.get("interrupted", False)),
+                "latest_round": raw_latest if type(raw_latest) is int and raw_latest >= 0 else None,
+                "target_rounds": raw_target if type(raw_target) is int and raw_target > 0 else None,
+                "policy_id": raw_pid if isinstance(raw_pid, str) and raw_pid else None,
+                "archived_at": archived_at,
+                "source": "status",
+            }
+    if parse_events and _RUN_EVENTS_FILE in files:
+        raw = backend.read_bytes_optional(f"{prefix}/{_RUN_EVENTS_FILE}")
+        if raw is not None:
+            try:
+                decompressed = gzip.decompress(raw)
+            except (gzip.BadGzipFile, EOFError, OSError, zlib.error):
+                decompressed = None
+            if decompressed is not None:
+                summary = _summarize_run_events(decompressed.splitlines())
+                return {
+                    "run_id": run_id,
+                    "completed": bool(summary["completed"]),
+                    "explicit_completed": bool(summary["explicit_completed"]),
+                    "interrupted": bool(summary["interrupted"]),
+                    "latest_round": summary["latest_round"],
+                    "target_rounds": summary["target_rounds"],
+                    "policy_id": summary["policy_id"],
+                    "archived_at": None,
+                    "source": "events",
+                }
+    return {
+        "run_id": run_id,
+        "completed": False,
+        "explicit_completed": False,
+        "interrupted": False,
+        "latest_round": None,
+        "target_rounds": None,
+        "policy_id": None,
+        "archived_at": None,
+        "source": "present",
+    }
+
+
+def _select_matching_archive(
+    archives: Sequence[dict[str, Any]],
+    *,
+    latest_checkpoint_round: int | None,
+    checkpoint_policy_id: str | None,
+) -> dict[str, Any] | None:
+    compatible: list[dict[str, Any]] = []
+    for info in archives:
+        archive_pid = info["policy_id"]
+        if checkpoint_policy_id is not None and archive_pid is not None and archive_pid != checkpoint_policy_id:
+            continue
+        archive_round = info["latest_round"]
+        if latest_checkpoint_round is not None and archive_round is not None and archive_round < latest_checkpoint_round:
+            continue
+        compatible.append(info)
+    if not compatible:
+        return None
+    return max(
+        compatible,
+        key=lambda info: (
+            1 if info["completed"] else 0,
+            1 if info["explicit_completed"] else 0,
+            info["latest_round"] if info["latest_round"] is not None else -1,
+            info["archived_at"] if info["archived_at"] is not None else -1.0,
+            info["run_id"],
+        ),
+    )
+
+
 def inspect_remote_experiment(backend: S3Backend, experiment: str) -> dict[str, Any]:
-    """Read live S3 dashboard metadata, latest complete checkpoint round, and run archive status."""
+    """Read live S3 dashboard metadata, complete checkpoints, and archived run completion evidence."""
     cleaned = validate_experiment_name(experiment)
     key = dashboard_run_key(cleaned)
     raw_meta = backend.read_bytes_optional(f"dashboard/meta/{key}.json")
@@ -554,44 +808,150 @@ def inspect_remote_experiment(backend: S3Backend, experiment: str) -> dict[str, 
 
     from botocore.exceptions import BotoCoreError, ClientError
 
-    ckpt_prefix = backend.key(f"experiments/{cleaned}/checkpoints")
-    scan_prefix = f"{ckpt_prefix}/" if ckpt_prefix else ""
+    exp_prefix = backend.key(f"experiments/{cleaned}")
+    scan_prefix = f"{exp_prefix}/" if exp_prefix else ""
     round_files: dict[int, set[str]] = {}
+    run_files: dict[str, set[str]] = {}
+    has_training_json = False
     try:
         paginator = backend.client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=backend.bucket, Prefix=scan_prefix):
             for obj in page.get("Contents", ()):
                 rel = str(obj.get("Key", "")).removeprefix(scan_prefix)
                 parts = rel.split("/")
-                if len(parts) == 2 and (m := _ROUND_DIR_RE.fullmatch(parts[0])):
-                    round_files.setdefault(int(m.group(1)), set()).add(parts[1])
+                if len(parts) == 2 and parts[0] == "checkpoints" and parts[1] == "training.json":
+                    has_training_json = True
+                elif len(parts) == 3 and parts[0] == "checkpoints" and (m := _ROUND_DIR_RE.fullmatch(parts[1])):
+                    round_files.setdefault(int(m.group(1)), set()).add(parts[2])
+                elif len(parts) == 3 and parts[0] == "runs" and parts[1]:
+                    run_files.setdefault(parts[1], set()).add(parts[2])
     except (BotoCoreError, ClientError) as error:
-        raise StorageError(f"S3 list failed for {backend.target(f'experiments/{cleaned}/checkpoints')}: {error}") from error
+        raise StorageError(f"S3 list failed for {backend.target(f'experiments/{cleaned}')}: {error}") from error
 
-    complete_rounds = [r for r, files in round_files.items() if _CHECKPOINT_FILES_SET.issubset(files)]
-    latest_checkpoint_round = max(complete_rounds) if complete_rounds else None
-
-    run_id = _extract_run_id(meta.get("path")) if meta is not None else None
-    run_archived = (
-        backend.exists(f"experiments/{cleaned}/runs/{run_id}/events.jsonl.gz")
-        if run_id is not None
-        else False
+    latest_checkpoint_round = _latest_complete_checkpoint_round(round_files)
+    archived_run_ids = sorted(
+        rid for rid, files in run_files.items() if _RUN_STATUS_FILE in files or _RUN_EVENTS_FILE in files
     )
+
+    checkpoint_policy_id: str | None = None
+    if latest_checkpoint_round is not None:
+        manifest = _read_optional_json_dict(
+            backend, f"experiments/{cleaned}/checkpoints/round-{latest_checkpoint_round}/{_CHECKPOINT_MANIFEST}",
+        )
+        if manifest is not None:
+            raw_pid = manifest.get("onlinePolicyID")
+            if isinstance(raw_pid, str) and raw_pid:
+                checkpoint_policy_id = raw_pid
+
+    training_target_rounds: int | None = None
+    if has_training_json:
+        training_cfg = _read_optional_json_dict(backend, f"experiments/{cleaned}/checkpoints/training.json")
+        if training_cfg is not None:
+            raw_rounds = training_cfg.get("rounds")
+            if type(raw_rounds) is int and raw_rounds > 0:
+                training_target_rounds = raw_rounds
+
+    meta_run_id = _extract_run_id(meta.get("path")) if meta is not None else None
+    meta_run_files = run_files.get(meta_run_id, set()) if meta_run_id is not None else set()
+    meta_run_archived = (
+        _RUN_STATUS_FILE in meta_run_files or _RUN_EVENTS_FILE in meta_run_files
+    ) if meta_run_id is not None else False
+
+    meta_stale = False
+    meta_archive: dict[str, Any] | None = None
+    if meta is not None and meta_run_id is not None and meta_run_archived:
+        meta_latest = meta.get("latest_round") if isinstance(meta.get("latest_round"), int) else None
+        need_meta_events = (
+            _RUN_STATUS_FILE not in meta_run_files
+            and latest_checkpoint_round is not None
+            and (
+                meta_latest is None
+                or latest_checkpoint_round > meta_latest
+                or checkpoint_policy_id is not None
+            )
+        )
+        if _RUN_STATUS_FILE in meta_run_files or need_meta_events:
+            meta_archive = _read_run_archive_status(
+                backend, cleaned, meta_run_id, meta_run_files, parse_events=need_meta_events,
+            )
+        if latest_checkpoint_round is not None:
+            archive_round = meta_archive["latest_round"] if meta_archive is not None else None
+            archive_pid = meta_archive["policy_id"] if meta_archive is not None else None
+            if (
+                (meta_latest is not None and latest_checkpoint_round > meta_latest)
+                or (archive_round is not None and latest_checkpoint_round > archive_round)
+                or (checkpoint_policy_id is not None and archive_pid is not None and checkpoint_policy_id != archive_pid)
+            ):
+                meta_stale = True
+
+    if meta is not None and not meta_stale:
+        raw_meta_target = meta.get("target_rounds")
+        resolved_target = (
+            raw_meta_target
+            if isinstance(raw_meta_target, int) and raw_meta_target > 0
+            else training_target_rounds
+        )
+        return {
+            "experiment": cleaned,
+            "meta_present": True,
+            "meta_stale": False,
+            "run_id": meta_run_id,
+            "latest_round": meta.get("latest_round"),
+            "synced_round": meta.get("synced_round"),
+            "target_rounds": resolved_target,
+            "latest_checkpoint_round": latest_checkpoint_round,
+            "run_archived": meta_run_archived,
+            "archive_completed": bool(meta_archive["completed"]) if meta_archive is not None else False,
+            "archive_explicit_completed": (
+                bool(meta_archive["explicit_completed"]) if meta_archive is not None else False
+            ),
+            "archive_interrupted": bool(meta_archive["interrupted"]) if meta_archive is not None else False,
+            "archive_latest_round": meta_archive["latest_round"] if meta_archive is not None else None,
+            "archived_runs": archived_run_ids,
+            "training_config_present": has_training_json,
+            "updated_at": meta.get("updated_at"),
+            "file_bytes": meta.get("file_bytes"),
+            "eval_count": meta.get("eval_count"),
+            "kpi": meta.get("kpi"),
+            "latest_eval": meta.get("latest_eval"),
+        }
+
+    archived_infos = [
+        _read_run_archive_status(backend, cleaned, rid, run_files[rid], parse_events=True)
+        for rid in archived_run_ids
+    ]
+    matched_archive = _select_matching_archive(
+        archived_infos,
+        latest_checkpoint_round=latest_checkpoint_round,
+        checkpoint_policy_id=checkpoint_policy_id,
+    )
+    resolved_target = training_target_rounds
+    if resolved_target is None and matched_archive is not None:
+        resolved_target = matched_archive["target_rounds"]
 
     return {
         "experiment": cleaned,
         "meta_present": meta is not None,
-        "run_id": run_id,
-        "latest_round": meta.get("latest_round") if meta is not None else None,
-        "synced_round": meta.get("synced_round") if meta is not None else None,
-        "target_rounds": meta.get("target_rounds") if meta is not None else None,
+        "meta_stale": meta_stale,
+        "run_id": matched_archive["run_id"] if matched_archive is not None else None,
+        "latest_round": matched_archive["latest_round"] if matched_archive is not None else None,
+        "synced_round": None,
+        "target_rounds": resolved_target,
         "latest_checkpoint_round": latest_checkpoint_round,
-        "run_archived": run_archived,
-        "updated_at": meta.get("updated_at") if meta is not None else None,
-        "file_bytes": meta.get("file_bytes") if meta is not None else None,
-        "eval_count": meta.get("eval_count") if meta is not None else None,
-        "kpi": meta.get("kpi") if meta is not None else None,
-        "latest_eval": meta.get("latest_eval") if meta is not None else None,
+        "run_archived": matched_archive is not None,
+        "archive_completed": bool(matched_archive["completed"]) if matched_archive is not None else False,
+        "archive_explicit_completed": (
+            bool(matched_archive["explicit_completed"]) if matched_archive is not None else False
+        ),
+        "archive_interrupted": bool(matched_archive["interrupted"]) if matched_archive is not None else False,
+        "archive_latest_round": matched_archive["latest_round"] if matched_archive is not None else None,
+        "archived_runs": archived_run_ids,
+        "training_config_present": has_training_json,
+        "updated_at": None,
+        "file_bytes": None,
+        "eval_count": None,
+        "kpi": None,
+        "latest_eval": None,
     }
 
 
@@ -610,7 +970,7 @@ def watch_remote_experiment(
     monotonic: Callable[[], float] = time.monotonic,
     wall_time: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """Poll remote S3 storage until an experiment completes, exits early, or stalls."""
+    """Poll remote S3 storage until an experiment completes, exits early, stalls, or remains unknown."""
     if not location.is_remote:
         raise ValueError("watch is only applicable to remote storage (e.g. s3://autospire)")
     cleaned = validate_experiment_name(experiment)
@@ -663,18 +1023,44 @@ def watch_remote_experiment(
 
         consecutive_errors = 0
         now_mono = monotonic()
-        raw_goal = target_rounds if target_rounds is not None else snap.get("target_rounds")
-        goal = int(raw_goal) if isinstance(raw_goal, int) and raw_goal > 0 else None
-        latest_round = snap["latest_round"] if isinstance(snap["latest_round"], int) else 0
-        latest_ckpt = snap["latest_checkpoint_round"] if isinstance(snap["latest_checkpoint_round"], int) else 0
-        run_archived = bool(snap["run_archived"])
+        meta_present = bool(snap["meta_present"])
+        meta_stale = bool(snap.get("meta_stale", False))
+        meta_effective = meta_present and not meta_stale
 
-        completed = (
-            goal is not None
-            and latest_round >= goal
-            and latest_ckpt >= goal
-            and (run_archived or snap["run_id"] is None)
-        )
+        snap_target = snap.get("target_rounds")
+        own_goal = int(snap_target) if isinstance(snap_target, int) and snap_target > 0 else None
+        raw_goal = target_rounds if target_rounds is not None else own_goal
+        goal = int(raw_goal) if isinstance(raw_goal, int) and raw_goal > 0 else None
+        latest_round = snap["latest_round"] if isinstance(snap["latest_round"], int) else None
+        latest_ckpt = snap["latest_checkpoint_round"] if isinstance(snap["latest_checkpoint_round"], int) else None
+        run_archived = bool(snap["run_archived"])
+        archive_explicit_completed = bool(snap.get("archive_explicit_completed", False))
+        archive_interrupted = bool(snap.get("archive_interrupted", False))
+        raw_archive_round = snap.get("archive_latest_round")
+        archive_latest_round = raw_archive_round if isinstance(raw_archive_round, int) else None
+
+        if meta_effective:
+            completed = (
+                goal is not None
+                and latest_round is not None
+                and latest_ckpt is not None
+                and latest_round >= goal
+                and latest_ckpt >= goal
+                and (run_archived or snap["run_id"] is None)
+            )
+        else:
+            completed = (
+                goal is not None
+                and latest_ckpt is not None
+                and latest_ckpt >= goal
+                and run_archived
+                and not archive_interrupted
+                and (
+                    (archive_latest_round is not None and archive_latest_round >= goal)
+                    or (archive_explicit_completed and archive_latest_round is None)
+                )
+            )
+
         if completed:
             return _result(
                 "completed",
@@ -684,29 +1070,55 @@ def watch_remote_experiment(
                 goal,
             )
 
-        if run_archived:
-            return _result(
-                "stopped_early",
-                2,
-                f"Run archive uploaded before reaching target (round={latest_round}, ckpt={latest_ckpt}, target={goal})",
-                snap,
-                goal,
+        if meta_effective and run_archived:
+            completed_earlier_goal = (
+                own_goal is not None
+                and goal is not None
+                and goal > own_goal
+                and latest_round is not None
+                and latest_ckpt is not None
+                and latest_round >= own_goal
+                and latest_ckpt >= own_goal
             )
+            if not completed_earlier_goal:
+                return _result(
+                    "stopped_early",
+                    2,
+                    f"Run archive uploaded before reaching target (round={latest_round or 0}, ckpt={latest_ckpt or 0}, target={goal})",
+                    snap,
+                    goal,
+                )
+            meta_effective = False
 
-        updated_at = snap["updated_at"]
+        nothing_present = (
+            not meta_present
+            and latest_ckpt is None
+            and not snap.get("archived_runs")
+            and not snap.get("training_config_present", False)
+        )
+        updated_at = snap["updated_at"] if meta_effective else None
         is_wall_stale = (
             isinstance(updated_at, (int, float))
             and (wall_time() - float(updated_at)) >= stall_timeout_seconds
         )
 
         if once:
-            if not snap["meta_present"] and snap["latest_checkpoint_round"] is None:
+            if nothing_present:
                 return _result("missing", 3, "Experiment metadata and checkpoints not found in storage", snap, goal)
+            if not meta_effective:
+                return _result(
+                    "unknown",
+                    3,
+                    "Dashboard metadata unavailable or stale; insufficient archive evidence to confirm completion",
+                    snap,
+                    goal,
+                )
             if is_wall_stale:
                 return _result("stalled", 3, f"No dashboard update for >= {stall_timeout_seconds:.0f}s", snap, goal)
             return _result("running", 0, "Experiment is actively running", snap, goal)
 
         fp = (
+            meta_effective,
             snap["run_id"],
             snap["latest_round"],
             snap["synced_round"],
@@ -714,6 +1126,9 @@ def watch_remote_experiment(
             snap["eval_count"],
             snap["updated_at"],
             snap["file_bytes"],
+            tuple(snap.get("archived_runs") or ()),
+            archive_latest_round,
+            archive_explicit_completed,
         )
         if last_fp is None:
             last_fp = fp
@@ -728,12 +1143,20 @@ def watch_remote_experiment(
             if on_poll is not None:
                 on_poll({"event": "progress", **snap, "target_rounds": goal})
         elif initial_stale or (now_mono - last_change_mono) >= stall_timeout_seconds:
-            if not snap["meta_present"] and snap["latest_checkpoint_round"] is None:
+            if nothing_present:
                 return _result("missing", 3, f"Experiment did not appear within {stall_timeout_seconds:.0f}s", snap, goal)
+            if not meta_effective:
+                return _result(
+                    "unknown",
+                    3,
+                    f"Dashboard metadata unavailable or stale and no completion archive confirmed within {stall_timeout_seconds:.0f}s (ckpt={latest_ckpt}, target={goal})",
+                    snap,
+                    goal,
+                )
             return _result(
                 "stalled",
                 3,
-                f"No S3 progress for >= {stall_timeout_seconds:.0f}s (round={latest_round}, ckpt={latest_ckpt})",
+                f"No S3 progress for >= {stall_timeout_seconds:.0f}s (round={latest_round or 0}, ckpt={latest_ckpt or 0})",
                 snap,
                 goal,
             )

@@ -2580,34 +2580,57 @@ function disposeCharts() {
   state.connectedChartIds = '';
 }
 
+function getChartAdjustmentMarks(primarySeries) {
+  if (!primarySeries || !Array.isArray(primarySeries.adjustments) || state.selected.length !== 1) {
+    return [];
+  }
+  return primarySeries.adjustments
+    .filter(a => typeof a.round === 'number' && Number.isFinite(a.round) && a.round > 0 && ((Array.isArray(a.changes) && a.changes.length > 0) || a.note))
+    .map(a => ({ round: a.round, note: typeof a.note === 'string' ? a.note : '' }));
+}
+
 function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
-  const primaryAdjCount = state.seriesByRun[state.selected[0]]?.adjustments?.length || 0;
+  const primarySeries = state.seriesByRun[state.selected[0]];
+  const adjMarks = getChartAdjustmentMarks(primarySeries);
   const parts = [
-    spec.id, theme, isMobile ? 1 : 0, widthBucket,
-    state.smoothing, state.rawTraceMax, state.xScale, state.yScale,
-    state.selected.join(','), primaryAdjCount,
+    JSON.stringify([
+      spec.id,
+      spec.title || '',
+      spec.fmt || '',
+      spec.smoothable === false ? 0 : 1,
+      spec.y_min ?? null,
+      spec.y_bounds || null,
+      theme,
+      isMobile ? 1 : 0,
+      widthBucket,
+      state.smoothing,
+      state.rawTraceMax,
+      state.xScale,
+      state.yScale,
+      state.selected,
+      adjMarks,
+    ]),
   ];
   for (const s of series) {
-    const n = s.xs ? s.xs.length : 0;
-    let sumX = 0, sumY = 0, finiteCount = 0, lastFiniteY = '';
-    for (let i = 0; i < n; i++) {
-      const x = s.xs[i];
-      const y = s.ys[i];
-      if (Number.isFinite(x)) sumX += x * ((i % 7) + 1);
-      if (y != null && Number.isFinite(y)) {
-        sumY += y * ((i % 11) + 1);
-        finiteCount++;
-        lastFiniteY = y;
-      }
+    const xs = Array.isArray(s.xs) ? s.xs : [];
+    const ys = Array.isArray(s.ys) ? s.ys : [];
+    const xOut = new Array(xs.length);
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i];
+      xOut[i] = typeof x === 'number' && Number.isFinite(x) ? String(x) : '!';
+    }
+    const yOut = new Array(ys.length);
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      yOut[i] = typeof y === 'number' && Number.isFinite(y) ? String(y) : '';
     }
     parts.push(
-      s.label, s.color, s.points ? 1 : 0, n, finiteCount,
-      n ? s.xs[0] : '', n ? s.xs[n - 1] : '',
-      sumX.toFixed(3), sumY.toPrecision(12),
-      typeof lastFiniteY === 'number' ? lastFiniteY.toPrecision(12) : '',
+      JSON.stringify([s.label ?? '', s.color ?? '', s.points ? 1 : 0, xs.length, ys.length]),
+      xOut.join(','),
+      yOut.join(','),
     );
   }
-  return parts.join('|');
+  return parts.join('\x1f');
 }
 
 function estimateLegendRows(names, availableWidth) {
@@ -2696,17 +2719,11 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
   const useYLog = wantYLog && hasPosY;
 
   const primarySeries = state.seriesByRun[state.selected[0]];
-  const adjMarks = (
-    primarySeries && Array.isArray(primarySeries.adjustments) && state.selected.length === 1
-  )
-    ? primarySeries.adjustments
-      .filter(a => typeof a.round === 'number' && a.round > 0 && ((Array.isArray(a.changes) && a.changes.length > 0) || a.note))
-      .map(a => ({
-        xAxis: a.round,
-        name: a.note ? `R${a.round}: ${a.note}` : `R${a.round} 调整`,
-        label: { formatter: `R${a.round}`, color: mutedCol, fontSize: 10, position: 'insideEndTop' },
-      }))
-    : [];
+  const adjMarks = getChartAdjustmentMarks(primarySeries).map(a => ({
+    xAxis: a.round,
+    name: a.note ? `R${a.round}: ${a.note}` : `R${a.round} 调整`,
+    label: { formatter: `R${a.round}`, color: mutedCol, fontSize: 10, position: 'insideEndTop' },
+  }));
 
   const sanitizeY = (v) => (v != null && Number.isFinite(v) && (!useYLog || v > 0) ? v : null);
 
@@ -3443,17 +3460,28 @@ async function loadSidebarCheckpoints(force = false) {
       const href = `/api/checkpoint-file?exp=${encodeURIComponent(exp)}&file=${encodeURIComponent(f.path)}`;
       return `<a class="ckpt-link${primaryStyle ? ' primary' : ''}" href="${esc(href)}" download>${esc(f.name)} <span>(${fmtBytes(f.size)})</span></a>`;
     };
+    const requiredCkptFiles = ['checkpoint.json', 'model.pt', 'optimizer.pt'];
     const sharedInfer = shared.filter(f => f.role === 'inference');
     const sharedResume = shared.filter(f => f.role !== 'inference');
     const html = rounds.map(r => {
-      const inferFiles = r.files.filter(f => f.role === 'inference').concat(sharedInfer);
-      const resumeFiles = r.files.filter(f => f.role !== 'inference').concat(sharedResume);
+      const roundFiles = Array.isArray(r.files) ? r.files : [];
+      const roundNames = new Set(roundFiles.map(f => f.name));
+      const hasAllThree = requiredCkptFiles.every(name => roundNames.has(name));
+      const isComplete = typeof r.complete === 'boolean' ? (r.complete && hasAllThree) : hasAllThree;
+      const missingFiles = Array.isArray(r.missing_files) && r.missing_files.length
+        ? r.missing_files
+        : requiredCkptFiles.filter(name => !roundNames.has(name));
+      const inferFiles = roundFiles.filter(f => f.role === 'inference').concat(sharedInfer);
+      const resumeFiles = roundFiles.filter(f => f.role !== 'inference').concat(sharedResume);
+      const resumeSection = isComplete
+        ? (resumeFiles.length ? `<div class="ckpt-group-label">完整检查点</div><div class="ckpt-files">${resumeFiles.map(f => linkOf(f, false)).join('')}</div>` : '')
+        : `<div class="ckpt-group-label">不完整检查点</div><div class="ckpt-files"><span class="status-pill">缺件：${esc(missingFiles.join('、'))}</span></div>`;
       return `
         <div class="ckpt-round">
-          <strong>R${esc(r.round)}</strong>
+          <strong>R${esc(r.round)}</strong>${isComplete ? '' : ' <span class="status-pill">不完整</span>'}
           <div class="ckpt-group-label">推理权重</div>
           <div class="ckpt-files">${inferFiles.map(f => linkOf(f, true)).join('') || '<span class="status-pill">—</span>'}</div>
-          ${resumeFiles.length ? `<div class="ckpt-group-label">完整检查点</div><div class="ckpt-files">${resumeFiles.map(f => linkOf(f, false)).join('')}</div>` : ''}
+          ${resumeSection}
         </div>`;
     }).join('');
     const logsHtml = logs.length ? `

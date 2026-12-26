@@ -36,7 +36,7 @@ AutoSpire 服务器一键安装与环境引导脚本
   --mirror [cn|tuna|aliyun|URL]
                              启用国内或自定义 PyPI / Python / PyTorch / Rust 镜像（等价于 AUTOSPIRE_MIRROR；缺省值 cn）
   --gh-proxy URL             为 GitHub 仓库与预编译 Release 下载加镜像前缀（例如 https://gh-proxy.org/）
-  --update                   就地更新已有安装（兼容 Git 仓库与无 .git 的 Docker 容器）
+  --update                   就地更新已有安装（Git 工作树按快进更新；无 .git 容器需具备安装身份标记）
   --init-env                 交互式或从当前环境变量安全写入 chmod 600 的 .env 后退出（可与其他参数组合）
   --no-prebuilt              跳过 GitHub Release 预编译原生库下载，强制本地编译
   --skip-preflight           跳过末尾 GPU / 原生扩展 / 存储连通性体检
@@ -270,7 +270,58 @@ if ! command -v uv >/dev/null 2>&1; then
     export PATH="$HOME/.local/bin:$PATH"
 fi
 
-# Clone or update repository (supports both git clones and Docker containers without .git).
+# Clone or update repository (supports git clones/worktrees and marked non-git container installs).
+canonical_dir() {
+    (cd "$1" && pwd -P)
+}
+
+is_git_worktree_root() {
+    local d=$1
+    command -v git >/dev/null 2>&1 || return 1
+    local toplevel
+    toplevel=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || return 1
+    [[ -n $toplevel ]] && [[ "$(canonical_dir "$d")" == "$(canonical_dir "$toplevel")" ]]
+}
+
+is_container_install_dir() {
+    local d=$1
+    is_autospire_dir "$d" || return 1
+    [[ ! -e "$d/.git" ]] || return 1
+    if [[ -f "$d/.autospire-container" ]]; then
+        return 0
+    fi
+    if [[ -n ${AUTOSPIRE_REVISION:-} && -f "$d/vendor/spire-sim/target/campaign/release/.autospire-native-hash" && ( -f /.dockerenv || -f /run/.containerenv ) ]]; then
+        return 0
+    fi
+    return 1
+}
+
+update_git_worktree() {
+    local dir=$1
+    local ref=$2
+    local status_out
+    status_out=$(git -C "$dir" status --porcelain --untracked-files=normal)
+    if [[ -n $status_out ]]; then
+        echo "[bootstrap] Working tree in $dir is dirty; commit or stash changes before --update." >&2
+        return 1
+    fi
+    echo "[bootstrap] Updating git checkout to $ref..."
+    git -C "$dir" fetch origin "$ref"
+    if git -C "$dir" show-ref --verify --quiet "refs/heads/$ref"; then
+        if ! git -C "$dir" merge-base --is-ancestor "refs/heads/$ref" FETCH_HEAD; then
+            echo "[bootstrap] Cannot fast-forward branch '$ref' in $dir to origin/$ref; aborting without modifying files." >&2
+            return 1
+        fi
+        git -C "$dir" checkout "$ref"
+        git -C "$dir" merge --ff-only FETCH_HEAD
+    elif git -C "$dir" show-ref --verify --quiet "refs/remotes/origin/$ref" \
+        && [[ "$(git -C "$dir" rev-parse "refs/remotes/origin/$ref")" == "$(git -C "$dir" rev-parse FETCH_HEAD)" ]]; then
+        git -C "$dir" checkout --track "origin/$ref"
+    else
+        git -C "$dir" checkout --detach FETCH_HEAD
+    fi
+}
+
 sync_from_tarball() {
     local dest=$1
     local ref=$2
@@ -278,15 +329,21 @@ sync_from_tarball() {
     local tar_url="${repo_base}/archive/${ref}.tar.gz"
     local tmp
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' RETURN
     echo "[bootstrap] Downloading source archive: $tar_url"
-    curl -fsSL "$tar_url" -o "$tmp/src.tar.gz"
-    tar -xzf "$tmp/src.tar.gz" -C "$tmp"
+    if ! curl -fsSL "$tar_url" -o "$tmp/src.tar.gz"; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! tar -xzf "$tmp/src.tar.gz" -C "$tmp"; then
+        rm -rf "$tmp"
+        return 1
+    fi
     local extracted
     extracted=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-    if [[ -z $extracted ]]; then
-        echo "[bootstrap] Failed to extract source archive." >&2
-        exit 1
+    if [[ -z $extracted ]] || ! is_autospire_dir "$extracted"; then
+        echo "[bootstrap] Failed to extract valid AutoSpire source archive." >&2
+        rm -rf "$tmp"
+        return 1
     fi
     for item in src configs scripts .python-version pyproject.toml uv.lock; do
         if [[ -e "$extracted/$item" ]]; then
@@ -305,6 +362,7 @@ sync_from_tarball() {
             cp -a "$extracted/vendor/spire-sim/$sub" "$dest/vendor/spire-sim/$sub"
         fi
     done
+    rm -rf "$tmp"
 }
 
 if [[ ! -d "$TARGET_DIR" ]]; then
@@ -315,17 +373,20 @@ if [[ ! -d "$TARGET_DIR" ]]; then
         git -C "$TARGET_DIR" checkout "$REF"
     }
 elif [[ $DO_UPDATE -eq 1 ]]; then
-    if [[ -d "$TARGET_DIR/.git" ]]; then
-        if [[ -n $(git -C "$TARGET_DIR" status --porcelain) ]]; then
-            echo "[bootstrap] Working tree in $TARGET_DIR is dirty; commit or stash changes before --update." >&2
-            exit 1
-        fi
-        echo "[bootstrap] Updating git checkout to $REF..."
-        git -C "$TARGET_DIR" fetch origin "$REF"
-        git -C "$TARGET_DIR" checkout "$REF"
-        git -C "$TARGET_DIR" pull --ff-only origin "$REF" 2>/dev/null || true
-    else
+    if is_git_worktree_root "$TARGET_DIR"; then
+        update_git_worktree "$TARGET_DIR" "$REF"
+    elif [[ -e "$TARGET_DIR/.git" ]]; then
+        echo "[bootstrap] $TARGET_DIR contains .git metadata but is not a valid Git worktree root; refusing to overwrite." >&2
+        exit 1
+    elif command -v git >/dev/null 2>&1 && [[ "$(git -C "$TARGET_DIR" rev-parse --is-inside-work-tree 2>/dev/null || true)" == "true" ]]; then
+        echo "[bootstrap] $TARGET_DIR is inside a Git working tree, not its root; pass the worktree root via --dir." >&2
+        exit 1
+    elif is_container_install_dir "$TARGET_DIR"; then
         sync_from_tarball "$TARGET_DIR" "$REF"
+    else
+        echo "[bootstrap] $TARGET_DIR is neither a Git worktree root nor a marked container installation; refusing to overwrite." >&2
+        echo "[bootstrap] For container-managed installs without .git, create $TARGET_DIR/.autospire-container to opt into tarball updates." >&2
+        exit 1
     fi
 fi
 

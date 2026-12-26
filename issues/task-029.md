@@ -1,7 +1,7 @@
 ---
 id: task-029
 title: 保护工作树更新脚本与面板及 S3 删除边界
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: []
@@ -19,11 +19,11 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] `scripts/bootstrap.sh --update` 使用 `git -C … rev-parse --show-toplevel` 识别工作树根（含 `.git` 为文件的链接工作树）；非容器安装目录或脏工作树/快进失败时原样保留文件并非零退出；容器覆盖仅在具备明确安装身份时执行。
-- [ ] 用临时克隆、带未跟踪文件的链接工作树、无 Git 容器目录三类场景验证更新与失败现场，确认未提交/原文件内容不变。
-- [ ] `storage.py` 仅在列表读取文件名时剥离存储后缀，删除直接使用列表键；训练与基准在面板命名空间严格隔离，删基准不误伤同名训练面板项。
-- [ ] S3 批量删除集中检查 `Errors` 响应并抛出包含失败键的明确错误。
-- [ ] 扩展 `tests/autospire/test_storage.py`：共存 `R1` 与 `R1.json` 删除后者后前者字节不变；注入部分删除 `Errors` 时报错并指名失败键。
+- [x] `scripts/bootstrap.sh --update` 使用 `git -C … rev-parse --show-toplevel` 识别工作树根（含 `.git` 为文件的链接工作树）；非容器安装目录或脏工作树/快进失败时原样保留文件并非零退出；容器覆盖仅在具备明确安装身份时执行。
+- [x] 用临时克隆、带未跟踪文件的链接工作树、无 Git 容器目录三类场景验证更新与失败现场，确认未提交/原文件内容不变。
+- [x] `storage.py` 仅在列表读取文件名时剥离存储后缀，删除直接使用列表键；训练与基准在面板命名空间严格隔离，删基准不误伤同名训练面板项。
+- [x] S3 批量删除集中检查 `Errors` 响应并抛出包含失败键的明确错误。
+- [x] 扩展 `tests/autospire/test_storage.py`：共存 `R1` 与 `R1.json` 删除后者后前者字节不变；注入部分删除 `Errors` 时报错并指名失败键。
 
 ## 验证入口
 

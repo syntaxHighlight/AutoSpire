@@ -762,3 +762,106 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
     saved = load_checkpoint(tmp_path, 1)
     torch.testing.assert_close(saved.weights, expected_weights, rtol=0, atol=0)
     torch.testing.assert_close(saved.optimizer_state, expected_state, rtol=0, atol=0)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_archived_flag_persists_backward_compat_and_cannot_be_revoked(tmp_path: Path) -> None:
+    archived = save_checkpoint(
+        tmp_path, 512,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=512, online_policy_id="session:512",
+        archived=True,
+    )
+    assert archived.archived is True
+    assert json.loads((archived.directory / "checkpoint.json").read_bytes())["archived"] is True
+    assert read_checkpoint_metadata(tmp_path, 512) == archived
+
+    # Same-round progress update preserves archived=True and rejects revoking it.
+    updated = update_checkpoint_progress(
+        tmp_path, 512, online_policy_id="session:512", optimizer_updates=512,
+        curriculum_state=None, evaluated_round=512,
+    )
+    assert updated.archived is True
+    with pytest.raises(CheckpointError, match="archive status cannot be revoked"):
+        update_checkpoint_progress(
+            tmp_path, 512, online_policy_id="session:512", optimizer_updates=512,
+            curriculum_state=None, evaluated_round=512, archived=False,
+        )
+
+    # Legacy v5 manifest without "archived" field (e.g. live round-6144) loads cleanly as archived=False.
+    legacy = _publish_without_tensors(tmp_path, 6144, optimizer_updates=6144)
+    raw_legacy = json.loads((legacy.directory / "checkpoint.json").read_bytes())
+    assert "archived" not in raw_legacy
+    assert read_checkpoint_metadata(tmp_path, 6144).archived is False
+
+    # Non-boolean archived value is rejected.
+    bad_manifest = dict(raw_legacy, archived="yes")
+    (legacy.directory / "checkpoint.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+    with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
+        read_checkpoint_metadata(tmp_path, 6144)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_prune_checkpoints_preserves_archived_rounds_by_default(tmp_path: Path) -> None:
+    _publish_without_tensors(tmp_path, 64, optimizer_updates=64)
+    save_checkpoint(
+        tmp_path, 512,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=512, online_policy_id="session:512",
+        archived=True,
+    )
+    latest = _publish_without_tensors(tmp_path, 576, optimizer_updates=576)
+
+    prune_checkpoints(latest)
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["round-512", "round-576"]
+
+    # When mirror already confirmed the archive, local scratch pruning may reclaim it if not in keep_rounds.
+    prune_checkpoints(latest, keep_rounds={512}, keep_archived=False)
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["round-512", "round-576"]
+    prune_checkpoints(latest, keep_rounds=(), keep_archived=False)
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["round-576"]
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_inspect_and_select_distinguish_complete_incomplete_corrupt_and_read_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved_64 = _publish_without_tensors(tmp_path, 64, optimizer_updates=64)
+    (tmp_path / "round-128").mkdir()  # Empty incomplete directory.
+    saved_192 = _publish_without_tensors(tmp_path, 192, optimizer_updates=192)
+    (saved_192.directory / "checkpoint.json").write_text("{corrupt", encoding="utf-8")
+
+    inspected = {item.completed_rounds: item for item in checkpoint.inspect_checkpoint_rounds(tmp_path)}
+    assert inspected[64].status == "complete"
+    assert inspected[64].metadata == saved_64
+    assert inspected[128].status == "incomplete"
+    assert set(inspected[128].missing_files) == {"model.pt", "optimizer.pt", "checkpoint.json"}
+    assert inspected[192].status == "corrupt"
+
+    # Corrupt newer round warns clearly and falls back to complete round-64; incomplete round-128 is skipped.
+    selected = checkpoint.select_latest_complete_checkpoint(tmp_path)
+    assert selected == saved_64
+    err = capsys.readouterr().err
+    assert "round-192" in err and "round-64" in err
+
+    loaded = load_latest_checkpoint(tmp_path)
+    assert loaded is not None and loaded.metadata == saved_64
+
+    # Read error on a 3-file round must NOT be treated as incomplete or silently skipped.
+    saved_256 = _publish_without_tensors(tmp_path, 256, optimizer_updates=256)
+    real_open = checkpoint._open_regular
+
+    def fail_open(path: Path):
+        if path == saved_256.directory / "checkpoint.json":
+            raise OSError(errno.EIO, "simulated disk read error")
+        return real_open(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "_open_regular", fail_open)
+        inspection = checkpoint.inspect_checkpoint_round(tmp_path, 256)
+        assert inspection.status == "read_error"
+        assert inspection.errno == errno.EIO
+        with pytest.raises(OSError, match="simulated disk read error"):
+            checkpoint.select_latest_complete_checkpoint(tmp_path)
+        with pytest.raises(OSError, match="simulated disk read error"):
+            load_latest_checkpoint(tmp_path)

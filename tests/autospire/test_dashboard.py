@@ -795,3 +795,192 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert len(resumed.adjustments) == 2
     assert resumed.adjustments[1]["run_id"] == "resume-003"
     assert resumed.adjustments[1]["config"]["critic_lambda"] == 0.99
+
+
+def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache
+
+    # 1. Consecutive rloo_started segments in the same events.jsonl.
+    events = tmp_path / "seg-replace" / "events.jsonl"
+    _write_events(events, [
+        {
+            "type": "rloo_started",
+            "mode": "train",
+            "run_id": "train-001",
+            "completed_rounds": 0,
+            "rounds": 4096,
+            "ppo_epochs": 2,
+            "target_kl": 0.01,
+            "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35},
+            "learning_rate": 0.0004,
+            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D] | E"},
+        },
+        _sample_round(1, floors=10.0),
+        {
+            "type": "rloo_started",
+            "mode": "resume",
+            "run_id": "resume-002",
+            "completed_rounds": 1,
+            "rounds": 4096,
+            "ppo_epochs": 1,
+            "learning_rate": 0.0004,
+            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D] | E"},
+        },
+        _sample_round(2, floors=12.0),
+    ])
+    cache = RunCache(run_id="seg-replace", path=events)
+    assert cache.refresh()
+
+    # Current config reflects ONLY the latest segment; turned-off optional fields must not linger.
+    assert cache.config["ppo_epochs"] == 1
+    assert "target_kl" not in cache.config
+    assert "adaptive_entropy" not in cache.config
+    summary_cfg = cache.summary_payload(0.0)["config"]
+    assert "target_kl" not in summary_cfg
+    assert "adaptive_entropy" not in summary_cfg
+
+    # Historical segment snapshots remain intact and changes record exact removals.
+    assert len(cache.adjustments) == 2
+    assert cache.adjustments[0]["config"]["ppo_epochs"] == 2
+    assert cache.adjustments[0]["config"]["target_kl"] == pytest.approx(0.01)
+    assert cache.adjustments[0]["config"]["adaptive_entropy"] == {"combatTarget": 0.42, "betweenCombatTarget": 0.35}
+    assert cache.adjustments[1]["config"]["ppo_epochs"] == 1
+    assert "target_kl" not in cache.adjustments[1]["config"]
+    assert "adaptive_entropy" not in cache.adjustments[1]["config"]
+    assert cache.adjustments[1]["changes"] == [
+        {"key": "adaptive_entropy", "before": {"combatTarget": 0.42, "betweenCombatTarget": 0.35}, "after": None},
+        {"key": "ppo_epochs", "before": 2, "after": 1},
+        {"key": "target_kl", "before": 0.01, "after": None},
+    ]
+
+    # 2. Same replacement behavior across snapshot seed -> resumed events.jsonl.
+    first_events = tmp_path / "seed-seg1" / "events.jsonl"
+    _write_events(first_events, [
+        {
+            "type": "rloo_started",
+            "mode": "train",
+            "run_id": "train-001",
+            "completed_rounds": 0,
+            "rounds": 4096,
+            "ppo_epochs": 2,
+            "target_kl": 0.01,
+            "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35},
+        },
+        _sample_round(1, floors=10.0),
+    ])
+    first_cache = RunCache(run_id="seed-seg", path=first_events)
+    assert first_cache.refresh()
+    snap = first_cache.series_payload(max_points=None)
+
+    resumed_events = tmp_path / "seed-seg2" / "events.jsonl"
+    _write_events(resumed_events, [
+        {
+            "type": "rloo_started",
+            "mode": "resume",
+            "run_id": "resume-002",
+            "completed_rounds": 1,
+            "rounds": 4096,
+            "ppo_epochs": 1,
+        },
+        _sample_round(2, floors=14.0),
+    ])
+    resumed_cache = RunCache(run_id="seed-seg", path=resumed_events)
+    resumed_cache.seed_from_snapshot(snap)
+    assert resumed_cache.refresh()
+    assert resumed_cache.config["ppo_epochs"] == 1
+    assert "target_kl" not in resumed_cache.config
+    assert "adaptive_entropy" not in resumed_cache.config
+    assert resumed_cache.adjustments[0]["config"]["target_kl"] == pytest.approx(0.01)
+    assert "target_kl" not in resumed_cache.adjustments[1]["config"]
+
+
+def test_training_separates_native_progress_from_dynamic_return_across_clear_rates(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.qualification import GroupPlan, SlotReport
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
+    from autospire.training.critic_credit import ActClearRates
+    from autospire.training.online_outcomes import _round_objectives
+    from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
+
+    # Identical A0 trajectory reaching floor 8 in Act 1 with 150 steps and defeat.
+    start = EffectiveStart(seed="SEED-1", character="Ironclad", ascension=0)
+    plan = GroupPlan.create(start, policy_id="sess:1", group_size=2, policy_seed=1)
+    progress = NativeMilestones(floors_by_act=(8, 0, 0), bosses_by_act=(0, 0, 0))
+    outcome = ArchiveOutcome(result="defeat", source="native")
+    dummy_steps = [SimpleNamespace()] * 150
+    ep = SimpleNamespace(
+        run_id="run-0",
+        steps=dummy_steps,
+        behavior_logps=None,
+        critic_inputs=None,
+        critic_credit=None,
+        progress=progress,
+        outcome=outcome,
+    )
+    reports = tuple(
+        SlotReport(slot=slot, stop="terminal", steps=150, policy_decisions=150, outcome=outcome, score=8.0 / 115.0)
+        for slot in plan.slots
+    )
+    collection = RecipeGroupResult(
+        manifest={},
+        reports=reports,
+        episodes=(ep, ep),  # type: ignore[arg-type]
+        scores=(8.0 / 115.0, 8.0 / 115.0),
+    )
+
+    rates_zero = ActClearRates.initial()
+    rates_half = (
+        ActClearRates.initial()
+        .observe("Ironclad", 0, cleared_act1=True, cleared_act2=True, victory=True)
+        .observe("Ironclad", 0, cleared_act1=False, cleared_act2=False, victory=False)
+    )
+
+    events_zero: list[dict[str, object]] = []
+    _, _, _, summary_zero, _, _ = _round_objectives(
+        [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
+        emit=lambda ev: events_zero.append(ev),  # type: ignore[arg-type]
+        track_curriculum=False,
+        decision_budget=1500, act_clear_rates=rates_zero, efficiency_penalty=0.03,
+    )
+    events_half: list[dict[str, object]] = []
+    _, _, _, summary_half, _, _ = _round_objectives(
+        [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
+        emit=lambda ev: events_half.append(ev),  # type: ignore[arg-type]
+        track_curriculum=False,
+        decision_budget=1500, act_clear_rates=rates_half, efficiency_penalty=0.03,
+    )
+
+    expected_native = 8.0 / 115.0
+    assert summary_zero["mean_native_progress"] == pytest.approx(expected_native)
+    assert summary_half["mean_native_progress"] == pytest.approx(expected_native)
+    assert events_zero[0]["mean_native_progress"] == pytest.approx(expected_native)
+    assert events_half[0]["mean_native_progress"] == pytest.approx(expected_native)
+
+    # Dynamic training return shifts with act clear rates while native progress stays invariant.
+    assert isinstance(summary_zero["mean_return"], float) and summary_zero["mean_return"] > 0.04
+    assert summary_half["mean_return"] == pytest.approx(0.0)
+    assert summary_zero["mean_return"] != pytest.approx(summary_half["mean_return"])
+
+    # Verify RunCache ingests both into distinct series keys and dashboard.json defines distinct charts.
+    events_path = tmp_path / "progress-split" / "events.jsonl"
+    _write_events(events_path, [
+        {"type": "rloo_round_committed", "round": 1, "summary": summary_zero},
+        {"type": "rloo_round_committed", "round": 2, "summary": summary_half},
+    ])
+    cache = RunCache(run_id="progress-split", path=events_path)
+    assert cache.refresh()
+    metrics = cache.series_payload(max_points=None)["round_metrics"]
+    assert metrics["core/mean_native_progress"] == [pytest.approx(expected_native), pytest.approx(expected_native)]
+    assert metrics["core/mean_progress"] == [
+        pytest.approx(summary_zero["mean_return"]),
+        pytest.approx(summary_half["mean_return"]),
+    ]
+
+    cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
+    charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
+    assert charts_by_key["core/mean_native_progress"]["title"] == "训练原生进度"
+    assert charts_by_key["core/mean_progress"]["title"] == "训练动态回报"
+    assert charts_by_key["eval/mean_progress"]["title"] == "评估原生进度"

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, BinaryIO, Self
+from typing import TYPE_CHECKING, BinaryIO, Literal, Self
 
 from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_json, write_json
 from autospire.training.vocab_migration import (
@@ -29,12 +30,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MANIFEST_NAME", "OPTIMIZER_NAME", "WEIGHTS_NAME",
-    "CheckpointError", "CheckpointExistsError", "CheckpointMetadata",
-    "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
-    "checkpoint_rounds", "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
+    "CheckpointError", "CheckpointExistsError", "CheckpointInspection", "CheckpointMetadata",
+    "CheckpointStatus", "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
+    "checkpoint_rounds", "inspect_checkpoint_round", "inspect_checkpoint_rounds",
+    "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
-    "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "stage_checkpoint",
-    "update_checkpoint_progress", "valid_checkpoint_values", "verify_checkpoint_compatibility",
+    "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "select_latest_complete_checkpoint",
+    "stage_checkpoint", "update_checkpoint_progress", "valid_checkpoint_values", "verify_checkpoint_compatibility",
     "verify_checkpoint_progress_update", "verify_checkpoint_tensors",
 ]
 
@@ -42,7 +44,10 @@ _FORMAT = "autospire-checkpoint-v5"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
+_REQUIRED_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
 _ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
+
+CheckpointStatus = Literal["complete", "incomplete", "corrupt", "read_error"]
 
 
 class CheckpointExistsError(CheckpointError):
@@ -105,7 +110,19 @@ class CheckpointMetadata:
     act_clear_rates: JSONObject | None = None
     adaptive_entropy_state: JSONObject | None = None
     adaptive_schedule_state: JSONObject | None = None
+    archived: bool = False
     format: str = _FORMAT
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointInspection:
+    completed_rounds: int
+    directory: Path
+    status: CheckpointStatus
+    metadata: CheckpointMetadata | None = None
+    missing_files: tuple[str, ...] = ()
+    error: str | None = None
+    errno: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,11 +313,14 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     adaptive_schedule_state = manifest.get("adaptiveScheduleState")
     if adaptive_schedule_state is not None and not isinstance(adaptive_schedule_state, dict):
         raise malformed()
+    archived = manifest.get("archived", False)
+    if type(archived) is not bool:
+        raise malformed()
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
         act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
-        adaptive_schedule_state=adaptive_schedule_state, format=fmt,
+        adaptive_schedule_state=adaptive_schedule_state, archived=archived, format=fmt,
     )
 
 
@@ -329,6 +349,8 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["adaptiveEntropyState"] = metadata.adaptive_entropy_state
     if metadata.adaptive_schedule_state is not None:
         manifest["adaptiveScheduleState"] = metadata.adaptive_schedule_state
+    if metadata.archived:
+        manifest["archived"] = True
     return manifest
 
 
@@ -373,6 +395,8 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
     )
     if updated.evaluated_round < previous.evaluated_round:
         raise CheckpointError(f"Checkpoint evaluated round cannot go backwards: {previous.directory}")
+    if previous.archived and not updated.archived:
+        raise CheckpointError(f"Checkpoint archive status cannot be revoked: {previous.directory}")
 
 
 def publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
@@ -389,8 +413,11 @@ def update_checkpoint_progress(
     act_clear_rates: JSONObject | None = None,
     adaptive_entropy_state: JSONObject | None = None,
     adaptive_schedule_state: JSONObject | None = None,
+    archived: bool | None = None,
 ) -> CheckpointMetadata:
     """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
+    if archived is not None and type(archived) is not bool:
+        raise CheckpointError("Checkpoint archived flag must be a boolean")
     previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
     updated = replace(
         previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
@@ -402,6 +429,7 @@ def update_checkpoint_progress(
         adaptive_schedule_state=(
             adaptive_schedule_state if adaptive_schedule_state is not None else previous.adaptive_schedule_state
         ),
+        archived=previous.archived if archived is None else archived,
     )
     publish_progress(previous, updated)
     return updated
@@ -424,6 +452,7 @@ def save_checkpoint(
     act_clear_rates: JSONObject | None = None,
     adaptive_entropy_state: JSONObject | None = None,
     adaptive_schedule_state: JSONObject | None = None,
+    archived: bool = False,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -435,13 +464,15 @@ def save_checkpoint(
         raise CheckpointError("Checkpoint optimizer updates must be a non-negative integer (and zero at round 0)")
     if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
         raise CheckpointError("Invalid online policy identifier")
+    if type(archived) is not bool:
+        raise CheckpointError("Checkpoint archived flag must be a boolean")
     _validate_progress(completed_rounds, curriculum_state, evaluated_round)
     _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id)
     metadata = CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
         act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
-        adaptive_schedule_state=adaptive_schedule_state,
+        adaptive_schedule_state=adaptive_schedule_state, archived=archived,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     with stage_checkpoint(directory) as stage:
@@ -455,13 +486,147 @@ def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int)
     """Read and validate the manifest without opening PyTorch or the tensor files."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
     try:
-        if not stat.S_ISDIR(directory.lstat().st_mode):
-            raise CheckpointError(f"Checkpoint is not a directory: {directory}")
+        mode = directory.lstat().st_mode
+    except FileNotFoundError as error:
+        raise CheckpointError(f"Could not read checkpoint manifest: {directory}") from error
+    if not stat.S_ISDIR(mode):
+        raise CheckpointError(f"Checkpoint is not a directory: {directory}")
+    try:
         with _open_regular(directory / _MANIFEST) as stream:
-            manifest = load_json(stream.read())
-    except (OSError, ValueError) as error:
+            raw = stream.read()
+    except FileNotFoundError as error:
+        raise CheckpointError(f"Could not read checkpoint manifest: {directory}") from error
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EMLINK):
+            raise CheckpointError(f"Checkpoint entry is not a regular file: {directory / _MANIFEST}") from error
+        raise
+    try:
+        manifest = load_json(raw)
+    except ValueError as error:
         raise CheckpointError(f"Could not read checkpoint manifest: {directory}") from error
     return parse_checkpoint_metadata(directory, completed_rounds, manifest)
+
+
+def inspect_checkpoint_round(checkpoints_directory: Path, completed_rounds: int) -> CheckpointInspection:
+    """Classify one round directory into complete, incomplete, corrupt, or read_error."""
+    directory = _round_directory(checkpoints_directory, completed_rounds)
+    try:
+        dir_mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="incomplete",
+            missing_files=_REQUIRED_FILES,
+        )
+    except OSError as error:
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="read_error",
+            error=str(error),
+            errno=error.errno,
+        )
+    if not stat.S_ISDIR(dir_mode):
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="corrupt",
+            error=f"Checkpoint is not a directory: {directory}",
+        )
+    missing: list[str] = []
+    for name in _REQUIRED_FILES:
+        entry = directory / name
+        try:
+            entry_mode = entry.lstat().st_mode
+        except FileNotFoundError:
+            missing.append(name)
+            continue
+        except OSError as error:
+            return CheckpointInspection(
+                completed_rounds=completed_rounds,
+                directory=directory,
+                status="read_error",
+                error=str(error),
+                errno=error.errno,
+            )
+        if not stat.S_ISREG(entry_mode):
+            return CheckpointInspection(
+                completed_rounds=completed_rounds,
+                directory=directory,
+                status="corrupt",
+                error=f"Checkpoint entry is not a regular file: {entry}",
+            )
+    if missing:
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="incomplete",
+            missing_files=tuple(missing),
+        )
+    try:
+        metadata = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+    except OSError as error:
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="read_error",
+            error=str(error),
+            errno=error.errno,
+        )
+    except CheckpointError as error:
+        return CheckpointInspection(
+            completed_rounds=completed_rounds,
+            directory=directory,
+            status="corrupt",
+            error=str(error),
+        )
+    return CheckpointInspection(
+        completed_rounds=completed_rounds,
+        directory=directory,
+        status="complete",
+        metadata=metadata,
+    )
+
+
+def inspect_checkpoint_rounds(checkpoints_directory: Path) -> list[CheckpointInspection]:
+    """Inspect all round directories in descending round order."""
+    try:
+        rounds = sorted(checkpoint_rounds(checkpoints_directory), reverse=True)
+    except FileNotFoundError:
+        return []
+    return [inspect_checkpoint_round(checkpoints_directory, r) for r in rounds]
+
+
+def select_latest_complete_checkpoint(checkpoints_directory: Path) -> CheckpointMetadata | None:
+    """Select the newest complete checkpoint, distinguishing incomplete, corrupt, and read errors."""
+    corrupt_newer: list[CheckpointInspection] = []
+    for entry in inspect_checkpoint_rounds(checkpoints_directory):
+        if entry.status == "read_error":
+            if entry.errno is not None:
+                raise OSError(entry.errno, entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
+            raise OSError(entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
+        if entry.status == "incomplete":
+            continue
+        if entry.status == "corrupt":
+            corrupt_newer.append(entry)
+            continue
+        assert entry.metadata is not None
+        for bad in corrupt_newer:
+            print(
+                f"[checkpoint] skipping corrupt round-{bad.completed_rounds} ({bad.error}); "
+                f"falling back to round-{entry.completed_rounds}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return entry.metadata
+    if corrupt_newer:
+        newest = corrupt_newer[0]
+        raise CheckpointError(
+            f"Latest checkpoint round-{newest.completed_rounds} is corrupt ({newest.error}) "
+            f"and no earlier complete checkpoint exists in {checkpoints_directory}"
+        )
+    return None
 
 
 def load_checkpoint_weights(metadata: CheckpointMetadata) -> dict[str, Tensor]:
@@ -502,15 +667,28 @@ def checkpoint_rounds(checkpoints_directory: Path) -> list[int]:
     ]
 
 
-def prune_checkpoints(checkpoint: CheckpointMetadata, *, keep_rounds: Collection[int] = ()) -> None:
+def prune_checkpoints(
+    checkpoint: CheckpointMetadata, *, keep_rounds: Collection[int] = (), keep_archived: bool = True,
+) -> None:
     """Retire earlier checkpoints after durable publication, under the experiment lock."""
     parent = checkpoint.directory.parent
     protected = frozenset(keep_rounds)
-    earlier = [
-        round_index
-        for round_index in checkpoint_rounds(parent)
-        if round_index < checkpoint.completed_rounds and round_index not in protected
-    ]
+    earlier: list[int] = []
+    for round_index in checkpoint_rounds(parent):
+        if round_index >= checkpoint.completed_rounds or round_index in protected:
+            continue
+        if keep_archived:
+            inspection = inspect_checkpoint_round(parent, round_index)
+            if inspection.status == "read_error":
+                if inspection.errno is not None:
+                    raise OSError(
+                        inspection.errno,
+                        inspection.error or f"Could not read checkpoint round-{round_index}",
+                    )
+                raise OSError(inspection.error or f"Could not read checkpoint round-{round_index}")
+            if inspection.status == "complete" and inspection.metadata is not None and inspection.metadata.archived:
+                continue
+        earlier.append(round_index)
     for round_index in earlier:
         shutil.rmtree(_round_directory(parent, round_index))
     if earlier:
@@ -523,16 +701,13 @@ def load_latest_checkpoint(
     model_configuration: JSONObject | None = None,
     vocabulary: JSONObject | None = None,
 ) -> LoadedCheckpoint | None:
-    """Recover the latest published round. Abandoned stages are ignored."""
-    try:
-        rounds = checkpoint_rounds(checkpoints_directory)
-    except FileNotFoundError:
+    """Recover the latest complete published round. Abandoned stages and incomplete dirs are ignored."""
+    metadata = select_latest_complete_checkpoint(checkpoints_directory)
+    if metadata is None:
         return None
-    if not rounds:
-        return None
-    return load_checkpoint(
-        checkpoints_directory,
-        max(rounds),
+    verify_checkpoint_compatibility(
+        metadata,
         model_configuration=model_configuration,
         vocabulary=vocabulary,
     )
+    return load_checkpoint_tensors(metadata)
