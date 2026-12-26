@@ -135,3 +135,186 @@ def test_cpu_utilization_sampler_caps_container_quota_by_host_cpus(monkeypatch):
     cpu[0] = 28.0
     # 16 CPU-s over 2s * 16 host CPUs -> 50.0%
     assert sampler_no_quota.sample() == pytest.approx(50.0)
+
+
+def test_analyze_clips_collection_and_updates_to_commit_window():
+    # Round 2 starts at t=7 before warmup round 1 commits at t=9; warmup sample at t=8 (busy=90) must be excluded.
+    data = dict(
+        rounds=[
+            ["rloo_round_started", 0, 0],
+            ["rloo_round_committed", 0, 9],
+            ["rloo_round_started", 1, 7],
+            ["rloo_round_committed", 1, 19],
+            ["rloo_round_started", 2, 17],
+            ["rloo_round_committed", 2, 29],
+        ],
+        updates=[(4, 8), (14, 18), (24, 28)],
+        gpu=dict(fields=["busy"], samples=[[8, 90], [11, 15], [15, 60], [19, 10], [25, 80]]),
+    )
+    stats = analyze(data, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3]))
+    assert stats["window"]["busy"] == 37.5
+    assert stats["collection"] == {"samples": 1, "busy": 15}
+    assert stats["updates"] == {"samples": 1, "busy": 60}
+
+    # Collection completely before commit window -> empty (samples=0, busy=None); updates clipped at commit bounds.
+    early_only = dict(
+        rounds=[
+            ["rloo_round_started", 0, 0],
+            ["rloo_round_committed", 0, 9],
+            ["rloo_round_started", 1, 5],
+            ["rloo_round_committed", 1, 19],
+            ["rloo_round_started", 2, 18],
+            ["rloo_round_committed", 2, 29],
+        ],
+        updates=[(1, 4), (8, 20), (24, 28)],
+        gpu=dict(fields=["busy"], samples=[[6, 88], [8, 90], [15, 60], [19, 10]]),
+    )
+    clipped = analyze(early_only, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3]))
+    assert clipped["collection"] == {"samples": 0, "busy": None}
+    assert clipped["updates"] == {"samples": 1, "busy": 60}
+
+
+def test_timeline_counts_pure_graph_eager_and_fallback_once_per_batch(monkeypatch: pytest.MonkeyPatch):
+    from contextlib import nullcontext
+
+    from autospire.bench import timeline as bench_timeline
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    monkeypatch.setattr(bench_timeline, "perf_counter", lambda: 10.0)
+    monkeypatch.setattr(bench_timeline, "default_device", lambda: SimpleNamespace(type="cpu"))
+
+    flight = object()
+    graphs = object.__new__(ActorGraphs)
+    actor = object.__new__(bench_timeline.RecipeActor)
+    monkeypatch.setattr(ActorGraphs, "launch_native", lambda self, *a, **kw: flight)
+    monkeypatch.setattr(bench_timeline.RecipeActor, "_sample_native_eager", lambda self, *a, **kw: ([], []))
+    monkeypatch.setattr(bench_timeline, "online", SimpleNamespace(train_rloo=lambda: 1))
+
+    # Pure static graph replay: 42 launches then update -> 3 graph_launch spans (40th..42nd) + update.
+    with bench_timeline.timeline() as spans:
+        for _ in range(42):
+            assert graphs.launch_native(None, [], [], None) is flight  # type: ignore[arg-type]
+        assert bench_timeline.online.train_rloo() == 1
+    assert [s["name"] for s in spans] == ["graph_launch", "graph_launch", "graph_launch", "update"]
+
+    # Graph fallback (launch_native returns None, then eager runs): each batch counts once, opening at batch 40.
+    monkeypatch.setattr(ActorGraphs, "launch_native", lambda self, *a, **kw: None)
+    with bench_timeline.timeline() as fallback_spans:
+        for _ in range(39):
+            assert graphs.launch_native(None, [], [], None) is None  # type: ignore[arg-type]
+            actor._sample_native_eager(None, 0)
+        assert fallback_spans == []
+        # 40th batch: failed graph launch must not open window or emit; eager completion opens and emits once.
+        assert graphs.launch_native(None, [], [], None) is None  # type: ignore[arg-type]
+        assert fallback_spans == []
+        actor._sample_native_eager(None, 0)
+    assert [s["name"] for s in fallback_spans] == ["sample_finish"]
+
+    # CUDA 20th-batch CUPTI capture also fires on pure static graph replay.
+    training = torch.device("cuda:0")
+    monkeypatch.setattr(bench_timeline, "default_device", lambda: training)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=None: SimpleNamespace(device=training))
+
+    class FakeEvent:
+        def __init__(self, *, enable_timing: bool):
+            assert enable_timing
+
+        def record(self, stream=None) -> None:
+            self.stream = stream
+
+        def synchronize(self) -> None:
+            pass
+
+        def elapsed_time(self, other: FakeEvent) -> float:
+            return 1.0
+
+    ops = [
+        SimpleNamespace(
+            device_type=torch.autograd.DeviceType.CUDA, device_index=0,
+            device_resource_id=7, name="graph_kernel",
+            time_range=SimpleNamespace(start=0, elapsed_us=lambda: 50),
+        )
+    ]
+    monkeypatch.setattr(torch.cuda, "Event", FakeEvent)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: None)
+    monkeypatch.setattr(torch.profiler, "profile", lambda: nullcontext(SimpleNamespace(events=lambda: ops)))
+    monkeypatch.setattr(ActorGraphs, "launch_native", lambda self, *a, **kw: flight)
+    with bench_timeline.timeline() as cuda_spans:
+        for _ in range(25):
+            graphs.launch_native(None, [], [], None)  # type: ignore[arg-type]
+    assert [s["operation"] for s in cuda_spans if s["name"] == "cuda_activity"] == ["graph_kernel"]
+
+
+def test_nsys_sqlite_marks_missing_metrics_and_distinguishes_stream_overlap(tmp_path):
+    import sqlite3
+
+    from autospire.bench import cuda_profile
+
+    # Empty SQLite: missing measurements must be None, not 0%.
+    empty_db = tmp_path / "empty.sqlite"
+    sqlite3.connect(str(empty_db)).close()
+    empty = cuda_profile.analyze_nsys_sqlite(empty_db)
+    assert empty["window_ms"] is None
+    assert empty["gpu_kernel_busy_pct"] is None
+    assert empty["gpu_total_busy_pct"] is None
+    assert empty["multi_stream_overlap_ms"] == 0.0
+    assert empty["multi_stream_parallel_saved_ms"] == 0.0
+    empty_md = cuda_profile.format_nsys_markdown(empty)
+    assert "Window: **n/a**" in empty_md
+    assert "True GPU Kernel Busy: **n/a**" in empty_md
+    assert "True GPU Total Busy (Kernel + Memcpy): **n/a**" in empty_md
+
+    # NVTX-only SQLite (no kernel/memcpy tables): window exists, GPU busy % is missing (None).
+    nvtx_only_db = tmp_path / "nvtx_only.sqlite"
+    conn = sqlite3.connect(str(nvtx_only_db))
+    conn.executescript("""
+        CREATE TABLE NVTX_EVENTS (start INTEGER, end INTEGER, text TEXT, textId INTEGER);
+        INSERT INTO NVTX_EVENTS VALUES (0, 1000000, 'stage', NULL);
+    """)
+    conn.commit()
+    conn.close()
+    nvtx_only = cuda_profile.analyze_nsys_sqlite(nvtx_only_db)
+    assert nvtx_only["window_ms"] == pytest.approx(1.0)
+    assert nvtx_only["gpu_kernel_busy_pct"] is None
+    assert nvtx_only["gpu_total_busy_pct"] is None
+
+    # Three streams completely overlapping for 1.0 ms:
+    # wall-clock overlap (>=2 streams active) = 1.0 ms; cumulative parallel saved = 2.0 ms.
+    three_db = tmp_path / "three_streams.sqlite"
+    conn = sqlite3.connect(str(three_db))
+    conn.executescript("""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, demangledName INTEGER, graphId INTEGER, streamId INTEGER);
+        INSERT INTO StringIds VALUES (1, 'k');
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES
+            (0, 1000000, 1, 0, 1),
+            (0, 1000000, 1, 0, 2),
+            (0, 1000000, 1, 0, 3);
+    """)
+    conn.commit()
+    conn.close()
+    three = cuda_profile.analyze_nsys_sqlite(three_db)
+    assert three["multi_stream_overlap_ms"] == pytest.approx(1.0)
+    assert three["multi_stream_parallel_saved_ms"] == pytest.approx(2.0)
+    three_md = cuda_profile.format_nsys_markdown(three)
+    assert "Multi-stream overlap (>=2 streams wall time): **1.00 ms**" in three_md
+    assert "Cumulative parallel saved: **2.00 ms**" in three_md
+
+    # Three staggered streams: S1 [0..1ms], S2 [0..0.6ms], S3 [0.4..1.0ms] ->
+    # wall overlap = 1.0 ms (always >=2 streams), cumulative saved = (1.0 + 0.6 + 0.6) - 1.0 = 1.2 ms.
+    staggered_db = tmp_path / "staggered.sqlite"
+    conn = sqlite3.connect(str(staggered_db))
+    conn.executescript("""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, demangledName INTEGER, graphId INTEGER, streamId INTEGER);
+        INSERT INTO StringIds VALUES (1, 'k');
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES
+            (0, 1000000, 1, 0, 1),
+            (0, 600000, 1, 0, 2),
+            (400000, 1000000, 1, 0, 3);
+    """)
+    conn.commit()
+    conn.close()
+    staggered = cuda_profile.analyze_nsys_sqlite(staggered_db)
+    assert staggered["multi_stream_overlap_ms"] == pytest.approx(1.0)
+    assert staggered["multi_stream_parallel_saved_ms"] == pytest.approx(1.2)

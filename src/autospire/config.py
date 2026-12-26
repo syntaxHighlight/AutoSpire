@@ -494,7 +494,7 @@ class EngineConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> EngineConfig:
-        return _decode_dataclass(cls, fields)
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="engine")
 
     def to_json(self) -> JSONObject:
         return _encode_dataclass(self)
@@ -503,6 +503,9 @@ class EngineConfig:
 def _decode_eval_seeds(raw: JSONObject, key: str) -> tuple[str, ...]:
     raw_seeds: JSONValue = raw.get(key)
     if isinstance(raw_seeds, dict):
+        unknown = sorted(set(raw_seeds) - {"prefix", "count"})
+        if unknown:
+            raise ValueError(f"Unknown evaluation.seeds fields: {', '.join(unknown)}")
         prefix = string(raw_seeds, "prefix")
         count = integer(raw_seeds, "count")
         raw_seeds = [f"{prefix}{index:02d}" for index in range(1, count + 1)]
@@ -531,7 +534,7 @@ class EvaluationConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> EvaluationConfig:
-        return _decode_dataclass(cls, fields)
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="evaluation")
 
     def to_json(self) -> JSONObject:
         return _encode_dataclass(self)

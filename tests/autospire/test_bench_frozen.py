@@ -71,15 +71,21 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
     assert decisions == result["episodes"][0]["counts"]["substantive"] == result["replay_sampling"]["roots_seen"]
     assert decisions == result["actors"]["requests"] == result["phases"]["tail"]["requests"]
     assert {k: d["count"] for k, d in result["shapes"].items()} == dict.fromkeys(
-        ("entities", "actions", "terms", "history"), decisions,
+        ("entities", "actions", "terms", "decision_index"), decisions,
     )
-    assert result["shapes"]["history"]["max"] == decisions - 1
+    assert "history" not in result["shapes"]
+    assert result["shapes"]["decision_index"]["max"] == decisions - 1
     assert result["phases"]["tail"]["queue_wait_ms"] == {"count": 0}
     measured, missing = result["replay"]
     complete_pairs = result["replay_sampling"]["roots_retained"] // 2
     assert measured["sample_ms"]["count"] == max(2, complete_pairs)
     assert measured["distinct_measured_roots"] == 2 * complete_pairs
     assert measured["roots_per_second"] > 0
+    assert "history_widths" not in measured
+    assert "settled_pack_ms" not in measured
+    assert measured["root_pack_ms"]["count"] == measured["sample_ms"]["count"]
+    assert measured["root_entity_payload_bytes"]["min"] > 0
+    assert measured["root_entity_new_storage_bytes"]["min"] > 0
     assert missing["status"] == "insufficient_roots" and "roots_per_second" not in missing
     assert result["actors"]["host_prepare_service_ms"] > 0
     assert result["actors"]["native_take_ms"] > 0
@@ -133,6 +139,10 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeyp
                 assert root["stages"]["root_sample"]["host_ms"]["count"] == 256 // width
                 assert root["distinct_measured_roots"] == 256
                 assert root["cuda_stream_ms"] == {"count": 0}
+                assert "history_widths" not in root
+                assert root["root_pack_ms"]["count"] == 256 // width
+                assert root["root_entity_payload_bytes"]["min"] > 0
+                assert root["root_entity_new_storage_bytes"]["min"] > 0
             assert actor.seen == 1
             assert actor.metrics()["batches"] == 1
 
@@ -168,5 +178,92 @@ def test_probe_separates_dispatch_and_decision_at_exhaustion(monkeypatch: pytest
             assert phases["steady"]["decisions_per_second"] == pytest.approx(1 / 3)
             assert phases["tail"]["seconds"] == 4
             assert phases["tail"]["decisions_per_second"] == 0.5
+
+    asyncio.run(exercise())
+
+
+def test_frozen_replay_consumes_final_native_draw_key_without_rederiving(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import torch
+
+    from autospire.bench.frozen import ProbeActor
+    from autospire.recipes import RecipeAction
+    from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
+    from autospire.torch_model.sampling_policy import draw_key, uniform_from_key
+    from tests.autospire.conftest import native_decision
+
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    final_key = draw_key(0)
+    # Prove that re-deriving final_key flips the draw across the 0.5 equal-probability boundary.
+    assert uniform_from_key(final_key) < 0.5 < uniform_from_key(draw_key(final_key))
+
+    torch.manual_seed(0)
+    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
+    with torch.no_grad():
+        for param in model.parameters():
+            param.zero_()
+
+    decision = native_decision(
+        "equal-two-actions",
+        [[1], [2]],
+        actions=(
+            RecipeAction("select_one", 0, ()),
+            RecipeAction("finish_selection", 1, ()),
+        ),
+    )
+    frame = decision.native_frame
+    assert frame is not None
+    raw = frame._raw
+    depth = model.noncombat_map_depth
+    raw_item = (0, "run-1", None, 0, final_key, 11, False, raw, raw.scene(depth), None, None)
+    native_batch = SimpleNamespace(workload_shapes=[(2, 2, 2)], to_eager_inputs=lambda: [raw_item])
+
+    async def exercise() -> None:
+        async with ProbeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
+            actor.begin(8, 1)
+            online_ordinals, online_logps = await actor.run(
+                lambda: actor._sample_native_eager(native_batch, depth, read_logps=True),
+            )
+            assert online_logps is not None
+            assert online_ordinals == [0]
+            assert online_logps[0] == pytest.approx(float(np.log(0.5)), abs=1e-6)
+
+            actor._record_native_samples(native_batch)
+            await actor.run(actor.prepare_replay)
+
+            captured_draws = []
+            orig_sample = RecipeActor._sample
+
+            def spy_sample(self, batch, prepared, *, mark=None):
+                draws = orig_sample(self, batch, prepared, mark=mark)
+                captured_draws.append(draws)
+                return draws
+
+            monkeypatch.setattr(RecipeActor, "_sample", spy_sample)
+            report = await actor.run(lambda: actor.replay(width=1, repeats=1))
+            assert report["status"] == "measured"
+            assert report["root_entity_payload_bytes"]["min"] > 0
+            assert "history_widths" not in report
+            assert len(captured_draws) == 2  # 1 warmup + 1 measured
+            for draws in captured_draws:
+                assert len(draws) == 1
+                assert draws[0].ordinal == online_ordinals[0]
+                assert draws[0].logp == pytest.approx(online_logps[0], abs=1e-6)
+
+            # Also verify non-native _sample retains the derived draw key (not the raw seed).
+            captured_draws.clear()
+            actor.samples.clear()
+            actor.seen = 0
+            ordinal, logp, _ = await actor("run-2", decision, (), 0)
+            assert ordinal == 0
+            assert logp == pytest.approx(online_logps[0], abs=1e-6)
+            assert actor.samples[0][1] == final_key
+            captured_draws.clear()
+            await actor.run(lambda: actor.replay(width=1, repeats=1))
+            for draws in captured_draws:
+                assert draws[0].ordinal == ordinal
+                assert draws[0].logp == pytest.approx(logp, abs=1e-6)
 
     asyncio.run(exercise())

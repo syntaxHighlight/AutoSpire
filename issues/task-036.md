@@ -1,7 +1,7 @@
 ---
 id: task-036
 title: 统一 CLI 选项解析、配置字段校验与原生构建标签发布
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: []
@@ -19,10 +19,10 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] 所有 CLI 子解析器统一 `allow_abbrev=False`；测试 `train R --gp local` 被拒绝，且合法设备选项经转发过滤后再解析不再包含设备调度参数。
-- [ ] `EngineConfig` 与 `EvaluationConfig` 在解码边界统一拒绝未知字段（如 `gready: false` 抛 `ValueError`），无需逐个写历史键分支。
-- [ ] `build_campaign.py` 所有写库路径共用发布步骤：写入前先令旧标签失效，构建并校验规则身份后再写入新标签；覆盖 A→B→A、构建中断与合法容器预装库三类测试。
-- [ ] 容器运行脚本在源码被原地替换时重新核实当前 Git 提交，不沿用旧镜像构建提交。
+- [x] 所有 CLI 子解析器统一 `allow_abbrev=False`；测试 `train R --gp local` 被拒绝，且合法设备选项经转发过滤后再解析不再包含设备调度参数。
+- [x] `EngineConfig` 与 `EvaluationConfig` 在解码边界统一拒绝未知字段（如 `gready: false` 抛 `ValueError`），无需逐个写历史键分支。
+- [x] `build_campaign.py` 所有写库路径共用发布步骤：写入前先令旧标签失效，构建并校验规则身份后再写入新标签；覆盖 A→B→A、构建中断与合法容器预装库三类测试。
+- [x] 容器运行脚本在源码被原地替换时重新核实当前 Git 提交，不沿用旧镜像构建提交。
 
 ## 验证入口
 

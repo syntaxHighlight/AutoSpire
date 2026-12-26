@@ -420,8 +420,15 @@ def format_ab_summary(
     for field, minimum in (("warmup_rounds", 0), ("measured_rounds", 1), ("drain_rounds", 0)):
         if integer(base_bench, field, minimum=minimum) != integer(cand_bench, field, minimum=minimum):
             raise ValueError(f"A/B window mismatch for {field}: base={base_bench[field]} != cand={cand_bench[field]}")
+    base_start = integer(base_config, "completed_rounds", minimum=0) if "completed_rounds" in base_config else 0
+    cand_start = integer(cand_config, "completed_rounds", minimum=0) if "completed_rounds" in cand_config else 0
+    if base_start != cand_start:
+        raise ValueError(f"A/B start round mismatch: base={base_start} != cand={cand_start}")
     rounds = base_bench["warmup_rounds"] + base_bench["measured_rounds"] + base_bench["drain_rounds"]
-    if any(integer(config, "rounds") != rounds for config in (base_config, cand_config)):
+    if any(
+        integer(config, "rounds") - start != rounds
+        for config, start in ((base_config, base_start), (cand_config, cand_start))
+    ):
         raise ValueError("A/B window inconsistent with configured rounds")
 
     def pct(old: float, new: float) -> str:

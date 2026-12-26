@@ -602,3 +602,177 @@ def test_session_endpoint_id_resolves_alias_or_explains_unnamed_orphan(
     monkeypatch.setattr(launcher, "_list_sessions", lambda: [("?", "gpu-l4-orphan99")])
     with pytest.raises(SystemExit, match="colab stop -s gpu-l4-orphan99"):
         launcher._resolve_session_alias("gpu-l4-orphan99")
+
+
+def test_abbreviated_gpu_option_is_rejected_without_dispatching(
+    controller: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local = Mock(return_value=0)
+    monkeypatch.setattr(launcher, "run_local", local)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["train", "R", "--gp", "local"])
+    assert exc.value.code == 2
+    local.assert_not_called()
+    assert not (controller / "commands").exists()
+
+
+def _load_build_campaign_module():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[2] / "vendor/spire-sim/tools/build_campaign.py"
+    spec = importlib.util.spec_from_file_location("test_build_campaign_isolated", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_build_campaign_atomic_publish_a_b_a_interrupted_and_container_prebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+
+    bc = _load_build_campaign_module()
+    sim_root = tmp_path / "vendor/spire-sim"
+    for folder in ("tools", "campaign", "spire_native", "versions"):
+        (sim_root / folder).mkdir(parents=True)
+    source_file = sim_root / "spire_native/src.rs"
+    (sim_root / "spire_native/Cargo.toml").write_text('[package]\nname = "spire-native"\n', encoding="utf-8")
+    target_dir = tmp_path / "target/campaign"
+    release_dir = target_dir / "release"
+    lib_name = "libspire_native.dylib" if os.uname().sysname == "Darwin" else "libspire_native.so"
+    rulesets = {"A": "a" * 64, "B": "b" * 64}
+    state = {"variant": "A", "builds": [], "fail_mode": None}
+
+    def set_variant(variant: str) -> None:
+        state["variant"] = variant
+        source_file.write_text(f"// variant {variant}\n", encoding="utf-8")
+
+    def fake_prepare(_source: Path, _build: Path) -> str:
+        return rulesets[state["variant"]]
+
+    def fake_run(*cmd: object, env: dict[str, str] | None = None, **_kwargs: object) -> None:
+        assert env is not None
+        assert not (release_dir / bc.STAMP_NAME).exists(), "old stamp must be invalidated before build writes"
+        state["builds"].append((state["variant"], env["SPIRE_RULESET_SHA256"]))
+        release_dir.mkdir(parents=True, exist_ok=True)
+        if state["fail_mode"] == "interrupt":
+            (release_dir / lib_name).write_text("partial-corrupt-binary", encoding="utf-8")
+            raise KeyboardInterrupt("simulated build interruption")
+        written_rules = "0" * 64 if state["fail_mode"] == "wrong_rules" else env["SPIRE_RULESET_SHA256"]
+        payload = {"variant": state["variant"], "rules": written_rules}
+        (release_dir / lib_name).write_text(json.dumps(payload), encoding="utf-8")
+
+    def fake_verify(_py_bin: Path, directory: Path, *, expected_ruleset: str | None = None) -> bool:
+        ext_path = directory / "_spire_native.so"
+        if not ext_path.exists():
+            return False
+        try:
+            payload = json.loads(ext_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        rules = payload.get("rules")
+        if not isinstance(rules, str) or len(rules) != 64 or not all(c in "0123456789abcdef" for c in rules):
+            return False
+        return not expected_ruleset or rules == expected_ruleset
+
+    monkeypatch.setattr(bc, "ROOT", sim_root)
+    monkeypatch.setattr(bc, "prepare", fake_prepare)
+    monkeypatch.setattr(bc, "run", fake_run)
+    monkeypatch.setattr(bc, "_verify_native", fake_verify)
+    monkeypatch.setattr(bc, "_ensure_cargo", lambda _rt: dict(os.environ))
+    monkeypatch.setattr(bc.shutil, "which", lambda _tool, **_kw: "/usr/bin/fake")
+
+    def make_args(*, allow_unstamped: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(
+            source=tmp_path / "upstream",
+            offline=True,
+            target_dir=target_dir,
+            test=False,
+            python=Path(sys.executable),
+            no_python=False,
+            release_base="https://example.invalid",
+            no_prebuilt=True,
+            runtime_dir=None,
+            allow_unstamped=allow_unstamped,
+        )
+
+    # Scenario 1: A -> B (plain build) -> A (ensure_native must rebuild A, not reuse B).
+    set_variant("A")
+    key_a = bc.native_key(portable=False)
+    bc.ensure_native(make_args())
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "A", "rules": rulesets["A"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+
+    set_variant("B")
+    key_b = bc.native_key(portable=False)
+    assert key_b != key_a
+    bc._build_native(make_args())
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "B", "rules": rulesets["B"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_b
+
+    set_variant("A")
+    bc.ensure_native(make_args())
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "A", "rules": rulesets["A"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+    assert [variant for variant, _ in state["builds"]] == ["A", "B", "A"]
+
+    # Scenario 2: Build interruption invalidates old stamp and forces rebuild on next ensure_native.
+    set_variant("B")
+    state["fail_mode"] = "interrupt"
+    with pytest.raises(KeyboardInterrupt):
+        bc._build_native(make_args())
+    assert not (release_dir / bc.STAMP_NAME).exists()
+
+    state["fail_mode"] = None
+    set_variant("A")
+    bc.ensure_native(make_args())
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "A", "rules": rulesets["A"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+    assert [variant for variant, _ in state["builds"]] == ["A", "B", "A", "B", "A"]
+
+    # Scenario 2b: Ruleset verification mismatch rejects build and leaves no stamp.
+    state["fail_mode"] = "wrong_rules"
+    with pytest.raises(SystemExit, match="failed verification"):
+        bc._build_native(make_args())
+    assert not (release_dir / bc.STAMP_NAME).exists()
+
+    # Scenario 3: Valid unstamped container preinstalled library is reused without building.
+    state["fail_mode"] = None
+    (sim_root / "spire_native/Cargo.toml").unlink()
+    (release_dir / lib_name).write_text(json.dumps({"variant": "container", "rules": "c" * 64}), encoding="utf-8")
+    builds_before = len(state["builds"])
+    bc.ensure_native(make_args(allow_unstamped=True))
+    assert len(state["builds"]) == builds_before
+    assert not (release_dir / bc.STAMP_NAME).exists()
+
+
+def test_build_campaign_verify_native_checks_real_ruleset_identity(tmp_path: Path) -> None:
+    repo_so = Path(__file__).resolve().parents[2] / "vendor/spire-sim/target/campaign/release/_spire_native.so"
+    if not repo_so.exists():
+        pytest.skip("prebuilt _spire_native.so not present in workspace")
+    bc = _load_build_campaign_module()
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    resolved = repo_so.resolve()
+    (release_dir / resolved.name).symlink_to(resolved)
+    (release_dir / "_spire_native.so").symlink_to(resolved.name)
+
+    actual_rules = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib.util, json, sys; "
+                "spec = importlib.util.spec_from_file_location('_spire_native', sys.argv[1]); "
+                "mod = importlib.util.module_from_spec(spec); "
+                "spec.loader.exec_module(mod); "
+                "print(json.loads(mod.training_catalog())['rules'])"
+            ),
+            str(release_dir / "_spire_native.so"),
+        ],
+        text=True,
+    ).strip()
+    assert bc._verify_native(Path(sys.executable), release_dir)
+    assert bc._verify_native(Path(sys.executable), release_dir, expected_ruleset=actual_rules)
+    assert not bc._verify_native(Path(sys.executable), release_dir, expected_ruleset="0" * 64)

@@ -101,13 +101,13 @@ def _run_acquire(args: argparse.Namespace) -> int:
 def register(subparsers: Any) -> None:
     from autospire.launcher import parse_gpu_targets
 
-    acquire = subparsers.add_parser("acquire", help="allocate a Colab GPU session and keep it running")
+    acquire = subparsers.add_parser("acquire", help="allocate a Colab GPU session and keep it running", allow_abbrev=False)
     acquire.add_argument("--gpu", required=True, type=parse_gpu_targets, help="ordered Colab GPUs (e.g. G4,A100,L4)")
     add_allocation_options(acquire, use_defaults=True)
     acquire.add_argument("--mount-drive", action="store_true", help="mount Google Drive (/content/drive) after allocation")
     acquire.set_defaults(handler=_run_acquire)
 
-    collect = subparsers.add_parser("collect", help="run a diagnostic random-policy engine smoke collection")
+    collect = subparsers.add_parser("collect", help="run a diagnostic random-policy engine smoke collection", allow_abbrev=False)
     collect.add_argument("output", type=partial(_run_directory, "collect"),
                          help="output path or name under .local/runs/collect")
     collect.add_argument("seeds", nargs="+")
@@ -119,11 +119,11 @@ def register(subparsers: Any) -> None:
     add_device_options(collect)
     collect.set_defaults(handler=_run_collect)
 
-    model_info = subparsers.add_parser("model-info", help="show the configured training model and its parameter counts")
+    model_info = subparsers.add_parser("model-info", help="show the configured training model and its parameter counts", allow_abbrev=False)
     add_device_options(model_info)
     model_info.set_defaults(handler=_run_model_info)
 
-    preview = subparsers.add_parser("preview", help="export the configured network architecture as JSON")
+    preview = subparsers.add_parser("preview", help="export the configured network architecture as JSON", allow_abbrev=False)
     preview.add_argument("--view", choices=("training", "sampling"), default="training", help="network path to export")
     preview.add_argument("--output", type=Path, help=".json destination (default: .local/previews/<model>-<view>.json)")
     preview.set_defaults(handler=_run_preview)
@@ -134,7 +134,7 @@ def register(subparsers: Any) -> None:
         command.add_argument("--model", type=Path, help="override the project model configuration")
         add_config_option(command)
 
-    dashboard = subparsers.add_parser("dashboard", help="serve the local web dashboard reading events.jsonl")
+    dashboard = subparsers.add_parser("dashboard", help="serve the local web dashboard reading events.jsonl", allow_abbrev=False)
     dashboard.add_argument("--dir", type=Path, help="runs root or experiment directory (default: .local/runs/train)")
     dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
     dashboard.add_argument("--port", type=int, default=7860, help="TCP port (default: 7860)")

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -154,9 +157,157 @@ def add_device_options(parser: argparse.ArgumentParser) -> None:
     add_allocation_options(group, use_defaults=False)
 
 
+class StrictArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that disables long-option abbreviation for itself and nested subparsers."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
+DEFAULT_IMAGE_REVISION_FILE = Path("/opt/autospire-image-revision.json")
+_IMAGE_SOURCE_ITEMS = (
+    "src",
+    "configs",
+    "scripts",
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "data/static/v115-mechanisms.json",
+    "vendor/spire-sim/tools",
+    "vendor/spire-sim/campaign",
+    "vendor/spire-sim/spire_native",
+    "vendor/spire-sim/versions",
+)
+
+
+def compute_source_tree_digest(root: Path) -> str:
+    """Compute a deterministic SHA-256 fingerprint of tracked source files under `root`."""
+    digest = hashlib.sha256()
+    for item in _IMAGE_SOURCE_ITEMS:
+        target = root / item
+        if target.is_file():
+            digest.update(item.encode("utf-8") + b"\0" + target.read_bytes() + b"\0")
+        elif target.is_dir():
+            for path in sorted(target.rglob("*")):
+                if (
+                    not path.is_file()
+                    or "__pycache__" in path.parts
+                    or path.suffix in {".pyc", ".pyo"}
+                    or any(part.startswith(".") for part in path.relative_to(target).parts)
+                ):
+                    continue
+                rel = path.relative_to(root).as_posix()
+                digest.update(rel.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def _default_project_root() -> Path:
+    cwd = Path.cwd()
+    if (cwd / "pyproject.toml").is_file() or (cwd / ".git").exists():
+        return cwd
+    package_root = Path(__file__).resolve().parents[3]
+    if (package_root / "pyproject.toml").is_file():
+        return package_root
+    return cwd
+
+
+def _git_head_commit(root: Path) -> str | None:
+    if shutil.which("git") is None:
+        return None
+    resolved_root = root.resolve()
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(resolved_root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if top.returncode != 0:
+        return None
+    toplevel = Path(top.stdout.strip()).resolve()
+    if toplevel != resolved_root and not (
+        resolved_root.is_relative_to(toplevel) and (toplevel / "pyproject.toml").is_file()
+    ):
+        return None
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(toplevel), "rev-parse", "--verify", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if head.returncode != 0:
+        return None
+    commit = head.stdout.strip()
+    return commit or None
+
+
+def sync_runtime_revision(
+    *,
+    env: MutableMapping[str, str] | None = None,
+    project_root: Path | None = None,
+    metadata_path: Path | None = None,
+) -> str | None:
+    """Re-verify container build revision against current Git HEAD or source tree digest."""
+    target_env: MutableMapping[str, str] = os.environ if env is None else env
+    meta_path = (
+        metadata_path
+        if metadata_path is not None
+        else Path(target_env.get("AUTOSPIRE_IMAGE_REVISION_FILE") or DEFAULT_IMAGE_REVISION_FILE)
+    )
+    image_env_revision = target_env.get("AUTOSPIRE_IMAGE_REVISION")
+    has_meta = meta_path.is_file()
+    if image_env_revision is None and not has_meta:
+        return target_env.get("AUTOSPIRE_REVISION")
+
+    meta: dict[str, Any] | None = None
+    if has_meta:
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError):
+            meta = None
+
+    meta_revision = meta.get("revision") if isinstance(meta, dict) and isinstance(meta.get("revision"), str) else None
+    image_revision = image_env_revision or meta_revision
+    current = target_env.get("AUTOSPIRE_REVISION")
+    if current is not None and current != image_revision:
+        return current
+
+    root = project_root if project_root is not None else _default_project_root()
+    if (git_commit := _git_head_commit(root)) is not None:
+        target_env["AUTOSPIRE_REVISION"] = git_commit
+        return git_commit
+
+    if isinstance(meta, dict):
+        meta_sha = meta.get("source_sha256")
+        meta_workspace = meta.get("workspace")
+        if (
+            isinstance(meta_revision, str)
+            and meta_revision
+            and meta_revision != "unknown"
+            and isinstance(meta_sha, str)
+            and meta_sha
+            and isinstance(meta_workspace, str)
+            and Path(meta_workspace).resolve() == root.resolve()
+            and compute_source_tree_digest(root) == meta_sha
+        ):
+            target_env["AUTOSPIRE_REVISION"] = meta_revision
+            return meta_revision
+
+    target_env.pop("AUTOSPIRE_REVISION", None)
+    return None
+
+
 @cache
 def _device_flag_sets() -> tuple[frozenset[str], frozenset[str]]:
-    probe = argparse.ArgumentParser(add_help=False)
+    probe = StrictArgumentParser(add_help=False)
     add_device_options(probe)
     value_flags: set[str] = set()
     bool_flags: set[str] = set()

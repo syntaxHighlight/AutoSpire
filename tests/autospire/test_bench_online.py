@@ -587,3 +587,109 @@ def test_summarize_online_supports_async_pipeline_and_multi_epoch(tmp_path: Path
     assert result["updates"] == 1
     assert result["committed_policy_decisions"] == 18
     assert result["commit_interval_seconds"] == 3.0
+
+
+def test_ab_summary_validates_segment_rounds_after_checkpoint_resume(tmp_path: Path) -> None:
+    def _build_resumed(root: Path, *, completed_rounds: int, segment_rounds: int) -> dict[str, Any]:
+        target_rounds = completed_rounds + segment_rounds
+        events: list[dict[str, Any]] = [{
+            "type": "rloo_started",
+            "completed_rounds": completed_rounds,
+            "rounds": target_rounds,
+            "optimizer_updates": completed_rounds,
+            "groups_per_round": 1,
+            "group_size": 2,
+            "rollout_concurrency": 2,
+            "policy_id": f"policy:{completed_rounds}",
+            "training_seed": "10",
+        }]
+        elapsed = 0.0
+        for step, rnd in enumerate(range(completed_rounds + 1, target_rounds + 1), start=1):
+            behavior_updates = completed_rounds + max(0, step - 2)
+            behavior = f"policy:{behavior_updates}"
+            learner_before = completed_rounds + step - 1
+            after_updates = completed_rounds + step
+            summary = dict(
+                planned_runs=2, valid_runs=2, terminal_runs=2, budget_exhausted=0,
+                capture_seconds=2.0, update_seconds=1.0, did_update=True,
+                policy_decision_count=10 * step, policy_objective_decision_count=9 * step,
+                device_batch_count=1, max_episode_batch_width=2, estimated_peak_active_bytes=100 * step,
+                critic_explained_variance=0.2, policy_loss=-0.1, critic_value_loss=1.0,
+                mean_progress=0.1, actor_gradient_norm=1.0, actor_gradient_clip_scale=1.0,
+                critic_gradient_norm=1.0, critic_gradient_clip_scale=1.0,
+                difference_loss=0.2, difference_grad_cos=0.0, difference_grad_conflict_fraction=0.5,
+                difference_grad_raw_ratio=0.8, difference_grad_effective_ratio=0.2,
+            )
+            actor = {
+                "batch_triggers": {"full_width": 10}, "requests": 10 * step, "batches": 10,
+                "batch_widths": {str(step): 10}, "mean_queue_wait_ms": 1.0,
+                "root_prepare_service_ms": 1, "settled_prepare_service_ms": 1,
+                "settled_prepare_await_ms": 1, "settled_prepare_overlap_ms": 1,
+                "sample_service_ms": 1, "host_prepare_service_ms": 1, "device_service_ms": 1,
+                "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
+                "graph_buckets": {}, "resident_eager_batches": 0,
+            }
+            directory = root / "rollouts" / f"attempt-{rnd}"
+            directory.mkdir(parents=True)
+            slot = {"stop": "terminal", "failure_code": None, "steps": 6 * step, "policy_decisions": 5 * step}
+            (directory / "groups.json").write_text(json.dumps({"groups": [{
+                "model": {"policy_id": behavior},
+                "lanes": [dict(
+                    run_id=f"r{rnd}-{i}", seed=f"GRP-A-{rnd}-1", character="Ironclad", ascension=0,
+                    stop="terminal", failure=None, counts={"trusted_successors": 6 * step, "substantive": 5 * step},
+                ) for i in range(2)],
+                "group": {
+                    "slots": [dict(slot, group_slot=i, run_id=f"r{rnd}-{i}") for i in range(2)],
+                    "retried_slots": 0, "failures": {}, "retry_reasons": {},
+                },
+            }]}))
+            metrics = directory / "metrics.json"
+            metrics.write_text(json.dumps({
+                "round": rnd, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": behavior_updates,
+                "learnerOptimizerUpdatesBefore": learner_before, "captureAndQualificationWallSeconds": 2.0,
+                "updateWallSeconds": 1.0, "summary": summary, "onlineRecipeBatching": actor,
+            }))
+            interval = 3.0
+            elapsed += interval
+            events.extend([
+                {"type": "rloo_round_started", "round": rnd},
+                {"type": "rloo_update_started", "round": rnd},
+                {
+                    "type": "rloo_round_committed", "round": rnd, "summary": summary,
+                    "behavior_policy_id": behavior, "behavior_optimizer_updates": behavior_updates,
+                    "optimizer_updates": after_updates, "policy_id": f"policy:{after_updates}",
+                    "metrics": str(metrics), "committed_policy_decisions": 9 * step,
+                    "commit_interval_seconds": interval, "round_wall_seconds": 3.0,
+                    "elapsed_seconds": elapsed, "committed_policy_decisions_per_second": (9 * step) / interval,
+                    "checkpoint_wall_seconds": 0.1, "round_peak_device_active_bytes": 80 * step,
+                },
+            ])
+        events.append({
+            "type": "rloo_checkpoint_saved", "reason": "final",
+            "round": target_rounds, "policy_id": f"policy:{target_rounds}",
+        })
+        _write(root, events)
+        return summarize_online(root, warmup=1, drain=1)
+
+    resumed_dir = tmp_path / "resumed"
+    resumed_dir.mkdir()
+    bench = _build_resumed(resumed_dir, completed_rounds=100, segment_rounds=4)
+    assert bench["configuration"]["completed_rounds"] == 100
+    assert bench["configuration"]["rounds"] == 104
+    assert (bench["warmup_rounds"], bench["measured_rounds"], bench["drain_rounds"]) == (1, 2, 1)
+
+    report = format_ab_summary("base", bench, "cand", bench)
+    assert "A/B Comparison (base -> cand)" in report
+
+    # Still rejects mismatched segment rounds, start rounds, window splits, group sizes, and openings.
+    with pytest.raises(ValueError, match="configured rounds"):
+        format_ab_summary("base", {**bench, "measured_rounds": 1}, "cand", {**bench, "measured_rounds": 1})
+    diff_start = {**bench, "configuration": {**bench["configuration"], "completed_rounds": 50, "rounds": 54}}
+    with pytest.raises(ValueError, match="start round"):
+        format_ab_summary("base", bench, "cand", diff_start)
+    with pytest.raises(ValueError, match="window"):
+        format_ab_summary("base", bench, "cand", summarize_online(resumed_dir, warmup=2, drain=0))
+    with pytest.raises(ValueError, match="group_size"):
+        format_ab_summary("base", bench, "cand", {**bench, "configuration": {**bench["configuration"], "group_size": 4}})
+    with pytest.raises(ValueError, match="opening"):
+        format_ab_summary("base", bench, "cand", {**bench, "opening_sha256": "other"})

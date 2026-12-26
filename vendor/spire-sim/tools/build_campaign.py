@@ -1,19 +1,20 @@
 """Build the pinned standalone Rust campaign engine. Game files are never needed."""
 import argparse
+import contextlib
 import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
 import sysconfig
 import tarfile
-from tempfile import TemporaryDirectory
 import urllib.error
 import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 REV = "5ef4abfb6173f089ced47fa24728682773070fe8"
@@ -165,22 +166,96 @@ def native_key(*, portable: bool = False) -> str:
     return "spire-native-" + h.hexdigest()[:16]
 
 
-def _verify_native(py_bin: Path, release_dir: Path) -> bool:
+STAMP_NAME = ".autospire-native-hash"
+
+
+def _stamp_path(release_dir: Path) -> Path:
+    return release_dir / STAMP_NAME
+
+
+def _invalidate_native_stamp(release_dir: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        _stamp_path(release_dir).unlink()
+
+
+def _write_native_stamp(release_dir: Path, key: str) -> None:
+    release_dir.mkdir(parents=True, exist_ok=True)
+    tmp = release_dir / f".{STAMP_NAME}.{os.getpid()}.tmp"
+    tmp.write_text(key + "\n")
+    os.replace(tmp, _stamp_path(release_dir))
+
+
+def _resolve_python(args: argparse.Namespace, environment: dict[str, str] | None = None) -> Path:
+    env = environment if environment is not None else os.environ
+    py_bin = args.python or (Path(env["PYO3_PYTHON"]) if env.get("PYO3_PYTHON") else None)
+    if py_bin is not None:
+        return py_bin
+    repo_venv = ROOT.parents[1] / ".venv" / "bin" / "python"
+    return repo_venv if repo_venv.is_file() else Path(sys.executable)
+
+
+def _verify_native(py_bin: Path, release_dir: Path, *, expected_ruleset: str | None = None) -> bool:
     ext_path = release_dir / "_spire_native.so"
     if not ext_path.exists():
         return False
     code = (
-        "import importlib.util, sys; "
+        "import importlib.util, json, sys; "
         "spec = importlib.util.spec_from_file_location('_spire_native', sys.argv[1]); "
         "mod = importlib.util.module_from_spec(spec); "
-        "spec.loader.exec_module(mod)"
+        "spec.loader.exec_module(mod); "
+        "rules = json.loads(mod.training_catalog()).get('rules'); "
+        "assert isinstance(rules, str) and len(rules) == 64 and all(c in '0123456789abcdef' for c in rules); "
+        "expected = sys.argv[2]; "
+        "assert not expected or rules == expected"
     )
     result = subprocess.run(
-        [str(py_bin), "-c", code, str(ext_path)],
+        [str(py_bin), "-c", code, str(ext_path), expected_ruleset or ""],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     return result.returncode == 0
+
+
+def _publish_native(
+    py_bin: Path,
+    release_dir: Path,
+    *,
+    key: str,
+    expected_ruleset: str | None = None,
+    link_from: str | None = None,
+    staging_dir: Path | None = None,
+) -> bool:
+    """Shared publication step for all library-writing paths: invalidate, install, verify, then stamp."""
+    _invalidate_native_stamp(release_dir)
+    release_dir.mkdir(parents=True, exist_ok=True)
+    if staging_dir is not None:
+        for item in staging_dir.iterdir():
+            if item.name == STAMP_NAME:
+                continue
+            dst = release_dir / item.name
+            tmp_dst = release_dir / f".{item.name}.{os.getpid()}.tmp"
+            if item.is_symlink():
+                if tmp_dst.exists() or tmp_dst.is_symlink():
+                    tmp_dst.unlink()
+                tmp_dst.symlink_to(os.readlink(item))
+                os.replace(tmp_dst, dst)
+            elif item.is_file():
+                shutil.copy2(item, tmp_dst)
+                os.replace(tmp_dst, dst)
+    if link_from is not None:
+        src_lib = release_dir / link_from
+        dst_ext = release_dir / "_spire_native.so"
+        if not src_lib.is_file():
+            return False
+        tmp_link = release_dir / f"._spire_native.so.{os.getpid()}.tmp"
+        if tmp_link.exists() or tmp_link.is_symlink():
+            tmp_link.unlink()
+        tmp_link.symlink_to(link_from)
+        os.replace(tmp_link, dst_ext)
+    if not _verify_native(py_bin, release_dir, expected_ruleset=expected_ruleset):
+        return False
+    _write_native_stamp(release_dir, key)
+    return True
 
 
 def _download_file(url: str, dest: Path, *, timeout: float = 30.0) -> None:
@@ -188,23 +263,29 @@ def _download_file(url: str, dest: Path, *, timeout: float = 30.0) -> None:
         shutil.copyfileobj(resp, out)
 
 
-def _download_prebuilt(py_bin: Path, release_dir: Path, release_base: str) -> bool:
+def _download_prebuilt(
+    py_bin: Path,
+    release_dir: Path,
+    release_base: str,
+    *,
+    key: str | None = None,
+) -> bool:
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return False
     lib, ver = platform.libc_ver()
     parts = tuple(int(x) for x in ver.split(".")[:2]) if ver else (0, 0)
     if lib != "glibc" or parts < (2, 35):
         return False
-    key = native_key(portable=True)
-    print(f"[native] Checking prebuilt native extension: {key}.tar.gz", flush=True)
+    portable_key = native_key(portable=True)
+    print(f"[native] Checking prebuilt native extension: {portable_key}.tar.gz", flush=True)
     base = release_base.rstrip("/")
     with TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        tarball = tmp_dir / f"{key}.tar.gz"
-        sha_file = tmp_dir / f"{key}.tar.gz.sha256"
+        tarball = tmp_dir / f"{portable_key}.tar.gz"
+        sha_file = tmp_dir / f"{portable_key}.tar.gz.sha256"
         try:
-            _download_file(f"{base}/{key}.tar.gz", tarball, timeout=30.0)
-            _download_file(f"{base}/{key}.tar.gz.sha256", sha_file, timeout=30.0)
+            _download_file(f"{base}/{portable_key}.tar.gz", tarball, timeout=30.0)
+            _download_file(f"{base}/{portable_key}.tar.gz.sha256", sha_file, timeout=30.0)
         except (urllib.error.URLError, OSError):
             return False
         expected = sha_file.read_text().strip().split()[0]
@@ -217,19 +298,8 @@ def _download_prebuilt(py_bin: Path, release_dir: Path, release_base: str) -> bo
             archive.extractall(staging_dir, filter="data")
         if not _verify_native(py_bin, staging_dir):
             return False
-        release_dir.mkdir(parents=True, exist_ok=True)
-        for item in staging_dir.iterdir():
-            dst = release_dir / item.name
-            tmp_dst = release_dir / f".{item.name}.{os.getpid()}.tmp"
-            if item.is_symlink():
-                if tmp_dst.exists() or tmp_dst.is_symlink():
-                    tmp_dst.unlink()
-                tmp_dst.symlink_to(os.readlink(item))
-                os.replace(tmp_dst, dst)
-            elif item.is_file():
-                shutil.copy2(item, tmp_dst)
-                os.replace(tmp_dst, dst)
-    return _verify_native(py_bin, release_dir)
+        local_key = key if key is not None else native_key(portable=False)
+        return _publish_native(py_bin, release_dir, key=local_key, staging_dir=staging_dir)
 
 
 def _ensure_cargo(runtime_dir: Path | None) -> dict[str, str]:
@@ -265,11 +335,9 @@ def _build_native(args: argparse.Namespace, *, extra_env: dict[str, str] | None 
     if args.offline:
         command.append("--offline")
     environment = dict(extra_env or os.environ, SPIRE_RULESET_SHA256=ruleset)
+    py_bin: Path | None = None
     if enable_python:
-        repo_venv = ROOT.parents[1] / ".venv" / "bin" / "python"
-        py_bin = args.python or (Path(environment["PYO3_PYTHON"]) if environment.get("PYO3_PYTHON") else None)
-        if py_bin is None:
-            py_bin = repo_venv if repo_venv.is_file() else Path(os.sys.executable)
+        py_bin = _resolve_python(args, environment)
         environment["PYO3_PYTHON"] = str(py_bin)
     local_tools = ROOT / "target/build-tools"
     compiler_bin = local_tools / "rust/bin"
@@ -277,23 +345,31 @@ def _build_native(args: argparse.Namespace, *, extra_env: dict[str, str] | None 
         environment["PATH"] = os.pathsep.join((str(compiler_bin), environment.get("PATH", os.defpath)))
     if args.offline and (local_tools / "cargo/registry").is_dir():
         environment.setdefault("CARGO_HOME", str(local_tools / "cargo"))
+    release_dir = args.target_dir / "release"
+    if not args.test:
+        # Invalidate any cached stamp before cargo mutates release_dir so an interrupted
+        # or non-python build can never leave behind a stale reuse stamp.
+        _invalidate_native_stamp(release_dir)
     run(*command, env=environment)
     if enable_python:
-        release_dir = args.target_dir / "release"
+        assert py_bin is not None
         lib_name = "libspire_native.dylib" if os.uname().sysname == "Darwin" else "libspire_native.so"
-        src_lib = release_dir / lib_name
-        dst_ext = release_dir / "_spire_native.so"
-        if src_lib.is_file():
-            if dst_ext.exists() or dst_ext.is_symlink():
-                dst_ext.unlink()
-            dst_ext.symlink_to(lib_name)
+        if not _publish_native(
+            py_bin,
+            release_dir,
+            key=native_key(portable=False),
+            expected_ruleset=ruleset,
+            link_from=lib_name,
+        ):
+            raise SystemExit("Built native extension failed verification")
 
 
 def ensure_native(args: argparse.Namespace) -> None:
-    repo_venv = ROOT.parents[1] / ".venv" / "bin" / "python"
-    py_bin = args.python or (repo_venv if repo_venv.is_file() else Path(sys.executable))
+    if args.test or args.no_python:
+        raise SystemExit("--ensure-native cannot be combined with --test or --no-python")
+    py_bin = _resolve_python(args)
     release_dir = args.target_dir / "release"
-    stamp = release_dir / ".autospire-native-hash"
+    stamp = _stamp_path(release_dir)
     key = native_key(portable=False)
     if stamp.is_file() and stamp.read_text().strip() == key and _verify_native(py_bin, release_dir):
         print(f"[native] Reusing native extension ({key})", flush=True)
@@ -308,8 +384,7 @@ def ensure_native(args: argparse.Namespace) -> None:
         print("[native] Reusing container native extension", flush=True)
         return
     no_prebuilt = args.no_prebuilt or os.environ.get("AUTOSPIRE_NO_PREBUILT") == "1"
-    if not no_prebuilt and _download_prebuilt(py_bin, release_dir, args.release_base):
-        stamp.write_text(key + "\n")
+    if not no_prebuilt and _download_prebuilt(py_bin, release_dir, args.release_base, key=key):
         print("[native] Installed prebuilt native extension", flush=True)
         return
     print("[native] Prebuilt native extension unavailable; building locally...", flush=True)
@@ -318,9 +393,6 @@ def ensure_native(args: argparse.Namespace) -> None:
             raise SystemExit(f"Missing build tool: {tool}")
     env = _ensure_cargo(args.runtime_dir)
     _build_native(args, extra_env=env)
-    if not _verify_native(py_bin, release_dir):
-        raise SystemExit("Built native extension failed verification")
-    stamp.write_text(key + "\n")
 
 
 if __name__ == "__main__":

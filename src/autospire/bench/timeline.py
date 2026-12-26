@@ -39,6 +39,9 @@ def timeline() -> Generator[list[dict[str, Any]]]:
     samples = 0
     updating = False
 
+    def _succeeded_batch(name: str, result: Any) -> bool:
+        return name == "sample" or (name == "graph_launch" and result is not None)
+
     def wrap(fn: Callable[..., Any], name: str, *, pass_mark: bool = False) -> Callable[..., Any]:
         @wraps(fn)
         def timed(*args: Any, **kwargs: Any) -> Any:
@@ -47,24 +50,32 @@ def timeline() -> Generator[list[dict[str, Any]]]:
             if name == "update" and not updating:
                 updating = True
                 deadline = start + 1
-            elif name == "sample" and not updating:
-                samples += 1
-                if samples == 20 and anchor is not None:
-                    # One CUPTI sample, separate from the stream windows below.
-                    with torch.profiler.profile() as profiler:
-                        begin = perf_counter()
-                        result = fn(*args, **kwargs)
+
+            is_batch_attempt = not updating and name in ("sample", "graph_launch")
+            if is_batch_attempt and samples == 19 and anchor is not None:
+                # One CUPTI sample, separate from the stream windows below.
+                with torch.profiler.profile() as profiler:
+                    begin = perf_counter()
+                    result = fn(*args, **kwargs)
+                if _succeeded_batch(name, result):
+                    samples += 1
                     for op in profiler.events():
                         if op.device_type != torch.autograd.DeviceType.CUDA or op.device_index != device.index:
                             continue
-                        rows.append(dict(name="cuda_activity", operation=op.name, stream=op.device_resource_id,
-                                         start_ms=(begin - epoch) * 1000 + op.time_range.start / 1000,
-                                         device_ms=op.time_range.elapsed_us() / 1000))
-                    return result
-                if samples == 40:
-                    deadline = start + 1
-            if start >= deadline:
-                return fn(*args, **kwargs)
+                        rows.append(dict(
+                            name="cuda_activity", operation=op.name, stream=op.device_resource_id,
+                            start_ms=(begin - epoch) * 1000 + op.time_range.start / 1000,
+                            device_ms=op.time_range.elapsed_us() / 1000,
+                        ))
+                return result
+
+            opens_window = is_batch_attempt and samples == 39
+            if start >= deadline and not opens_window:
+                result = fn(*args, **kwargs)
+                if is_batch_attempt and _succeeded_batch(name, result):
+                    samples += 1
+                return result
+
             tid = get_native_id()
             # Actor and Learner own different streams on the same training device.
             stream = None
@@ -89,6 +100,13 @@ def timeline() -> Generator[list[dict[str, Any]]]:
             if pass_mark:
                 kwargs["mark"] = mark
             result = fn(*args, **kwargs)
+            if is_batch_attempt and _succeeded_batch(name, result):
+                samples += 1
+                if opens_window:
+                    deadline = start + 1
+            elif opens_window:
+                # Failed graph_launch at the 40th batch boundary fell back; wait for eager completion.
+                return result
             mark("sample_finish" if name == "sample" else name)
             return result
 

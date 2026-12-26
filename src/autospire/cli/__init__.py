@@ -9,14 +9,20 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from autospire.cli import bench, experiment, play, storage, tools
-from autospire.cli.common import _run_directory, emit, strip_device_options
+from autospire.cli.common import (
+    StrictArgumentParser,
+    _run_directory,
+    emit,
+    strip_device_options,
+    sync_runtime_revision,
+)
 
 __all__ = ["_run_directory", "build_parser", "emit", "main"]
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = StrictArgumentParser(prog="autospire")
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=StrictArgumentParser)
     for module in (tools, storage, experiment, bench, play):
         module.register(commands)
     return parser
@@ -69,6 +75,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     from autospire.launcher import load_dotenv
 
     load_dotenv(Path(".env"))
+    sync_runtime_revision()
     raw_argv = list(sys.argv[1:] if arguments is None else arguments)
     if len(raw_argv) >= 2 and raw_argv[0] == "bench" and raw_argv[1] == "profile":
         from autospire.bench.cuda_profile import main as profile_main

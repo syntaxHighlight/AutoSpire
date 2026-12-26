@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from time import perf_counter
@@ -97,6 +98,16 @@ def save_gpu_summary(path: Path, data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _clip_windows(windows: Sequence[tuple[float, float]], low: float, high: float) -> list[tuple[float, float]]:
+    clipped: list[tuple[float, float]] = []
+    for a, b in windows:
+        lo = max(a, low)
+        hi = min(b, high)
+        if lo < hi:
+            clipped.append((lo, hi))
+    return clipped
+
+
 def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     """Measure collection and updates inside the steady window bounded by commits."""
     warmup = result["warmup_rounds"]
@@ -109,7 +120,12 @@ def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     if not data["updates"]:
         return out
     updates = data["updates"][warmup:stop]
-    out["updates"] = utilization(data["gpu"], updates)
+    out["updates"] = utilization(data["gpu"], _clip_windows([(a, b) for a, b in updates], start, end))
     starts = [t for kind, _, t in data["rounds"] if kind == "rloo_round_started"]
-    out["collection"] = utilization(data["gpu"], [(t, a) for t, (a, _) in zip(starts[warmup:stop], updates, strict=True)])
+    collection_windows = _clip_windows(
+        [(t, a) for t, (a, _) in zip(starts[warmup:stop], updates, strict=True)],
+        start,
+        end,
+    )
+    out["collection"] = utilization(data["gpu"], collection_windows)
     return out

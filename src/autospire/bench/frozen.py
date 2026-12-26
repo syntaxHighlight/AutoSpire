@@ -42,16 +42,18 @@ def distribution(values: Sequence[float]) -> dict[str, float]:
     return {"count": len(values), "min": float(lo), "median": float(median), "p95": float(p95), "max": float(hi)}
 
 
-def entity_bytes(rows: PreparedRecipeBatch, sources: Sequence[Any]) -> tuple[int, int]:
+def entity_bytes(rows: PreparedRecipeBatch | Sequence[PreparedRecipeBatch], sources: Sequence[Any]) -> tuple[int, int]:
     """Count CSR output bytes and the subset with new storage, excluding temporary copies."""
+    batches = (rows,) if isinstance(rows, PreparedRecipeBatch) else rows
     payload = allocated = 0
-    for key in ("indices", "offsets", "coefficients"):
-        column = getattr(rows, key)
-        if column is None:
-            continue
-        payload += column.nbytes
-        if not any(np.shares_memory(column, getattr(part, key)) for part in sources if getattr(part, key) is not None):
-            allocated += column.nbytes
+    for batch in batches:
+        for key in ("indices", "offsets", "coefficients"):
+            column = getattr(batch, key)
+            if column is None:
+                continue
+            payload += column.nbytes
+            if not any(np.shares_memory(column, getattr(part, key)) for part in sources if getattr(part, key) is not None):
+                allocated += column.nbytes
     return payload, allocated
 
 
@@ -129,13 +131,13 @@ class ProbeActor(RecipeActor):
         *, mark: Callable[[str], None] | None = None,
     ) -> list[_Draw]:
         draws = super()._sample(batch, prepared, mark=mark)
-        # Retain the host description and recurrent state only.
-        for inputs, request in zip(prepared.roots, batch, strict=True):
+        # Retain the host description and final derived draw key only.
+        for inputs, key in zip(prepared.roots, prepared.draws, strict=True):
             self.seen += 1
             if len(self.samples) < self.capacity:
-                self.samples.append((inputs, request.key))
+                self.samples.append((inputs, key))
             elif (index := self.random.randrange(self.seen)) < self.capacity:
-                self.samples[index] = (inputs, request.key)
+                self.samples[index] = (inputs, key)
         return draws
 
     def _record_native_samples(self, batch: Any) -> None:
@@ -228,7 +230,7 @@ class ProbeActor(RecipeActor):
         # Include every full batch at least once and avoid overweighting the first
         # samples. For power-of-two widths this traverses the same reservoir.
         repeats = ((repeats + batches - 1) // batches) * batches
-        times, pack_ms, payload, allocated, history_widths = [], [], [], [], []
+        times, pack_ms, payload, allocated = [], [], [], []
         host: defaultdict[str, list[float]] = defaultdict(list)
         stream: defaultdict[str, list[float]] = defaultdict(list)
         # CUDA event intervals include launch gaps. Never synchronize between stages.
@@ -244,17 +246,16 @@ class ProbeActor(RecipeActor):
         reset_memory_peak()
         for i in range(repeats + 1):
             start = (max(0, i - 1) % batches) * width
-            batch = [
-                _Request(inputs, key, 1, 0, lambda _: None, lambda _: None, lambda: False)
-                for inputs, key in self.samples[start:start + width]
-            ]
+            window = self.samples[start:start + width]
+            roots = [inputs for inputs, _ in window]
+            draw_keys = [key for _, key in window]
             began = perf_counter()
-            packed = self._ensure_prepare_executor().submit(self._prepare_batch, batch).result()
+            packed = self._ensure_prepare_executor().submit(self._prepare_drawn_batch, roots, draw_keys).result()
             elapsed = perf_counter() - began
             materialize()
             marks.clear()
             mark("start")
-            draws = super()._sample(batch, packed, mark=mark)
+            draws = super()._sample((), packed, mark=mark)
             mark("end")
             materialize()
             duration = perf_counter() - marks[0][1]
@@ -271,10 +272,10 @@ class ProbeActor(RecipeActor):
                 if cuda:
                     stream["total"].append(events[0].elapsed_time(events[len(marks) - 1]))
                 pack_ms.append(elapsed * 1000)
-                history_widths.append(0)
-                payload.append(0)
-                allocated.append(0)
-            del batch, packed
+                p_bytes, a_bytes = entity_bytes(packed.root_plan.entities, [r.prepared.entities for r in roots])
+                payload.append(p_bytes)
+                allocated.append(a_bytes)
+            del window, roots, draw_keys, packed
         return {
             "width": width, "status": "measured", "warmup_batches": 1,
             "distinct_measured_roots": min(repeats, batches) * width,
@@ -282,9 +283,9 @@ class ProbeActor(RecipeActor):
             "device_peak_bytes": memory_peak(), "cuda_stream_ms": distribution(stream["total"]),
             "stages": {name: {"host_ms": distribution(values), "cuda_stream_ms": distribution(stream[name])}
                        for name, values in host.items() if name != "end"},
-            "history_widths": distribution(history_widths), "settled_pack_ms": distribution(pack_ms),
-            "settled_entity_payload_bytes": distribution(payload),
-            "settled_entity_new_storage_bytes": distribution(allocated),
+            "root_pack_ms": distribution(pack_ms),
+            "root_entity_payload_bytes": distribution(payload),
+            "root_entity_new_storage_bytes": distribution(allocated),
         }
 
 
@@ -377,7 +378,7 @@ async def measure_frozen(
                 "shapes": {
                     **{key: distribution([row[i] for row in actor.shapes])
                        for i, key in enumerate(("entities", "actions", "terms"))},
-                    "history": distribution([index for count in game_decisions for index in range(count)]),
+                    "decision_index": distribution([index for count in game_decisions for index in range(count)]),
                 },
                 "game_decisions": distribution(game_decisions),
             }

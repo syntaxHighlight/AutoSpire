@@ -65,11 +65,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       exit 1; \
     fi
 
-# Keep the shared library and its Python module alias together.
+# Keep the shared library, its Python module alias, and verified stamp together.
 RUN mkdir -p /opt/native \
     && cp -a vendor/spire-sim/target/campaign/release/libspire_native.so /opt/native/ \
     && cp -a vendor/spire-sim/target/campaign/release/_spire_native.so /opt/native/ \
-    && .venv/bin/python vendor/spire-sim/tools/build_campaign.py --print-native-key > /opt/native/.autospire-native-hash
+    && cp -a vendor/spire-sim/target/campaign/release/.autospire-native-hash /opt/native/
 
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
@@ -80,7 +80,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_PROJECT_ENVIRONMENT=/workspace/AutoSpire/.venv \
     PATH="/workspace/AutoSpire/.venv/bin:/usr/local/bin:${PATH}" \
     AUTOSPIRE_DEVICE="cuda" \
-    AUTOSPIRE_REVISION="${AUTOSPIRE_REVISION}" \
+    AUTOSPIRE_IMAGE_REVISION="${AUTOSPIRE_REVISION}" \
+    AUTOSPIRE_IMAGE_REVISION_FILE="/opt/autospire-image-revision.json" \
     PYTHON_GIL="0" \
     TRITON_DEFAULT_FP_FUSION="1" \
     OMP_NUM_THREADS="1" \
@@ -118,6 +119,26 @@ COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/m
 COPY data/static/v115-mechanisms.json /workspace/AutoSpire/data/static/
 
 WORKDIR /workspace/AutoSpire
+
+# Record image build revision alongside a source-tree digest so runtime entry points
+# re-verify the active Git commit (or clear stale image commits) after in-place updates.
+RUN python - <<'PY'
+import json
+import os
+from pathlib import Path
+from autospire.cli.common import compute_source_tree_digest
+
+root = Path("/workspace/AutoSpire")
+meta = {
+    "revision": os.environ.get("AUTOSPIRE_IMAGE_REVISION") or "unknown",
+    "workspace": str(root),
+    "source_sha256": compute_source_tree_digest(root),
+}
+Path(os.environ["AUTOSPIRE_IMAGE_REVISION_FILE"]).write_text(
+    json.dumps(meta, sort_keys=True) + "\n",
+    encoding="utf-8",
+)
+PY
 
 # Exercise the same catalog loading path as training, without requiring a GPU.
 RUN AUTOSPIRE_DEVICE=cpu python - <<'PY'

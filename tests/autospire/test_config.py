@@ -593,3 +593,23 @@ def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
         TrainingConfig.from_json({**fields, "ppoEpochs": 0})
     with pytest.raises(ValueError, match="targetKl"):
         TrainingConfig.from_json({**fields, "targetKl": 0.0})
+
+
+def test_engine_and_evaluation_configs_reject_unknown_fields() -> None:
+    from autospire.config import EngineConfig, EvaluationConfig
+
+    fields = _base_training_fields()
+    engine = json_object(fields["engine"], "engine")
+    evaluation = json_object(fields["evaluation"], "evaluation")
+
+    with pytest.raises(ValueError, match="Unknown engine fields: decisionBudgt"):
+        EngineConfig.from_json({**engine, "decisionBudgt": 100})
+    with pytest.raises(ValueError, match="Unknown engine fields: extraEngineKey"):
+        TrainingConfig.from_json({**fields, "engine": {**engine, "extraEngineKey": True}})
+
+    with pytest.raises(ValueError, match="Unknown evaluation fields: gready"):
+        EvaluationConfig.from_json({**evaluation, "gready": False})
+    with pytest.raises(ValueError, match="Unknown evaluation fields: gready"):
+        TrainingConfig.from_json({**fields, "evaluation": {**evaluation, "gready": False}})
+    with pytest.raises(ValueError, match="Unknown evaluation.seeds fields: prefx"):
+        EvaluationConfig.from_json({**evaluation, "seeds": {"prefix": "EVAL", "count": 2, "prefx": "typo"}})

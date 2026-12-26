@@ -65,6 +65,28 @@ def _merge_intervals(intervals: list[tuple[int, int]]) -> int:
     return sum(e - s for s, e in _merged_spans(intervals))
 
 
+def _multi_stream_overlap_ns(per_stream_spans: dict[int, list[tuple[int, int]]]) -> int:
+    """Return wall-clock nanoseconds where at least two distinct streams are simultaneously active."""
+    events: list[tuple[int, int]] = []
+    for spans in per_stream_spans.values():
+        for s, e in spans:
+            if e > s:
+                events.append((s, 1))
+                events.append((e, -1))
+    if not events:
+        return 0
+    events.sort()
+    active = 0
+    overlap_ns = 0
+    prev_t = events[0][0]
+    for t, delta in events:
+        if t > prev_t and active >= 2:
+            overlap_ns += t - prev_t
+        active += delta
+        prev_t = t
+    return overlap_ns
+
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return {str(row[1]) for row in rows}
@@ -210,11 +232,14 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
         merged_gpu_spans = _merged_spans(kernel_intervals + memcpy_intervals)
         merged_gpu_ns = sum(e - s for s, e in merged_gpu_spans)
 
-        # Per-stream breakdown and multi-stream overlap.
+        # Per-stream breakdown, wall-clock multi-stream overlap (>=2 streams active), and cumulative parallel saved time.
         stream_rows: list[dict[str, Any]] = []
+        per_stream_spans: dict[int, list[tuple[int, int]]] = {}
         sum_stream_merged_ns = 0
         for sid, ivs in stream_intervals.items():
-            s_merged = _merge_intervals(ivs)
+            spans = _merged_spans(ivs)
+            per_stream_spans[sid] = spans
+            s_merged = sum(e - s for s, e in spans)
             sum_stream_merged_ns += s_merged
             s_total = sum(e - s for s, e in ivs)
             stream_rows.append({
@@ -224,7 +249,8 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
                 "merged_ms": round(s_merged / 1e6, 3),
             })
         stream_rows.sort(key=lambda x: x["merged_ms"], reverse=True)
-        multi_stream_overlap_ms = round(max(0, sum_stream_merged_ns - merged_kernel_ns) / 1e6, 3)
+        multi_stream_overlap_ms = round(_multi_stream_overlap_ns(per_stream_spans) / 1e6, 3)
+        multi_stream_parallel_saved_ms = round(max(0, sum_stream_merged_ns - merged_kernel_ns) / 1e6, 3)
 
         # Attribute GPU idle gaps (>100 us) to the innermost enclosing NVTX stage.
         gap_threshold_ns = 100_000
@@ -297,17 +323,21 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
             row["total_ms"] = round(row["total_ns"] / 1e6, 3)
             row["total_mib"] = round(row["bytes"] / 2**20, 3)
 
+        has_window = window_ns > 0
+        has_kernel_table = "CUPTI_ACTIVITY_KIND_KERNEL" in tables
+        has_gpu_table = has_kernel_table or "CUPTI_ACTIVITY_KIND_MEMCPY" in tables
         return {
             "sqlite": str(sqlite_path),
-            "window_ms": round(window_ns / 1e6, 3),
+            "window_ms": round(window_ns / 1e6, 3) if has_window else None,
             "kernel_launches": len(kernel_intervals),
             "total_kernel_ms": round(total_kernel_ns / 1e6, 3),
             "merged_kernel_ms": round(merged_kernel_ns / 1e6, 3),
             "merged_gpu_ms": round(merged_gpu_ns / 1e6, 3),
-            "gpu_kernel_busy_pct": round(merged_kernel_ns / window_ns * 100, 2) if window_ns else 0.0,
-            "gpu_total_busy_pct": round(merged_gpu_ns / window_ns * 100, 2) if window_ns else 0.0,
+            "gpu_kernel_busy_pct": round(merged_kernel_ns / window_ns * 100, 2) if (has_window and has_kernel_table) else None,
+            "gpu_total_busy_pct": round(merged_gpu_ns / window_ns * 100, 2) if (has_window and has_gpu_table) else None,
             "streams": stream_rows,
             "multi_stream_overlap_ms": multi_stream_overlap_ms,
+            "multi_stream_parallel_saved_ms": multi_stream_parallel_saved_ms,
             "idle_gaps": idle_gaps,
             "nvtx_ranges": top_nvtx,
             "top_kernels": top_kernels,
@@ -319,19 +349,23 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
 
 
 def format_nsys_markdown(summary: dict[str, Any]) -> str:
+    def _fmt(value: float | None, suffix: str = "") -> str:
+        return f"{value:.2f}{suffix}" if value is not None else "n/a"
+
     lines = [
         "# Nsight Systems Summary",
         "",
-        f"- Window: **{summary['window_ms']:.2f} ms** | Kernel launches: **{summary['kernel_launches']}**",
-        f"- True GPU Kernel Busy: **{summary['gpu_kernel_busy_pct']:.2f}%** ({summary['merged_kernel_ms']:.2f} ms merged / {summary['total_kernel_ms']:.2f} ms sum)",
-        f"- True GPU Total Busy (Kernel + Memcpy): **{summary['gpu_total_busy_pct']:.2f}%** ({summary['merged_gpu_ms']:.2f} ms)",
+        f"- Window: **{_fmt(summary['window_ms'], ' ms')}** | Kernel launches: **{summary['kernel_launches']}**",
+        f"- True GPU Kernel Busy: **{_fmt(summary['gpu_kernel_busy_pct'], '%')}** ({summary['merged_kernel_ms']:.2f} ms merged / {summary['total_kernel_ms']:.2f} ms sum)",
+        f"- True GPU Total Busy (Kernel + Memcpy): **{_fmt(summary['gpu_total_busy_pct'], '%')}** ({summary['merged_gpu_ms']:.2f} ms)",
         "",
     ]
     if summary.get("streams"):
         lines.extend([
             "## GPU Stream Concurrency",
             "",
-            f"- Multi-stream kernel overlap: **{summary.get('multi_stream_overlap_ms', 0.0):.2f} ms**",
+            f"- Multi-stream overlap (>=2 streams wall time): **{summary.get('multi_stream_overlap_ms', 0.0):.2f} ms** | "
+            f"Cumulative parallel saved: **{summary.get('multi_stream_parallel_saved_ms', 0.0):.2f} ms**",
             "",
             "| Stream ID | Launches | Merged (ms) | Sum (ms) |",
             "| ---: | ---: | ---: | ---: |",

@@ -487,6 +487,29 @@ class RecipeActor:
         with self._cond:
             self._greedy = bool(greedy)
 
+    def _prepare_drawn_batch(
+        self,
+        roots: Sequence[_RootInputs],
+        draws: Sequence[int],
+        *,
+        root_seconds: float = 0.0,
+    ) -> _PreparedBatch:
+        root_list = list(roots)
+        draw_list = [int(key) for key in draws]
+        root_items = [item.prepared for item in root_list]
+        reused_plan = None
+        if self.graphs is not None:
+            root_plan = self.model.prepare_root_batch(root_items, draw_list, resident=True)
+            if self._greedy:
+                root_plan.sampling.uniforms.fill(-1.0)
+            static = self.graphs.prepare(root_plan)
+            if static is not None:
+                return _PreparedBatch(root_list, draw_list, root_plan, root_seconds, static)
+            reused_plan = root_plan.plan
+        # Keep capacity misses on the packing worker too.
+        root_plan = self.model.prepare_root_batch(root_items, draw_list, resident=False, plan=reused_plan)
+        return _PreparedBatch(root_list, draw_list, root_plan, root_seconds)
+
     def _prepare_batch(self, batch: Sequence[_Request]) -> _PreparedBatch:
         root_seconds = 0.0
         roots = []
@@ -499,19 +522,7 @@ class RecipeActor:
                 root_seconds += elapsed
             roots.append(inputs)
             draws.append(draw_key(item.key))
-        root_items = [item.prepared for item in roots]
-        reused_plan = None
-        if self.graphs is not None:
-            root_plan = self.model.prepare_root_batch(root_items, draws, resident=True)
-            if self._greedy:
-                root_plan.sampling.uniforms.fill(-1.0)
-            static = self.graphs.prepare(root_plan)
-            if static is not None:
-                return _PreparedBatch(roots, draws, root_plan, root_seconds, static)
-            reused_plan = root_plan.plan
-        # Keep capacity misses on the packing worker too.
-        root_plan = self.model.prepare_root_batch(root_items, draws, resident=False, plan=reused_plan)
-        return _PreparedBatch(roots, draws, root_plan, root_seconds)
+        return self._prepare_drawn_batch(roots, draws, root_seconds=root_seconds)
 
     @torch.inference_mode()
     def _sample(

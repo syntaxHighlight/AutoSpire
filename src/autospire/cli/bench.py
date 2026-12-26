@@ -101,6 +101,7 @@ def register(subparsers: Any) -> None:
     bench_parser = subparsers.add_parser(
         "bench",
         help="run or summarize online/frozen benchmarks (use 'bench profile' for nsys/ncu)",
+        allow_abbrev=False,
     )
     add_bench_arguments(bench_parser)
     add_config_option(bench_parser)

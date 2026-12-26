@@ -1170,3 +1170,42 @@ def test_cancelled_packed_batch_does_not_strand_ready_root() -> None:
             assert len(delivered) == 1 and delivered[0].prepared.decision is decision
 
     asyncio.run(exercise())
+
+
+def test_prepare_drawn_batch_matches_native_eager_without_rederiving_key() -> None:
+    from autospire.torch_model.recipe_runtime import _RootInputs
+    from autospire.torch_model.sampling_policy import uniform_from_key
+
+    final_key = draw_key(0)
+    assert uniform_from_key(final_key) < 0.5 < uniform_from_key(draw_key(final_key))
+
+    torch.manual_seed(0)
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    with torch.no_grad():
+        for param in model.parameters():
+            param.zero_()
+
+    decision = _decision("test", 8, "drawn-key", 1)
+    frame = decision.native_frame
+    assert frame is not None
+    raw = frame._raw
+    depth = model.noncombat_map_depth
+    raw_item = (0, "run", None, 0, final_key, 11, False, raw, raw.scene(depth), None, None)
+    native_batch = SimpleNamespace(to_eager_inputs=lambda: [raw_item])
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=1, wait_seconds=0, work_limit=65536) as actor:
+            ordinals, logps = await actor.run(
+                lambda: actor._sample_native_eager(native_batch, depth, read_logps=True),
+            )
+            assert logps is not None
+            prepared = model.prepare_decision(decision)
+            model.scene_encoder.precompile(prepared.encoding)
+            packed = actor._prepare_drawn_batch([_RootInputs(prepared)], [final_key])
+            assert packed.draws == [final_key]
+            draws = await actor.run(lambda: actor._sample((), packed))
+            assert len(draws) == 1
+            assert draws[0].ordinal == ordinals[0] == 0
+            assert draws[0].logp == pytest.approx(logps[0], abs=1e-6)
+
+    asyncio.run(exercise())

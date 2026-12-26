@@ -501,3 +501,131 @@ def test_cli_parses_storage_watch_and_resume_rounds() -> None:
     assert resume_args.rounds == 8192
     assert resume_args.training == Path("configs/training/rloo-48x4-g4-v2.yaml")
     assert resume_args.note == "raise criticLambda"
+
+
+def _walk_parsers(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
+    found = [parser]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                found.extend(_walk_parsers(child))
+    return found
+
+
+def test_all_subparsers_disable_option_abbreviation() -> None:
+    from autospire.cli import build_parser
+
+    parser = build_parser()
+    parsers = _walk_parsers(parser)
+    assert len(parsers) >= 12
+    assert all(p.allow_abbrev is False for p in parsers)
+
+    for bad_argv in (
+        ["train", "R", "--gp", "local"],
+        ["resume", "R", "--sess", "mine"],
+        ["eval", "R", "--keep-s"],
+        ["bench", "online", "out", "--gp", "local"],
+        ["collect", "out", "S1", "--gp", "local"],
+        ["model-info", "--gp", "local"],
+        ["storage", "ls", "--gp", "local"],
+        ["play", "ckpt", "--dev", "cpu"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(bad_argv)
+        assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("argv", [
+    ["train", "R", "--gpu", "local"],
+    ["train", "R", "--gpu=L4", "--keep-session", "--ref=dev", "--max-retries", "3", "--retry-delay", "1.5", "--request-timeout", "30"],
+    ["resume", "R", "-s", "mine", "--storage", "s3://b"],
+    ["resume", "R", "-smine", "--note", "keep"],
+    ["eval", "R", "--session=mine", "--greedy"],
+    ["bench", "online", "out", "--gpu", "local", "--rounds", "2"],
+    ["collect", "out", "--gpu", "local", "--", "--gpu", "seed1"],
+    ["storage", "ls", "--gpu", "local", "--storage", "s3://b"],
+])
+def test_forwarded_command_reparse_has_no_device_dispatch_options(argv: list[str]) -> None:
+    from autospire.cli import _dispatch_if_requested, build_parser
+    from autospire.cli.common import strip_device_options
+
+    parser = build_parser()
+    original = parser.parse_args(argv)
+    assert original.gpu is not None or original.session is not None
+
+    stripped = strip_device_options(argv)
+    reparsed = parser.parse_args(stripped)
+    assert reparsed.gpu is None
+    assert reparsed.session is None
+    assert reparsed.keep_session is False
+    assert reparsed.ref is None
+    assert reparsed.max_retries is None
+    assert reparsed.retry_delay is None
+    assert reparsed.request_timeout is None
+    assert _dispatch_if_requested(reparsed, stripped, parser) is None
+
+
+def test_sync_runtime_revision_verifies_container_source_and_git_replacements(tmp_path: Path) -> None:
+    import subprocess
+
+    from autospire.cli.common import compute_source_tree_digest, sync_runtime_revision
+
+    workspace = tmp_path / "AutoSpire"
+    (workspace / "src/autospire").mkdir(parents=True)
+    (workspace / "src/autospire/__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (workspace / "pyproject.toml").write_text('name = "autospire"\n', encoding="utf-8")
+    meta_path = tmp_path / "autospire-image-revision.json"
+    old_commit = "1" * 40
+    meta_path.write_text(
+        json.dumps({
+            "revision": old_commit,
+            "workspace": str(workspace),
+            "source_sha256": compute_source_tree_digest(workspace),
+        }),
+        encoding="utf-8",
+    )
+
+    # 1. Unmodified container image uses the verified image revision (ignoring __pycache__).
+    (workspace / "src/autospire/__pycache__").mkdir()
+    (workspace / "src/autospire/__pycache__/__init__.cpython-314.pyc").write_bytes(b"bytecode")
+    env = {"AUTOSPIRE_IMAGE_REVISION": old_commit, "AUTOSPIRE_IMAGE_REVISION_FILE": str(meta_path)}
+    assert sync_runtime_revision(env=env, project_root=workspace) == old_commit
+    assert env["AUTOSPIRE_REVISION"] == old_commit
+
+    # 2. In-place non-Git replacement (e.g., tarball overwrite) invalidates stale image commit.
+    (workspace / "src/autospire/__init__.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert sync_runtime_revision(env=env, project_root=workspace) is None
+    assert "AUTOSPIRE_REVISION" not in env
+
+    # 3. In-place Git checkout resolves actual current Git commit rather than stale image build commit.
+    git_env = {
+        **dict(subprocess.os.environ),
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=workspace, env=git_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=workspace, env=git_env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=workspace, env=git_env, check=True)
+    new_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=workspace, text=True).strip()
+    assert new_commit != old_commit
+
+    env_with_stale = {
+        "AUTOSPIRE_IMAGE_REVISION": old_commit,
+        "AUTOSPIRE_IMAGE_REVISION_FILE": str(meta_path),
+        "AUTOSPIRE_REVISION": old_commit,
+    }
+    assert sync_runtime_revision(env=env_with_stale, project_root=workspace) == new_commit
+    assert env_with_stale["AUTOSPIRE_REVISION"] == new_commit
+
+    # 4. Non-container explicit AUTOSPIRE_REVISION override is preserved untouched.
+    explicit_env = {"AUTOSPIRE_REVISION": "explicit-sha"}
+    assert sync_runtime_revision(env=explicit_env, project_root=workspace, metadata_path=tmp_path / "absent.json") == "explicit-sha"
+    assert explicit_env["AUTOSPIRE_REVISION"] == "explicit-sha"
+
+    # 5. Dockerfile does not bake sticky AUTOSPIRE_REVISION into runtime ENV.
+    dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8")
+    assert 'AUTOSPIRE_REVISION="${AUTOSPIRE_REVISION}"' not in dockerfile
+    assert 'AUTOSPIRE_IMAGE_REVISION="${AUTOSPIRE_REVISION}"' in dockerfile
+    assert "AUTOSPIRE_IMAGE_REVISION_FILE=" in dockerfile
