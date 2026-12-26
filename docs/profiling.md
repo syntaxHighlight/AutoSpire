@@ -26,7 +26,7 @@ CUDA 的提交事件用 `round_peak_device_active_bytes` 和 `peak_device_active
 
 eager 的准备也计入设备执行线程时间。该线程运行时，驱动线程可能在取下一批、准备、等待或回收上一批。原生路径未单独测量 Python 队列等待、根准备、结算准备和旧调度器的 `device_service_ms`，对应字段为 `null`。需要核对 GPU 执行时长时，使用下文的 Nsight 工具。
 
-`graph_buckets` 按实际回放桶宽记录次数 `replays`、主干有效行 `valid_rows`、容量 `capacity_rows` 和填充率 `fill_fraction`。有效行读取主机上累积序列长度的末项，包含场景摘要。每次回放的容量为桶宽乘以 64。普通执行和回退均不占用回放容量。启用静态图时，`resident_eager_batches` 统计回退批次。基准的 `graph_fill_fraction` 用所有测量桶的 `graph_valid_rows` 总量除以 `graph_capacity_rows` 总量，没有图回放时为 `null`。
+`graph_buckets` 按实际回放桶标识记录次数 `replays`、主干有效行 `valid_rows`、容量 `capacity_rows` 和填充率 `fill_fraction`。标准桶（主干容量等于桶宽乘以 64）以桶宽命名，解耦主干容量的紧凑子桶以 `<桶宽>@<主干容量>` 命名（如 `64@2048`、`64@3072`）。有效行读取主机上累积序列长度的末项，包含场景摘要。普通执行和回退均不占用回放容量。启用静态图时，`resident_eager_batches` 统计回退批次。基准的 `graph_fill_fraction` 用所有测量桶的 `graph_valid_rows` 总量除以 `graph_capacity_rows` 总量，没有图回放时为 `null`。
 
 `autospire bench frozen` 在引擎取批时记录实体行、动作数和词项数，以终局有效决策数交叉核对。它在采集后只准备保留的回放样本，准备过程不计入采集或回放耗时。原生调度器未提供排队时长和就绪队列深度，阶段报告中的相应分布没有样本。
 

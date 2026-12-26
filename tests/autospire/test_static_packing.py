@@ -19,7 +19,7 @@ from autospire.representation.packing import (
 )
 from autospire.representation.recipe_steps import OperandRoutes
 from autospire.representation.scene_layout import SceneEncoding
-from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS, prepare_backbone, run_backbone
+from autospire.torch_model.actor_graph import prepare_backbone, run_backbone
 from autospire.torch_model.layers import policy_norm
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.scene_encoder import PreparedScene
@@ -28,6 +28,7 @@ from autospire.torch_model.static_actions import (
     sample_actions,
     static_actions_layout,
 )
+from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS
 from autospire.torch_model.visible_round import VisibleRound
 from kernels.torch_device import DeviceColumns, cuda_graph_capture
 from kernels.torch_scene_attention import PackedSceneAttention
@@ -339,7 +340,9 @@ def _alloc_out(layout: tuple[tuple[int, object], ...]) -> tuple[np.ndarray, ...]
 
 
 def test_actor_graph_dense_buckets() -> None:
-    assert _ACTOR_GRAPH_BUCKETS == (4, 8, 16, 24, 32, 48, 64, 128)
+    assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS) == (
+        "4", "8", "16", "24", "32", "48", "64@2048", "64@3072", "64", "128",
+    )
 
 def test_pack_static_entities_and_gathers_matches_numpy() -> None:
     from autospire.engine.native import load_native_extension

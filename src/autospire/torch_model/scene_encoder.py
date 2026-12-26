@@ -119,7 +119,7 @@ class PreparedScene:
     cold_kv_starts: tuple[int, ...] = ()
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _scene_bucket(rows_or_spec: int | StaticSceneBucketSpec) -> PreparedScene:
     """Static column layout. Edge counts never contribute a graph cache key."""
     spec = default_scene_bucket(rows_or_spec) if isinstance(rows_or_spec, int) else rows_or_spec

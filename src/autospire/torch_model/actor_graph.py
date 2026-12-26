@@ -26,8 +26,13 @@ from .layers import (
 )
 from .sampling_policy import PreparedRootBatch, SamplingPolicy
 from .scene_encoder import PreparedScene, _scene_bucket
-from .static_actions import DENSE_ACTION_BUCKET, prepare_actions_direct, sample_actions, static_actions_layout
-from .static_buckets import default_action_bucket, default_scene_bucket
+from .static_actions import prepare_actions_direct, sample_actions, static_actions_layout
+from .static_buckets import (
+    ACTOR_GRAPH_BUCKETS,
+    StaticActorBucketSpec,
+    default_action_bucket,
+    default_scene_bucket,
+)
 
 if TYPE_CHECKING:
     from autospire.representation.packing import PackedScenePlan, PreparedRecipeBatch
@@ -208,12 +213,24 @@ class _Host:
 
 @dataclass(slots=True)
 class StaticRoot:
-    batch: int
+    spec: StaticActorBucketSpec
     scene: PreparedScene
     host: _Host
     layout: tuple[tuple[int, torch.dtype], ...]
     backbone_end: int
     slot_index: int = 0
+
+    @property
+    def batch(self) -> int:
+        return self.spec.batch
+
+    @property
+    def backbone_cap(self) -> int:
+        return self.spec.backbone_cap
+
+    @property
+    def bucket_label(self) -> str:
+        return self.spec.label
 
     def forward(
         self, model: SamplingPolicy, inputs: torch.Tensor,
@@ -247,11 +264,9 @@ class InFlight:
     read_logps: bool = True
 
 
-# Keep the normal map budget at 64 roots. The last bucket is allocated
+# Keep the normal map budget at 64 roots. The dense bucket (128) is allocated
 # only when a dense batch overflows the regular static columns.
-_REGULAR_BUCKETS = (4, 8, 16, 24, 32, 48, 64)
-_ACTOR_GRAPH_BUCKETS = (*_REGULAR_BUCKETS, DENSE_ACTION_BUCKET)
-_SCENE_ROWS_PER_ROOT = 96
+_MAX_REGULAR_BATCH = 64
 
 
 class _BucketOverflow:
@@ -265,44 +280,45 @@ class ActorGraphs:
     def __init__(self, model: SamplingPolicy, *, host_slots: int = 4) -> None:
         self.model = model
         self._host_slots = max(2, host_slots)
-        self._hosts: dict[int, tuple[_Host, ...]] = {}
-        self._layouts: dict[int, tuple[tuple[tuple[int, torch.dtype], ...], int]] = {}
-        self._turn: dict[int, int] = {}
+        self._hosts: dict[StaticActorBucketSpec, tuple[_Host, ...]] = {}
+        self._layouts: dict[StaticActorBucketSpec, tuple[tuple[tuple[int, torch.dtype], ...], int]] = {}
+        self._turn: dict[StaticActorBucketSpec, int] = {}
         self._slot_lock = threading.Lock()
 
-    def _bucket_layout(self, batch: int) -> tuple[tuple[tuple[int, torch.dtype], ...], int] | None:
-        cached = self._layouts.get(batch)
+    def _bucket_layout(
+        self, bucket: StaticActorBucketSpec,
+    ) -> tuple[tuple[tuple[int, torch.dtype], ...], int] | None:
+        cached = self._layouts.get(bucket)
         if cached is not None:
             return cached
-        rows, terms = batch * _SCENE_ROWS_PER_ROOT, batch * 1536
-        shape = _scene_bucket(rows)
-        backbone_layout = static_backbone_layout(self.model, batch, batch * 64)
+        shape = _scene_bucket(bucket.scene_rows)
+        backbone_layout = static_backbone_layout(self.model, bucket.batch, bucket.backbone_cap)
         if backbone_layout is None:
             return None
-        actions_layout = static_actions_layout(batch)
+        actions_layout = static_actions_layout(bucket.batch)
         layout = (
-            (terms, torch.int32),
-            (rows + 1, torch.int32),
-            (terms, torch.float32),
+            (bucket.terms, torch.int32),
+            (bucket.scene_rows + 1, torch.int32),
+            (bucket.terms, torch.float32),
             (sum(shape.lengths), torch.int32),
             (sum(shape.sizes), torch.float32),
-            (batch * 64, torch.int32),
-            (batch * 64, torch.int32),
+            (bucket.backbone_cap, torch.int32),
+            (bucket.backbone_cap, torch.int32),
             *backbone_layout,
             *actions_layout,
         )
         backbone_end = 7 + len(backbone_layout)
         spec = (layout, backbone_end)
-        self._layouts[batch] = spec
+        self._layouts[bucket] = spec
         return spec
 
-    def _graph_key(self, batch: int) -> tuple[int, int, tuple[int, ...], bool]:
-        return (-batch, 0, tuple(self.model._actor_order), True)
+    def _graph_key(self, bucket: StaticActorBucketSpec) -> tuple[int, int, tuple[int, ...], bool]:
+        return (-bucket.batch, bucket.backbone_cap, tuple(self.model._actor_order), True)
 
     def prepare(self, root: PreparedRootBatch) -> StaticRoot | None:
         model = self.model
         n_items = len(root.plan.output_spans)
-        if (n_items > _REGULAR_BUCKETS[-1]
+        if (n_items > _MAX_REGULAR_BATCH
                 or not cuda_graph_enabled() or model._head_width > 64
                 or model.entities.compute_dtype != torch.bfloat16
                 or not model._frozen_cache_valid
@@ -315,14 +331,14 @@ class ActorGraphs:
         replay_only = model.scene.graph_replay_only
         cache = model.scene._cuda_graphs
         skipped_uncaptured = False
-        for batch in _ACTOR_GRAPH_BUCKETS:
-            if (n_items > batch or size > batch * 1536
-                    or total_rows >= batch * _SCENE_ROWS_PER_ROOT or span > batch * 64):
+        for bucket in ACTOR_GRAPH_BUCKETS:
+            if (n_items > bucket.batch or size > bucket.terms
+                    or total_rows >= bucket.scene_rows or span > bucket.backbone_cap):
                 continue
-            if replay_only and self._graph_key(batch) not in cache:
+            if replay_only and self._graph_key(bucket) not in cache:
                 skipped_uncaptured = True
                 continue
-            prepared = self._prepare_bucket(root, parts, batch)
+            prepared = self._prepare_bucket(root, parts, bucket)
             if isinstance(prepared, _BucketOverflow):
                 continue
             return prepared
@@ -331,19 +347,19 @@ class ActorGraphs:
         return None
 
     def _claim_host(
-        self, batch: int, layout: tuple[tuple[int, torch.dtype], ...],
+        self, bucket: StaticActorBucketSpec, layout: tuple[tuple[int, torch.dtype], ...],
     ) -> tuple[_Host, int] | None:
         with self._slot_lock:
-            if batch not in self._hosts:
-                self._hosts[batch] = tuple(_Host.allocate(layout, batch) for _ in range(self._host_slots))
-                self._turn[batch] = 0
-            hosts = self._hosts[batch]
-            start = self._turn[batch]
+            if bucket not in self._hosts:
+                self._hosts[bucket] = tuple(_Host.allocate(layout, bucket.batch) for _ in range(self._host_slots))
+                self._turn[bucket] = 0
+            hosts = self._hosts[bucket]
+            start = self._turn[bucket]
             for offset in range(self._host_slots):
                 idx = (start + offset) % self._host_slots
                 if not hosts[idx].busy:
                     hosts[idx].busy = True
-                    self._turn[batch] = (idx + 1) % self._host_slots
+                    self._turn[bucket] = (idx + 1) % self._host_slots
                     return hosts[idx], idx
         return None
 
@@ -357,7 +373,7 @@ class ActorGraphs:
         """Pack a Rust PyActorBatch directly into a free pinned _Host slab."""
         model = self.model
         n_items = len(batch_obj.slots)
-        if (n_items > _REGULAR_BUCKETS[-1]
+        if (n_items > _MAX_REGULAR_BATCH
                 or not cuda_graph_enabled() or model._head_width > 64
                 or model.entities.compute_dtype != torch.bfloat16
                 or not model._frozen_cache_valid):
@@ -376,27 +392,26 @@ class ActorGraphs:
         replay_only = model.scene.graph_replay_only
         cache = model.scene._cuda_graphs
         skipped_uncaptured = False
-        for b in _ACTOR_GRAPH_BUCKETS:
-            if (n_items > b or size > b * 1536
-                    or total_rows >= b * _SCENE_ROWS_PER_ROOT or span > b * 64):
+        for bucket in ACTOR_GRAPH_BUCKETS:
+            if (n_items > bucket.batch or size > bucket.terms
+                    or total_rows >= bucket.scene_rows or span > bucket.backbone_cap):
                 continue
-            if replay_only and self._graph_key(b) not in cache:
+            if replay_only and self._graph_key(bucket) not in cache:
                 skipped_uncaptured = True
                 continue
-            spec = self._bucket_layout(b)
+            spec = self._bucket_layout(bucket)
             if spec is None:
                 return None
             layout, backbone_end = spec
-            claimed = self._claim_host(b, layout)
+            claimed = self._claim_host(bucket, layout)
             if claimed is None:
                 return None
             host, turn = claimed
-            rows = b * _SCENE_ROWS_PER_ROOT
-            scene_spec = default_scene_bucket(rows)
-            act_spec = default_action_bucket(b)
+            scene_spec = default_scene_bucket(bucket.scene_rows)
+            act_spec = default_action_bucket(bucket.batch)
             try:
                 ok = batch_obj.pack_static_into(
-                    b,
+                    bucket.batch,
                     model._entity_offset,
                     (
                         scene_spec.rows,
@@ -418,24 +433,24 @@ class ActorGraphs:
             if not ok:
                 self._release_host(host)
                 continue
-            scene = replace(_scene_bucket(rows), indices=host.views[3], weights=host.views[4])
-            return StaticRoot(b, scene, host, layout, backbone_end, slot_index=turn)
+            scene = replace(_scene_bucket(bucket.scene_rows), indices=host.views[3], weights=host.views[4])
+            return StaticRoot(bucket, scene, host, layout, backbone_end, slot_index=turn)
         if skipped_uncaptured:
             cache.fallbacks += 1
         return None
 
     def _prepare_bucket(
-        self, root: PreparedRootBatch, parts: Sequence[PreparedRecipeBatch], batch: int,
+        self, root: PreparedRootBatch, parts: Sequence[PreparedRecipeBatch], bucket: StaticActorBucketSpec,
     ) -> StaticRoot | _BucketOverflow | None:
         model = self.model
-        rows = batch * _SCENE_ROWS_PER_ROOT
-        spec = self._bucket_layout(batch)
+        rows = bucket.scene_rows
+        spec = self._bucket_layout(bucket)
         if spec is None:
             return None
         layout, backbone_end = spec
         # Multi-worker CPU packing claims a free host slab under _slot_lock;
         # GPU sample() releases it after done.synchronize() + readback.
-        claimed = self._claim_host(batch, layout)
+        claimed = self._claim_host(bucket, layout)
         if claimed is None:
             return None
         host, turn = claimed
@@ -452,13 +467,13 @@ class ActorGraphs:
             assert scene.indices is not None and scene.weights is not None
             actions = prepare_actions_direct(
                 root.raw_action_items, root.scene.starts, root.plan.output_spans,
-                model._entity_offset, root.sampling.uniforms, root.sampling.width, batch,
+                model._entity_offset, root.sampling.uniforms, root.sampling.width, bucket.batch,
                 out=views[backbone_end:],
             )
             if actions is None:
                 self._release_host(host)
                 return _BUCKET_OVERFLOW
-            backbone = prepare_backbone(model, root.plan, batch, batch * 64, out=views[7:backbone_end])
+            backbone = prepare_backbone(model, root.plan, bucket.batch, bucket.backbone_cap, out=views[7:backbone_end])
             if backbone is None:
                 self._release_host(host)
                 return _BUCKET_OVERFLOW
@@ -474,7 +489,7 @@ class ActorGraphs:
         except BaseException:
             self._release_host(host)
             raise
-        return StaticRoot(batch, scene, host, layout, backbone_end, slot_index=turn)
+        return StaticRoot(bucket, scene, host, layout, backbone_end, slot_index=turn)
 
     def release(self, plan: StaticRoot) -> None:
         self._release_host(plan.host)
@@ -498,7 +513,7 @@ class ActorGraphs:
     ) -> _Captured | None:
         model = self.model
         cache = model.scene._cuda_graphs
-        key = self._graph_key(plan.batch)
+        key = self._graph_key(plan.spec)
         host = plan.host
         entry: _Captured | None = cache.get(key)
         if entry is None:

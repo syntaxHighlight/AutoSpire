@@ -197,8 +197,9 @@ class RecipeActor:
         self._event_gen = 0
         self._batches: Counter[int] = Counter()
         self._triggers: Counter[str] = Counter()
-        self._graph_replays: Counter[int] = Counter()
-        self._graph_rows: Counter[int] = Counter()
+        self._graph_replays: Counter[str] = Counter()
+        self._graph_rows: Counter[str] = Counter()
+        self._graph_capacity: Counter[str] = Counter()
         self.reset_metrics()
         self._scheduler_thread: threading.Thread | None = None
 
@@ -421,8 +422,8 @@ class RecipeActor:
         buckets: JSONObject = {}
         for bucket, count in sorted(self._graph_replays.items()):
             rows = self._graph_rows[bucket]
-            capacity = count * bucket * 64
-            buckets[str(bucket)] = {
+            capacity = self._graph_capacity[bucket]
+            buckets[bucket] = {
                 "replays": count, "valid_rows": rows, "capacity_rows": capacity, "fill_fraction": rows / capacity,
             }
         return {
@@ -451,6 +452,7 @@ class RecipeActor:
         self._triggers.clear()
         self._graph_replays.clear()
         self._graph_rows.clear()
+        self._graph_capacity.clear()
         self._native_driven = False
         self._native_take = self._native_prepare = self._native_wait = self._native_submit = 0.0
         self._resident_eager_batches = 0
@@ -780,9 +782,11 @@ class RecipeActor:
         if flight is not None:
             # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
             rows = int(plan.host.views[7][-1])
+            label = plan.bucket_label
             with self._lock:
-                self._graph_replays[plan.batch] += 1
-                self._graph_rows[plan.batch] += rows
+                self._graph_replays[label] += 1
+                self._graph_rows[label] += rows
+                self._graph_capacity[label] += plan.backbone_cap
         return flight
 
     @torch.inference_mode()

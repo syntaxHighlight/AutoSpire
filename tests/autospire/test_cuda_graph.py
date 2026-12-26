@@ -33,13 +33,15 @@ def test_summary_graph_transfers_only_ordinals_and_releases_slab() -> None:
     from unittest.mock import Mock
 
     from autospire.torch_model.actor_graph import ActorGraphs
+    from autospire.torch_model.static_buckets import default_actor_bucket
 
     cache = {}
     graphs = ActorGraphs(SimpleNamespace(scene=SimpleNamespace(_cuda_graphs=cache), _actor_order=[]))
+    bucket = default_actor_bucket(4)
     draws = torch.tensor([[2.0, 0.0, 1.0, 0.0], [-0.7, 0.0, -1.2, 0.0]])
-    cache[graphs._graph_key(4)] = SimpleNamespace(inputs=Mock(), graph=Mock(), outputs=(draws, None))
+    cache[graphs._graph_key(bucket)] = SimpleNamespace(inputs=Mock(), graph=Mock(), outputs=(draws, None))
     host = SimpleNamespace(inputs=Mock(), results=torch.full_like(draws, 99), done=Mock(), busy=True)
-    plan = SimpleNamespace(batch=4, host=host)
+    plan = SimpleNamespace(spec=bucket, batch=bucket.batch, host=host)
     flight = graphs.launch_native(plan, [1, 2, 3], [3, 4, 5], None, read_logps=False)
     assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], None)
     assert host.results[1].tolist() == [99] * 4 and not host.busy

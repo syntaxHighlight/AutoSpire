@@ -281,7 +281,10 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
             return None
         starts = np.full(buckets[i] + 1, rows[i], dtype=np.int32)
         host = SimpleNamespace(views=(None,) * 7 + (starts,))
-        return SimpleNamespace(batch=buckets[i], host=host, slots=batch.slots)
+        return SimpleNamespace(
+            batch=buckets[i], backbone_cap=buckets[i] * 64, bucket_label=str(buckets[i]),
+            host=host, slots=batch.slots,
+        )
 
     def launch(plan, keys, counts, visible, read_logps):
         assert read_logps
@@ -455,18 +458,19 @@ def test_actor_prefetches_on_quorum_deadline_or_producer_drain(monkeypatch: pyte
 
 
 def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS, _BUCKET_OVERFLOW, ActorGraphs
+    from autospire.torch_model.actor_graph import _BUCKET_OVERFLOW, ActorGraphs
+    from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS, default_actor_bucket
 
-    assert _ACTOR_GRAPH_BUCKETS[:4] == (4, 8, 16, 24)
+    assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS[:4]) == ("4", "8", "16", "24")
     model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
     model.entities.compute_dtype = torch.bfloat16
     model._frozen_cache_valid = True
     graphs = ActorGraphs(model, host_slots=2)
     monkeypatch.setattr("autospire.torch_model.actor_graph.cuda_graph_enabled", lambda: True)
-    seen_buckets: list[int] = []
+    seen_buckets: list[str] = []
 
-    def fake_layout(batch: int):
-        seen_buckets.append(batch)
+    def fake_layout(bucket):
+        seen_buckets.append(bucket.label)
         return None  # Stop after bucket selection without touching CUDA buffers.
 
     monkeypatch.setattr(graphs, "_bucket_layout", fake_layout)
@@ -484,8 +488,8 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
 
     # Verify bucket selection stops at first valid bucket when _prepare_bucket succeeds.
     sentinel = object()
-    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, batch: (
-        seen_buckets.append(batch) or sentinel  # type: ignore[func-returns-value]
+    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, bucket: (
+        seen_buckets.append(bucket.label) or sentinel  # type: ignore[func-returns-value]
     ))
 
     def fake_root_n(size: int, span: int, row_count: int, count: int):
@@ -500,40 +504,41 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert graphs.prepare(fake_root_n(size=500, span=300, row_count=64, count=3)) is sentinel
     # Dense 5-slot batch exceeding bucket 8 terms (8*1536=12288) promotes to bucket 16.
     assert graphs.prepare(fake_root_n(size=13_000, span=100, row_count=64, count=5)) is sentinel
-    # Folded entities exceeding bucket 4 rows (4*96=384) with tiny span promote to bucket 8.
-    assert graphs.prepare(fake_root_n(size=500, span=16, row_count=400, count=4)) is sentinel
+    # Folded entities exceeding bucket 4 rows (4*144=576) with tiny span promote to bucket 8.
+    assert graphs.prepare(fake_root_n(size=500, span=16, row_count=600, count=4)) is sentinel
+    # Late-game 64-slot batch with dense raw rows (8500) and compact span (2600) hits 64@3072, not 128.
+    assert graphs.prepare(fake_root_n(size=75_000, span=2600, row_count=8500, count=64)) is sentinel
     # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
-    tried: list[int] = []
+    tried: list[str] = []
 
-    def fail_bucket_4(root, parts, batch):
-        tried.append(batch)
-        return _BUCKET_OVERFLOW if batch == 4 else sentinel
+    def fail_bucket_4(root, parts, bucket):
+        tried.append(bucket.label)
+        return _BUCKET_OVERFLOW if bucket.label == "4" else sentinel
 
     monkeypatch.setattr(graphs, "_prepare_bucket", fail_bucket_4)
     assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    assert tried == [4, 8]
+    assert tried == ["4", "8"]
 
-    # The L4 run had dense batches below the 64-request limit that passed
-    # the span/row checks but overflowed a packed column in bucket 64.
+    # Dense batch exceeding bucket 64@3072 span (3184) tries 64 before falling back to 128.
     tried.clear()
 
-    def dense_columns(root, parts, batch):
-        tried.append(batch)
-        return _BUCKET_OVERFLOW if batch == 64 else sentinel
+    def dense_columns(root, parts, bucket):
+        tried.append(bucket.label)
+        return _BUCKET_OVERFLOW if bucket.label == "64" else sentinel
 
     monkeypatch.setattr(graphs, "_prepare_bucket", dense_columns)
     dense = fake_root_n(size=40_000, span=3184, row_count=3851, count=56)
     assert graphs.prepare(dense) is sentinel
-    assert tried == [64, 128]
+    assert tried == ["64", "128"]
 
     # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
-    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, batch: (
-        seen_buckets.append(batch) or sentinel  # type: ignore[func-returns-value]
+    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, bucket: (
+        seen_buckets.append(bucket.label) or sentinel  # type: ignore[func-returns-value]
     ))
-    model.scene._cuda_graphs.put(graphs._graph_key(16), object())
+    model.scene._cuda_graphs.put(graphs._graph_key(default_actor_bucket(16)), object())
     model.scene.seal_cuda_graphs()
     assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    assert seen_buckets == [4, 8, 16, 8, 16]
+    assert seen_buckets == ["4", "8", "16", "8", "64@3072", "16"]
 
 
 def test_actor_prepares_only_one_batch_ahead_and_drains_cancelled_work(monkeypatch: pytest.MonkeyPatch) -> None:

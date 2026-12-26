@@ -187,7 +187,7 @@ def test_native_services_and_graph_fill_use_measured_totals(tmp_path: Path) -> N
             graph_buckets={"4": {"replays": n, "valid_rows": 128, "capacity_rows": n * 256}},
         )
         if n == 3:
-            actor["graph_buckets"]["8"] = {"replays": 1, "valid_rows": 384, "capacity_rows": 512}
+            actor["graph_buckets"]["64@3072"] = {"replays": 1, "valid_rows": 2304, "capacity_rows": 3072}
             actor["resident_eager_batches"] -= 1
         path.write_text(json.dumps(data))
 
@@ -202,11 +202,11 @@ def test_native_services_and_graph_fill_use_measured_totals(tmp_path: Path) -> N
     assert summary["graph_buckets"]["4"] == {
         "replays": 5, "valid_rows": 256, "capacity_rows": 1280, "fill_fraction": 0.2,
     }
-    assert summary["graph_buckets"]["8"]["fill_fraction"] == 0.75
+    assert summary["graph_buckets"]["64@3072"]["fill_fraction"] == 0.75
     assert summary["graph_replays"] == 6
-    assert summary["graph_valid_rows"] == 640
-    assert summary["graph_capacity_rows"] == 1792
-    assert summary["graph_fill_fraction"] == 640 / 1792
+    assert summary["graph_valid_rows"] == 2560
+    assert summary["graph_capacity_rows"] == 4352
+    assert summary["graph_fill_fraction"] == 2560 / 4352
     assert summarize_online(tmp_path, 1, 1)["actor"]["graph_fill_fraction"] == 128 / 512
 
 

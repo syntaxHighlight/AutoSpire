@@ -206,7 +206,7 @@ def _actor(rows: list[Row]) -> Row:
             count = integer(usage, "replays")
             used = integer(usage, "valid_rows")
             slots = integer(usage, "capacity_rows")
-            if int(bucket) <= 0 or used > slots:
+            if not bucket.strip() or slots <= 0 or used > slots:
                 raise ValueError("Inconsistent actor graph rows")
             replay_count += count
             replays[bucket] += count
