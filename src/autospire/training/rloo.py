@@ -107,6 +107,7 @@ def _compute_update(
     has_signal_grad = False
     max_error: float | None = None
     multi_episode_batches = max_width = 0
+    credit: _RoundCredit | None = None
     try:
         has_visible_rows = visible_round is not None and len(visible_round.rows) > 0
         if has_visible_rows:
@@ -135,8 +136,12 @@ def _compute_update(
             on_phase_a_started=_prefetch_phase_b,
             adaptive_schedules=adaptive_schedules,
         )
-        advantages_by_episode = build_policy_advantages(episodes, credit.advantages, options)
-        policy_scales = compute_policy_scales(episodes, options)
+        if credit.policy_advantages is None:
+            credit.policy_advantages = build_policy_advantages(episodes, credit.advantages, options)
+        advantages_by_episode = credit.policy_advantages
+        if credit.policy_scales is None:
+            credit.policy_scales = compute_policy_scales(episodes, options)
+        policy_scales = credit.policy_scales
         if has_visible_rows:
             assert visible_round is not None
             visible_round.release()
@@ -151,6 +156,7 @@ def _compute_update(
         critic_decisions = round_stats.critic_decisions
         head_scales = round_stats.head_scales
 
+        cache_batch_metadata = options.ppo_epochs > 1
         for index, batch in enumerate(batches):
             prepared_batch: PreparedTrainingBatch | None = None
             if reusing_prepared:
@@ -175,6 +181,8 @@ def _compute_update(
             elif cached_prepared is not None:
                 prepared_batch = model.prepare_training_batch(batch.requests, critic_inputs=batch.private)
             if cached_prepared is not None and not reusing_prepared:
+                assert prepared_batch is not None
+                prepared_batch = prepared_batch.bind_device(device)
                 cached_prepared[index] = prepared_batch
             width = len(batch.blocks)
             multi_episode_batches += width > 1
@@ -191,7 +199,7 @@ def _compute_update(
                 reports=reports, debug_validation=debug_validation,
                 audit_behavior=audit_behavior, off_policy=off_policy, advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
-                batch_index=index,
+                batch_index=index if cache_batch_metadata else None,
             )
             if sample_actor and calibrator is not None:
                 calibrator.observe(
@@ -202,6 +210,10 @@ def _compute_update(
             has_signal_grad |= did_bwd
             if batch_error is not None:
                 max_error = batch_error if max_error is None else max(max_error, batch_error)
+    except BaseException:
+        if cached_credit is None and credit is not None:
+            credit.clear_device_caches()
+        raise
     finally:
         for fut in pending_futures:
             fut.cancel()
@@ -406,7 +418,8 @@ def train_rloo(
     active_executor = host_executor if host_executor is not None else scoped_pool
     try:
         for epoch_index in range(options.ppo_epochs):
-            _zero_all_grads(model, optimizer)
+            if epoch_index == 0:
+                _zero_all_grads(model, optimizer)
             try:
                 metrics, has_grads, epoch_credit = _compute_update(
                     model, episodes, groups=groups, tied_groups=tied_groups,
@@ -445,7 +458,7 @@ def train_rloo(
                 model.advance_scene_ema(options.scene_encoder_ema_decay)
     finally:
         if cached_credit is not None:
-            cached_credit.batch_report_cache.clear()
+            cached_credit.clear_device_caches()
         if cached_prepared is not None:
             cached_prepared.clear()
         if scoped_pool is not None:

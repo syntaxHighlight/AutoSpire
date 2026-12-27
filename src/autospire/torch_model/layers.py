@@ -208,6 +208,23 @@ def _residual_norm(
     return tokens, _projection_norm(layer, tokens, delta.dtype)
 
 
+def _residual_norm_add2(
+    tokens: torch.Tensor, delta1: torch.Tensor, delta2: torch.Tensor, layer: nn.RMSNorm, *, fused: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if (
+        fused
+        and tokens.is_cuda
+        and delta1.dtype == torch.bfloat16
+        and delta2.dtype == torch.bfloat16
+        and layer.weight is not None
+    ):
+        from kernels._triton_learner import residual_norm_add2
+
+        return residual_norm_add2(tokens, delta1, delta2, layer)
+    tokens = tokens + (delta1 + delta2)
+    return tokens, _projection_norm(layer, tokens, delta1.dtype)
+
+
 def sinusoidal_positions(
     length: int, width: int, dtype: torch.dtype, *, device: torch.device,
 ) -> torch.Tensor:
@@ -655,11 +672,11 @@ class TransformerLayer(nn.Module):
         k = policy_norm(self.self_attention.k_norm, k.reshape(length, heads, -1))
         return attention.attention(q, k, v.reshape(length, heads, -1)).reshape(len(attention.rows), width)
 
-    def training_residual(
+    def _training_residual_branches(
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
         character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
         scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         weights = self.compute_weights
         assert weights is not None
         qkv, output = weights.attention.bind()
@@ -683,6 +700,7 @@ class TransformerLayer(nn.Module):
                 raise ValueError("Character expert layer requires an active character")
             ffn_delta = _training_ffn(inputs, weights.ffns[active].bind())
 
+        scene_delta: torch.Tensor | None = None
         if self.has_scene_experts:
             assert weights.scene_ffns is not None
             if scene_slices is not None and len(scene_slices) > 1:
@@ -698,9 +716,19 @@ class TransformerLayer(nn.Module):
                 if active_scene is None:
                     raise ValueError("Scene expert layer requires an active scene")
                 scene_delta = _training_ffn(inputs, weights.scene_ffns[active_scene].bind())
-            ffn_delta = ffn_delta + scene_delta
 
-        return tokens, ffn_delta
+        return tokens, ffn_delta, scene_delta
+
+    def training_residual(
+        self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
+        character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
+        scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        tokens, ffn_delta, scene_delta = self._training_residual_branches(
+            tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+            scene=scene, scene_slices=scene_slices,
+        )
+        return tokens, ffn_delta if scene_delta is None else ffn_delta + scene_delta
 
     def forward_packed(
         self,
@@ -743,7 +771,7 @@ class TransformerLayer(nn.Module):
             )
         return (tokens.float() if output_fp32 else tokens) + delta
 
-    def projection_residual(
+    def _projection_residual_branches(
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout,
         normalized: torch.Tensor, *, cached_ffn: FrozenFFN | None,
         grouped_slice_meta: _GraphExperts | None, fused_norm: bool,
@@ -751,7 +779,7 @@ class TransformerLayer(nn.Module):
         scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_scene_ffn: FrozenSceneFFN | None = None,
         grouped_scene_meta: _GraphExperts | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         qkv_layer = self.self_attention.qkv_proj
         if qkv_layer.frozen and not torch.is_grad_enabled():
             assert qkv_layer.frozen_weight is not None
@@ -785,6 +813,7 @@ class TransformerLayer(nn.Module):
                     raise ValueError("Character expert layer requires an active character")
                 ffn_delta = character_ffn(active_character, ffn_in_tokens)
 
+        scene_delta: torch.Tensor | None = None
         if self.has_scene_experts:
             if grouped_scene_meta is not None:
                 assert cached_scene_ffn is not None
@@ -805,9 +834,26 @@ class TransformerLayer(nn.Module):
                     if active_scene is None:
                         raise ValueError("Scene expert layer requires an active scene")
                     scene_delta = scene_ffn(active_scene, ffn_in_tokens)
-            ffn_delta = ffn_delta + scene_delta
 
-        return tokens, ffn_delta
+        return tokens, ffn_delta, scene_delta
+
+    def projection_residual(
+        self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout,
+        normalized: torch.Tensor, *, cached_ffn: FrozenFFN | None,
+        grouped_slice_meta: _GraphExperts | None, fused_norm: bool,
+        character: str | None = None, character_slices: Sequence[tuple[str, int, int]] | None = None,
+        scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
+        cached_scene_ffn: FrozenSceneFFN | None = None,
+        grouped_scene_meta: _GraphExperts | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        tokens, ffn_delta, scene_delta = self._projection_residual_branches(
+            tokens, attention, normalized,
+            cached_ffn=cached_ffn, grouped_slice_meta=grouped_slice_meta, fused_norm=fused_norm,
+            character=character, character_slices=character_slices,
+            scene=scene, scene_slices=scene_slices,
+            cached_scene_ffn=cached_scene_ffn, grouped_scene_meta=grouped_scene_meta,
+        )
+        return tokens, ffn_delta if scene_delta is None else ffn_delta + scene_delta
 
 
 class TransformerStack(nn.Module):
@@ -935,12 +981,12 @@ class TransformerStack(nn.Module):
             for pos, index in enumerate(body):
                 block = self.blocks[index]
                 if use_training:
-                    tokens, delta = block.training_residual(
+                    tokens, delta, scene_delta = block._training_residual_branches(
                         tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
                         scene=scene, scene_slices=scene_slices,
                     )
                 else:
-                    tokens, delta = block.projection_residual(
+                    tokens, delta, scene_delta = block._projection_residual_branches(
                         tokens, attention, normalized,
                         character=character, character_slices=character_slices,
                         scene=scene, scene_slices=scene_slices,
@@ -952,8 +998,15 @@ class TransformerStack(nn.Module):
                     )
                 if pos + 1 < len(body):
                     following = self.blocks[body[pos + 1]]
-                    tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=fused_norm)
+                    if scene_delta is not None:
+                        tokens, normalized = _residual_norm_add2(
+                            tokens, delta, scene_delta, following.self_norm, fused=fused_norm,
+                        )
+                    else:
+                        tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=fused_norm)
                 else:
+                    if scene_delta is not None:
+                        delta = delta + scene_delta
                     tokens = (tokens.float() if readout is None else tokens) + delta
         if readout is not None:
             index = order[-1]

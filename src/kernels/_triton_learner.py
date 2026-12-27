@@ -30,6 +30,26 @@ def _rms_norm_fwd(
 
 
 @triton.jit
+def _rms_norm_add2_fwd(
+    X, Branch1, Branch2, Weight, Residual, Out, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+):
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    col = tl.arange(0, BLOCK)
+    idx = row.to(tl.int64)[:, None] * D + col[None, :]
+    mask = (row[:, None] < N) & (col[None, :] < D)
+    x = tl.load(X + idx, mask, 0.).to(tl.float32)
+    b1 = tl.load(Branch1 + idx, mask, 0.).to(tl.float32)
+    b2 = tl.load(Branch2 + idx, mask, 0.).to(tl.float32)
+    branch = (b1 + b2).to(Branch1.dtype.element_ty).to(tl.float32)
+    skip = (x + branch).to(Residual.dtype.element_ty)
+    tl.store(Residual + idx, skip, mask)
+    x = skip.to(tl.float32)
+    scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
+    w = tl.load(Weight + col, col < D, 0.).to(tl.float32)
+    tl.store(Out + idx, x * scale[:, None] * w[None, :], mask)
+
+
+@triton.jit
 def _rms_norm_bwd(
     X, Weight, DR, DN, DX, DB, DW, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
     HAS_RESIDUAL: tl.constexpr,
@@ -119,6 +139,67 @@ def residual_norm(
     if torch.is_grad_enabled() and (x_c.requires_grad or b_c.requires_grad or w_c.requires_grad):
         return _ResidualNorm.apply(x_c, b_c, w_c, eps)
     return _ResidualNorm.forward(None, x_c, b_c, w_c, eps)
+
+
+class _ResidualNormAdd2(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any, x: torch.Tensor, branch1: torch.Tensor, branch2: torch.Tensor, weight: torch.Tensor, eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        residual = torch.empty_like(x)
+        norm = torch.empty_like(x, dtype=branch1.dtype)
+        n, width = x.shape
+        block, rows, warps = _rms_norm_tile(width)
+        if n:
+            _rms_norm_add2_fwd[(triton.cdiv(n, rows),)](
+                x, branch1, branch2, weight, residual, norm, eps, n, width, block, rows, num_warps=warps,
+            )
+        if ctx is not None:
+            ctx.save_for_backward(residual, weight)
+            ctx.tile = block, rows, warps
+            ctx.branch_dtype = branch1.dtype
+            ctx.eps = eps
+        return residual, norm
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, None]:
+        dr, dn = grad_outputs
+        residual, weight = ctx.saved_tensors
+        n, width = residual.shape
+        block, rows, warps = ctx.tile
+        programs = _rms_norm_bwd_programs(n, rows, residual.device)
+        dx = torch.empty_like(residual)
+        db = None if dx.dtype == ctx.branch_dtype else torch.empty_like(residual, dtype=ctx.branch_dtype)
+        dw = residual.new_empty((programs, width), dtype=torch.float32)
+        if n:
+            dr_c = torch.zeros_like(residual) if dr is None else dr.contiguous()
+            dn_c = torch.zeros_like(residual, dtype=ctx.branch_dtype) if dn is None else dn.contiguous()
+            _rms_norm_bwd[(programs,)](
+                residual, weight, dr_c, dn_c, dx, db, dw, ctx.eps, n, width, block, rows, True,
+                num_warps=warps,
+            )
+        branch_grad = dx if db is None else db
+        return dx, branch_grad, branch_grad, dw.sum(0).to(weight.dtype), None
+
+
+def residual_norm_add2(
+    x: torch.Tensor, branch1: torch.Tensor, branch2: torch.Tensor, layer: torch.nn.RMSNorm,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fuse (branch1 + branch2) rounded in branch dtype into residual_norm without extra DRAM traffic."""
+    if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
+        raise ValueError(
+            f"residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
+            f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+        )
+    if branch1.dtype != branch2.dtype:
+        raise ValueError(
+            f"residual_norm_add2 requires matching branch dtypes, got {branch1.dtype} and {branch2.dtype}",
+        )
+    eps = torch.finfo(torch.float32).eps if layer.eps is None else layer.eps
+    x_c, b1_c, b2_c, w_c = x.contiguous(), branch1.contiguous(), branch2.contiguous(), layer.weight.contiguous()
+    if torch.is_grad_enabled() and (x_c.requires_grad or b1_c.requires_grad or b2_c.requires_grad or w_c.requires_grad):
+        return _ResidualNormAdd2.apply(x_c, b1_c, b2_c, w_c, eps)
+    return _ResidualNormAdd2.forward(None, x_c, b1_c, b2_c, w_c, eps)
 
 
 class _FusedRMSNorm(torch.autograd.Function):

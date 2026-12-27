@@ -317,6 +317,177 @@ def test_cuda_rms_norm_and_residual_norm_match_reference(dtype: torch.dtype, wid
 
 
 @_CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("width", [67, 256, 384, 512, 1024])
+@pytest.mark.parametrize("rows", [0, 3, 4099])
+def test_cuda_residual_norm_add2_matches_unfused_fwd_and_bwd(dtype: torch.dtype, width: int, rows: int) -> None:
+    from kernels._triton_learner import residual_norm, residual_norm_add2
+
+    torch.manual_seed(20261227)
+    layer = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        layer.weight.normal_()
+    x = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
+    b1 = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
+    b2 = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
+
+    res, normed = residual_norm_add2(x, b1, b2, layer)
+
+    xu = x.detach().clone().requires_grad_(True)
+    b1u = b1.detach().clone().requires_grad_(True)
+    b2u = b2.detach().clone().requires_grad_(True)
+    layer_u = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        layer_u.weight.copy_(layer.weight)
+    res_u, norm_u = residual_norm(xu, b1u + b2u, layer_u)
+
+    torch.testing.assert_close(res, res_u, rtol=0, atol=0)
+    torch.testing.assert_close(normed, norm_u, rtol=0, atol=0)
+
+    if rows > 0:
+        dr = torch.randn_like(res)
+        dn = torch.randn_like(normed)
+        grads = torch.autograd.grad((res, normed), (x, b1, b2, layer.weight), (dr, dn))
+        grads_u = torch.autograd.grad((res_u, norm_u), (xu, b1u, b2u, layer_u.weight), (dr, dn))
+        torch.testing.assert_close(grads[0], grads_u[0], rtol=0, atol=0)
+        torch.testing.assert_close(grads[1], grads_u[1], rtol=0, atol=0)
+        torch.testing.assert_close(grads[2], grads_u[2], rtol=0, atol=0)
+        torch.testing.assert_close(grads[3], grads_u[3], rtol=1e-4, atol=1e-4)
+
+    with torch.no_grad():
+        res_ng, norm_ng = residual_norm_add2(x.detach(), b1.detach(), b2.detach(), layer)
+        torch.testing.assert_close(res_ng, res_u.detach(), rtol=0, atol=0)
+        torch.testing.assert_close(norm_ng, norm_u.detach(), rtol=0, atol=0)
+
+
+def test_residual_norm_add2_validation_zero_rows_and_shared_branch_grad(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = import_triton_module("kernels._triton_learner")
+    width = 32
+    layer = torch.nn.RMSNorm(width, eps=1e-5)
+    with torch.no_grad():
+        layer.weight.normal_()
+
+    with pytest.raises(ValueError, match="matching 2D shapes"):
+        learner.residual_norm_add2(torch.zeros(width), torch.zeros(width), torch.zeros(width), layer)
+    with pytest.raises(ValueError, match="matching 2D shapes"):
+        learner.residual_norm_add2(torch.zeros(4, width), torch.zeros(3, width), torch.zeros(4, width), layer)
+    with pytest.raises(ValueError, match="matching branch dtypes"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width, dtype=torch.bfloat16),
+            torch.zeros(4, width, dtype=torch.bfloat16),
+            torch.zeros(4, width, dtype=torch.float32),
+            layer,
+        )
+
+    fwd_calls: list[int] = []
+    bwd_calls: list[int] = []
+
+    class _SimAdd2Fwd:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(x: torch.Tensor, b1: torch.Tensor, b2: torch.Tensor, w: torch.Tensor,
+                        res: torch.Tensor, out: torch.Tensor, eps: float, n: int, *_args: Any, **_kw: Any) -> None:
+                fwd_calls.append(int(n))
+                with torch.no_grad():
+                    branch = (b1.float() + b2.float()).to(b1.dtype).float()
+                    skip = (x.float() + branch).to(res.dtype)
+                    res.copy_(skip)
+                    xf = skip.float()
+                    scale = torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps)
+                    out.copy_((xf * scale * w.float()).to(out.dtype))
+            return _launch
+
+    class _SimBwd:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(residual: torch.Tensor, w: torch.Tensor, dr: torch.Tensor, dn: torch.Tensor,
+                        dx: torch.Tensor, db: torch.Tensor | None, dw: torch.Tensor, eps: float,
+                        n: int, *_args: Any, **_kw: Any) -> None:
+                bwd_calls.append(int(n))
+                with torch.no_grad():
+                    xf = residual.float()
+                    scale = torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps)
+                    y = xf * scale
+                    weighted = dn.float() * w.float()
+                    dot = (weighted * y).mean(-1, keepdim=True)
+                    grad_x = scale * (weighted - y * dot) + dr.float()
+                    dx.copy_(grad_x.to(dx.dtype))
+                    if db is not None:
+                        db.copy_(grad_x.to(db.dtype))
+                    dw.zero_()
+                    dw[0].copy_((dn.float() * y).sum(0))
+            return _launch
+
+    monkeypatch.setattr(learner, "_rms_norm_add2_fwd", _SimAdd2Fwd())
+    monkeypatch.setattr(learner, "_rms_norm_bwd", _SimBwd())
+
+    # Zero rows skip both kernels and produce zero weight gradient.
+    x0 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    b10 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    b20 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    r0, n0 = learner.residual_norm_add2(x0, b10, b20, layer)
+    g0 = torch.autograd.grad((r0, n0), (x0, b10, b20, layer.weight), (torch.empty_like(r0), torch.empty_like(n0)))
+    assert torch.count_nonzero(g0[3]) == 0
+    assert not fwd_calls and not bwd_calls
+
+    # Non-zero rows match unfused BF16 branch-sum rounding + RMSNorm in fwd and bwd.
+    torch.manual_seed(42)
+    x = torch.randn((11, width), dtype=torch.bfloat16, requires_grad=True)
+    b1 = torch.randn((11, width), dtype=torch.bfloat16, requires_grad=True)
+    b2 = torch.randn((11, width), dtype=torch.bfloat16, requires_grad=True)
+    res, normed = learner.residual_norm_add2(x, b1, b2, layer)
+    assert fwd_calls == [11]
+
+    xr = x.detach().clone().requires_grad_(True)
+    b1r = b1.detach().clone().requires_grad_(True)
+    b2r = b2.detach().clone().requires_grad_(True)
+    wr = layer.weight.detach().clone().requires_grad_(True)
+    res_ref = xr + (b1r + b2r)
+    norm_ref = F.rms_norm(res_ref.float(), (width,), wr.float(), 1e-5).to(torch.bfloat16)
+    torch.testing.assert_close(res, res_ref, rtol=0, atol=0)
+    torch.testing.assert_close(normed, norm_ref, rtol=1e-2, atol=1e-2)
+
+    dr = torch.randn_like(res)
+    dn = torch.randn_like(normed)
+    dx, db1, db2, dw = torch.autograd.grad((res, normed), (x, b1, b2, layer.weight), (dr, dn))
+    dx_r, db1_r, db2_r, dw_r = torch.autograd.grad((res_ref, norm_ref), (xr, b1r, b2r, wr), (dr, dn))
+    assert bwd_calls == [11]
+    torch.testing.assert_close(dx, dx_r, rtol=2e-2, atol=2e-2)
+    torch.testing.assert_close(db1, db1_r, rtol=2e-2, atol=2e-2)
+    torch.testing.assert_close(db2, db2_r, rtol=2e-2, atol=2e-2)
+    torch.testing.assert_close(dw, dw_r, rtol=1e-3, atol=1e-3)
+
+    # Verify _ResidualNormAdd2.backward shares one branch gradient tensor without copying.
+    class _Ctx:
+        saved_tensors = (res.detach(), layer.weight.detach())
+        tile = learner._rms_norm_tile(width)
+        branch_dtype = torch.bfloat16
+        eps = 1e-5
+
+    g_same = learner._ResidualNormAdd2.backward(_Ctx(), dr, dn)
+    assert g_same[1] is g_same[2]
+    assert g_same[0] is g_same[1]
+
+    # When stream dtype (FP32) differs from branch dtype (BF16), db1 is db2 and distinct from dx.
+    class _CtxMixed:
+        saved_tensors = (res.detach().float(), layer.weight.detach())
+        tile = learner._rms_norm_tile(width)
+        branch_dtype = torch.bfloat16
+        eps = 1e-5
+
+    g_mixed = learner._ResidualNormAdd2.backward(_CtxMixed(), dr.float(), dn)
+    assert g_mixed[0].dtype == torch.float32
+    assert g_mixed[1].dtype == torch.bfloat16
+    assert g_mixed[1] is g_mixed[2]
+    assert g_mixed[1] is not g_mixed[0]
+
+    # Differentiating only one output (dr=None or dn=None) succeeds cleanly.
+    _, normed2 = learner.residual_norm_add2(x, b1, b2, layer)
+    only_norm_grads = torch.autograd.grad(normed2, (x, b1, b2, layer.weight), dn)
+    assert all(torch.isfinite(g).all().item() for g in only_norm_grads)
+
+
+@_CUDA
 @pytest.mark.parametrize("width", [672, 768, 1024, 1536])
 def test_cuda_swiglu_large_widths_match_eager_bf16_roundings(width: int) -> None:
     from kernels._triton_cuda import swiglu

@@ -36,6 +36,7 @@ from autospire.training.critic_credit import (
 )
 from autospire.training.rloo_math import (
     CriticEpisodeData,
+    PolicyScales,
     PreparedEpisode,
     RLOOError,
     RLOOOptions,
@@ -299,14 +300,15 @@ def _critic_value_report(
         raise RLOOError(f"Expected at least {num_heads} head_scales, got {len(head_scales)}")
 
     cached = credit.batch_report_cache.get(batch_index) if batch_index is not None else None
-    if cached is not None:
-        mat_host, acts_host, floor_scale = cached
+    if cached is not None and cached[0].device == logits.device:
+        mat, acts_t, floor_scale = cached
     else:
         mat_host, acts_host, floor_scale = _build_critic_report_host(blocks, credit)
+        mat = to_device(mat_host, logits.device)
+        acts_t = to_device(acts_host, logits.device)
         if batch_index is not None:
-            credit.batch_report_cache[batch_index] = (mat_host, acts_host, floor_scale)
+            credit.batch_report_cache[batch_index] = (mat, acts_t, floor_scale)
 
-    mat = to_device(mat_host, logits.device)
     targets = mat[:, 0:num_heads]
     masks = mat[:, num_heads:2 * num_heads]
     combat = mat[:, 2 * num_heads]
@@ -317,7 +319,6 @@ def _critic_value_report(
     y_t = mat[:, 3 * num_heads + 5]
     outcomes = mat[:, 3 * num_heads + 6:4 * num_heads + 6]
     dual_boss_t = mat[:, 4 * num_heads + 6] > 0.5
-    acts_t = to_device(acts_host, logits.device)
 
     logits_f = logits.float()
     bce = torch.nn.functional.binary_cross_entropy_with_logits(
@@ -413,6 +414,18 @@ def _resolve_episode_lambdas(
     return critic_lam, combat_lam
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _PolicyReportCache:
+    """Cached per-microbatch policy report metadata on device for multi-epoch PPO reuse."""
+
+    num_choices: int
+    covered_count: int
+    active_count: int
+    active_covered_count: int
+    has_policy_signal: bool
+    metadata: torch.Tensor | None
+
+
 @dataclass(slots=True)
 class _RoundCredit:
     advantages: dict[int, tuple[float, ...]] = field(default_factory=dict)
@@ -421,7 +434,14 @@ class _RoundCredit:
     step_arrays: dict[int, CreditStepArrays] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
     round_stats: _RoundCriticStats | None = None
-    batch_report_cache: dict[int, tuple[NDArray[np.float32], NDArray[np.int64], float]] = field(default_factory=dict)
+    batch_report_cache: dict[int, tuple[torch.Tensor, torch.Tensor, float]] = field(default_factory=dict)
+    policy_report_cache: dict[int, _PolicyReportCache] = field(default_factory=dict)
+    policy_advantages: dict[int, tuple[float, ...]] | None = None
+    policy_scales: PolicyScales | None = None
+
+    def clear_device_caches(self) -> None:
+        self.batch_report_cache.clear()
+        self.policy_report_cache.clear()
 
     def add(
         self,

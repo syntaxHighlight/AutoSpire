@@ -273,7 +273,7 @@ class CriticHead(nn.Module):
 
     def _project(self, layer: nn.Linear, values: torch.Tensor) -> torch.Tensor:
         dtype = self._compute_dtype if values.is_cuda else torch.float32
-        return policy_linear(layer, values.to(dtype))
+        return policy_linear(layer, values if values.dtype == dtype else values.to(dtype))
 
     def _definition(self, values: torch.Tensor) -> torch.Tensor:
         if isinstance(self.definition_projection, nn.Linear):
@@ -627,6 +627,7 @@ class _CriticPlan:
     anchors: PackedCriticAnchors
     layout: CriticLayout
     transfer: ColumnTransfer | None
+    uploaded: DeviceColumns | None = None
 
 
 def plan_critic_batch(
@@ -658,10 +659,15 @@ def bind_critic_inputs(
     plan: _CriticPlan, source: torch.Tensor | VisibleRound, *,
     device: torch.device, final_norm: nn.RMSNorm, entities: EntityRecipeEncoder,
     trunk_grad_scale: float | None = None,
+    pre_normalized: bool = False,
 ) -> PreparedCriticInputs:
     anchors = plan.anchors
     columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather)
-    uploaded = None if plan.transfer is None else plan.transfer.bind(device)
+    uploaded = (
+        plan.uploaded
+        if plan.uploaded is not None
+        else (None if plan.transfer is None else plan.transfer.bind(device))
+    )
     if uploaded is not None:
         visible, enemies, rooms, order, hidden_gather = (uploaded[col] for col in columns)
     else:
@@ -670,7 +676,8 @@ def bind_critic_inputs(
         packed_visible = source.gather(visible)
         source.reused_rows += len(packed_visible)
     else:
-        packed_visible = policy_norm(final_norm, select_rows(source, visible))
+        selected = select_rows(source, visible)
+        packed_visible = selected if pre_normalized else policy_norm(final_norm, selected)
         if trunk_grad_scale is not None:
             packed_visible = _ScaleGrad.apply(packed_visible, trunk_grad_scale)
     enemy_indices = enemies if len(enemies) else None
@@ -682,7 +689,8 @@ def bind_critic_inputs(
             hidden = entities.encode_prepared(hidden_batch, uploaded)
             if len(hidden_gather):
                 hidden = hidden.index_select(0, hidden_gather)
-            hidden = hidden.float()
+            if not hidden.is_cuda:
+                hidden = hidden.float()
         split = anchors.hidden_room_count
         room_hidden = hidden[:split] if split else None
         hidden_map_nodes = hidden[split:] if split < len(hidden) else None

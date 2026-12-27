@@ -15,10 +15,9 @@ from autospire.json_types import JSONObject
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit
 from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter
-from autospire.training.rloo_credit import _RoundCredit
+from autospire.training.rloo_credit import _PolicyReportCache, _RoundCredit
 from autospire.training.rloo_math import (
     AuxiliaryEpisode,
-    PreparedEpisode,
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
@@ -48,20 +47,27 @@ class _Reports:
     policy_and_difference: int = 0
 
 
-def _batch_report(
-    blocks: tuple[_Block, ...], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
-    *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
-    advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    # Only the audit needs original block boundaries. The optimizer and metrics
-    # consume sums, with episode and phase normalizations applied per choice.
-    include_behavior = audit_behavior or off_policy
+def _build_policy_report_cache(
+    blocks: tuple[_Block, ...],
+    *,
+    advantages_by_episode: Mapping[int, tuple[float, ...]],
+    policy_scales: _PolicyScales,
+    device: torch.device,
+    include_behavior: bool,
+) -> _PolicyReportCache:
     columns: list[tuple[float, ...]] = []
     choice_coverage: list[bool] = []
+    covered_count = 0
+    has_policy_signal = False
     for block in blocks:
         episode = block.episode
+        for pos in block.positions:
+            if episode.covered[pos]:
+                covered_count += 1
         if isinstance(episode, AuxiliaryEpisode):
             continue
+        if episode.policy_signal:
+            has_policy_signal = True
         credit = episode.critic.credit if episode.critic is not None else None
         adv = advantages_by_episode.get(episode.index)
         for pos in block.positions:
@@ -78,12 +84,55 @@ def _batch_report(
                 float(combat), advantage, scale, entropy_scale,
                 *((episode.behavior_logs[pos],) if include_behavior else ()),
             ))
+    if not columns:
+        return _PolicyReportCache(0, covered_count, 0, 0, has_policy_signal, None)
+    host = np.asarray(columns, dtype=np.float32).T
+    # Long lambda traces can underflow after normalization. Count actual FP32
+    # coefficients before transfer, including choices with only an entropy term.
+    with np.errstate(under="ignore"):
+        active = (host[1] * host[2] != 0) | (host[3] != 0)
+    active_count = int(np.count_nonzero(active))
+    active_covered_count = int(np.count_nonzero(active & choice_coverage))
+    metadata = to_device(host, device)
+    return _PolicyReportCache(
+        len(columns), covered_count, active_count, active_covered_count, has_policy_signal, metadata,
+    )
+
+
+def _batch_report(
+    blocks: tuple[_Block, ...], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
+    *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
+    advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    credit: _RoundCredit | None = None, batch_index: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    # Only the audit needs original block boundaries. The optimizer and metrics
+    # consume sums, with episode and phase normalizations applied per choice.
+    cache_enabled = credit is not None and batch_index is not None and options.ppo_epochs > 1
+    include_behavior = audit_behavior or off_policy or cache_enabled
+    cached = credit.policy_report_cache.get(batch_index) if cache_enabled else None
+    if cached is not None and cached.metadata is not None and (
+        cached.metadata.device != device or (include_behavior and cached.metadata.shape[0] < 5)
+    ):
+        cached = None
+    if cached is None:
+        cached = _build_policy_report_cache(
+            blocks,
+            advantages_by_episode=advantages_by_episode,
+            policy_scales=policy_scales,
+            device=device,
+            include_behavior=include_behavior,
+        )
+        if cache_enabled:
+            assert credit is not None and batch_index is not None
+            credit.policy_report_cache[batch_index] = cached
 
     current, differences, ent = losses.log_probs.float(), losses.differences.float(), losses.entropies.float()
-    if debug_validation:
-        covered = sum(block.episode.covered[pos] for block in blocks for pos in block.positions)
-        if current.shape != (len(columns),) or ent.shape != current.shape or differences.shape != (covered,):
-            raise RLOOError("RLOO model results must correspond to requested choices and covered decisions")
+    if debug_validation and (
+        current.shape != (cached.num_choices,)
+        or ent.shape != current.shape
+        or differences.shape != (cached.covered_count,)
+    ):
+        raise RLOOError("RLOO model results must correspond to requested choices and covered decisions")
 
     zero = torch.zeros((), dtype=torch.float32, device=device)
     policy_loss = zero
@@ -97,15 +146,10 @@ def _batch_report(
         if options.difference_enabled and differences.numel()
         else zero
     )
-    if columns:
-        host = np.asarray(columns, dtype=np.float32).T
-        # Long lambda traces can underflow after normalization. Count actual FP32
-        # coefficients before transfer, including choices with only an entropy term.
-        with np.errstate(under="ignore"):
-            active = (host[1] * host[2] != 0) | (host[3] != 0)
-        reports.policy_objective_decisions += int(np.count_nonzero(active))
-        reports.policy_and_difference += int(np.count_nonzero(active & choice_coverage))
-        metadata = to_device(host, device)
+    if cached.metadata is not None:
+        reports.policy_objective_decisions += cached.active_count
+        reports.policy_and_difference += cached.active_covered_count
+        metadata = cached.metadata
         combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()
@@ -124,7 +168,7 @@ def _batch_report(
             combat_norm_count = (combat_mask * multi_mask).sum()
             between_norm_count = (between_mask * multi_mask).sum()
 
-        if any(isinstance(block.episode, PreparedEpisode) and block.episode.policy_signal for block in blocks):
+        if cached.has_policy_signal:
             if off_policy:
                 behavior_logp = metadata[4]
                 eps = options.ppo_clip_eps
@@ -180,6 +224,7 @@ def _differentiate_device_batch(
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
             off_policy=off_policy,
             advantages_by_episode=advantages_by_episode, policy_scales=policy_scales, device=device,
+            credit=credit, batch_index=batch_index,
         )
         reports.policy.append(values)
         if batch.private is not None:
@@ -246,13 +291,7 @@ def _all_finite(tensors: Sequence[torch.Tensor]) -> bool:
     return all(isfinite(_peak(batch)) for batch in batches.values())
 
 
-def _gradient_norm(grads: Sequence[torch.Tensor]) -> float:
-    nonempty = [g.float() for g in grads if g.numel()]
-    if not nonempty:
-        return 0.0
-    inf_peak = torch.stack(torch._foreach_norm(nonempty, float("inf"))).amax()
-    l2_norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(nonempty)))
-    peak, total = cast(list[float], torch.stack((inf_peak, l2_norm)).cpu().tolist())
+def _finish_gradient_norm(nonempty: list[torch.Tensor], peak: float, total: float) -> float:
     if not isfinite(peak):
         raise RLOOError("Nonfinite RLOO gradient")
     if peak == 0.0:
@@ -267,6 +306,16 @@ def _gradient_norm(grads: Sequence[torch.Tensor]) -> float:
     norms = torch.stack(torch._foreach_norm(scaled))
     squared = sum(n * n for n in cast(list[float], norms.cpu().tolist()))
     return normalizer * sqrt(squared)
+
+
+def _gradient_norm(grads: Sequence[torch.Tensor]) -> float:
+    nonempty = [g if g.dtype == torch.float32 else g.float() for g in grads if g.numel()]
+    if not nonempty:
+        return 0.0
+    inf_peak = torch.stack(torch._foreach_norm(nonempty, float("inf"))).amax()
+    l2_norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(nonempty)))
+    peak, total = cast(list[float], torch.stack((inf_peak, l2_norm)).cpu().tolist())
+    return _finish_gradient_norm(nonempty, peak, total)
 
 
 def _snapshot(tensors: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -323,14 +372,7 @@ def _zero_all_grads(model: RecipePolicy, optimizer: MoonlightOptimizer) -> None:
         param.grad = None
 
 
-def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool) -> tuple[float | None, float | None]:
-    if not grads:
-        return None, None
-    if limit is None and not debug:
-        if not _all_finite(grads):
-            raise RLOOError("Nonfinite RLOO gradient")
-        return None, None
-    norm = _gradient_norm(grads)
+def _apply_gradient_clip(grads: list[torch.Tensor], norm: float, limit: float | None) -> float:
     scale = limit / norm if limit is not None and norm > limit else 1.0
     if scale < 1.0:
         with torch.no_grad():
@@ -340,7 +382,54 @@ def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool)
                 torch._foreach_mul_(grads, root)
             else:
                 torch._foreach_mul_(grads, scale)
-    return norm, scale
+    return scale
+
+
+def _clip_gradient_groups(
+    groups: Sequence[tuple[list[torch.Tensor], float | None]], debug: bool,
+) -> list[tuple[float | None, float | None]]:
+    """Validate finiteness and clip gradient groups using one coalesced D2H sync per device."""
+    results: list[tuple[float | None, float | None]] = [(None, None)] * len(groups)
+    pending: list[tuple[int, list[torch.Tensor], list[torch.Tensor], float | None, bool, torch.device, int]] = []
+    by_device: dict[torch.device, list[torch.Tensor]] = {}
+
+    for idx, (grads, limit) in enumerate(groups):
+        if not grads:
+            continue
+        need_norm = limit is not None or debug
+        nonempty = [g if g.dtype == torch.float32 else g.float() for g in grads if g.numel()]
+        if not nonempty:
+            results[idx] = (0.0, 1.0) if need_norm else (None, None)
+            continue
+        dev = nonempty[0].device
+        bucket = by_device.setdefault(dev, [])
+        offset = len(bucket)
+        bucket.append(torch.stack(torch._foreach_norm(nonempty, float("inf"))).amax())
+        if need_norm:
+            bucket.append(torch.linalg.vector_norm(torch.stack(torch._foreach_norm(nonempty))))
+        pending.append((idx, grads, nonempty, limit, need_norm, dev, offset))
+
+    synced: dict[torch.device, list[float]] = {
+        dev: cast(list[float], torch.stack(items).cpu().tolist())
+        for dev, items in by_device.items()
+    }
+
+    for _, _, _, _, _, dev, offset in pending:
+        if not isfinite(synced[dev][offset]):
+            raise RLOOError("Nonfinite RLOO gradient")
+
+    for idx, grads, nonempty, limit, need_norm, dev, offset in pending:
+        if not need_norm:
+            results[idx] = (None, None)
+            continue
+        norm = _finish_gradient_norm(nonempty, synced[dev][offset], synced[dev][offset + 1])
+        scale = _apply_gradient_clip(grads, norm, limit)
+        results[idx] = (norm, scale)
+    return results
+
+
+def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool) -> tuple[float | None, float | None]:
+    return _clip_gradient_groups(((grads, limit),), debug)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,8 +466,9 @@ def commit_gradient_step(
             and (include_successor or not (name.startswith("successor_head.") or name == "removed"))
         ):
             missing.append(param)
-    actor_norm, actor_scale = _clip_gradients(actor, max_grad_norm, debug_validation)
-    critic_norm, critic_scale = _clip_gradients(critic, critic_max_grad_norm, debug_validation)
+    (actor_norm, actor_scale), (critic_norm, critic_scale) = _clip_gradient_groups(
+        ((actor, max_grad_norm), (critic, critic_max_grad_norm)), debug_validation,
+    )
     # Leave absent experts untouched. Zero-fill other parameters for global optimizer decay.
     for param in missing:
         param.grad = torch.zeros_like(param)

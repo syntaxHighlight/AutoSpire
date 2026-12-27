@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Self
 
 import numpy as np
@@ -41,7 +41,7 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.scene_schema import validate_symbols
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
-from kernels.torch_device import ColumnTransfer, pack_indices_to_device, to_device
+from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
@@ -119,6 +119,19 @@ class PreparedTrainingBatch:
     critic: _CriticPlan | None
     scene_slices: tuple[tuple[str, int, int], ...] = ()
     policy_scene_kinds: tuple[int, ...] | None = None
+    uploaded: DeviceColumns | None = None
+
+    def bind_device(self, device: torch.device) -> PreparedTrainingBatch:
+        """Upload static index/weight transfer slabs once for multi-epoch PPO reuse."""
+        uploaded = self.uploaded
+        if uploaded is None and self.transfer is not None:
+            uploaded = self.transfer.bind(device)
+        critic = self.critic
+        if critic is not None and critic.uploaded is None and critic.transfer is not None:
+            critic = replace(critic, uploaded=critic.transfer.bind(device))
+        if uploaded is self.uploaded and critic is self.critic:
+            return self
+        return replace(self, uploaded=uploaded, critic=critic)
 
 
 class RecipePolicy(SamplingPolicy):
@@ -350,11 +363,13 @@ class RecipePolicy(SamplingPolicy):
         return self._bind_critic_inputs(plan, output)
 
     def _bind_critic_inputs(
-        self, plan: _CriticPlan, source: torch.Tensor | VisibleRound, *, trunk_grad_scale: float | None = None,
+        self, plan: _CriticPlan, source: torch.Tensor | VisibleRound, *,
+        trunk_grad_scale: float | None = None, pre_normalized: bool = False,
     ) -> PreparedCriticInputs:
         return bind_critic_inputs(
             plan, source, device=self.device, final_norm=self.scene.final_norm,
             entities=self.entities, trunk_grad_scale=trunk_grad_scale,
+            pre_normalized=pre_normalized,
         )
 
     def _critic_from_prepared(self, prepared: PreparedCriticInputs) -> torch.Tensor:
@@ -493,7 +508,11 @@ class RecipePolicy(SamplingPolicy):
         else:
             targets = empty
         assert batch.scene is not None and batch.plan is not None and batch.entities is not None
-        uploaded = None if batch.transfer is None else batch.transfer.bind(device)
+        uploaded = (
+            batch.uploaded
+            if batch.uploaded is not None
+            else (None if batch.transfer is None else batch.transfer.bind(device))
+        )
         entities = self.entities.encode_prepared(batch.entities, uploaded)
         encoded_entities, cold_tokens, _ = self.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
         pack = self._gather_scene(
@@ -509,13 +528,9 @@ class RecipePolicy(SamplingPolicy):
         else:
             policy_output = successor_output = critic_output = packed_output
 
-        critic_logits = None
-        if batch.critic is not None:
-            inputs = self._bind_critic_inputs(batch.critic, critic_output, trunk_grad_scale=critic_trunk_grad_scale)
-            critic_logits = self._critic_from_prepared(inputs)
-
         selected_lp = entropy = empty
         choice_counts: torch.Tensor | None = None
+        shared_context: torch.Tensor | None = None
         if batch.actions is not None:
             assert batch.root_indices is not None
             scores = score_packed_with_heads(
@@ -526,6 +541,8 @@ class RecipePolicy(SamplingPolicy):
                 packed_keys=encoded_entities, packed_output=policy_output, compute_entropy=True, uploaded=uploaded,
                 scene_kinds=batch.policy_scene_kinds,
             )
+            if critic_output is policy_output:
+                shared_context = scores.context
             if uploaded is not None:
                 indices = uploaded[batch.root_indices]
                 starts = scores.root_starts
@@ -537,6 +554,16 @@ class RecipePolicy(SamplingPolicy):
             assert scores.entropies is not None
             entropy = scores.entropies
             choice_counts = starts.diff()
+
+        critic_logits = None
+        if batch.critic is not None:
+            critic_source = shared_context if shared_context is not None else critic_output
+            inputs = self._bind_critic_inputs(
+                batch.critic, critic_source,
+                trunk_grad_scale=critic_trunk_grad_scale,
+                pre_normalized=shared_context is not None,
+            )
+            critic_logits = self._critic_from_prepared(inputs)
 
         if successor is not None:
             assert self.successor_head is not None
