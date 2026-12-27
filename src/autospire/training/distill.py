@@ -6,9 +6,9 @@ import asyncio
 import gc
 import json
 import threading
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -526,18 +526,16 @@ class FrozenTeacher:
         transfer = layout.stage(self.device, extra_indices, extra_values)
         return _CriticPlan(anchors, layout, transfer)
 
-    @torch.inference_mode()
-    def score_batch(
+    def prepare_batch(
         self,
         steps: Sequence[RecipeStep],
         policy_flags: Sequence[bool],
         critic_inputs: Sequence[CriticInputs] | None,
-    ) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor | None]:
-        """Score a batch of student frames in one frozen teacher forward pass (no second simulation)."""
+    ) -> _PreparedTeacherBatch | None:
+        """Pure-CPU preparation & pinned-memory staging for one frozen-teacher scoring batch."""
         device = self.device
         if not steps:
-            empty = torch.empty(0, dtype=torch.float32, device=device)
-            return empty, (0,), None
+            return None
         if len(policy_flags) != len(steps):
             raise ValueError("policy_flags length must match steps length")
         if critic_inputs is not None and len(critic_inputs) != len(steps):
@@ -602,25 +600,56 @@ class FrozenTeacher:
             actions.routes.packed if actions is not None else None,
         )
         slab = pack_slab(device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in items])
-        if slab is not None:
-            assert slab.recipes is not None
-            uploaded = slab.transfer.bind(device)
-            entities_batch = slab.recipes
-        else:
-            uploaded = None
-            entities_batch = concat_prepared_recipe_batches([item.entities for item in items])
-
-        entities = self.teacher.entities.encode_prepared(entities_batch, uploaded)
-        encoded_entities, cold_tokens, _ = self.teacher.scene_encoder.encode_scene_prepared(scene, entities, uploaded)
-        pack = self.teacher._gather_scene(
-            plan, encoded_entities, cold_tokens, uploaded, attention, pad=False, scene_slices=scene_slices,
+        entities_batch = (
+            slab.recipes
+            if slab is not None
+            else concat_prepared_recipe_batches([item.entities for item in items])
         )
-        packed_output = self.teacher._scene_forward_packed(pack, count=len(items), online=False)
+        assert entities_batch is not None
+        critic_plan = (
+            self._plan_teacher_critic(items, critic_inputs, plan.output_spans, characters=characters)
+            if critic_inputs is not None
+            else None
+        )
+        return _PreparedTeacherBatch(
+            count=len(items),
+            scene=scene,
+            plan=plan,
+            scene_slices=scene_slices,
+            attention=attention,
+            actions=actions,
+            policy_scene_kinds=policy_scene_kinds,
+            slab=slab,
+            entities_batch=entities_batch,
+            critic_plan=critic_plan,
+        )
 
-        if actions is not None:
+    @torch.inference_mode()
+    def score_prepared(
+        self,
+        prepared: _PreparedTeacherBatch | None,
+    ) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor | None]:
+        """Run frozen-teacher GPU forward on a CPU-prepared batch."""
+        device = self.device
+        if prepared is None:
+            empty = torch.empty(0, dtype=torch.float32, device=device)
+            return empty, (0,), None
+
+        uploaded = prepared.slab.transfer.bind(device) if prepared.slab is not None else None
+        entities = self.teacher.entities.encode_prepared(prepared.entities_batch, uploaded)
+        encoded_entities, cold_tokens, _ = self.teacher.scene_encoder.encode_scene_prepared(
+            prepared.scene, entities, uploaded,
+        )
+        pack = self.teacher._gather_scene(
+            prepared.plan, encoded_entities, cold_tokens, uploaded, prepared.attention,
+            pad=False, scene_slices=prepared.scene_slices,
+        )
+        packed_output = self.teacher._scene_forward_packed(pack, count=prepared.count, online=False)
+
+        if prepared.actions is not None:
             scores = score_packed_with_heads(
                 self.teacher._action_head_target,
-                actions,
+                prepared.actions,
                 device=device,
                 compute_dtype=self.teacher.entities.compute_dtype,
                 final_norm=self.teacher.scene.final_norm,
@@ -632,19 +661,18 @@ class FrozenTeacher:
                 packed_output=packed_output,
                 compute_entropy=False,
                 uploaded=uploaded,
-                scene_kinds=policy_scene_kinds,
+                scene_kinds=prepared.policy_scene_kinds,
             )
             teacher_log_probs = scores.log_probs.float()
-            root_starts = actions.root_starts
+            root_starts = prepared.actions.root_starts
         else:
             teacher_log_probs = torch.empty(0, dtype=torch.float32, device=device)
             root_starts = (0,)
 
         teacher_q_probs: torch.Tensor | None = None
-        if critic_inputs is not None:
-            critic_plan = self._plan_teacher_critic(items, critic_inputs, plan.output_spans, characters=characters)
+        if prepared.critic_plan is not None:
             bound = bind_critic_inputs(
-                critic_plan,
+                prepared.critic_plan,
                 packed_output,
                 device=device,
                 final_norm=self.teacher.scene.final_norm,
@@ -654,6 +682,30 @@ class FrozenTeacher:
             teacher_q_probs = torch.sigmoid(logits.float())
 
         return teacher_log_probs, root_starts, teacher_q_probs
+
+    @torch.inference_mode()
+    def score_batch(
+        self,
+        steps: Sequence[RecipeStep],
+        policy_flags: Sequence[bool],
+        critic_inputs: Sequence[CriticInputs] | None,
+    ) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor | None]:
+        """Score a batch of student frames in one frozen teacher forward pass (no second simulation)."""
+        return self.score_prepared(self.prepare_batch(steps, policy_flags, critic_inputs))
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedTeacherBatch:
+    count: int
+    scene: Any
+    plan: Any
+    scene_slices: tuple[tuple[str, int, int], ...]
+    attention: Any
+    actions: Any
+    policy_scene_kinds: tuple[int, ...] | None
+    slab: Any
+    entities_batch: PreparedRecipeBatch
+    critic_plan: _CriticPlan | None
 
 
 class TeacherRolloutActor:
@@ -670,10 +722,12 @@ class TeacherRolloutActor:
         model: RecipePolicy | None = None,
         min_batch: int = 48,
         greedy: bool = False,
+        host_executor: ThreadPoolExecutor | None = None,
     ) -> None:
         self.teacher = teacher
         self.model = model
         self._executor = executor
+        self._host_executor = host_executor
         self._width = max(1, width)
         self._min_batch = max(1, min_batch)
         self._wait_seconds = wait_seconds
@@ -733,10 +787,9 @@ class TeacherRolloutActor:
         read_logps: bool,
     ) -> tuple[list[int], list[float] | None]:
         started = perf_counter()
-        teacher_items: list[PreparedRecipeDecision] = []
-        draw_keys_list: list[int] = []
+        unpacked = unpack_native_eager_batch(batch_obj, scene_depth=scene_depth)
 
-        for item in unpack_native_eager_batch(batch_obj, scene_depth=scene_depth):
+        def _prep_item(item: Any) -> tuple[PreparedRecipeDecision, int]:
             student_prepared = prepare_decision(
                 item.decision,
                 operation_ids=_NATIVE_OPS,
@@ -747,8 +800,14 @@ class TeacherRolloutActor:
             )
             projected = self.teacher.project_prepared(student_prepared)
             self.teacher.teacher.scene_encoder.precompile(projected.encoding)
-            teacher_items.append(projected)
-            draw_keys_list.append(item.draw_key)
+            return projected, item.draw_key
+
+        if self._host_executor is not None and len(unpacked) >= 16:
+            prepared_pairs = list(self._host_executor.map(_prep_item, unpacked))
+        else:
+            prepared_pairs = [_prep_item(item) for item in unpacked]
+        teacher_items = [pair[0] for pair in prepared_pairs]
+        draw_keys_list = [pair[1] for pair in prepared_pairs]
 
         packed = self.teacher.teacher.prepare_root_batch(teacher_items, draw_keys_list, resident=False)
         prepare_elapsed = perf_counter() - started
@@ -952,9 +1011,10 @@ def _plan_distill_batches(
         group_indices = np.flatnonzero((has_critic_arr == want_critic) & (choices_arr | has_critic_arr))
         if not group_indices.size:
             continue
+        max_slice = 4096
         slices = (
-            [part for part in np.array_split(group_indices, max(1, (group_indices.size + 511) // 512)) if part.size]
-            if group_indices.size >= 512
+            [part for part in np.array_split(group_indices, max(1, (group_indices.size + max_slice - 1) // max_slice)) if part.size]
+            if group_indices.size >= max_slice
             else [group_indices]
         )
         for sub in slices:
@@ -1132,6 +1192,7 @@ def train_distill_step(
     critic_max_grad_norm: float = 1.5,
     training_memory_budget_bytes: int,
     debug_validation: bool = False,
+    executor: ThreadPoolExecutor | None = None,
 ) -> DistillMetrics:
     """Accumulate Forward-KL policy loss + masked soft-BCE critic loss over one round and step optimizer."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
@@ -1179,25 +1240,50 @@ def train_distill_step(
     device = student.device
     zero = torch.zeros((), dtype=torch.float32, device=device)
 
-    total_policy_loss = 0.0
-    total_critic_loss = 0.0
-    combat_kl_sum = 0.0
-    between_kl_sum = 0.0
-    combat_ent_sum = 0.0
-    between_ent_sum = 0.0
-    combat_norm_ent_sum = 0.0
-    between_norm_ent_sum = 0.0
-    combat_norm_count = 0.0
-    between_norm_count = 0.0
+    total_policy_loss_t = zero.clone()
+    total_critic_loss_t = zero.clone()
+    combat_kl_sum_t = zero.clone()
+    between_kl_sum_t = zero.clone()
+    combat_ent_sum_t = zero.clone()
+    between_ent_sum_t = zero.clone()
+    combat_norm_ent_sum_t = zero.clone()
+    between_norm_ent_sum_t = zero.clone()
+    combat_norm_count_t = zero.clone()
+    between_norm_count_t = zero.clone()
     has_signal_grad = False
+
+    prefetch_depth = 3
+    pending_prep: deque[tuple[Future[_PreparedTeacherBatch | None], Future[PreparedTrainingBatch]]] = deque()
+    next_prefetch = 0
+
+    def _enqueue_prefetch() -> None:
+        nonlocal next_prefetch
+        if executor is None:
+            return
+        while next_prefetch < len(batches) and len(pending_prep) < prefetch_depth:
+            upcoming = batches[next_prefetch]
+            pending_prep.append((
+                executor.submit(teacher.prepare_batch, upcoming.steps, upcoming.policy_flags, upcoming.critic_inputs),
+                executor.submit(student.prepare_training_batch, upcoming.requests, critic_inputs=upcoming.critic_inputs),
+            ))
+            next_prefetch += 1
 
     _zero_all_grads(student, optimizer)
     try:
+        _enqueue_prefetch()
         for batch in batches:
-            teacher_lp, teacher_root_starts, teacher_q_probs = teacher.score_batch(
-                batch.steps, batch.policy_flags, batch.critic_inputs,
-            )
-            prepared = student.prepare_training_batch(batch.requests, critic_inputs=batch.critic_inputs)
+            if executor is not None:
+                teacher_fut, student_fut = pending_prep.popleft()
+                _enqueue_prefetch()
+                prepared_teacher = teacher_fut.result()
+                prepared = student_fut.result()
+                teacher_lp, teacher_root_starts, teacher_q_probs = teacher.score_prepared(prepared_teacher)
+            else:
+                teacher_lp, teacher_root_starts, teacher_q_probs = teacher.score_batch(
+                    batch.steps, batch.policy_flags, batch.critic_inputs,
+                )
+                prepared = student.prepare_training_batch(batch.requests, critic_inputs=batch.critic_inputs)
+
             action_scores, critic_logits = _student_distill_forward(
                 student, prepared, critic_trunk_grad_scale=critic_trunk_grad_scale,
             )
@@ -1230,20 +1316,20 @@ def train_distill_step(
 
                 with torch.no_grad():
                     kl_det = kl_per_dec.detach()
-                    combat_kl_sum += float((kl_det * combat_t).sum().item())
-                    between_kl_sum += float((kl_det * between_t).sum().item())
+                    combat_kl_sum_t = combat_kl_sum_t + (kl_det * combat_t).sum()
+                    between_kl_sum_t = between_kl_sum_t + (kl_det * between_t).sum()
                     if action_scores.entropies is not None:
                         ent_det = action_scores.entropies.detach().float()
-                        combat_ent_sum += float((ent_det * combat_t).sum().item())
-                        between_ent_sum += float((ent_det * between_t).sum().item())
+                        combat_ent_sum_t = combat_ent_sum_t + (ent_det * combat_t).sum()
+                        between_ent_sum_t = between_ent_sum_t + (ent_det * between_t).sum()
                         counts = np.diff(np.asarray(prepared.actions.root_starts, dtype=np.int64))
                         k_t = to_device(counts.astype(np.float32), device)
                         multi = (k_t >= 2.0).float()
                         norm_ent = torch.where(k_t >= 2.0, ent_det / torch.log(k_t.clamp_min(2.0)), zero)
-                        combat_norm_ent_sum += float((norm_ent * combat_t * multi).sum().item())
-                        between_norm_ent_sum += float((norm_ent * between_t * multi).sum().item())
-                        combat_norm_count += float((combat_t * multi).sum().item())
-                        between_norm_count += float((between_t * multi).sum().item())
+                        combat_norm_ent_sum_t = combat_norm_ent_sum_t + (norm_ent * combat_t * multi).sum()
+                        between_norm_ent_sum_t = between_norm_ent_sum_t + (norm_ent * between_t * multi).sum()
+                        combat_norm_count_t = combat_norm_count_t + (combat_t * multi).sum()
+                        between_norm_count_t = between_norm_count_t + (between_t * multi).sum()
 
             batch_critic_loss = zero
             if batch.critic_inputs is not None and critic_logits is not None and teacher_q_probs is not None:
@@ -1268,8 +1354,8 @@ def train_distill_step(
             batch_total = batch_policy_loss + batch_critic_loss
             if debug_validation and not bool(torch.isfinite(batch_total).item()):
                 raise RLOOError("Nonfinite distillation objective")
-            total_policy_loss += float(batch_policy_loss.detach().item())
-            total_critic_loss += float(batch_critic_loss.detach().item())
+            total_policy_loss_t = total_policy_loss_t + batch_policy_loss.detach()
+            total_critic_loss_t = total_critic_loss_t + batch_critic_loss.detach()
             if batch_total.requires_grad:
                 batch_total.backward()
                 has_signal_grad = True
@@ -1286,7 +1372,37 @@ def train_distill_step(
                 debug_validation=debug_validation,
             )
     finally:
+        for teacher_fut, student_fut in pending_prep:
+            teacher_fut.cancel()
+            student_fut.cancel()
         _zero_all_grads(student, optimizer)
+
+    (
+        total_policy_loss,
+        total_critic_loss,
+        combat_kl_sum,
+        between_kl_sum,
+        combat_ent_sum,
+        between_ent_sum,
+        combat_norm_ent_sum,
+        between_norm_ent_sum,
+        combat_norm_count,
+        between_norm_count,
+    ) = cast(
+        list[float],
+        torch.stack((
+            total_policy_loss_t,
+            total_critic_loss_t,
+            combat_kl_sum_t,
+            between_kl_sum_t,
+            combat_ent_sum_t,
+            between_ent_sum_t,
+            combat_norm_ent_sum_t,
+            between_norm_ent_sum_t,
+            combat_norm_count_t,
+            between_norm_count_t,
+        )).cpu().tolist(),
+    )
 
     total_loss = total_policy_loss + total_critic_loss
     if not isfinite(total_loss):
@@ -1555,6 +1671,7 @@ async def distill_configured_online(
                 wait_seconds=configuration.rollout.wait_seconds,
                 work_limit=configuration.rollout.work_limit,
                 model=model,
+                host_executor=collector._host_executor,
             )
 
             async with actor_context as actor, _round_gc() as collect_between_rounds:
@@ -1601,7 +1718,7 @@ async def distill_configured_online(
                         if perm_round is not None
                         else None
                     )
-                    if installed != behavior.version.policy_id or perm is not None:
+                    if installed != behavior.version.policy_id:
                         def load() -> None:
                             if behavior.ready is not None:
                                 torch.cuda.current_stream().wait_event(behavior.ready)
@@ -1609,6 +1726,8 @@ async def distill_configured_online(
 
                         await actor.run(load)
                         installed = behavior.version.policy_id
+                    elif perm is not None:
+                        await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(perm))
 
                 async def evaluate() -> None:
                     nonlocal training_state
@@ -1706,6 +1825,7 @@ async def distill_configured_online(
                             critic_max_grad_norm=options.critic_max_grad_norm,
                             training_memory_budget_bytes=memory_budget_mib * _MIB,
                             debug_validation=debug_validation,
+                            executor=collector._host_executor,
                         )
                         rates = optimizer_learning_rates(optimizer) if distill_metrics.did_update else {}
                         next_updates = state.version.optimizer_updates + int(distill_metrics.did_update)
@@ -1888,6 +2008,11 @@ async def distill_configured_online(
                         summary["capture_seconds"] = qual_ready - round_started
                         summary["distill_phase"] = distill_phase
 
+                        await drain_commit()
+                        # Refresh actor weights while learner is idle so Phase 2 Capture(r+1) runs
+                        # race-free with fresh r-1 weights concurrently alongside Update(r).
+                        if distill_phase == "student_dagger" and round_index < rounds:
+                            await install_student(training_state)
                         committing = asyncio.create_task(commit_round(
                             round_index,
                             training_state,
@@ -1902,7 +2027,15 @@ async def distill_configured_online(
                             distill_episodes=distill_episodes,
                         ))
                         del distill_episodes, collection
-                        await drain_commit()
+                        # Phase 1 shares the learner executor with TeacherRolloutActor, so drain immediately.
+                        # Phase 2 (student_dagger) runs actor rollout on its own CUDA stream and overlaps
+                        # Capture(r+1) with Update(r) unless an evaluation or final round requires draining.
+                        if (
+                            distill_phase == "teacher_rollout"
+                            or _evaluation_due(configuration, round_index)
+                            or round_index == rounds
+                        ):
+                            await drain_commit()
 
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             gc.collect()
