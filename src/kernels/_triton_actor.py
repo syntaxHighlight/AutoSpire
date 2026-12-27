@@ -229,7 +229,7 @@ def sample_roots(
 @triton.jit
 def _root_pairs(
     Context, Keys, Operations, Roles, Scalar, Position, Pairs, Arguments, Out,
-    D: tl.constexpr, BLOCK: tl.constexpr,
+    D: tl.constexpr, BLOCK: tl.constexpr, ROLE_SCALAR: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
@@ -253,7 +253,11 @@ def _root_pairs(
             v = value.to(tl.float32)
             mag = tl.log(1.0 + tl.abs(v))
             sv = tl.where(v >= 0.0, mag, -mag)
-            operand = sv * tl.load(Scalar + d, mask, 0.).to(tl.float32)
+            if ROLE_SCALAR:
+                sw = tl.load(Scalar + role * D + d, mask, 0.).to(tl.float32)
+            else:
+                sw = tl.load(Scalar + d, mask, 0.).to(tl.float32)
+            operand = sv * sw
         else:
             angle = value * tl.exp((d // 2).to(tl.float32) * (_NEG_TWO_LOG_10K / D))
             embedding = tl.where(d % 2 == 0, tl.sin(angle), tl.cos(angle))
@@ -268,14 +272,29 @@ def root_pairs(
     context: torch.Tensor, keys: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
     scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
 ) -> torch.Tensor:
-    """Assemble one [action, summary] row per program, without an operand scatter."""
+    """Assemble one [action, summary] row per program, without an operand scatter.
+
+    Accepts either a 1D ``[width]`` (V2 shared) or 2D ``[num_roles, width]`` (V3 per-role)
+    scalar weight tensor.
+    """
     width = context.shape[1]
+    if scalar.ndim == 2:
+        if scalar.shape != roles.shape:
+            raise ValueError(f"2D scalar weight shape {tuple(scalar.shape)} must match roles {tuple(roles.shape)}")
+        role_scalar = True
+    elif scalar.ndim == 1:
+        if scalar.shape[0] != width:
+            raise ValueError(f"1D scalar weight length {scalar.shape[0]} must match width {width}")
+        role_scalar = False
+    else:
+        raise ValueError(f"scalar weight must be 1D or 2D, got {scalar.ndim}D")
     rows = pairs.numel() // 4
     out = context.new_empty((rows, 2 * width), dtype=torch.float32)
     if rows and width:
         _root_pairs[(rows,)](
-            context.contiguous(), keys.contiguous(), operations, roles, scalar, position, pairs, arguments,
-            out, width, triton.next_power_of_2(width),
+            context.contiguous(), keys.contiguous(), operations, roles,
+            scalar.contiguous(), position, pairs, arguments,
+            out, width, triton.next_power_of_2(width), role_scalar,
         )
     return out
 

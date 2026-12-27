@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
 import torch
@@ -695,3 +697,140 @@ def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypa
     )
     torch.testing.assert_close(static_scores[:2], ref_combat, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(static_scores[2:5], ref_map, atol=1e-5, rtol=1e-5)
+
+    # Single-scene fixed_scene static dispatch matches both mixed gather and dynamic score_raw.
+    combat_starts = torch.tensor([0, 2], dtype=torch.int32)
+    combat_fixed = score_static_scene_heads(
+        model.scene_action_heads, inputs[:2], combat_starts, torch.zeros(2, dtype=torch.int32),
+        max_choices=4, compute_dtype=torch.float32, fixed_scene="combat",
+    )
+    torch.testing.assert_close(combat_fixed, ref_combat, atol=1e-5, rtol=1e-5)
+    assert model.scalar_weight.shape == (len(ROLES), 32)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_graph_v3_mixed_scenes_and_weight_update_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real CUDA Graph capture/replay parity for V3 (character + scene MoE, 4 scene heads, 2D role-scalar coupling)."""
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
+        _check_v3_mixed_scene_graph_replay()
+
+
+def _check_v3_mixed_scene_graph_replay() -> None:
+    from autospire.config import CriticConfig, SceneExpertsConfig
+    from autospire.recipes import RecipeOperand
+    from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from tests.autospire.conftest import native_decision
+
+    torch.manual_seed(404)
+    device = torch.device("cuda")
+    chars = ("Ironclad", "Silent", "Defect")
+    policy = RecipePolicy(
+        32, 64,
+        operations=OPERATIONS, roles=ROLES,
+        compute_dtype=torch.bfloat16, heads=4, schedule="AB",
+        critic=CriticConfig(layers=1, readout_layers=1, act_boss_heads=4, domain_readouts=True),
+        character_experts=CharacterExpertsConfig(layers="AB", shared_width=32, expert_width=32, characters=chars),
+        scene_experts=SceneExpertsConfig(layers="AB", expert_width=32, scenes=SCENE_KINDS),
+        scene_action_heads=True,
+    ).to(device).eval()
+    assert policy.scalar_weight.shape == (len(ROLES), 64)
+    assert policy.scene_action_heads is not None
+    with torch.no_grad():
+        for block in policy.scene.blocks:
+            for exp in block.character_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.15)
+            for exp in block.scene_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.15)
+        for head in policy.scene_action_heads.values():
+            head.scorer_out.weight.normal_(std=0.25)
+    policy.enable_frozen_cache()
+
+    d_combat = native_decision(
+        "c0", [[1], [2], [3]],
+        actions=(
+            RecipeAction("end_turn", 0, (
+                RecipeOperand("incoming_total_damage", "scalar", 16),
+                RecipeOperand("incoming_unblocked_hp_loss", "scalar", 1),
+                RecipeOperand("hp_after_end_turn", "scalar", 15),
+                RecipeOperand("lethal_if_end_turn", "scalar", 0),
+            )),
+            RecipeAction("end_turn", 1, (
+                RecipeOperand("incoming_total_damage", "scalar", 16),
+                RecipeOperand("incoming_unblocked_hp_loss", "scalar", 15),
+                RecipeOperand("hp_after_end_turn", "scalar", 1),
+                RecipeOperand("lethal_if_end_turn", "scalar", 0),
+            )),
+        ),
+        sections=(("combat", 1), ("hand", 2)),
+    )
+    d_card = native_decision(
+        "s0", [[4], [5]],
+        actions=(
+            RecipeAction("select_one", 0, (RecipeOperand("target", "row", 0),)),
+            RecipeAction("select_one", 1, (RecipeOperand("target", "row", 1),)),
+        ),
+        sections=(("selection", 2),),
+    )
+    d_map = native_decision(
+        "m0", [[6], [7], [8]],
+        actions=(
+            RecipeAction("travel", 0, (
+                RecipeOperand("map_node", "row", 0),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 0),
+            )),
+            RecipeAction("travel", 1, (
+                RecipeOperand("map_node", "row", 1),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 1),
+            )),
+        ),
+        sections=(("map_nodes", 3),),
+    )
+    d_meta = native_decision(
+        "r0", [[9], [10]],
+        actions=(
+            RecipeAction("choose_event_option", 0, (RecipeOperand("target", "row", 0),)),
+            RecipeAction("choose_event_option", 1, (RecipeOperand("target", "row", 1),)),
+        ),
+        sections=(("event", 2),),
+    )
+    scene_frames = (d_combat, d_card, d_map, d_meta)
+    graphs = ActorGraphs(policy)
+
+    def run_mixed(pairs: Sequence[tuple[str, int]]) -> torch.Tensor:
+        items = [policy.prepare_decision(scene_frames[sk], character=ch) for ch, sk in pairs]
+        keys = [100 + i * 7 for i in range(len(items))]
+        eager = policy.decisions(items)
+        actions, expected = policy.sample_roots_arrays(eager, keys)
+        root = policy.prepare_root_batch(items, keys, resident=True)
+        plan = graphs.prepare(root)
+        assert plan is not None
+        samples = graphs.sample(plan, items, None)
+        assert samples is not None
+        assert [s[0] for s in samples] == actions.tolist()
+        actual = torch.tensor([s[1] for s in samples])
+        assert torch.isfinite(actual).all()
+        torch.testing.assert_close(actual, expected.cpu(), atol=0.008, rtol=0)
+        return actual
+
+    # Capture once on mixed 4-scene batch, then replay different scene/character permutations.
+    before = run_mixed((("Ironclad", 0), ("Silent", 1), ("Defect", 2), ("Ironclad", 3)))
+    assert policy.scene.cuda_graph_stats()["captures"] == 1
+    run_mixed((("Defect", 3), ("Ironclad", 2), ("Silent", 0), ("Defect", 1)))
+    run_mixed((("Silent", 2), ("Silent", 0)))
+    policy.scene.seal_cuda_graphs()
+    run_mixed((("Ironclad", 1), ("Defect", 0), ("Silent", 3), ("Ironclad", 2)))
+
+    # Refresh weights in-place and confirm replay tracks updated parameters.
+    policy.disable_frozen_cache()
+    for param in policy.parameters():
+        param.mul_(0.8).add_(0.02)
+    policy.enable_frozen_cache()
+    after = run_mixed((("Ironclad", 0), ("Silent", 1), ("Defect", 2), ("Ironclad", 3)))
+    assert not torch.allclose(before, after)
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == 1 and stats["hits"] == 4

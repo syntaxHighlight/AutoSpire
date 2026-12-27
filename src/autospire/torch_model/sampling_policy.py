@@ -179,11 +179,14 @@ class SamplingPolicy(nn.Module):
         self.scene_encoder = SceneEncoder(width, heads=heads)
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
-        self.scalar_weight = nn.Parameter(torch.randn(width) * width**-0.5)
+        self._scene_action_heads_enabled = bool(scene_action_heads)
+        # V3 couples each scalar operand value to its role direction via a 2D [num_roles, width] table;
+        # V2 keeps the legacy 1D [width] parameter so frozen V2 teachers load verbatim.
+        scalar_shape: tuple[int, ...] = (len(roles), width) if self._scene_action_heads_enabled else (width,)
+        self.scalar_weight = nn.Parameter(torch.randn(scalar_shape) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
         # Interactive action head(s) over contextualized scene rows.
-        self._scene_action_heads_enabled = bool(scene_action_heads)
         if self._scene_action_heads_enabled:
             self.action_head: ActionHead | None = None
             self.scene_action_heads: Mapping[str, ActionHead] | None = cast(

@@ -119,6 +119,7 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
 
         kernel_intervals: list[tuple[int, int]] = []
         stream_intervals: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        unknown_stream_intervals: list[tuple[int, int]] = []
         memcpy_intervals: list[tuple[int, int]] = []
         kernel_stats: dict[str, dict[str, Any]] = {}
         total_kernel_ns = 0
@@ -131,7 +132,7 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
             select_parts = ["start", "end"]
             select_parts.append(name_col if name_col else "NULL")
             select_parts.append(graph_col if graph_col else "0")
-            select_parts.append(stream_col if stream_col else "0")
+            select_parts.append(stream_col if stream_col else "NULL")
             for start, end, name_id, graph_val, stream_val in conn.execute(
                 f"SELECT {', '.join(select_parts)} FROM CUPTI_ACTIVITY_KIND_KERNEL"
             ):
@@ -141,7 +142,10 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
                 dur = e - s
                 _track_span(s, e)
                 kernel_intervals.append((s, e))
-                stream_intervals[int(stream_val or 0)].append((s, e))
+                if stream_val is None:
+                    unknown_stream_intervals.append((s, e))
+                else:
+                    stream_intervals[int(stream_val)].append((s, e))
                 total_kernel_ns += dur
                 name = strings.get(int(name_id), str(name_id)) if name_id is not None else "<unknown>"
                 entry: dict[str, Any] | None = kernel_stats.get(name)
@@ -248,9 +252,23 @@ def analyze_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
                 "total_ms": round(s_total / 1e6, 3),
                 "merged_ms": round(s_merged / 1e6, 3),
             })
+        if unknown_stream_intervals:
+            unk_spans = _merged_spans(unknown_stream_intervals)
+            unk_merged = sum(e - s for s, e in unk_spans)
+            unk_total = sum(e - s for s, e in unknown_stream_intervals)
+            stream_rows.append({
+                "stream_id": None,
+                "kernel_launches": len(unknown_stream_intervals),
+                "total_ms": round(unk_total / 1e6, 3),
+                "merged_ms": round(unk_merged / 1e6, 3),
+            })
         stream_rows.sort(key=lambda x: x["merged_ms"], reverse=True)
-        multi_stream_overlap_ms = round(_multi_stream_overlap_ns(per_stream_spans) / 1e6, 3)
-        multi_stream_parallel_saved_ms = round(max(0, sum_stream_merged_ns - merged_kernel_ns) / 1e6, 3)
+        if unknown_stream_intervals:
+            multi_stream_overlap_ms: float | None = None
+            multi_stream_parallel_saved_ms: float | None = None
+        else:
+            multi_stream_overlap_ms = round(_multi_stream_overlap_ns(per_stream_spans) / 1e6, 3)
+            multi_stream_parallel_saved_ms = round(max(0, sum_stream_merged_ns - merged_kernel_ns) / 1e6, 3)
 
         # Attribute GPU idle gaps (>100 us) to the innermost enclosing NVTX stage.
         gap_threshold_ns = 100_000
@@ -361,18 +379,21 @@ def format_nsys_markdown(summary: dict[str, Any]) -> str:
         "",
     ]
     if summary.get("streams"):
+        overlap_str = _fmt(summary.get("multi_stream_overlap_ms"), " ms")
+        saved_str = _fmt(summary.get("multi_stream_parallel_saved_ms"), " ms")
         lines.extend([
             "## GPU Stream Concurrency",
             "",
-            f"- Multi-stream overlap (>=2 streams wall time): **{summary.get('multi_stream_overlap_ms', 0.0):.2f} ms** | "
-            f"Cumulative parallel saved: **{summary.get('multi_stream_parallel_saved_ms', 0.0):.2f} ms**",
+            f"- Multi-stream overlap (>=2 streams wall time): **{overlap_str}** | "
+            f"Cumulative parallel saved: **{saved_str}**",
             "",
             "| Stream ID | Launches | Merged (ms) | Sum (ms) |",
             "| ---: | ---: | ---: | ---: |",
         ])
         for row in summary["streams"]:
+            stream_label = "unknown" if row["stream_id"] is None else str(row["stream_id"])
             lines.append(
-                f"| {row['stream_id']} | {row['kernel_launches']} | {row['merged_ms']:.2f} | {row['total_ms']:.2f} |"
+                f"| {stream_label} | {row['kernel_launches']} | {row['merged_ms']:.2f} | {row['total_ms']:.2f} |"
             )
         lines.append("")
 
@@ -685,9 +706,11 @@ def _add_common_bench_args(parser: argparse.ArgumentParser, *, default_range: st
     parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+def build_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
+    from autospire.cli.common import StrictArgumentParser
+
+    parser = StrictArgumentParser(prog=prog, description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=StrictArgumentParser)
 
     p_nsys = sub.add_parser("nsys", help="capture and analyze one steady-state window with Nsight Systems")
     _add_common_bench_args(p_nsys, default_range="round")
@@ -705,6 +728,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ncu.add_argument("--launch-count", type=int, default=60)
     p_ncu.set_defaults(func=_cmd_ncu)
 
+    return parser
+
+
+def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
+    parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
     return int(args.func(args))
 

@@ -239,17 +239,100 @@ def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: 
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
     assert nodes["Public scene"]["scene_experts"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Public scene"]["active_feed_forward_width"] == 896
     assert nodes["Action route scoring"]["scene_action_heads"] == ["combat", "card_select", "map", "meta"]
-    assert nodes["Privileged value estimation"]["domain_readouts"] == ["combat", "between_combat"]
-    assert nodes["Privileged value estimation"]["heads_output"] == "4 conditional act-boss survival logits"
+    assert nodes["Action route scoring"]["scalar_projection"] == "per-role"
+    critic_node = nodes["Privileged value estimation"]
+    assert critic_node["domain_readouts"] == ["combat", "between_combat"]
+    assert critic_node["heads_output"] == "4 conditional act-boss survival logits"
+    assert critic_node["feed_forward_width"] == 896
+    assert critic_node["active_feed_forward_width"] == 896
+    assert critic_node["shared_feed_forward_width"] == 256
+    assert critic_node["character_expert_width"] == 384
+    assert critic_node["scene_expert_width"] == 256
+    assert critic_node["scene_experts"] == ["combat", "card_select", "map", "meta"]
+    assert critic_node["per_character_readout"] is True
+    assert critic_node["draw_next_turn_embedding"] is True
 
     cfg = ModelConfig.from_json(read_config(v3_yaml))
     import torch
 
     with torch.device("meta"):
         model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
+    assert critic_node["feed_forward_width"] == model.critic.transformer.blocks[0].active_feed_forward_width
     doc = json.loads(reflect_model_graph(model, "v3-test"))
     reflected_kinds = {n["type"]["name"] for n in doc["modules"][0]["nodes"]}
     assert "SuccessorHead" not in reflected_kinds
     assert "ModuleDict" in reflected_kinds
     assert "CriticHead" in reflected_kinds
+
+
+def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(tmp_path: Path) -> None:
+    import torch
+
+    from autospire.config import ModelConfig
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    cfg_dict = {
+        "width": 256,
+        "heads": 4,
+        "sceneLayers": "[A-H]",
+        "precision": "bfloat16",
+        "sceneActionHeads": True,
+        "characterExperts": {
+            "layers": "[A-D]",
+            "sharedWidth": 256,
+            "expertWidth": 384,
+            "characters": ["Ironclad", "Silent", "Defect"],
+        },
+        "sceneExperts": {
+            "layers": "[E-H]",
+            "expertWidth": 256,
+            "scenes": ["combat", "card_select", "map", "meta"],
+        },
+        "critic": {
+            "layers": 2,
+            "readoutLayers": 1,
+            "actBossHeads": 4,
+            "domainReadouts": True,
+        },
+    }
+    model_path = tmp_path / "hetero-v3.json"
+    model_path.write_text(json.dumps(cfg_dict), encoding="utf-8")
+    out_path = tmp_path / "hetero-v3-preview.json"
+
+    assert main(["preview", "--model", str(model_path), "--view", "training", "--output", str(out_path)]) == 0
+    graph = json.loads(out_path.read_text(encoding="utf-8"))
+    nodes = {
+        node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
+        for node in graph["modules"][0]["nodes"]
+    }
+
+    cfg = ModelConfig.from_json(cfg_dict)
+    with torch.device("meta"):
+        meta_model = recipe_policy(0, cfg, critic_move_count=0, device=torch.device("meta"))
+
+    expected_layer_widths = {
+        sym: block.active_feed_forward_width
+        for sym, block in zip("ABCDEFGH", meta_model.scene.blocks, strict=True)
+    }
+    assert expected_layer_widths == {
+        "A": 640, "B": 640, "C": 640, "D": 640,
+        "E": 928, "F": 928, "G": 928, "H": 928,
+    }
+    scene_node = nodes["Public scene"]
+    assert scene_node["layer_active_feed_forward_widths"] == expected_layer_widths
+    assert scene_node["active_feed_forward_width"] == expected_layer_widths
+
+    critic_node = nodes["Privileged value estimation"]
+    expected_critic_ffn = meta_model.critic.transformer.blocks[0].active_feed_forward_width
+    assert expected_critic_ffn == 896
+    assert critic_node["feed_forward_width"] == expected_critic_ffn
+    assert critic_node["active_feed_forward_width"] == expected_critic_ffn
+    assert critic_node["shared_feed_forward_width"] == 256
+    assert critic_node["character_expert_shared_width"] == 256
+    assert critic_node["character_expert_width"] == 384
+    assert critic_node["scene_expert_width"] == 256
+    assert critic_node["domain_readouts"] == ["combat", "between_combat"]
+    assert critic_node["readout_out_features"] == 12
+    assert critic_node["draw_next_turn_embedding"] is True

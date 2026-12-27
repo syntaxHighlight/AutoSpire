@@ -7,7 +7,7 @@ from typing import Any
 from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
-from .preview_parameters import detailed_parameter_breakdown, parameter_breakdown
+from .preview_parameters import inspect_preview_model
 from .scene_schema import SCENE_KINDS, default_scene_schema
 
 
@@ -60,9 +60,10 @@ def render_model_preview(
     width = config.width
     scene_hidden = scene_feed_forward_width(width)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
-    counts, subcounts = detailed_parameter_breakdown(
+    summary = inspect_preview_model(
         config, training=training, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
     )
+    counts, subcounts = summary.counts, summary.subcounts
     total = sum(counts.values())
     sizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
              for key, count in counts.items()}
@@ -86,10 +87,7 @@ def render_model_preview(
         or (training and config.critic.domain_readouts)
     )
     if has_conditional_routing:
-        active_total = sum(parameter_breakdown(
-            config, training=training, vocabulary_size=vocabulary_size,
-            critic_move_count=critic_move_count, active_only=True,
-        ).values())
+        active_total = sum(summary.active_counts.values())
         only_char = (
             config.character_experts is not None
             and config.scene_experts is None
@@ -116,6 +114,7 @@ def render_model_preview(
     policy_attributes: JSONObject = {
         "readout": "SwiGLU projection + 1-layer Action Transformer (QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + Linear readout",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
+        "scalar_projection": "per-role" if config.scene_action_heads else "shared",
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
         **({"scene_action_heads": list(SCENE_KINDS)} if config.scene_action_heads else {}),
         **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
@@ -130,15 +129,17 @@ def render_model_preview(
             character_experts=list(experts.characters),
         )
     if (scene_ex := config.scene_experts) is not None:
-        base_active = (
-            experts.shared_width + experts.expert_width
-            if experts is not None else scene_hidden
-        )
         actor_scene_attributes.update(
             scene_expert_layers=scene_ex.layers,
             scene_expert_width=scene_ex.expert_width,
             scene_experts=list(scene_ex.scenes),
-            active_feed_forward_width=base_active + scene_ex.expert_width,
+        )
+    if experts is not None or config.scene_experts is not None:
+        layer_widths: JSONObject = dict(summary.actor_block_ffn_widths)
+        unique_widths = sorted(set(summary.actor_block_ffn_widths.values()))
+        actor_scene_attributes["layer_active_feed_forward_widths"] = layer_widths
+        actor_scene_attributes["active_feed_forward_width"] = (
+            unique_widths[0] if len(unique_widths) == 1 else layer_widths
         )
     schema = default_scene_schema()
     has_successor = bool(config.successor_scene_layers)
@@ -256,17 +257,34 @@ def render_model_preview(
             inputs.append("privileged_columns")
             outputs.extend(critic_outputs)
         critic_extra: JSONObject = {}
+        if summary.critic_has_character_experts and experts is not None:
+            critic_extra.update(
+                character_expert_shared_width=experts.shared_width,
+                character_expert_width=experts.expert_width,
+                character_experts=list(experts.characters),
+            )
+        if summary.critic_has_scene_experts and (scene_ex := config.scene_experts) is not None:
+            critic_extra.update(
+                scene_expert_width=scene_ex.expert_width,
+                scene_experts=list(scene_ex.scenes),
+            )
+        if summary.critic_has_character_experts or summary.critic_has_scene_experts:
+            critic_extra["shared_feed_forward_width"] = summary.critic_shared_ffn_width
+            critic_extra["active_feed_forward_width"] = summary.critic_ffn_width
         if critic.domain_readouts:
             critic_extra["domain_readouts"] = ["combat", "between_combat"]
-        if (scene_ex := config.scene_experts) is not None:
-            critic_extra["scene_experts"] = list(scene_ex.scenes)
+        if summary.critic_per_character_readout:
+            critic_extra["per_character_readout"] = True
+            critic_extra["readout_out_features"] = summary.critic_readout_out_features
+        if summary.critic_has_draw_next_turn:
+            critic_extra["draw_next_turn_embedding"] = True
         nodes.append(
             _node("Privileged value estimation", "Critic Transformer",
                   ("actor_residual", "privileged_columns"), critic_outputs,
                   weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
                   heads_output=f"{critic.act_boss_heads} conditional act-boss survival logits",
                   readout=_readout((scene_hidden,) * critic.readout_layers),
-                  layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
+                  layers=critic.layers, heads=config.heads, feed_forward_width=summary.critic_ffn_width,
                   compute_precision=config.precision, readout_layer_precision="float32",
                   activation="SwiGLU", normalization="Pre-RMSNorm", **critic_extra, **sizes["critic"]),
         )

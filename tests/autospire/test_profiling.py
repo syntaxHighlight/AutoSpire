@@ -377,3 +377,107 @@ def test_nsys_analyzer_extracts_streams_and_idle_gaps(tmp_path: Path) -> None:
     md = cuda_profile.format_nsys_markdown(summary)
     assert "## GPU Stream Concurrency" in md
     assert "## GPU Idle Gaps (>100 us) by NVTX Stage" in md
+
+
+def test_nsys_analyzer_distinguishes_unknown_stream_from_real_stream_zero(tmp_path: Path) -> None:
+    # 1) Missing streamId column -> unknown stream, overlap/saved are None (not 0.0).
+    db_missing = tmp_path / "missing_stream.sqlite"
+    conn = sqlite3.connect(str(db_missing))
+    conn.executescript("""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, demangledName INTEGER, graphId INTEGER);
+        INSERT INTO StringIds VALUES (1, 'k_a');
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (0, 200000, 1, 0), (100000, 300000, 1, 0);
+    """)
+    conn.commit()
+    conn.close()
+
+    missing_summary = cuda_profile.analyze_nsys_sqlite(db_missing)
+    assert missing_summary["streams"] == [{
+        "stream_id": None,
+        "kernel_launches": 2,
+        "total_ms": 0.4,
+        "merged_ms": 0.3,
+    }]
+    assert missing_summary["multi_stream_overlap_ms"] is None
+    assert missing_summary["multi_stream_parallel_saved_ms"] is None
+    missing_md = cuda_profile.format_nsys_markdown(missing_summary)
+    assert "| unknown |" in missing_md
+    assert "**n/a**" in missing_md
+
+    # 2) NULL streamId rows mixed with known stream -> unknown row present, overlap/saved are None.
+    db_null = tmp_path / "null_stream.sqlite"
+    conn = sqlite3.connect(str(db_null))
+    conn.executescript("""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, demangledName INTEGER, graphId INTEGER, streamId INTEGER);
+        INSERT INTO StringIds VALUES (1, 'k_a'), (2, 'k_b');
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (0, 200000, 1, 0, 7), (100000, 300000, 2, 0, NULL);
+    """)
+    conn.commit()
+    conn.close()
+
+    null_summary = cuda_profile.analyze_nsys_sqlite(db_null)
+    assert {row["stream_id"] for row in null_summary["streams"]} == {7, None}
+    assert null_summary["multi_stream_overlap_ms"] is None
+    assert null_summary["multi_stream_parallel_saved_ms"] is None
+
+    # 3) Explicitly observed stream 0 -> stream_id is 0 and deterministic 0.0 ms overlap.
+    db_zero = tmp_path / "real_zero.sqlite"
+    conn = sqlite3.connect(str(db_zero))
+    conn.executescript("""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, demangledName INTEGER, graphId INTEGER, streamId INTEGER);
+        INSERT INTO StringIds VALUES (1, 'k_a');
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (0, 200000, 1, 0, 0), (200000, 400000, 1, 0, 0);
+    """)
+    conn.commit()
+    conn.close()
+
+    zero_summary = cuda_profile.analyze_nsys_sqlite(db_zero)
+    assert zero_summary["streams"] == [{
+        "stream_id": 0,
+        "kernel_launches": 2,
+        "total_ms": 0.4,
+        "merged_ms": 0.4,
+    }]
+    assert zero_summary["multi_stream_overlap_ms"] == 0.0
+    assert zero_summary["multi_stream_parallel_saved_ms"] == 0.0
+    zero_md = cuda_profile.format_nsys_markdown(zero_summary)
+    assert "| 0 |" in zero_md
+    assert "**0.00 ms**" in zero_md
+
+
+def test_cuda_profile_cli_rejects_option_abbreviations(tmp_path: Path) -> None:
+    from autospire.cli import main as cli_main
+
+    for argv in (
+        ["nsys", str(tmp_path / "out"), "--rou", "5"],
+        ["nsys", str(tmp_path / "out"), "--war", "3"],
+        ["ncu", str(tmp_path / "out"), "--ker", "attn"],
+        ["analyze-nsys", str(tmp_path / "p.sqlite"), "--out", str(tmp_path / "d")],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cuda_profile.main(argv)
+        assert exc.value.code == 2
+
+    for cli_argv in (
+        ["bench", "profile", "nsys", str(tmp_path / "out"), "--rou", "5"],
+        ["bench", "profile", "nsys", str(tmp_path / "out"), "--war", "3"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli_main(cli_argv)
+        assert exc.value.code == 2
+
+    # Full option names still work end-to-end through `autospire bench profile`.
+    db = tmp_path / "ok.sqlite"
+    conn = sqlite3.connect(str(db))
+    conn.executescript("""
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (start INTEGER, end INTEGER, streamId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (0, 100000, 0);
+    """)
+    conn.commit()
+    conn.close()
+    out_dir = tmp_path / "analyzed"
+    assert cli_main(["bench", "profile", "analyze-nsys", str(db), "--out-dir", str(out_dir)]) == 0
+    assert (out_dir / "nsys_summary.json").is_file()

@@ -80,7 +80,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if len(raw_argv) >= 2 and raw_argv[0] == "bench" and raw_argv[1] == "profile":
         from autospire.bench.cuda_profile import main as profile_main
 
-        return profile_main(raw_argv[2:])
+        return profile_main(raw_argv[2:], prog="autospire bench profile")
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     if (dispatched := _dispatch_if_requested(args, raw_argv, parser)) is not None:

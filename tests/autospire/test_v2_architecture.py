@@ -219,7 +219,7 @@ def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None
     out_prep = enc.encode_prepared(enc.prepare_batch((rows,)))
     torch.testing.assert_close(out_static, out_prep, atol=2e-2, rtol=2e-2)
 
-    # 3) _root_pairs non-saturating + signed log1p parity vs encode_action_routes
+    # 3) _root_pairs non-saturating + signed log1p parity vs encode_action_routes (1D V2 + 2D V3)
     from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
     from autospire.torch_model.action_head import encode_action_routes
 
@@ -227,21 +227,23 @@ def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None
     keys = torch.randn(4, 64, device=device, dtype=torch.float32)
     op_emb = nn.Embedding(4, 64).to(device)
     role_emb = nn.Embedding(4, 64).to(device)
-    sc_w = torch.randn(64, device=device)
+    sc_w_1d = torch.randn(64, device=device)
+    sc_w_2d = torch.randn(4, 64, device=device)
     pos_w = torch.randn(64, device=device)
     routes = ActionRoutes(
         operations=(0, 1),
         row=OperandRoutes(owners=(0,), roles=(0,), values=(2,)),
-        scalar=OperandRoutes(owners=(0, 1), roles=(1, 1), values=(15, -7)),
+        scalar=OperandRoutes(owners=(0, 0, 1), roles=(1, 2, 1), values=(15, 3, -7)),
     )
-    eager_vecs = encode_action_routes(
-        routes, device=device, width=64, operation_embeddings=op_emb, role_embeddings=role_emb,
-        scalar_weight=sc_w, position_weight=pos_w, row_source=ctx, preview_source=keys,
-    )
-    pairs = torch.tensor([0, 0, 0, 2, 1, 0, 2, 3], device=device, dtype=torch.int32)
-    args = torch.tensor([0, 0, 2, 2, 1, 15, 2, 1, -7], device=device, dtype=torch.int32)
-    static_out = root_pairs(ctx, keys, op_emb.weight, role_emb.weight, sc_w, pos_w, pairs, args)
-    torch.testing.assert_close(static_out[:, :64], eager_vecs, atol=1e-5, rtol=1e-5)
+    pairs = torch.tensor([0, 0, 0, 3, 1, 0, 3, 4], device=device, dtype=torch.int32)
+    args = torch.tensor([0, 0, 2, 2, 1, 15, 2, 2, 3, 2, 1, -7], device=device, dtype=torch.int32)
+    for sc_w in (sc_w_1d, sc_w_2d):
+        eager_vecs = encode_action_routes(
+            routes, device=device, width=64, operation_embeddings=op_emb, role_embeddings=role_emb,
+            scalar_weight=sc_w, position_weight=pos_w, row_source=ctx, preview_source=keys,
+        )
+        static_out = root_pairs(ctx, keys, op_emb.weight, role_emb.weight, sc_w, pos_w, pairs, args)
+        torch.testing.assert_close(static_out[:, :64], eager_vecs, atol=1e-5, rtol=1e-5)
 
 
 def test_v3_config_builds_three_way_moe_four_action_heads_and_dual_domain_four_head_critic() -> None:
@@ -259,6 +261,7 @@ def test_v3_config_builds_three_way_moe_four_action_heads_and_dual_domain_four_h
     assert model.action_head is None
     assert model.scene_action_heads is not None
     assert tuple(model.scene_action_heads.keys()) == SCENE_KINDS
+    assert model.scalar_weight.shape == (len(ROLES), cfg.width)
     assert len(model.scene.blocks) == 8
     assert all(b.has_character_experts and b.has_scene_experts for b in model.scene.blocks)
     assert all(b.active_feed_forward_width == 256 + 384 + 256 for b in model.scene.blocks)
@@ -289,6 +292,7 @@ def test_v3_config_builds_three_way_moe_four_action_heads_and_dual_domain_four_h
     assert "scene.blocks.0.scene_experts.combat.feed_forward_in.weight" in muon_names
     assert "scene_action_heads.combat.scorer_in.weight" in muon_names
     assert "scene_action_heads.combat.scorer_out.weight" not in muon_names
+    assert "scalar_weight" not in muon_names
 
 
 def test_v3_three_way_moe_and_scene_action_heads_routing_isolation_and_backward() -> None:
@@ -343,7 +347,10 @@ def test_v3_three_way_moe_and_scene_action_heads_routing_isolation_and_backward(
     )
     d_card = native_decision(
         "s0", [[7], [8]],
-        actions=(RecipeAction("select_one", 0, ()), RecipeAction("select_one", 1, ())),
+        actions=(
+            RecipeAction("select_one", 0, (RecipeOperand("target", "row", 0),)),
+            RecipeAction("select_one", 1, (RecipeOperand("target", "row", 1),)),
+        ),
         sections=(("selection", 2),),
     )
     p_combat = model.prepare_decision(d_combat, character="Ironclad")
@@ -366,12 +373,22 @@ def test_v3_three_way_moe_and_scene_action_heads_routing_isolation_and_backward(
     for before, after in zip(baseline, after_inactive, strict=True):
         torch.testing.assert_close(after.root_log_probs, before, atol=1e-6, rtol=1e-6)
 
+    # Perturbing card_select's ActionHead meaningfully changes p_card probabilities while leaving p_combat and p_map untouched.
+    with torch.no_grad():
+        model.scene_action_heads["card_select"].scorer_out.weight.add_(2.5)
+    after_card = model.decisions((p_combat, p_map, p_card), online=False)
+    torch.testing.assert_close(after_card[0].root_log_probs, baseline[0], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(after_card[1].root_log_probs, baseline[1], atol=1e-6, rtol=1e-6)
+    assert not torch.allclose(after_card[2].root_log_probs, baseline[2], atol=1e-3)
+    assert abs(float((after_card[2].root_log_probs[0] - after_card[2].root_log_probs[1]).detach())) > 1e-2
+
     # Perturbing map's ActionHead affects ONLY p_map, not p_combat or p_card.
+    card_after_edit = after_card[2].root_log_probs.detach().clone()
     with torch.no_grad():
         model.scene_action_heads["map"].scorer_out.weight.add_(2.0)
     after_map = model.decisions((p_combat, p_map, p_card), online=False)
     torch.testing.assert_close(after_map[0].root_log_probs, baseline[0], atol=1e-6, rtol=1e-6)
-    torch.testing.assert_close(after_map[2].root_log_probs, baseline[2], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(after_map[2].root_log_probs, card_after_edit, atol=1e-6, rtol=1e-6)
     assert not torch.allclose(after_map[1].root_log_probs, baseline[1])
 
     # Backward populates grads ONLY on active experts (Ironclad, Silent; combat, map, card_select).
@@ -412,75 +429,159 @@ def test_v3_critic_dual_domain_four_heads_draw_next_turn_and_room_event_ids() ->
         critic.readout_between.weight.normal_(std=0.2)
 
     defs = nn.Embedding(16, 32)
-    vis = torch.randn(6, 32)
-    rooms_anchors = torch.randn(2, 32)
-    in_combat = CriticInputs(
-        "c0",
-        CriticDrawOrder(
-            np.array([2, 3], np.uint32), np.array([0, 1], np.uint32),
-            next_turn_draw=np.array([1, 0], np.uint8),
-        ),
-        None, None, None, None,
+    # Interleaved 4 scenes x 2 characters = 8 decisions (non-sorted order forces permutation & restoration).
+    interleaved = (
+        ("Ironclad", 2), ("Silent", 0), ("Ironclad", 3), ("Silent", 1),
+        ("Silent", 2), ("Ironclad", 0), ("Silent", 3), ("Ironclad", 1),
     )
-    in_map = CriticInputs(
-        "m0", None, None, None, None,
-        CriticUnknownRooms(
-            np.array([0, 1], np.uint32), np.array([1, 2], np.uint8),
-            event_definition_index=np.array([7, 0], np.uint32),
-        ),
-    )
-    layout = critic.plan_batch((0, 3, 6), (in_combat, in_map), characters=("Ironclad", "Silent"), scene_kinds=(0, 2))
+    vis = torch.randn(3 * len(interleaved), 32)
+    per_item_rooms = [torch.randn(2, 32) if sk == 2 else None for _, sk in interleaved]
+    inputs_all: list[CriticInputs] = []
+    for idx, (_ch, sk) in enumerate(interleaved):
+        if sk == 0:
+            inputs_all.append(CriticInputs(
+                f"d{idx}",
+                CriticDrawOrder(
+                    np.array([2 + (idx % 3), 5], np.uint32),
+                    np.array([0, 1], np.uint32),
+                    next_turn_draw=np.array([1, 0], np.uint8),
+                ),
+                None, None, None, None,
+            ))
+        elif sk == 2:
+            inputs_all.append(CriticInputs(
+                f"d{idx}", None, None, None, None,
+                CriticUnknownRooms(
+                    np.array([0, 1], np.uint32),
+                    np.array([1, 2], np.uint8),
+                    event_definition_index=np.array([7 + (idx % 2), 0], np.uint32),
+                ),
+            ))
+        else:
+            inputs_all.append(CriticInputs(
+                f"d{idx}",
+                CriticDrawOrder(
+                    np.array([1 + sk], np.uint32),
+                    np.array([0], np.uint32),
+                    next_turn_draw=np.array([sk % 2], np.uint8),
+                ),
+                None, None, None, None,
+            ))
+    starts_all = tuple(range(0, 3 * len(interleaved) + 1, 3))
+    chars_all = tuple(ch for ch, _ in interleaved)
+    scenes_all = tuple(sk for _, sk in interleaved)
+    rooms_concat = torch.cat([r for r in per_item_rooms if r is not None], dim=0)
+
+    layout = critic.plan_batch(starts_all, inputs_all, characters=chars_all, scene_kinds=scenes_all)
     batch = layout.bind(torch.device("cpu"), None)
-    logits = critic.forward_prepared(batch, vis, None, rooms_anchors, defs, definition_grad_scale=0.5)
-    assert logits.shape == (2, 4)
+    weights_loss = torch.randn(len(interleaved), 4)
 
-    # Single-item parity.
-    l_c = critic.plan_batch((0, 3), (in_combat,), characters=("Ironclad",), scene_kinds=(0,))
-    l_m = critic.plan_batch((0, 3), (in_map,), characters=("Silent",), scene_kinds=(2,))
-    out_c = critic.forward_prepared(l_c.bind(torch.device("cpu"), None), vis[:3], None, None, defs)
-    out_m = critic.forward_prepared(l_m.bind(torch.device("cpu"), None), vis[3:], None, rooms_anchors, defs)
-    torch.testing.assert_close(logits[0:1], out_c, atol=1e-5, rtol=1e-5)
-    torch.testing.assert_close(logits[1:2], out_m, atol=1e-5, rtol=1e-5)
+    # Batch forward + backward across all 4 scenes and both characters interleaved.
+    critic.zero_grad()
+    defs.zero_grad()
+    vis_batch = vis.clone().requires_grad_(True)
+    logits = critic.forward_prepared(batch, vis_batch, None, rooms_concat, defs, definition_grad_scale=0.5)
+    assert logits.shape == (len(interleaved), 4)
+    (logits * weights_loss).sum().backward()
+    batch_vis_grad = vis_batch.grad.detach().clone()
+    batch_defs_grad = defs.weight.grad.detach().clone()
+    batch_param_grads = {
+        name: param.grad.detach().clone()
+        for name, param in critic.named_parameters()
+        if param.grad is not None
+    }
 
-    # Domain readout isolation: perturbing combat readout leaves map unchanged, and vice versa.
+    # Single-item forward + accumulated backward parity for every decision, output, and parameter gradient.
+    single_outputs: list[torch.Tensor] = []
+    acc_param_grads: dict[str, torch.Tensor] = {}
+    acc_defs_grad = torch.zeros_like(defs.weight)
+    acc_vis_grads: list[torch.Tensor] = []
+    for i, (ch, sk) in enumerate(interleaved):
+        critic.zero_grad()
+        defs.zero_grad()
+        v_i = vis[3 * i:3 * i + 3].clone().requires_grad_(True)
+        l_i = critic.plan_batch((0, 3), (inputs_all[i],), characters=(ch,), scene_kinds=(sk,))
+        out_i = critic.forward_prepared(
+            l_i.bind(torch.device("cpu"), None), v_i, None, per_item_rooms[i], defs, definition_grad_scale=0.5,
+        )
+        single_outputs.append(out_i.detach())
+        (out_i * weights_loss[i:i + 1]).sum().backward()
+        acc_vis_grads.append(v_i.grad.detach().clone())
+        if defs.weight.grad is not None:
+            acc_defs_grad.add_(defs.weight.grad)
+        for name, param in critic.named_parameters():
+            if param.grad is not None:
+                acc_param_grads[name] = acc_param_grads.get(name, torch.zeros_like(param)) + param.grad.detach()
+
+    torch.testing.assert_close(logits.detach(), torch.cat(single_outputs, dim=0), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(batch_vis_grad, torch.cat(acc_vis_grads, dim=0), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(batch_defs_grad, acc_defs_grad, atol=1e-5, rtol=1e-5)
+    assert set(batch_param_grads) == set(acc_param_grads)
+    for name, grad in batch_param_grads.items():
+        torch.testing.assert_close(grad, acc_param_grads[name], atol=1e-4, rtol=1e-4)
+
+    # Domain readout isolation: perturbing combat readout changes ONLY scene_kind==0, and between readout ONLY scene_kind!=0.
     saved = logits.detach().clone()
     with torch.no_grad():
         critic.readout_combat.weight.add_(3.0)
-    after_combat_edit = critic.forward_prepared(batch, vis, None, rooms_anchors, defs)
-    assert not torch.allclose(after_combat_edit[0], saved[0])
-    torch.testing.assert_close(after_combat_edit[1], saved[1], atol=1e-6, rtol=1e-6)
+    after_combat_edit = critic.forward_prepared(batch, vis, None, rooms_concat, defs)
+    for i, (_ch, sk) in enumerate(interleaved):
+        if sk == 0:
+            assert not torch.allclose(after_combat_edit[i], saved[i])
+        else:
+            torch.testing.assert_close(after_combat_edit[i], saved[i], atol=1e-6, rtol=1e-6)
+
+    saved_after_combat = after_combat_edit.detach().clone()
+    with torch.no_grad():
+        critic.readout_between.weight.add_(3.0)
+    after_between_edit = critic.forward_prepared(batch, vis, None, rooms_concat, defs)
+    for i, (_ch, sk) in enumerate(interleaved):
+        if sk == 0:
+            torch.testing.assert_close(after_between_edit[i], saved_after_combat[i], atol=1e-6, rtol=1e-6)
+        else:
+            assert not torch.allclose(after_between_edit[i], saved_after_combat[i])
 
     # Toggling draw_next_turn changes combat output.
+    combat_idx = next(i for i, (_ch, sk) in enumerate(interleaved) if sk == 0)
+    combat_ch = interleaved[combat_idx][0]
     in_combat_flip = CriticInputs(
-        "c0",
+        "c_flip",
         CriticDrawOrder(
-            np.array([2, 3], np.uint32), np.array([0, 1], np.uint32),
+            np.array([2 + (combat_idx % 3), 5], np.uint32),
+            np.array([0, 1], np.uint32),
             next_turn_draw=np.array([0, 1], np.uint8),
         ),
         None, None, None, None,
     )
-    l_flip = critic.plan_batch((0, 3), (in_combat_flip,), characters=("Ironclad",), scene_kinds=(0,))
-    out_flip = critic.forward_prepared(l_flip.bind(torch.device("cpu"), None), vis[:3], None, None, defs)
-    assert not torch.allclose(out_flip, after_combat_edit[0:1])
+    l_flip = critic.plan_batch((0, 3), (in_combat_flip,), characters=(combat_ch,), scene_kinds=(0,))
+    out_flip = critic.forward_prepared(
+        l_flip.bind(torch.device("cpu"), None), vis[3 * combat_idx:3 * combat_idx + 3], None, None, defs,
+    )
+    assert not torch.allclose(out_flip, after_between_edit[combat_idx:combat_idx + 1])
 
-    # room_event_ids: changing event index changes output, and backward touches ONLY nonzero event ID (7), never 0,
-    # scaled strictly by definition_grad_scale.
+    # room_event_ids: backward touches ONLY nonzero event ID (7), never 0, scaled strictly by definition_grad_scale.
+    map_idx = next(i for i, (_ch, sk) in enumerate(interleaved) if sk == 2)
+    map_ch = interleaved[map_idx][0]
+    l_m = critic.plan_batch((0, 3), (inputs_all[map_idx],), characters=(map_ch,), scene_kinds=(2,))
+    event_id = int(inputs_all[map_idx].unknown_rooms.event_definition_index[0])  # type: ignore[union-attr]
     defs.zero_grad()
     logits_full = critic.forward_prepared(
-        l_m.bind(torch.device("cpu"), None), vis[3:], None, rooms_anchors, defs, definition_grad_scale=1.0,
+        l_m.bind(torch.device("cpu"), None), vis[3 * map_idx:3 * map_idx + 3], None,
+        per_item_rooms[map_idx], defs, definition_grad_scale=1.0,
     )
     logits_full.sum().backward()
     assert defs.weight.grad is not None
-    grad_full_7 = defs.weight.grad[7].clone()
-    assert grad_full_7.abs().sum().item() > 0.0
+    grad_full_ev = defs.weight.grad[event_id].clone()
+    assert grad_full_ev.abs().sum().item() > 0.0
     assert defs.weight.grad[0].abs().sum().item() == 0.0
 
     defs.zero_grad()
     logits_half = critic.forward_prepared(
-        l_m.bind(torch.device("cpu"), None), vis[3:], None, rooms_anchors, defs, definition_grad_scale=0.5,
+        l_m.bind(torch.device("cpu"), None), vis[3 * map_idx:3 * map_idx + 3], None,
+        per_item_rooms[map_idx], defs, definition_grad_scale=0.5,
     )
     logits_half.sum().backward()
-    torch.testing.assert_close(defs.weight.grad[7], grad_full_7 * 0.5, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(defs.weight.grad[event_id], grad_full_ev * 0.5, atol=1e-5, rtol=1e-5)
 
 
 def test_v3_frozen_cache_refresh_keeps_separate_char_and_scene_tables_in_place() -> None:
@@ -530,3 +631,144 @@ def test_v3_frozen_cache_refresh_keeps_separate_char_and_scene_tables_in_place()
     assert "action_head.scorer_out.weight" in v2_keys
     assert "critic.readout.weight" in v2_keys
     assert "successor_head.out.weight" in v2_keys and "removed" in v2_keys
+    assert v2.scalar_weight.shape == (v2_cfg.width,)
+
+
+def test_v3_role_conditioned_scalar_weight_distinguishes_permuted_end_turn_scalars() -> None:
+    from autospire.config import CharacterExpertsConfig, CriticConfig, SceneExpertsConfig
+    from autospire.recipes import RecipeAction, RecipeOperand
+    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
+    from autospire.representation.scene_schema import SCENE_KINDS
+    from autospire.torch_model.action_head import encode_action_routes, score_static_scene_heads
+    from tests.autospire.conftest import native_decision
+
+    torch.manual_seed(303)
+    width = 32
+    chars = ("Ironclad", "Silent")
+    v3 = RecipePolicy(
+        32, width,
+        operations=OPERATIONS, roles=ROLES,
+        compute_dtype=torch.float32, heads=2, schedule="AB",
+        critic=CriticConfig(layers=1, readout_layers=1, act_boss_heads=4, domain_readouts=True),
+        character_experts=CharacterExpertsConfig(layers="AB", shared_width=16, expert_width=16, characters=chars),
+        scene_experts=SceneExpertsConfig(layers="AB", expert_width=16, scenes=SCENE_KINDS),
+        scene_action_heads=True,
+    )
+    assert v3.scalar_weight.shape == (len(ROLES), width)
+    assert v3.scene_action_heads is not None
+    with torch.no_grad():
+        for head in v3.scene_action_heads.values():
+            head.scorer_out.weight.normal_(std=0.35)
+
+    op_id = OPERATIONS.index("end_turn")
+    end_turn_roles = tuple(
+        ROLES.index(name)
+        for name in (
+            "incoming_total_damage",
+            "incoming_unblocked_hp_loss",
+            "hp_after_end_turn",
+            "lethal_if_end_turn",
+        )
+    )
+    ctx = torch.randn(3, width, dtype=torch.float32)
+    keys = torch.randn(3, width, dtype=torch.float32)
+
+    # Permute END_TURN's 4 scalar operands: [16, 1, 15, 0] vs [16, 15, 1, 0].
+    routes = ActionRoutes(
+        operations=(op_id, op_id),
+        row=OperandRoutes((), (), ()),
+        scalar=OperandRoutes(
+            owners=(0, 0, 0, 0, 1, 1, 1, 1),
+            roles=(*end_turn_roles, *end_turn_roles),
+            values=(16, 1, 15, 0, 16, 15, 1, 0),
+        ),
+    )
+    vecs = encode_action_routes(
+        routes, device=torch.device("cpu"), width=width,
+        operation_embeddings=v3.operation_embeddings, role_embeddings=v3.role_embeddings,
+        scalar_weight=v3.scalar_weight, position_weight=v3.position_weight,
+        row_source=ctx, preview_source=keys,
+    )
+    fp32_diff = (vecs[0] - vecs[1]).abs().max().item()
+    bf16_diff = (vecs[0].bfloat16() - vecs[1].bfloat16()).abs().max().item()
+    assert fp32_diff > 0.2, f"Expected significant FP32 separation, got {fp32_diff}"
+    assert bf16_diff > 0.2, f"Expected significant BF16 separation, got {bf16_diff}"
+    assert not torch.equal(vecs[0].bfloat16(), vecs[1].bfloat16())
+
+    # Dynamic vs static head parity (both mixed gather and single-scene fixed_scene).
+    summaries = ctx[:1].expand(2, width)
+    dynamic_scores = v3.scene_action_heads["combat"].score_raw(
+        vecs, summaries, root_starts=(0, 2), compute_dtype=torch.float32,
+    )
+    static_inputs = torch.cat((vecs, summaries), dim=-1)
+    starts = torch.tensor([0, 2], dtype=torch.int32)
+    scene_ids = torch.zeros(2, dtype=torch.int32)
+    static_scores = score_static_scene_heads(
+        v3.scene_action_heads, static_inputs, starts, scene_ids, max_choices=4, compute_dtype=torch.float32,
+    )
+    static_fixed = score_static_scene_heads(
+        v3.scene_action_heads, static_inputs, starts, scene_ids, max_choices=4, compute_dtype=torch.float32,
+        fixed_scene="combat",
+    )
+    torch.testing.assert_close(static_scores, dynamic_scores, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(static_fixed, dynamic_scores, atol=1e-5, rtol=1e-5)
+    assert abs(float((dynamic_scores[0] - dynamic_scores[1]).detach())) > 1e-2
+
+    # End-to-end decision logits also separate the two scalar permutations and isolate scalar_weight gradients by role.
+    def _decision_with_scalars(vals: tuple[int, int, int, int]) -> object:
+        ops = tuple(
+            RecipeOperand(name, "scalar", val)
+            for name, val in zip(
+                ("incoming_total_damage", "incoming_unblocked_hp_loss", "hp_after_end_turn", "lethal_if_end_turn"),
+                vals,
+                strict=True,
+            )
+        )
+        return native_decision(
+            f"et_{vals}",
+            [[1], [2]],
+            actions=(RecipeAction("end_turn", 0, ops), RecipeAction("play_card", 1, ())),
+            sections=(("combat", 1), ("hand", 1)),
+        )
+
+    p_a = v3.prepare_decision(_decision_with_scalars((16, 1, 15, 0)), character="Ironclad")  # type: ignore[arg-type]
+    p_b = v3.prepare_decision(_decision_with_scalars((16, 15, 1, 0)), character="Ironclad")  # type: ignore[arg-type]
+    out_a = v3.decisions((p_a,), online=False)[0].root_log_probs
+    out_b = v3.decisions((p_b,), online=False)[0].root_log_probs
+    assert not torch.allclose(out_a, out_b, atol=1e-3)
+    assert not torch.equal(out_a.bfloat16(), out_b.bfloat16())
+
+    v3.zero_grad()
+    out_a[0].backward()
+    assert v3.scalar_weight.grad is not None
+    active_roles = set(end_turn_roles[:3])  # lethal_if_end_turn == 0 has signed_log1p(0) == 0
+    for r_idx in range(len(ROLES)):
+        row_norm = v3.scalar_weight.grad[r_idx].abs().sum().item()
+        if r_idx in active_roles:
+            assert row_norm > 0.0
+        else:
+            assert row_norm == 0.0
+
+    # V2 read-only teacher compatibility: 1D scalar_weight state_dict loads strictly and scores identically.
+    v2 = RecipePolicy(
+        32, width,
+        operations=OPERATIONS, roles=ROLES,
+        compute_dtype=torch.float32, heads=2, schedule="AB | C",
+        scene_action_heads=False,
+    )
+    assert v2.scalar_weight.shape == (width,)
+    v2_state = {k: v.detach().clone() for k, v in v2.state_dict().items()}
+    assert v2_state["scalar_weight"].ndim == 1
+    v2_reloaded = RecipePolicy(
+        32, width,
+        operations=OPERATIONS, roles=ROLES,
+        compute_dtype=torch.float32, heads=2, schedule="AB | C",
+        scene_action_heads=False,
+    )
+    v2_reloaded.load_weights(v2_state, strict=True)
+    p_v2 = v2_reloaded.prepare_decision(_decision_with_scalars((16, 1, 15, 0)))  # type: ignore[arg-type]
+    torch.testing.assert_close(
+        v2_reloaded.decisions((p_v2,), online=False)[0].root_log_probs,
+        v2.decisions((p_v2,), online=False)[0].root_log_probs,
+        atol=1e-6, rtol=1e-6,
+    )

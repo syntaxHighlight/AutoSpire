@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import torch
 
 from autospire.config import ModelConfig
@@ -89,11 +91,27 @@ def _subgroup_for_name(name: str) -> str | None:
     return None
 
 
-def _collect_parameter_counts(
+@dataclass(frozen=True, slots=True)
+class PreviewModelSummary:
+    """Parameter counts and actual per-layer widths extracted from a meta-device RecipePolicy."""
+
+    counts: dict[str, int]
+    subcounts: dict[str, int]
+    active_counts: dict[str, int]
+    actor_block_ffn_widths: dict[str, int]
+    critic_ffn_width: int
+    critic_shared_ffn_width: int
+    critic_has_character_experts: bool
+    critic_has_scene_experts: bool
+    critic_has_draw_next_turn: bool
+    critic_per_character_readout: bool
+    critic_readout_out_features: int
+
+
+def inspect_preview_model(
     config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
-    active_only: bool = False,
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Instantiate RecipePolicy on torch.device('meta') and attribute every unique trainable weight."""
+) -> PreviewModelSummary:
+    """Instantiate RecipePolicy once on torch.device('meta') to extract exact counts and widths."""
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     with torch.device("meta"):
@@ -105,6 +123,7 @@ def _collect_parameter_counts(
         )
 
     counts = {group: 0 for group, _ in _GROUPS}
+    active_counts = {group: 0 for group, _ in _GROUPS}
     subcounts = {subgroup: 0 for subgroup, _ in _SUBGROUPS}
     seen_ids: set[int] = set()
     experts = config.character_experts
@@ -123,30 +142,60 @@ def _collect_parameter_counts(
         group = _group_for_name(name)
         if not training and group in ("successor_scene", "critic"):
             continue
-        if active_only:
-            if active_char_marker is not None and ".character_experts." in name and active_char_marker not in name:
-                continue
-            if active_scene_marker is not None and ".scene_experts." in name and active_scene_marker not in name:
-                continue
-            if (
-                active_action_head_prefix is not None
-                and name.startswith("scene_action_heads.")
-                and not name.startswith(active_action_head_prefix)
-            ):
-                continue
-            if (
-                name.startswith("critic.readout_norm_between.")
-                or name.startswith("critic.readout_blocks_between.")
-                or name.startswith("critic.readout_between.")
-            ):
-                continue
         numel = int(param.numel())
         counts[group] += numel
         subgroup = _subgroup_for_name(name)
         if subgroup is not None:
             subcounts[subgroup] += numel
 
-    return counts, subcounts
+        inactive = (
+            (active_char_marker is not None and ".character_experts." in name and active_char_marker not in name)
+            or (active_scene_marker is not None and ".scene_experts." in name and active_scene_marker not in name)
+            or (
+                active_action_head_prefix is not None
+                and name.startswith("scene_action_heads.")
+                and not name.startswith(active_action_head_prefix)
+            )
+            or name.startswith("critic.readout_norm_between.")
+            or name.startswith("critic.readout_blocks_between.")
+            or name.startswith("critic.readout_between.")
+        )
+        if not inactive:
+            active_counts[group] += numel
+
+    distinct_actor_symbols = tuple(dict.fromkeys(config.actor_scene_layers))
+    actor_block_ffn_widths = {
+        symbol: block.active_feed_forward_width
+        for symbol, block in zip(distinct_actor_symbols, model.scene.blocks, strict=True)
+    }
+    critic_block = model.critic.transformer.blocks[0]
+    readout_linear = model.critic.readout_combat if model.critic.has_domain_readouts else model.critic.readout
+    return PreviewModelSummary(
+        counts=counts,
+        subcounts=subcounts,
+        active_counts=active_counts,
+        actor_block_ffn_widths=actor_block_ffn_widths,
+        critic_ffn_width=critic_block.active_feed_forward_width,
+        critic_shared_ffn_width=int(critic_block.feed_forward_out.weight.shape[1]),
+        critic_has_character_experts=critic_block.has_character_experts,
+        critic_has_scene_experts=model.critic.has_scene_experts,
+        critic_has_draw_next_turn=model.critic.draw_next_turn is not None,
+        critic_per_character_readout=model.critic._per_character_readout,
+        critic_readout_out_features=int(readout_linear.out_features) if readout_linear is not None else 0,
+    )
+
+
+def _collect_parameter_counts(
+    config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
+    active_only: bool = False,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Instantiate RecipePolicy on torch.device('meta') and attribute every unique trainable weight."""
+    summary = inspect_preview_model(
+        config, training=training, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
+    )
+    if not active_only:
+        return summary.counts, summary.subcounts
+    return summary.active_counts, summary.subcounts
 
 
 def parameter_breakdown(

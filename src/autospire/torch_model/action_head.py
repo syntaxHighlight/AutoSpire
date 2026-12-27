@@ -236,12 +236,18 @@ class CrossActionAttention(nn.Module):
 def operand_values(
     kind: str, indices: torch.Tensor, max_operand: int, *, width: int,
     scalar_weight: torch.Tensor, position_weight: torch.Tensor, source: torch.Tensor | None = None,
+    roles: torch.Tensor | None = None,
 ) -> torch.Tensor:
     if kind in ("row", "preview"):
         assert source is not None
         return select_rows(source, indices).float()
     if kind == "scalar":
-        return _signed_log1p(indices[:, None].float()) * scalar_weight.float()
+        scaled = _signed_log1p(indices[:, None].float())
+        if scalar_weight.ndim == 2:
+            if roles is None:
+                raise ValueError("2D role-conditioned scalar_weight requires operand roles")
+            return scaled * select_rows(scalar_weight, roles).float()
+        return scaled * scalar_weight.float()
     assert kind == "position"
     return (
         sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
@@ -256,7 +262,7 @@ def operand_tokens(
 ) -> torch.Tensor:
     values = operand_values(
         kind, indices, max_operand, width=width,
-        scalar_weight=scalar_weight, position_weight=position_weight, source=source,
+        scalar_weight=scalar_weight, position_weight=position_weight, source=source, roles=roles,
     )
     return _embedding_rows(role_embeddings, roles).float() + values
 
@@ -299,10 +305,12 @@ def encode_action_routes(
     roots = select_rows(operation_embeddings.weight, transferred[0]).float()
     all_owners = transferred[-2]
     all_roles = transferred[-1]
+    role_slices = all_roles.split([len(raw_vals) for _, raw_vals, _ in active])
     val_tensors = [
         operand_values(
             kind, transferred[1 + idx_i], int(max(raw_vals)) if kind == "position" else 0,
-            width=width, scalar_weight=scalar_weight, position_weight=position_weight, source=source,
+            width=width, scalar_weight=scalar_weight, position_weight=position_weight,
+            source=source, roles=role_slices[idx_i],
         )
         for idx_i, (kind, raw_vals, source) in enumerate(active)
     ]
@@ -566,8 +574,21 @@ def score_static_scene_heads(
     *,
     max_choices: int,
     compute_dtype: torch.dtype,
+    fixed_scene: str | None = None,
 ) -> torch.Tensor:
-    """CUDA-Graph-safe static dispatch across the 4 scene ActionHeads."""
+    """CUDA-Graph-safe static dispatch across the 4 scene ActionHeads.
+
+    Inside a captured CUDA Graph, ``action_scene_kinds`` is an on-device tensor
+    whose values change across replays. Dynamic bucketing or host inspection
+    would break graph capture or introduce host syncs, so mixed-scene replays
+    evaluate all 4 heads with fixed shapes and gather by ``action_scene_kinds``.
+    When a static frame is known out-of-band to belong to one scene, callers
+    may pass ``fixed_scene`` to run only that head with identical output.
+    """
+    if fixed_scene is not None:
+        return heads[fixed_scene].score_static(
+            inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype,
+        )
     per_scene = torch.stack(
         [
             heads[name].score_static(inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype)
