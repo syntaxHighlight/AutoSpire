@@ -561,10 +561,15 @@ class FrozenTeacher:
             if self.teacher.has_character_experts
             else None
         )
-        plan = plan_scene_gather(layouts, scene.starts, characters=characters)
-        scene_slices = (
-            _rle_scene_slices(plan.output_spans, [self.teacher.resolve_scene(item.scene_kind) for item in items])
+        scene_names = (
+            [self.teacher.resolve_scene(item.scene_kind) for item in items]
             if self.teacher.has_scene_experts
+            else None
+        )
+        plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
+        scene_slices = (
+            _rle_scene_slices(plan.output_spans, scene_names)
+            if scene_names is not None
             else ()
         )
         attention = self.teacher._training_attention(plan)
@@ -578,16 +583,17 @@ class FrozenTeacher:
                 policy_key_spans.append((scene.starts[pos], scene.starts[pos + 1]))
                 policy_output_spans.append(plan.output_spans[pos])
 
-        actions = (
-            pack_decision_actions(
-                policy_items, policy_key_spans, policy_output_spans, entity_offset=self.teacher._entity_offset,
-            )
-            if policy_items
-            else None
-        )
         policy_scene_kinds = (
             tuple(item.scene_kind for item in policy_items)
-            if (actions is not None and self.teacher.has_scene_action_heads)
+            if (policy_items and self.teacher.has_scene_action_heads)
+            else None
+        )
+        actions = (
+            pack_decision_actions(
+                policy_items, policy_key_spans, policy_output_spans,
+                entity_offset=self.teacher._entity_offset, scene_kinds=policy_scene_kinds,
+            )
+            if policy_items
             else None
         )
 
@@ -598,6 +604,7 @@ class FrozenTeacher:
             actions.root_owners if actions is not None else None,
             actions.root_starts if actions is not None else None,
             actions.routes.packed if actions is not None else None,
+            *(actions.scene_bucket_columns() if actions is not None else ()),
         )
         slab = pack_slab(device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in items])
         entities_batch = (

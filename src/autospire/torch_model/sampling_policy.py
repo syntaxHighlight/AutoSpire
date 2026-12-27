@@ -508,7 +508,8 @@ class SamplingPolicy(nn.Module):
             scene = self.scene_encoder.prepare(layouts)
         if plan is None:
             characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters)
+            scene_names = [self.resolve_scene(item.scene_kind) for item in items] if self.has_scene_experts else None
+            plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
         if resident:
             sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
             parts = tuple(item.entities for item in items)
@@ -517,8 +518,10 @@ class SamplingPolicy(nn.Module):
                 raw_scene_layouts=tuple(layouts),
                 raw_action_items=tuple(items),
             )
+        action_scene_kinds = tuple(item.scene_kind for item in items) if self.has_scene_action_heads else None
         actions = pack_decision_actions(
-            items, tuple(pairwise(scene.starts)), plan.output_spans, entity_offset=self._entity_offset,
+            items, tuple(pairwise(scene.starts)), plan.output_spans,
+            entity_offset=self._entity_offset, scene_kinds=action_scene_kinds,
         )
         starts = actions.root_starts
         sampling = _root_sampling([len(item.actions.operations) for item in items], starts[:-1], starts[-1], keys)
@@ -530,6 +533,7 @@ class SamplingPolicy(nn.Module):
             scene.indices, plan.gather,
             None if fused else sampling.gather, None if fused else sampling.last,
             actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
+            *actions.scene_bucket_columns(),
         )
         floats = (scene.weights, sampling.uniforms)
         slab = pack_slab(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
@@ -560,7 +564,8 @@ class SamplingPolicy(nn.Module):
             layouts = [item.encoding for item in prepared]
             scene = self.scene_encoder.prepare(layouts)
             characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters)
+            scene_names = [self.resolve_scene(item.scene_kind) for item in prepared] if self.has_scene_experts else None
+            plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
             uploaded = None
             if entities is None:
                 slab = pack_slab(

@@ -486,12 +486,14 @@ class CriticHead(nn.Module):
                     room_proj = self._project(self.entity_projection, packed_room_anchors)
                 room_rec = self._anchors_projected(room_proj, rooms) + self.room_kind(kinds - 1)
                 if packed.room_event_ids is not None:
-                    nz = torch.nonzero(room_event_ids > 0, as_tuple=False).squeeze(-1)
-                    if nz.numel():
-                        event_emb = self._lookup_definitions(
-                            definition_embedding, room_event_ids.index_select(0, nz), definition_grad_scale,
-                        )
-                        room_rec = room_rec.index_add(0, nz, event_emb.to(room_rec.dtype))
+                    # Zero-sync masked lookup: room_event_ids == 0 marks absent event IDs and
+                    # maps to padding row 0; multiplying by the boolean mask avoids torch.nonzero
+                    # host-device synchronization on every microbatch.
+                    event_emb = self._lookup_definitions(
+                        definition_embedding, room_event_ids, definition_grad_scale,
+                    )
+                    event_mask = (room_event_ids > 0).to(room_rec.dtype).unsqueeze(-1)
+                    room_rec = room_rec + event_emb.to(room_rec.dtype) * event_mask
                 records.append(room_rec)
             if packed.hidden_map_local_rows is not None:
                 assert packed_hidden_map_anchors is not None

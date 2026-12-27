@@ -389,10 +389,11 @@ class RecipePolicy(SamplingPolicy):
         layouts = [item.encoding for item in actor_items]
         scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in actor_items] if self.has_character_experts else None
-        plan = plan_scene_gather(layouts, scene.starts, characters=characters)
+        scene_names = [self.resolve_scene(item.scene_kind) for item in actor_items] if self.has_scene_experts else None
+        plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
         scene_slices = (
-            _rle_scene_slices(plan.output_spans, [self.resolve_scene(item.scene_kind) for item in actor_items])
-            if self.has_scene_experts else ()
+            _rle_scene_slices(plan.output_spans, scene_names)
+            if scene_names is not None else ()
         )
         attention = self._training_attention(plan)
         critic = None
@@ -420,14 +421,17 @@ class RecipePolicy(SamplingPolicy):
         root_indices: NDArray[np.int64] | None = None
         policy_scene_kinds: tuple[int, ...] | None = None
         if policy_items:
-            actions = pack_decision_actions(policy_items, policy_key_spans, policy_output_spans, entity_offset=self._entity_offset)
+            if self.has_scene_action_heads:
+                policy_scene_kinds = tuple(item.scene_kind for item in policy_items)
+            actions = pack_decision_actions(
+                policy_items, policy_key_spans, policy_output_spans,
+                entity_offset=self._entity_offset, scene_kinds=policy_scene_kinds,
+            )
             ordinals = np.asarray(policy_ordinals, dtype=np.int64)
             starts = np.asarray(actions.root_starts, dtype=np.int64)
             if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
                 raise RecipeError("Recipe command is outside the decision routes")
             root_indices = starts[:-1] + ordinals
-            if self.has_scene_action_heads:
-                policy_scene_kinds = tuple(item.scene_kind for item in policy_items)
         integers = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
@@ -435,6 +439,7 @@ class RecipePolicy(SamplingPolicy):
             actions.root_starts if actions is not None else None,
             actions.routes.packed if actions is not None else None,
             root_indices,
+            *(actions.scene_bucket_columns() if actions is not None else ()),
         )
         slab = pack_slab(
             device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in actor_items],

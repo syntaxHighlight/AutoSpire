@@ -475,6 +475,22 @@ def score_packed_with_heads(
         total_actions = action_vecs.shape[0]
         if total_actions == 0:
             scores = action_vecs.new_empty((0,), dtype=torch.float32)
+        elif packed_actions.scene_buckets:
+            scores = action_vecs.new_zeros((total_actions,), dtype=torch.float32)
+            for kind, act_idx_arr, sub_starts_arr, sub_starts in packed_actions.scene_buckets:
+                head = heads[SCENE_KINDS[kind]]
+                if uploaded is not None:
+                    act_idx_t = uploaded[act_idx_arr]
+                    sub_cu = uploaded[sub_starts_arr].to(torch.int32) if cu_actions is not None else None
+                else:
+                    act_idx_t = to_device(act_idx_arr, device, dtype=torch.long)
+                    sub_cu = to_device(sub_starts_arr, device, dtype=torch.int32) if cu_actions is not None else None
+                sub_scores = head.score_raw(
+                    select_rows(action_vecs, act_idx_t),
+                    select_rows(action_summaries, act_idx_t),
+                    root_starts=sub_starts, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
+                )
+                scores = scores.index_copy(0, act_idx_t, sub_scores)
         else:
             by_kind: dict[int, list[int]] = {}
             for dec_idx, kind in enumerate(scene_kinds):
@@ -492,22 +508,22 @@ def score_packed_with_heads(
                 for kind, dec_indices in by_kind.items():
                     head = heads[SCENE_KINDS[kind]]
                     act_indices: list[int] = []
-                    sub_starts: list[int] = [0]
+                    sub_starts_list: list[int] = [0]
                     for dec_idx in dec_indices:
                         s0, s1 = root_starts[dec_idx], root_starts[dec_idx + 1]
                         act_indices.extend(range(s0, s1))
-                        sub_starts.append(len(act_indices))
+                        sub_starts_list.append(len(act_indices))
                     if not act_indices:
                         continue
                     act_idx_t = to_device(np.asarray(act_indices, dtype=np.int64), device, dtype=torch.long)
                     sub_cu = (
-                        to_device(np.asarray(sub_starts, dtype=np.int32), device, dtype=torch.int32)
+                        to_device(np.asarray(sub_starts_list, dtype=np.int32), device, dtype=torch.int32)
                         if cu_actions is not None else None
                     )
                     sub_scores = head.score_raw(
                         select_rows(action_vecs, act_idx_t),
                         select_rows(action_summaries, act_idx_t),
-                        root_starts=sub_starts, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
+                        root_starts=sub_starts_list, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
                     )
                     scores = scores.index_copy(0, act_idx_t, sub_scores)
     return _finalize_packed_scores(
@@ -538,14 +554,17 @@ def score_decisions_with_heads(
 ) -> tuple[RecipePolicyDecision, ...]:
     if not items:
         return ()
+    scene_kinds = None if isinstance(heads, ActionHead) else tuple(item.scene_kind for item in items)
     if packed_actions is None:
-        packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)
+        packed_actions = pack_decision_actions(
+            items, key_spans, output_spans, entity_offset=entity_offset, scene_kinds=scene_kinds,
+        )
         slab = native_slab.pack(device, (
-            packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts, packed_actions.routes.packed,
+            packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts,
+            packed_actions.routes.packed, *packed_actions.scene_bucket_columns(),
         ))
         if slab is not None:
             uploaded = slab.transfer.bind(device)
-    scene_kinds = None if isinstance(heads, ActionHead) else tuple(item.scene_kind for item in items)
     scores = score_packed_with_heads(
         heads, packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
         operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
