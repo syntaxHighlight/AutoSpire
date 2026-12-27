@@ -2380,3 +2380,192 @@ def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_bloc
     assert blocked[0]["wins"] == 1 and blocked[0]["verified"] == 1 and blocked[0]["attempts"] == 2
     promoted_events = _events_of_type(eval_events, "rloo_curriculum_promoted")
     assert len(promoted_events) == 1 and promoted_events[0]["character"] == "Silent"
+
+
+def test_online_training_adaptive_lr_entropy_cooldown_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.checkpoint import read_checkpoint_metadata
+    from autospire.training.online import train_online
+
+    experiment = tmp_path / "exp-adaptive-lr"
+    eval_calls = 0
+
+    async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
+        nonlocal eval_calls
+        del policy_id
+        eval_calls += 1
+        # Round 1 (calls 1..2): 1 win, 1 defeat -> wr=0.5 (sets best_eval_score=0.5)
+        # Round 2 (calls 3..4): 0 wins -> wr=0.0 (hits plateauPatience=1 -> cooldown!)
+        # Round 3 (calls 5..6): 2 wins -> wr=1.0 (promotes curriculum -> resets best_eval_score/plateauEvals)
+        is_win = eval_calls in (1, 5, 6)
+        outcome = _VICTORY if is_win else _DEFEAT
+        progress = NativeMilestones((16, 16, 14), (1, 1, 1)) if is_win else NativeMilestones((5, 0, 0), (0, 0, 0))
+        asc = 0 if target is None or target.ascension is None else target.ascension
+        episode = RecipeEpisode(run_id, (), (), outcome, progress, asc, "eval")
+        row: JSONObject = {
+            "run_id": run_id, "seed": seed, "stop": "terminal", "failure": None,
+            "counts": {"substantive": 1, "trusted_successors": 0},
+        }
+        return _Attempt(row, episode)
+
+    _install_stub_collector(
+        monkeypatch,
+        checkpoints=experiment / "checkpoints",
+        eval_attempt=eval_attempt,
+    )
+    fields = _base_fields(
+        rounds=2,
+        groupsPerRound=2,
+        groupSize=2,
+        ppoEpochs=2,
+        checkpointEveryRounds=1,
+        checkpointArchiveEveryRounds=0,
+        adaptiveLr={
+            "enabled": True,
+            "desiredKl": 0.004,
+            "plateauPatience": 1,
+            "plateauMinDelta": 0.01,
+            "plateauLrDecay": 0.5,
+            "plateauKlDecay": 0.75,
+            "minLrRatio": 0.2,
+        },
+        adaptiveEntropy={
+            "combatTarget": [0.40, 0.20],
+            "betweenCombatTarget": [0.35, 0.15],
+        },
+        criticLambda=None,
+        combatLambda=None,
+        pureVictory=False,
+        curriculum={"promotionWinRate": 0.9, "consecutivePasses": 1},
+        evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
+    )
+    model_path, training_path, _ = _write_configs(tmp_path, fields)
+    events: list[JSONValue] = []
+    asyncio.run(train_online(model_path, training_path, experiment, emit=events.append))
+
+    started, = _events_of_type(events, "rloo_started")
+    assert isinstance(started["adaptive_lr"], dict)
+    assert started["pure_victory"] is False
+    assert started["scene_action_heads"] is False
+    assert started["critic_act_boss_heads"] == 3
+    assert started["critic_domain_readouts"] is False
+
+    r2_meta = read_checkpoint_metadata(experiment / "checkpoints", 2)
+    assert r2_meta.adaptive_lr_state is not None
+    assert r2_meta.adaptive_lr_state["lrCap"] == pytest.approx(0.5)
+    assert r2_meta.adaptive_lr_state["cooldownCount"] == 1
+    assert r2_meta.adaptive_lr_state["desiredKl"] == pytest.approx(0.004 * 0.75)
+
+    # Resume for round 3: verify cooled-down lr_cap and dynamically lowered entropy targets!
+    fields_r3 = {**fields, "rounds": 3}
+    training_path.write_text(json.dumps(fields_r3))
+    resume_events: list[JSONValue] = []
+    asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append, restored=r2_meta))
+
+    r3_commit, = _events_of_type(resume_events, "rloo_round_committed")
+    r3_summary = json_object(r3_commit["summary"], "r3 summary")
+    assert r3_summary["lr_cap"] == pytest.approx(0.5)
+    assert float(r3_summary["lr_scale"]) <= 0.5 + 1e-9  # type: ignore[arg-type]
+    assert r3_summary["desired_kl"] == pytest.approx(0.004 * 0.75)
+    # cooldown_progress = (1.0 - 0.5) / (1.0 - 0.2) = 0.625 -> combat target = 0.40 - 0.625 * 0.20 = 0.275
+    assert r3_summary["combat_entropy_target"] == pytest.approx(0.275)
+    assert r3_summary["between_combat_entropy_target"] == pytest.approx(0.225)
+
+    # Round 3 eval achieved 2/2 wins -> promoted curriculum -> adaptive LR plateau tracking reset!
+    r3_meta = read_checkpoint_metadata(experiment / "checkpoints", 3)
+    assert r3_meta.adaptive_lr_state is not None
+    assert r3_meta.adaptive_lr_state["bestEvalScore"] is None
+    assert r3_meta.adaptive_lr_state["plateauEvals"] == 0
+
+
+def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training.checkpoint import read_checkpoint_metadata, save_checkpoint
+    from autospire.training.online import train_online
+
+    model_cfg = _default_model_config()
+    src_model = recipe_policy(8, model_cfg, critic_move_count=2, device="cpu")
+    fields = _base_fields(
+        rounds=1,
+        groupsPerRound=2,
+        groupSize=2,
+        checkpointEveryRounds=1,
+        checkpointArchiveEveryRounds=0,
+        adaptiveLr=True,
+        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 2},
+        evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
+    )
+    cfg = TrainingConfig.from_json(fields)
+    src_ckpts = tmp_path / "source-exp" / "checkpoints"
+    src_curriculum: JSONObject = {
+        "progress": {"Ironclad": {"ascension": 3, "evalHistory": []}},
+        "observations": {"Ironclad": {}},
+        "roleSampling": {"Ironclad": {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}},
+    }
+    src_meta = save_checkpoint(
+        src_ckpts,
+        5,
+        model_configuration=model_cfg.to_json(),
+        vocabulary={
+            "recipeVocabularyID": "TEST-VOCAB",
+            "tableSize": 8,
+            "criticMoveVocabularyID": "f" * 64,
+            "criticMoveCount": 2,
+        },
+        optimizer_configuration=cfg.optimizer_configuration(),
+        weights=src_model.state_dict(),
+        optimizer_state={},
+        optimizer_updates=5,
+        curriculum_state=src_curriculum,
+        adaptive_lr_state={
+            "lrScale": 0.4,
+            "lrCap": 0.5,
+            "desiredKl": 0.002,
+            "klEma": 0.005,
+            "bestEvalScore": 0.7,
+            "plateauEvals": 3,
+            "cooldownCount": 2,
+        },
+        online_policy_id="src:5",
+    )
+    # Remove optimizer.pt to confirm --init-from never touches source optimizer state.
+    (src_meta.directory / "optimizer.pt").unlink()
+
+    experiment = tmp_path / "rl-from-init"
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    model_path, training_path, _ = _write_configs(tmp_path, fields, model_cfg)
+    events: list[JSONValue] = []
+    asyncio.run(train_online(
+        model_path, training_path, experiment, emit=events.append,
+        init_from=src_meta, init_from_source="source-exp/round-5",
+    ))
+
+    started, = _events_of_type(events, "rloo_started")
+    assert started["completed_rounds"] == 0
+    assert started["optimizer_updates"] == 0
+    assert started["init_from"] == "source-exp/round-5"
+
+    r1_meta = read_checkpoint_metadata(experiment / "checkpoints", 1)
+    assert r1_meta.completed_rounds == 1
+    assert r1_meta.curriculum_state is not None
+    restored_cur = CurriculumState.from_json(cfg, r1_meta.curriculum_state)
+    assert restored_cur.evaluation_targets() == (RunTarget("Ironclad", 3),)
+    # Adaptive LR started fresh (cooldownCount=0, lrCap=1.0), NOT copied from source (cooldownCount=2, lrCap=0.5).
+    assert r1_meta.adaptive_lr_state is not None
+    assert r1_meta.adaptive_lr_state["lrCap"] == pytest.approx(1.0)
+    assert r1_meta.adaptive_lr_state["cooldownCount"] == 0
+
+    # Combining restored + init_from is rejected, and init_from on an existing experiment is rejected.
+    with pytest.raises(ValueError, match="Cannot combine"):
+        asyncio.run(train_online(
+            model_path, training_path, experiment, emit=lambda _: None,
+            restored=r1_meta, init_from=src_meta,
+        ))
+    with pytest.raises(ValueError, match="already has checkpoints"):
+        asyncio.run(train_online(
+            model_path, training_path, experiment, emit=lambda _: None,
+            init_from=src_meta,
+        ))

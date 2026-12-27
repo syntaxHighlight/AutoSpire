@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from autospire.config import TrainingConfig
     from autospire.json_types import JSONObject, JSONValue
     from autospire.training.adaptive_entropy import AdaptiveEntropyState
+    from autospire.training.adaptive_lr import AdaptiveLrState
     from autospire.training.critic_credit import ActClearRates
     from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import MoonlightOptimizer
@@ -58,6 +59,7 @@ class TrainingState:
     act_clear_rates: ActClearRates | None = None
     adaptive_entropy: AdaptiveEntropyState | None = None
     adaptive_schedules: AdaptiveScheduleState = field(default_factory=AdaptiveScheduleState.initial)
+    adaptive_lr: AdaptiveLrState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,7 @@ class _CheckpointSnapshot:
     act_clear_rates: JSONObject | None
     adaptive_entropy_state: JSONObject | None
     adaptive_schedule_state: JSONObject | None
+    adaptive_lr_state: JSONObject | None
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
@@ -171,6 +174,7 @@ class CheckpointPublisher:
             act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
             adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             adaptive_schedule_state=state.adaptive_schedules.to_json(),
+            adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
             weights=_cpu_snapshot(self.model.state_dict()),
             optimizer_state=_training_optimizer_state(self.model, self.optimizer),
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
@@ -188,6 +192,7 @@ class CheckpointPublisher:
             act_clear_rates=snapshot.act_clear_rates,
             adaptive_entropy_state=snapshot.adaptive_entropy_state,
             adaptive_schedule_state=snapshot.adaptive_schedule_state,
+            adaptive_lr_state=snapshot.adaptive_lr_state,
             archived=snapshot.archived,
         )
         if snapshot.write_config:
@@ -210,6 +215,7 @@ class CheckpointPublisher:
                 act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
                 adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
                 adaptive_schedule_state=state.adaptive_schedules.to_json(),
+                adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
                 archived=archived,
             )
             if self.mirror is None and not self._config_synced:
@@ -391,11 +397,13 @@ class CheckpointPublisher:
         path = None
         seconds = 0.0
         should_archive = self._is_archive_round(state.version.completed_rounds)
+        current_lr_json = state.adaptive_lr.to_json() if state.adaptive_lr is not None else None
         needs_save = (
             local is None
             or local.completed_rounds != state.version.completed_rounds
             or local.evaluated_round != state.evaluated_round
             or local.evaluation_receipts != state.evaluation_receipts
+            or local.adaptive_lr_state != current_lr_json
             or (should_archive and not local.archived)
         )
         if needs_save and reason == "periodic" and not should_archive and (

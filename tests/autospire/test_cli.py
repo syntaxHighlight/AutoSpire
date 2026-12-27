@@ -660,3 +660,208 @@ def test_sync_runtime_revision_verifies_container_source_and_git_replacements(tm
     (container_dir / ".autospire-container").write_text("docker\n", encoding="utf-8")
     accepted = subprocess.run(["bash", str(probe)], env=probe_env, capture_output=True, text=True)
     assert accepted.returncode == 0, accepted.stderr
+
+
+def _write_dummy_readonly_checkpoint(directory: Path, completed_rounds: int = 4) -> Path:
+    from autospire.training.checkpoint import save_checkpoint
+
+    meta = save_checkpoint(
+        directory,
+        completed_rounds,
+        model_configuration={"width": 16, "heads": 2, "sceneLayers": "A", "critic": {"layers": 1}},
+        vocabulary={"recipeVocabularyID": "v", "tableSize": 4},
+        optimizer_configuration={"learningRate": 0.001, "weightDecay": 0.01},
+        weights={},
+        optimizer_state={},
+        optimizer_updates=completed_rounds,
+        online_policy_id=f"src:{completed_rounds}",
+    )
+    (meta.directory / "optimizer.pt").unlink()
+    return meta.directory
+
+
+def test_distill_cli_forwards_teacher_and_overrides_locally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    teacher_dir = _write_dummy_readonly_checkpoint(tmp_path / "teacher" / "checkpoints", completed_rounds=6)
+    training_cfg = tmp_path / "distill.json"
+    training_cfg.write_text(json.dumps({
+        "rounds": 10,
+        "groupsPerRound": 1,
+        "groupSize": 2,
+        "trainingSeed": 1,
+        "learningRate": 0.001,
+        "engine": {
+            "fork": "vendor/spire-sim", "character": "Ironclad", "ascension": 0,
+            "decisionBudget": 100, "timeoutSeconds": 30,
+        },
+    }))
+    model_cfg = tmp_path / "model.yaml"
+    model_cfg.write_text("width: 16\nheads: 2\nsceneLayers: A\ncritic: {layers: 1}\n")
+
+    captured: dict[str, object] = {}
+
+    async def distill_online(
+        model: Path, training: Path, experiment: Path, *,
+        teacher: CheckpointMetadata,
+        teacher_source: str | None = None,
+        teacher_rollout_rounds: int = 32,
+        emit: Callable[[JSONValue], None],
+        debug_validation: bool = False,
+        checkpoint_store: Path | None = None,
+        checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
+    ) -> None:
+        del emit, debug_validation, checkpoint_store, checkpoint_every_rounds, checkpoint_archive_every_rounds, commit
+        captured.update({
+            "model": model,
+            "training": training,
+            "training_rounds": json.loads(training.read_text())["rounds"],
+            "experiment": experiment,
+            "teacher_round": teacher.completed_rounds,
+            "teacher_source": teacher_source,
+            "teacher_rollout_rounds": teacher_rollout_rounds,
+            "run_id": run_id,
+            "mode": mode,
+            "note": adjustment_note,
+        })
+
+    distill_mod = ModuleType("autospire.training.distill")
+    monkeypatch.setattr(distill_mod, "distill_online", distill_online, raising=False)
+    monkeypatch.setitem(sys.modules, distill_mod.__name__, distill_mod)
+
+    exp = tmp_path / "distill-exp"
+    rc = main([
+        "distill", str(exp),
+        "--teacher", str(teacher_dir),
+        "--model", str(model_cfg),
+        "--training", str(training_cfg),
+        "--rounds", "5",
+        "--teacher-rollout-rounds", "2",
+        "--note", "smoke distill",
+    ])
+    assert rc == 0
+    assert captured["teacher_round"] == 6
+    assert captured["teacher_source"] == str(teacher_dir)
+    assert captured["teacher_rollout_rounds"] == 2
+    assert captured["training_rounds"] == 5
+    assert captured["mode"] == "distill"
+    assert captured["note"] == "smoke distill"
+
+    # Negative --teacher-rollout-rounds and non-positive --rounds are rejected cleanly.
+    assert main([
+        "distill", str(tmp_path / "bad-1"),
+        "--teacher", str(teacher_dir),
+        "--model", str(model_cfg),
+        "--training", str(training_cfg),
+        "--teacher-rollout-rounds", "-1",
+    ]) == 1
+    assert "--teacher-rollout-rounds" in capsys.readouterr().err
+
+    assert main([
+        "distill", str(tmp_path / "bad-2"),
+        "--teacher", str(teacher_dir),
+        "--model", str(model_cfg),
+        "--training", str(training_cfg),
+        "--rounds", "0",
+    ]) == 1
+    assert "--rounds" in capsys.readouterr().err
+
+
+def test_distill_cli_dispatches_to_gpu_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire import launcher
+
+    dispatched: dict[str, object] = {}
+
+    def fake_dispatch(**kwargs: object) -> int:
+        dispatched.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(launcher, "dispatch", fake_dispatch)
+    rc = main([
+        "distill", "v3-distill-exp",
+        "--teacher", "v2-teacher-exp",
+        "--rounds", "192",
+        "--teacher-rollout-rounds", "32",
+        "--storage", "s3://autospire",
+        "--gpu", "G4",
+    ])
+    assert rc == 0
+    assert dispatched["gpu"] == ("g4",)
+    assert dispatched["storage"] == "s3://autospire"
+    assert dispatched["command"] == [
+        "distill", "v3-distill-exp",
+        "--teacher", "v2-teacher-exp",
+        "--rounds", "192",
+        "--teacher-rollout-rounds", "32",
+        "--storage", "s3://autospire",
+    ]
+
+
+def test_train_init_from_cli_and_resume_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    source_dir = _write_dummy_readonly_checkpoint(tmp_path / "distilled" / "checkpoints", completed_rounds=16)
+    captured: dict[str, object] = {}
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *,
+        emit: Callable[[JSONValue], None],
+        debug_validation: bool = False,
+        checkpoint_store: Path | None = None,
+        restored: CheckpointMetadata | None = None,
+        init_from: CheckpointMetadata | None = None,
+        init_from_source: str | None = None,
+        checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
+    ) -> None:
+        del model, training, emit, debug_validation, checkpoint_store, checkpoint_every_rounds
+        del checkpoint_archive_every_rounds, run_id, commit, adjustment_note
+        captured.update({
+            "experiment": experiment,
+            "restored": restored,
+            "init_from_round": None if init_from is None else init_from.completed_rounds,
+            "init_from_source": init_from_source,
+            "mode": mode,
+        })
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+
+    exp = tmp_path / "rl-exp"
+    rc = main([
+        "train", str(exp),
+        "--model", "model.yaml",
+        "--training", "training.yaml",
+        "--init-from", str(source_dir),
+    ])
+    assert rc == 0
+    assert captured["restored"] is None
+    assert captured["init_from_round"] == 16
+    assert captured["init_from_source"] == str(source_dir)
+    assert captured["mode"] == "train"
+
+    # Existing experiment refuses train --init-from cleanly.
+    (exp / "checkpoints").mkdir(parents=True)
+    assert main([
+        "train", str(exp),
+        "--model", "model.yaml",
+        "--training", "training.yaml",
+        "--init-from", str(source_dir),
+    ]) == 1
+    assert "Experiment already exists" in capsys.readouterr().err
+
+    # Resume explicitly rejects --init-from at CLI parse time.
+    with pytest.raises(SystemExit) as exc:
+        main(["resume", str(exp), "--init-from", str(source_dir)])
+    assert exc.value.code == 2
+    assert "unrecognized arguments: --init-from" in capsys.readouterr().err

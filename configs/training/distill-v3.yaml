@@ -1,0 +1,24 @@
+# V3 独立在线蒸馏默认配置（阶段 1 教师引导采集 + 阶段 2 学生 DAgger，产出可复用的 V3 检查点）
+extends: base.yaml
+
+rounds: 192
+groupsPerRound: 64
+groupSize: 2
+rolloutConcurrency: 128
+rolloutBatchWorkLimit: 131072
+checkpointEveryRounds: 32
+checkpointArchiveEveryRounds: 192
+
+learningRate: 0.001
+learningRateSchedule: cosine
+warmupUpdates: 16
+decayUpdates: 176
+minLearningRateRatio: 0.1
+criticLearningRateMultiplier: 1.5
+combatPolicyShare: 0.65
+differenceGradCap: 0.0
+
+evaluation:
+  everyRounds: 32
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 128}

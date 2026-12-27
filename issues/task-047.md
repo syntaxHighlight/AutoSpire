@@ -1,7 +1,7 @@
 ---
 id: task-047
 title: 实现独立蒸馏实验（autospire distill）与 RL 权重接力（--init-from）
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-044, task-045, task-046]
@@ -26,11 +26,11 @@ parent: architecture-and-training-v3
 
 ## 验收条件
 
-- [ ] 跨词表/跨特征教师适配器：加载冻结 V2 检查点（只读 `model.pt` + `checkpoint.json`，不读 `optimizer.pt`），将 V3 帧/动作实时重映射到教师词表（忽略教师词表不含的新增 V3 符号/后果角色），在同一批 Rust 轨迹上产出教师策略分布与 Critic 条件概率，无需二次模拟。
-- [ ] `autospire distill <exp> --teacher <source>` 支持阶段 1（教师采集，默认 32 轮）→ 阶段 2（学生 DAgger 采集，默认 160 轮，总 192 轮），联合优化策略 Forward-KL 与 Critic 软 BCE（教师 3 头自动对齐学生前 3 头），定期运行留出评估并保存标准 `autospire-checkpoint-v5`（含 V3 权重、V3 词表与继承的教师课程状态）。
-- [ ] `autospire train <exp> --init-from <source>` 从本地目录或 S3 检查点载入模型权重与课程进度，以第 0 轮与全新优化器/自适应状态启动独立 RL 实验（拒绝与 `--resume` 混用，校验模型结构与词表兼容）。
-- [ ] 在线 RL 主循环完整接线双环自适应 LR（`AdaptiveLrState`）、联动动态熵地板与按 `(character, ascension)` 因果步数自适应 GAE $\lambda$，且检查点保存/恢复无缝延续状态。
-- [ ] 新增端到端测试：用合成 V2 检查点作为冻结教师跑 `distill`（验证两阶段损失下降且保存完整 V3 检查点），再通过 `train --init-from` 启动 V3 RL 并完成跨轮保存与恢复。
+- [x] 跨词表/跨特征教师适配器：加载冻结 V2 检查点（只读 `model.pt` + `checkpoint.json`，不读 `optimizer.pt`），将 V3 帧/动作实时重映射到教师词表（忽略教师词表不含的新增 V3 符号/后果角色），在同一批 Rust 轨迹上产出教师策略分布与 Critic 条件概率，无需二次模拟。
+- [x] `autospire distill <exp> --teacher <source>` 支持阶段 1（教师采集，默认 32 轮）→ 阶段 2（学生 DAgger 采集，默认 160 轮，总 192 轮），联合优化策略 Forward-KL 与 Critic 软 BCE（教师 3 头自动对齐学生前 3 头），定期运行留出评估并保存标准 `autospire-checkpoint-v5`（含 V3 权重、V3 词表与继承的教师课程状态）。
+- [x] `autospire train <exp> --init-from <source>` 从本地目录或 S3 检查点载入模型权重与课程进度，以第 0 轮与全新优化器/自适应状态启动独立 RL 实验（拒绝与 `--resume` 混用，校验模型结构与词表兼容）。
+- [x] 在线 RL 主循环完整接线双环自适应 LR（`AdaptiveLrState`）、联动动态熵地板与按 `(character, ascension)` 因果步数自适应 GAE $\lambda$，且检查点保存/恢复无缝延续状态。
+- [x] 新增端到端测试：用合成 V2 检查点作为冻结教师跑 `distill`（验证两阶段损失下降且保存完整 V3 检查点），再通过 `train --init-from` 启动 V3 RL 并完成跨轮保存与恢复。
 
 ## 验证入口
 

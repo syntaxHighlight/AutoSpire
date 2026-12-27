@@ -36,6 +36,7 @@ from autospire.training._support import (
     memory_peak,
     reset_memory_peak,
 )
+from autospire.training.adaptive_schedules import EpisodeStepScaleObservation
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -54,6 +55,7 @@ from autospire.training.online_outcomes import (
     _round_options,
     _update_opening_length_ema,
     _validate_character_experts,
+    extract_round_step_scales,
 )
 from autospire.training.online_runtime import (
     _attempt_directories,
@@ -77,9 +79,21 @@ from kernels.torch_device import DeviceExecutor, default_device
 _GC_INTERVAL = 64
 
 
+def _mean_eval_win_rate(reports: Sequence[JSONObject]) -> float | None:
+    rates: list[float] = []
+    for report in reports:
+        wins = report.get("wins")
+        verified = report.get("verified_terminal_runs")
+        if type(wins) is int and type(verified) is int and verified > 0:
+            rates.append(wins / verified)
+    return sum(rates) / len(rates) if rates else None
+
+
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
+    init_from: CheckpointMetadata | None = None,
+    init_from_source: str | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
     run_id: str | None = None,
@@ -92,6 +106,7 @@ async def train_online(
     await train_configured_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
         experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
+        init_from=init_from, init_from_source=init_from_source,
         telemetry=training_gpu(experiment), checkpoint_every_rounds=checkpoint_every_rounds,
         checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
         run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
@@ -102,6 +117,8 @@ async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
     *, emit: Emit, debug_validation: bool = False, checkpoint_store: Path | CheckpointMirror | None = None,
     restored: CheckpointMetadata | None = None,
+    init_from: CheckpointMetadata | None = None,
+    init_from_source: str | None = None,
     telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
@@ -113,10 +130,13 @@ async def train_configured_online(
     from autospire.gpu_telemetry import CpuUtilizationSampler
     from autospire.rollouts.recipe_collection import RecipeCollector
 
+    if restored is not None and init_from is not None:
+        raise ValueError("Cannot combine a resumed checkpoint with --init-from")
     options = configuration.rloo_options
     memory_budget_mib = configuration.training_memory_budget_mib
     optimizer_config = configuration.optimizer_configuration()
-    scheduled = "learningRateSchedule" in optimizer_config
+    adaptive_lr_enabled = options.adaptive_lr is not None and options.adaptive_lr.enabled
+    scheduled = ("learningRateSchedule" in optimizer_config) or adaptive_lr_enabled
     model_configuration = model_config.to_json()
     learner_session = uuid4().hex
     checkpoints = experiment / "checkpoints"
@@ -163,6 +183,10 @@ async def train_configured_online(
             checkpoints, evidence, experiment,
             model_configuration=model_configuration, restored=restored, learner=learner,
         )
+        if init_from is not None:
+            if checkpoint is not None:
+                raise ValueError(f"Cannot use --init-from on an experiment that already has checkpoints: {experiment}")
+            verify_checkpoint_compatibility(init_from, model_configuration=model_configuration)
         attempts = _attempt_directories(evidence)
 
         engine = EngineOptions.from_config(configuration.engine)
@@ -177,6 +201,8 @@ async def train_configured_online(
             )
             if checkpoint is not None:
                 verify_checkpoint_compatibility(checkpoint.metadata, vocabulary=checkpoint_vocabulary)
+            if init_from is not None:
+                verify_checkpoint_compatibility(init_from, vocabulary=checkpoint_vocabulary)
 
             vocab_numeric_ids = numeric_symbol_ids(vocabulary.message)
 
@@ -201,11 +227,15 @@ async def train_configured_online(
                 _initialize_learner_state, make_learner_model, checkpoint,
                 vocabulary=vocabulary, move_id=move_id, critic_move_count=critic_move_count,
                 checkpoint_vocabulary=checkpoint_vocabulary, optimizer_config=optimizer_config,
-                policy_id=policy_id, emit=emit,
+                policy_id=policy_id, emit=emit, init_from=init_from,
             ))
             metadata = None if checkpoint is None else checkpoint.metadata
             checkpoint = None
-            training_state = _initial_training_state(version, metadata, configuration, learner.ready())
+            training_state = _initial_training_state(
+                version, metadata, configuration, learner.ready(), init_from=init_from,
+            )
+            if training_state.adaptive_lr is not None:
+                await run_learner(partial(optimizer.set_lr_scale, training_state.adaptive_lr.lr_scale))
 
             resolved_checkpoint_every = (
                 checkpoint_every_rounds if checkpoint_every_rounds is not None else configuration.checkpoint_every_rounds
@@ -248,6 +278,11 @@ async def train_configured_online(
                     memory_calibrator = model.training_memory(0, plan_grad_bytes).make_calibrator()
                 plan_memory = replace(model.training_memory(0, plan_grad_bytes), calibrator=memory_calibrator)
                 _write_model_graph_preview(experiment, model, model_config)
+                resolved_init_from = (
+                    init_from_source
+                    if init_from_source is not None
+                    else (str(init_from.directory) if init_from is not None else None)
+                )
                 emit(_started_event(
                     experiment=experiment, model=model, model_config=model_config,
                     model_configuration=model_configuration, configuration=configuration,
@@ -257,6 +292,7 @@ async def train_configured_online(
                     checkpoint_archive_every_rounds=resolved_checkpoint_archive,
                     elapsed_seconds=perf_counter() - started,
                     run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
+                    init_from=resolved_init_from,
                 ))
                 installed: str | None = None
                 installed_event: torch.cuda.Event | None = None
@@ -307,6 +343,12 @@ async def train_configured_online(
                         finally:
                             await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(saved_perm))
                         training_state, promoted = _evaluated_state(current, reports, emit, curriculum_enabled)
+                        if training_state.adaptive_lr is not None:
+                            mean_eval_wr = _mean_eval_win_rate(reports)
+                            next_lr = training_state.adaptive_lr.observe_evaluation(mean_eval_wr, promoted=promoted)
+                            if next_lr != training_state.adaptive_lr:
+                                await run_learner(partial(optimizer.set_lr_scale, next_lr.lr_scale))
+                                training_state = replace(training_state, adaptive_lr=next_lr)
                     except (Exception, asyncio.CancelledError) as error:
                         training_state = replace(current, evaluation_receipts=receipts or None)
                         # Cancellation is published after sealing the Actor in the outer handler.
@@ -387,7 +429,8 @@ async def train_configured_online(
 
                     def _finalize_and_plan() -> tuple[
                         list[list[Rollout[RecipeStep]]], list[Sequence[RecipeStep]], list[str], JSONObject,
-                        list[CurriculumObservation], list[tuple[str, int, bool, bool, bool]], object | None, bool,
+                        list[CurriculumObservation], list[tuple[str, int, bool, bool, bool]],
+                        list[EpisodeStepScaleObservation], object | None, bool,
                     ]:
                         groups, auxiliary, sources, summary, observations, act_clear_obs = _round_objectives(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
@@ -395,7 +438,12 @@ async def train_configured_online(
                             decision_budget=decision_budget, act_clear_rates=raw.behavior.act_clear_rates,
                             floor_anneal_threshold=options.floor_anneal_threshold,
                             efficiency_penalty=options.efficiency_penalty,
+                            pure_victory=options.pure_victory,
+                            adaptive_schedules=raw.behavior.adaptive_schedules,
+                            explicit_critic_lambda=options.critic_lambda,
+                            explicit_combat_lambda=options.combat_lambda,
                         )
+                        step_scale_obs = extract_round_step_scales(groups)
                         plan_opts = raw.plan_options
                         precomputed: object | None = None
                         if groups or (plan_opts.difference_enabled and auxiliary):
@@ -405,12 +453,12 @@ async def train_configured_online(
                             )
                         return (
                             groups, auxiliary, sources, summary, observations, act_clear_obs,
-                            precomputed, plan_opts.difference_enabled,
+                            step_scale_obs, precomputed, plan_opts.difference_enabled,
                         )
 
                     (
                         groups, auxiliary, sources, summary, observations, act_clear_obs,
-                        precomputed, planned_difference_enabled,
+                        step_scale_obs, precomputed, planned_difference_enabled,
                     ) = await asyncio.get_running_loop().run_in_executor(
                         collector._host_executor, _finalize_and_plan,
                     )
@@ -424,6 +472,7 @@ async def train_configured_online(
                         observations, act_clear_obs, raw.visible_round, precomputed=precomputed,
                         planned_difference_enabled=planned_difference_enabled,
                         owner_tag_perm=raw.owner_tag_perm,
+                        step_scale_observations=step_scale_obs,
                     )
 
                 executor = _RoundExecutor(
@@ -466,18 +515,43 @@ async def train_configured_online(
                     if cpu_util is not None:
                         summary["cpu_utilization"] = cpu_util
                     summary.update(result.rates)
+                    updated = _committed_state(
+                        state, round_index=round_index, metrics=metrics, options=options,
+                        curriculum_observations=batch.curriculum_observations,
+                        act_clear_observations=batch.act_clear_observations,
+                        policy_id=policy_id, ready=learner.ready(),
+                        step_scale_observations=batch.step_scale_observations,
+                    )
+                    next_adaptive_lr = state.adaptive_lr
+                    if next_adaptive_lr is not None:
+                        if metrics.did_update:
+                            next_adaptive_lr = next_adaptive_lr.observe_round(metrics.approx_kl)
+                            await run_learner(partial(optimizer.set_lr_scale, next_adaptive_lr.lr_scale))
+                        summary["lr_scale"] = next_adaptive_lr.lr_scale
+                        summary["lr_cap"] = next_adaptive_lr.lr_cap
+                        summary["desired_kl"] = next_adaptive_lr.desired_kl
+                    cooldown_progress = next_adaptive_lr.cooldown_progress if next_adaptive_lr is not None else 0.0
+                    next_adaptive_entropy = state.adaptive_entropy
+                    if next_adaptive_entropy is not None:
+                        combat_target, between_target = next_adaptive_entropy.config.effective_targets(cooldown_progress)
+                        summary["combat_entropy_target"] = combat_target
+                        summary["between_combat_entropy_target"] = between_target
+                        next_adaptive_entropy = next_adaptive_entropy.update(
+                            combat_normalized_entropy=metrics.combat_normalized_entropy,
+                            between_combat_normalized_entropy=metrics.between_combat_normalized_entropy,
+                            cooldown_progress=cooldown_progress,
+                        )
+                    updated = replace(
+                        updated,
+                        adaptive_lr=next_adaptive_lr,
+                        adaptive_entropy=next_adaptive_entropy,
+                    )
                     metrics_path = batch.attempt / "metrics.json"
                     write_evidence(metrics_path, batch.metrics_payload(
                         round_index, learner_updates_before=state.version.optimizer_updates,
                         update_seconds=update_seconds, memory_budget_mib=memory_budget_mib,
                         learner_scene_compile=result.scene_compile,
                     ))
-                    updated = _committed_state(
-                        state, round_index=round_index, metrics=metrics, options=options,
-                        curriculum_observations=batch.curriculum_observations,
-                        act_clear_observations=batch.act_clear_observations,
-                        policy_id=policy_id, ready=learner.ready(),
-                    )
                     saved, checkpoint_seconds = None, 0.0
                     if not _evaluation_due(configuration, round_index):
                         saved, checkpoint_seconds = await publisher.publish_if_due(updated, final=round_index == rounds)

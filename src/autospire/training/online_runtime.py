@@ -6,7 +6,7 @@ from collections import Counter, deque
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import count
 from math import isfinite
@@ -28,12 +28,14 @@ from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
-from autospire.training.adaptive_schedules import AdaptiveScheduleState
+from autospire.training.adaptive_lr import AdaptiveLrState
+from autospire.training.adaptive_schedules import AdaptiveScheduleState, EpisodeStepScaleObservation
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     LoadedCheckpoint,
     load_checkpoint_tensors,
+    load_checkpoint_weights,
     load_latest_checkpoint,
     remap_checkpoint_vocabulary,
     verify_checkpoint_compatibility,
@@ -161,6 +163,7 @@ class _OnlineBatch:
     precomputed: object | None = None
     planned_difference_enabled: bool | None = None
     owner_tag_perm: torch.Tensor | None = None
+    step_scale_observations: list[EpisodeStepScaleObservation] = field(default_factory=list)
 
     @property
     def capture_seconds(self) -> float:
@@ -233,6 +236,7 @@ class _OnlineBatch:
         # retain the batch, and free-threaded Python can defer its finalizer.
         self.groups.clear()
         self.auxiliary.clear()
+        self.step_scale_observations.clear()
         self.precomputed = None
 
 
@@ -306,11 +310,18 @@ def _started_event(
     mode: str | None,
     commit: str | None,
     adjustment_note: str | None,
+    init_from: str | None = None,
 ) -> JSONObject:
     options = configuration.rloo_options
     optimizer_settings: JSONObject = {
         event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
     }
+    has_active_subset = (
+        model_config.character_experts is not None
+        or model_config.scene_experts is not None
+        or model_config.scene_action_heads
+        or model_config.critic.domain_readouts
+    )
     return {
         "type": "rloo_started",
         "policy_id": version.policy_id,
@@ -318,6 +329,7 @@ def _started_event(
         **({"run_id": run_id} if run_id is not None else {}),
         **({"commit": commit} if commit is not None else {}),
         **({"adjustment_note": adjustment_note} if adjustment_note else {}),
+        **({"init_from": init_from} if init_from is not None else {}),
         "experiment_dir": str(experiment.resolve()),
         "rounds": configuration.rounds,
         "groups_per_round": configuration.groups_per_round,
@@ -337,12 +349,13 @@ def _started_event(
         "checkpoint_every_rounds": checkpoint_every_rounds,
         "checkpoint_archive_every_rounds": checkpoint_archive_every_rounds,
         "parameter_count": sum(value.numel() for value in model.parameters()),
-        **(
-            {"active_parameter_count": model.active_parameter_count()}
-            if model_config.character_experts is not None else {}
-        ),
+        **({"active_parameter_count": model.active_parameter_count()} if has_active_subset else {}),
         "elapsed_seconds": elapsed_seconds,
         **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
+        **({"scene_experts": model_config.scene_experts.to_json()} if model_config.scene_experts is not None else {}),
+        "scene_action_heads": model_config.scene_action_heads,
+        "critic_act_boss_heads": model_config.critic.act_boss_heads,
+        "critic_domain_readouts": model_config.critic.domain_readouts,
         **optimizer_settings,
         "weight_decay": configuration.optimizer.weight_decay,
         "critic_learning_rate_multiplier": configuration.optimizer.critic_learning_rate_multiplier,
@@ -356,6 +369,7 @@ def _started_event(
         "combat_policy_share": options.combat_policy_share,
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         "ppo_epochs": options.ppo_epochs,
+        "pure_victory": options.pure_victory,
         **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
         **(
             {"difference_min_cold_start_rounds": options.difference_min_cold_start_rounds}
@@ -365,6 +379,10 @@ def _started_event(
         **(
             {"adaptive_entropy": options.adaptive_entropy.to_json()}
             if options.adaptive_entropy is not None else {}
+        ),
+        **(
+            {"adaptive_lr": options.adaptive_lr.to_json()}
+            if options.adaptive_lr is not None else {}
         ),
     }
 
@@ -405,9 +423,39 @@ def _initialize_learner_state(
     optimizer_config: JSONObject,
     policy_id: Callable[[int], str],
     emit: Emit,
+    init_from: CheckpointMetadata | None = None,
 ) -> tuple[RecipePolicy, Optimizer, PolicyVersion]:
     model = make_model()
     if checkpoint is None:
+        if init_from is not None:
+            weights = load_checkpoint_weights(init_from)
+            if "symbols" in checkpoint_vocabulary and (
+                init_from.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
+                or init_from.vocabulary.get("tableSize") != vocabulary.table_size
+                or init_from.vocabulary.get("criticMoveVocabularyID") != move_id
+                or init_from.vocabulary.get("criticMoveCount") != critic_move_count
+            ):
+                weights, _, report = remap_checkpoint_vocabulary(
+                    weights,
+                    None,
+                    old_vocabulary=init_from.vocabulary,
+                    new_symbols=vocabulary_symbols(vocabulary.message),
+                    new_moves=vocabulary.message.moves,
+                    new_move_id=move_id,
+                    expected_weights=model.state_dict(),
+                )
+                if report.migrated:
+                    emit({
+                        "type": "vocabulary_migrated",
+                        "round": 0,
+                        "old_table_size": report.old_table_size,
+                        "new_table_size": report.new_table_size,
+                        "preserved": report.preserved,
+                        "added": list(report.added),
+                        "dropped": list(report.dropped),
+                    })
+            verify_checkpoint_tensors(weights, model.state_dict())
+            model.load_weights(weights)
         optimizer = make_optimizer(model, optimizer_config)
         materialize()
         return model, optimizer, PolicyVersion(0, 0, policy_id(0))
@@ -455,11 +503,66 @@ def _initialize_learner_state(
     return model, optimizer, version
 
 
+def _inherit_curriculum(
+    source: CheckpointMetadata,
+    configuration: TrainingConfig,
+) -> CurriculumState:
+    """Inherit curriculum ascensions (and compatible observations) from a source checkpoint."""
+    settings = configuration.curriculum
+    raw_state = source.curriculum_state
+    if settings is None or raw_state is None:
+        return CurriculumState.initial(configuration)
+    try:
+        return CurriculumState.from_json(configuration, raw_state)
+    except ValueError:
+        pass
+    raw_progress = raw_state.get("progress")
+    if not isinstance(raw_progress, dict):
+        return CurriculumState.initial(configuration)
+    initial_asc = configuration.engine_ascension or 0
+    max_asc = settings.max_ascension
+    raw_observations = raw_state.get("observations")
+    progress_out: JSONObject = {}
+    observations_out: JSONObject = {}
+    role_sampling_out: JSONObject = {}
+    preview_out: JSONObject = {}
+    for character in configuration.rollout_characters:
+        entry = raw_progress.get(character)
+        asc = initial_asc
+        if isinstance(entry, dict):
+            raw_asc = entry.get("ascension")
+            if type(raw_asc) is int:
+                asc = min(max(raw_asc, initial_asc), max_asc)
+        progress_out[character] = {"ascension": asc, "evalHistory": []}
+        char_obs: JSONObject = {}
+        if isinstance(raw_observations, dict) and isinstance(raw_observations.get(character), dict):
+            valid_levels = {str(level) for level in range(initial_asc, asc + 1)}
+            raw_char_obs = raw_observations[character]
+            assert isinstance(raw_char_obs, dict)
+            for lvl, items in raw_char_obs.items():
+                if lvl in valid_levels and isinstance(items, list):
+                    char_obs[lvl] = items
+        observations_out[character] = char_obs
+        role_sampling_out[character] = {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+        preview_out[character] = 0
+    normalized: JSONObject = {
+        "progress": progress_out,
+        "observations": observations_out,
+    }
+    if settings.role_exploration_fraction is not None:
+        normalized["roleSampling"] = role_sampling_out
+    if settings.frontier_preview_fraction > 0:
+        normalized["previewVisits"] = preview_out
+    return CurriculumState.from_json(configuration, normalized)
+
+
 def _initial_training_state(
     version: PolicyVersion,
     metadata: CheckpointMetadata | None,
     configuration: TrainingConfig,
     ready: torch.cuda.Event | None,
+    *,
+    init_from: CheckpointMetadata | None = None,
 ) -> TrainingState:
     options = configuration.rloo_options
     initial_clear_rates = (
@@ -480,11 +583,20 @@ def _initial_training_state(
         if metadata is not None and metadata.adaptive_schedule_state is not None
         else AdaptiveScheduleState.initial()
     )
-    curriculum = (
-        CurriculumState.initial(configuration)
-        if metadata is None
-        else _resume_curriculum(metadata, configuration)
-    )
+    initial_adaptive_lr: AdaptiveLrState | None = None
+    if options.adaptive_lr is not None and options.adaptive_lr.enabled:
+        if metadata is not None and metadata.adaptive_lr_state is not None:
+            initial_adaptive_lr = AdaptiveLrState.from_json(
+                options.adaptive_lr, metadata.adaptive_lr_state,
+            )
+        else:
+            initial_adaptive_lr = AdaptiveLrState.initial(options.adaptive_lr)
+    if metadata is not None:
+        curriculum = _resume_curriculum(metadata, configuration)
+    elif init_from is not None:
+        curriculum = _inherit_curriculum(init_from, configuration)
+    else:
+        curriculum = CurriculumState.initial(configuration)
     return TrainingState(
         version,
         curriculum,
@@ -494,6 +606,7 @@ def _initial_training_state(
         act_clear_rates=initial_clear_rates,
         adaptive_entropy=initial_adaptive_entropy,
         adaptive_schedules=initial_adaptive_schedules,
+        adaptive_lr=initial_adaptive_lr,
     )
 
 
