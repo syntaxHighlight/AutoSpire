@@ -63,7 +63,7 @@ flowchart TD
 - **冷态牌堆池化与可见性**：
   - 战斗场景保留手牌、敌人、能力、药水、遗物、充能球与宠物，将 `draw_pile` / `discard_pile` / `exhaust_pile` 折入冷池（每堆 4 个固定摘要槽），隐藏 `map_nodes`、永久 `deck` 与 `run_memory`（被当前合法动作引用的实体自动提升为 `hot` token 保留精确行地址）。
   - 地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck`、`noncombatMapDepth`（默认 `5`）跳前方地图节点，并将 `run_memory` 折入冷池（4 个槽位）；同时支持 Crystal Sphere 原生挖掘交互。
-- **叶子折叠、三路加性 MoE 与分场景动作头**：`effect`、`intent`、`parameter`、`previous_intent` 与战斗 `target_damage` 预览执行 1 层度归一化叶子折叠；11 类关系采用有向、分类型、保序绑定；[`recipe_policy.py`](../src/autospire/torch_model/recipe_policy.py) 在 V3 主力（`L8·D256·H4`，活跃参 ~13.6M / 总参 ~38.9M）全 8 层 Actor 与 3 层 Critic FFN 上采用三路加性 MoE（`Shared(256) + Character(384×6) + Scene(256×4)`，活跃前馈宽 `896`），并配置 4 套同构 `ActionHead`（`sceneActionHeads: true`，按 `scene_kind` 路由，各含独立 `CrossActionAttention` + 评分层）；V2 配置（`sceneExperts=None, sceneActionHeads=False`）继续保持只读兼容以支持冻结教师加载。
+- **叶子折叠、三路加性 MoE 与分场景动作头**：`effect`、`intent`、`parameter`、`previous_intent` 与战斗 `target_damage` 预览执行 1 层度归一化叶子折叠；11 类关系采用有向、分类型、保序绑定；[`recipe_policy.py`](../src/autospire/torch_model/recipe_policy.py) 在 V3 主力（`L8·D256·H4`，活跃参 ~13.6M / 总参 ~38.9M）全 8 层 Actor 与 3 层 Critic FFN 上采用三路加性 MoE（`Shared(256) + Character(384×6) + Scene(256×4)`，活跃前馈宽 `896`），并配置 4 套同构 `ActionHead`（`sceneActionHeads: true`，按 `scene_kind` 路由，各含独立 `CrossActionAttention`、评分层及按操作数角色独立的 2D 标量投影 `scalar_weight[role]`，确保多标量确定性后果互不串扰）；V2 三头配置（`sceneExperts=None, sceneActionHeads=False`，1D 标量权重）仅作只读推理与冻结教师兼容，不再用于新训练。
 - **可选独立薄后继块与非对称 PCGrad**：`sceneLayers` 支持纯主干（如 V3 `"[A-H]"`，零开销关闭后继头）或主干加独立薄后继块（如 V2 `"[A-H] | I"`）。启用后继块时，后继目标采用 EMA 场景编码器的无参逐行单位 RMS 归一化输出，并在主干出口对后继梯度相对策略梯度施加非对称 PCGrad 与相对范数截断（`differenceGradCap = 0.2`）。
 
 ## 4. 4-Lane 非超订并发与 Lag-1 流水线
@@ -86,14 +86,14 @@ flowchart TD
 
 Critic 规划将 `hidden_map` 裁剪为本幕剩余可达节点，扣除已有特权问号房预览的节点。每个打包批次按不可变地图版本与局部行号复用隐藏节点的无梯度编码，再按各步的位置恢复上下文。不同局或不同地图版本独立编码，公开策略不读取这些特权行。
 
-- **同种子整局组与平稳里程碑回报**：每轮采样多组同种子、同角色、同进阶的整局轨迹（各局独立动作随机流）。原生进度得分（`mean_native_progress`）定义为各幕加权（一/二/三幕权重 `1.0 / 1.5 / 2.0`）的 `实际进入新楼层数 + 10 × Boss 胜场` 之和除以 `115`（A10 双 Boss 为 `137`）。训练回报（`mean_return`）采用平稳里程碑权重（A0–A9 三头 `(0.03, 0.07, 0.90)`，A10 四头 `(0.03, 0.07, 0.18, 0.72)`，`floor_scale = 0.02`，默认零 `efficiency_penalty`），并支持 `pureVictory: true` 纯通关模式，与 Critic `state_value` 严格无偏同构；每组至少 2 局合格才参与策略更新。
+- **同种子整局组与平稳里程碑回报**：每轮采样多组同种子、同角色、同进阶的整局轨迹（各局独立动作随机流）。原生进度得分（`mean_native_progress`）定义为各幕加权（一/二/三幕权重 `1.0 / 1.5 / 2.0`）的 `实际进入新楼层数 + 10 × Boss 胜场` 之和除以 `115`（A10 双 Boss 为 `137`）。训练回报（`mean_return`）采用平稳里程碑权重（A0–A9 有效前 3 头 `(0.03, 0.07, 0.90)`，A10 四头 `(0.03, 0.07, 0.18, 0.72)`，`floor_scale = 0.02`，零 `efficiency_penalty`），在终局处与 Critic `state_value` 严格同构（过程态以当幕进度加剩余进度乘通关概率近似；若启用 `pureVictory: true` 纯通关模式则 `floor_scale = 0`，全过程与终局完全无偏）；训练入口仅允许 4 头模型，每组至少 2 局合格才参与策略更新。
 - **分域优势（Between-Combat RLOO + In-Combat GAE）与因果步数自适应**：
-  - **局外决策**：采用同种子组内残差因果基线（RLOO 控制变量），分进度桶由上一轮经验最优协方差/方差比 $\beta^*_b$ 经 EMA 更新；在进度起点退化为本局终局回报减去同组其余合格局均分；平局时局外优势归零，但战斗步仍保留训练信号。
+  - **局外决策**：采用同种子组内残差因果基线（RLOO 控制变量 $A_i = (Y_i - \bar Y_{-i}) - \beta_b (V_i - \bar V_{-i})$），分进度桶由上一轮经验最优协方差/方差比 $\beta^*_b$ 经 EMA 更新；在进度起点（组内同开局、冻结价值相等）退化为本局终局回报减去同组其余合格局均分；当组内终局平局但各局路径冻结价值不同时，仍保留 $-\beta_b (V_i - \bar V_{-i})$ 残差信号，同时战斗步保留自身 GAE 信号。
   - **战斗决策**：在单场战斗内基于冻结 Critic 预测计算 GAE，战斗末步衔接战后紧邻决策预测，真实终局衔接最终回报；支持通过 `combatTerminalMix`（$\alpha \in [0, 1]$）按 $(1-\alpha)A^{\text{combat-GAE}} + \alpha A^{\text{between-MC}}$ 混入无自举终局残差。
-  - **严格因果步数自适应 GAE**：当 `criticLambda` / `combatLambda` 设为 `null` 时，按 `(角色, 进阶)` 滚动统计单幕非战斗步数 EMA 与单场战斗步数 EMA，使用上一轮冻结值自适应计算 $\lambda_{\text{critic}}(c, a)$ 与 $\lambda_{\text{combat}}(c, a)$（夹紧至 `[0.92, 0.995]`）；显式数值配置仍可覆盖。
-  - **双环自适应优化与动态熵地板**：默认按 `combatPolicyShare = 0.65` 分配两阶段策略损失权重。V3 支持 `adaptiveLr` 双环控制（内环按 `approx_kl` EMA 调整 `lr_scale`，外环按留出评估平台期同步降温 `lr_cap` 与 `desiredKl`，课程晋升自动重置），并联动 `adaptiveEntropy` 的 `[start, min]` 区间平滑降低后期目标熵地板。
+  - **严格因果步数自适应 GAE**：`criticLambda` / `combatLambda` 省略时默认 `0.985`，显式设为 `null` 时按 `(角色, 进阶)` 滚动统计单幕非战斗步数 EMA 与单场战斗步数 EMA，在提交侧（Phase A）严格使用第 $r-1$ 轮已提交冻结值因果计算 $\lambda_{\text{critic}}(c, a)$ 与 $\lambda_{\text{combat}}(c, a)$（夹紧至 `[0.92, 0.995]`）；显式数值配置原样生效。
+  - **双环自适应优化与动态熵地板**：默认按 `combatPolicyShare = 0.65` 分配两阶段策略损失权重。V3 支持 `adaptiveLr` 双环控制（内环按 `approx_kl` EMA 调整 `lr_scale`，外环按完整留出评估平台期同步降温 `lr_cap` 与 `desiredKl`，课程晋升自动重置），并联动 `adaptiveEntropy` 的 `[start, min]` 区间平滑降低后期目标熵地板。
 - **特权 4 头双域 Critic 与分离梯度控制**：仅价值头可读取特权列（真实抽牌序列、升级等级与下回合必抽标记 `next_turn_draw`、普通/精英遭遇前缀、确定性敌招推演以及带事件定义 ID 的合法问号房预览）。V3 Critic 配置 3 层同构主干与双域读出头（`combat` / `between_combat`），输出 4 个条件 Boss 通关概率头 $(q_1, q_2, q_3, q_4)$（A0–A9 自动掩码 `q4`，A10 区分三幕第一与第二首领），经宏观步 TD($\lambda$) 掩码软 BCE 监督。价值梯度回传至主干（含共享实体嵌入查表）时乘以 `0.5`（Critic 头自身保持原尺度），整轮累积后主干/策略/后继按 `maxGradNorm = 1.2`、Critic 头按 `criticMaxGradNorm = 1.5` 分别裁剪。
-- **独立在线蒸馏与无损 RL 接力（[`distill.py`](../src/autospire/training/distill.py)）**：`autospire distill` 只读加载冻结教师的 `checkpoint.json` + `model.pt`（通过一次性跨词表/跨动作角色/跨招式投影兼容 V2 `L8·D384` 教师与 V3 `L8·D256` 学生，免二次模拟），先由教师采集 `teacher_rollout_rounds` 轮再切入学生 DAgger，联合拟合 Forward-KL 策略损失与按幕掩码的 Critic 软 BCE，产出继承教师课程进度的标准 `autospire-checkpoint-v5`。后续实验通过 `autospire train --init-from <distilled>` 直接载入权重与课程，以全新 RL 优化器从第 0 轮全速起跑。
+- **独立在线蒸馏与无损 RL 接力（[`distill.py`](../src/autospire/training/distill.py)）**：`autospire distill` 只读加载冻结教师的 `checkpoint.json` + `model.pt`（通过一次性跨词表/跨动作角色/跨招式投影兼容 V2 `L8·D384` 教师与 V3 `L8·D256` 学生，未知招式同步过滤而不回退到第 0 招，免二次模拟），默认课程上限 `A9`（A0–A9 下 V2 与 V3 前三头事件完全等价；3 头教师遇 A10 步时自动屏蔽 `q3` 与 `q4` 防止跨事件监督）。先由教师采集 `teacher_rollout_rounds` 轮再切入学生 DAgger，联合拟合 Forward-KL 策略损失与按幕掩码的 Critic 软 BCE，复用与 RL 同源的原子梯度提交与中断排空机制，产出继承教师进阶（清空评估与采样计数器）的标准 `autospire-checkpoint-v5`（标记 `experimentKind: "distill"`，禁止 `autospire resume`）。后续实验通过 `autospire train --init-from <distilled>` 直接载入权重与进阶，以全新 RL 优化器从第 0 轮全速起跑。
 
 ## 6. BF16 / FP32 / FP64 精度边界
 
