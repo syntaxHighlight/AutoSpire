@@ -65,6 +65,8 @@ struct MapInputs {
     identity: u64,
     visited: Vec<MapCoord>,
     entered: bool,
+    current_coord: Option<MapCoord>,
+    winged_boots_remaining: u32,
 }
 
 struct FutureInputs {
@@ -116,17 +118,27 @@ impl SectionCache {
                 spoils,
             },
         );
+        let current_coord = run.current_room.and_then(|r| r.map_coord);
+        let winged_boots_remaining = if run.owns_active_relic(sts2_core::RelicId::WingedBoots) {
+            RunState::WINGED_BOOTS_MAX_USES.saturating_sub(run.winged_boots_off_path_used)
+        } else {
+            0
+        };
         let content = version(
             &mut self.map,
             |s| {
                 s.identity == identity
                     && s.entered == entered
                     && s.visited == run.visited_map_coords
+                    && s.current_coord == current_coord
+                    && s.winged_boots_remaining == winged_boots_remaining
             },
             || MapInputs {
                 identity,
                 visited: run.visited_map_coords.clone(),
                 entered,
+                current_coord,
+                winged_boots_remaining,
             },
         );
         MapVersions { content, identity }

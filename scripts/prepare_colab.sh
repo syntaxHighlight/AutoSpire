@@ -39,18 +39,24 @@ if [[ $mode != local ]]; then
 fi
 
 # The Drive cache is optional. Only publish complete archives, once per key.
-restore() {
+restore_to() {
     [[ -n $cache ]] || return 1
     local base="$cache/$1"
+    local dest="$2"
+    mkdir -p "$dest"
     if [[ -f $base.tar.zst ]] && command -v zstd >/dev/null; then
         echo "[prepare] Restoring $base.tar.zst"
-        zstd -dc "$base.tar.zst" | tar -xf -
+        zstd -dc "$base.tar.zst" | tar -xf - -C "$dest"
     elif [[ -f $base.tar.gz ]]; then
         echo "[prepare] Restoring $base.tar.gz"
-        tar -xzf "$base.tar.gz"
+        tar -xzf "$base.tar.gz" -C "$dest"
     else
         return 1
     fi
+}
+
+restore() {
+    restore_to "$1" "."
 }
 
 publish() {
@@ -91,19 +97,35 @@ release="$sim/target/campaign/release"
 native_key=$(.venv/bin/python "$sim/tools/build_campaign.py" --print-native-key)
 stamp="$release/.autospire-native-hash"
 if [[ ! -f $stamp || $(cat "$stamp") != "$native_key" ]]; then
-    if restore "$native_key"; then
-        echo "$native_key" > "$stamp"
-    elif [[ ! -d $sim/target/campaign-upstream/.git ]]; then
-        restore spire-upstream || true
+    native_staging=$(mktemp -d "$runtime/native-restore.XXXXXX")
+    if restore_to "$native_key" "$native_staging" \
+        && [[ -d "$native_staging/$release" ]] \
+        && env -u PYTHON_GIL .venv/bin/python "$sim/tools/build_campaign.py" \
+            --publish-staging "$native_staging/$release" \
+            --expected-key "$native_key" \
+            --python "$PWD/.venv/bin/python"; then
+        rm -rf "$native_staging"
+    else
+        rm -rf "$native_staging"
+        if [[ ! -d $sim/target/campaign-upstream/.git ]]; then
+            restore spire-upstream || true
+        fi
     fi
 fi
 env -u PYTHON_GIL .venv/bin/python "$sim/tools/build_campaign.py" \
     --ensure-native --python "$PWD/.venv/bin/python" --runtime-dir "$runtime"
 if [[ -n $cache ]]; then
+    native_files=()
     if [[ -L "$release/_spire_native.so" ]]; then
-        publish "$native_key" "$release/$(readlink "$release/_spire_native.so")" "$release/_spire_native.so"
+        native_files+=("$release/$(readlink "$release/_spire_native.so")" "$release/_spire_native.so")
     elif [[ -f "$release/_spire_native.so" ]]; then
-        publish "$native_key" "$release/_spire_native.so"
+        native_files+=("$release/_spire_native.so")
+    fi
+    if [[ -f "$release/.autospire-native-identity.json" ]]; then
+        native_files+=("$release/.autospire-native-identity.json")
+    fi
+    if (( ${#native_files[@]} > 0 )); then
+        publish "$native_key" "${native_files[@]}"
     fi
     if [[ -d $sim/target/campaign-upstream/.git ]]; then publish spire-upstream "$sim/target/campaign-upstream"; fi
 fi

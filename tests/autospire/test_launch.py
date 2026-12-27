@@ -807,3 +807,156 @@ def test_build_campaign_verify_native_checks_real_ruleset_identity(tmp_path: Pat
     assert bc._verify_native(Path(sys.executable), release_dir)
     assert bc._verify_native(Path(sys.executable), release_dir, expected_ruleset=actual_rules)
     assert not bc._verify_native(Path(sys.executable), release_dir, expected_ruleset="0" * 64)
+
+
+def test_build_campaign_mid_build_source_drift_staging_interrupt_and_slim_image_offline_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+    import shutil
+
+    bc = _load_build_campaign_module()
+    sim_root = tmp_path / "vendor/spire-sim"
+    for folder in ("tools", "campaign", "spire_native/src/sim", "versions"):
+        (sim_root / folder).mkdir(parents=True)
+    source_file = sim_root / "spire_native/src/sim/mod.rs"
+    (sim_root / "spire_native/Cargo.toml").write_text('[package]\nname = "spire-native"\n', encoding="utf-8")
+    (sim_root / "campaign/patch.txt").write_text("patch-a\n", encoding="utf-8")
+    (sim_root / "versions/v1.json").write_text("{}\n", encoding="utf-8")
+    target_dir = tmp_path / "target/campaign"
+    release_dir = target_dir / "release"
+    lib_name = "libspire_native.dylib" if os.uname().sysname == "Darwin" else "libspire_native.so"
+    rulesets = {"A": "a" * 64, "B": "b" * 64}
+    state: dict[str, object] = {"variant": "A", "switch_mid_compile": False, "builds": []}
+
+    def set_variant(variant: str) -> None:
+        state["variant"] = variant
+        source_file.write_text(f"// variant {variant}\n", encoding="utf-8")
+
+    def fake_prepare(_source: Path, _build: Path) -> str:
+        return rulesets[str(state["variant"])]
+
+    def fake_run(*_cmd: object, env: dict[str, str] | None = None, **_kwargs: object) -> None:
+        assert env is not None
+        state["builds"].append((state["variant"], env["SPIRE_RULESET_SHA256"]))  # type: ignore[union-attr]
+        release_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"variant": state["variant"], "rules": env["SPIRE_RULESET_SHA256"]}
+        (release_dir / lib_name).write_text(json.dumps(payload), encoding="utf-8")
+        if state["switch_mid_compile"]:
+            # Simulate workspace changing from A to B while cargo was compiling A.
+            set_variant("B")
+
+    def fake_probe(_py_bin: Path, directory: Path) -> str | None:
+        ext_path = directory / "_spire_native.so"
+        if not ext_path.exists():
+            return None
+        try:
+            payload = json.loads(ext_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        rules = payload.get("rules")
+        return rules if bc._is_valid_ruleset(rules) else None
+
+    monkeypatch.setattr(bc, "ROOT", sim_root)
+    monkeypatch.setattr(bc, "prepare", fake_prepare)
+    monkeypatch.setattr(bc, "run", fake_run)
+    monkeypatch.setattr(bc, "_probe_native_ruleset", fake_probe)
+    monkeypatch.setattr(bc, "_ensure_cargo", lambda _rt: dict(os.environ))
+    monkeypatch.setattr(bc.shutil, "which", lambda _tool, **_kw: "/usr/bin/fake")
+
+    def make_args(
+        *,
+        publish_staging: Path | None = None,
+        expected_key: str | None = None,
+        no_prebuilt: bool = True,
+    ) -> argparse.Namespace:
+        return argparse.Namespace(
+            source=tmp_path / "upstream",
+            offline=True,
+            target_dir=target_dir,
+            test=False,
+            python=Path(sys.executable),
+            no_python=False,
+            release_base="https://example.invalid",
+            no_prebuilt=no_prebuilt,
+            runtime_dir=None,
+            allow_unstamped=False,
+            publish_staging=publish_staging,
+            expected_key=expected_key,
+        )
+
+    # 1. Mid-build source change (prepare A, compile A, workspace switches to B mid-compile):
+    #    must refuse to publish B's stamp onto A's binary!
+    set_variant("A")
+    state["switch_mid_compile"] = True
+    with pytest.raises(SystemExit, match="changed during build"):
+        bc._build_native(make_args())
+    assert not (release_dir / bc.STAMP_NAME).exists()
+    assert not (release_dir / bc.IDENTITY_NAME).exists()
+    state["switch_mid_compile"] = False
+
+    # 2. Clean build for A, then verify interrupted/corrupt cache staging leaves live A untouched.
+    set_variant("A")
+    key_a = bc.native_key(portable=False)
+    bc.ensure_native(make_args())
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+    identity_a = json.loads((release_dir / bc.IDENTITY_NAME).read_text())
+    assert identity_a["key"] == key_a
+    assert identity_a["ruleset"] == rulesets["A"]
+
+    corrupt_staging = tmp_path / "staging-corrupt"
+    corrupt_staging.mkdir()
+    (corrupt_staging / lib_name).write_text("truncated-tar-extract", encoding="utf-8")
+    (corrupt_staging / "_spire_native.so").symlink_to(lib_name)
+    with pytest.raises(SystemExit, match="failed pre-publish verification"):
+        bc.publish_staging(make_args(publish_staging=corrupt_staging, expected_key=key_a))
+    # Live release directory must remain intact with A's binary and stamp.
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "A", "rules": rulesets["A"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+
+    # 3. Valid staged archive atomically replaces release and publishes stamp + identity.
+    set_variant("B")
+    key_b = bc.native_key(portable=False)
+    assert key_b != key_a
+    good_staging = tmp_path / "staging-good"
+    good_staging.mkdir()
+    (good_staging / lib_name).write_text(json.dumps({"variant": "B", "rules": rulesets["B"]}), encoding="utf-8")
+    (good_staging / "_spire_native.so").symlink_to(lib_name)
+    bc.publish_staging(make_args(publish_staging=good_staging, expected_key=key_b))
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "B", "rules": rulesets["B"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_b
+    assert json.loads((release_dir / bc.IDENTITY_NAME).read_text())["ruleset"] == rulesets["B"]
+
+    # 4. A -> B -> A transition in full source tree rebuilds A cleanly.
+    set_variant("A")
+    builds_before_a = len(state["builds"])  # type: ignore[arg-type]
+    bc.ensure_native(make_args())
+    assert len(state["builds"]) == builds_before_a + 1  # type: ignore[arg-type]
+    assert json.loads((release_dir / "_spire_native.so").read_text()) == {"variant": "A", "rules": rulesets["A"]}
+    assert (release_dir / bc.STAMP_NAME).read_text().strip() == key_a
+
+    # 5. Slim runtime image offline reuse (#32):
+    #    Strip full source tree to match Dockerfile runtime layer (no Cargo.toml, no campaign/).
+    (sim_root / "spire_native/Cargo.toml").unlink()
+    shutil.rmtree(sim_root / "campaign")
+    assert bc.native_key(portable=False) != key_a, "recomputing key on stripped tree differs from build key"
+    assert bc._resolved_print_native_key(target_dir) == key_a
+
+    # Disable download AND remove all build tools to prove offline reuse never touches network or compiler.
+    download_mock = Mock(side_effect=AssertionError("slim image must not download prebuilt"))
+    monkeypatch.setattr(bc, "_download_prebuilt", download_mock)
+    monkeypatch.setattr(bc.shutil, "which", lambda _tool, **_kw: None)
+    builds_before_slim = len(state["builds"])  # type: ignore[arg-type]
+    bc.ensure_native(make_args(no_prebuilt=False))
+    assert len(state["builds"]) == builds_before_slim  # type: ignore[arg-type]
+    download_mock.assert_not_called()
+
+    # If the binary's ruleset is tampered with in the slim image, reuse must fail rather than trust the stamp.
+    (release_dir / lib_name).write_text(json.dumps({"variant": "tampered", "rules": "f" * 64}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="Missing build tool"):
+        bc.ensure_native(make_args(no_prebuilt=True))
+
+    # Verify prepare_colab.sh stages cache extraction before publishing via build_campaign.py.
+    prepare_script = (Path(__file__).resolve().parents[2] / "scripts/prepare_colab.sh").read_text(encoding="utf-8")
+    assert "restore_to" in prepare_script
+    assert "--publish-staging" in prepare_script

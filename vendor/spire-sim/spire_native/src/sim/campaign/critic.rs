@@ -117,14 +117,71 @@ impl Campaign {
     }
 }
 
-fn next_turn_draw_count(combat: &CombatState) -> usize {
-    let delta = sts2_core::hooks::dispatch_modify_hand_draw(
+fn retained_hand_count(combat: &CombatState) -> usize {
+    let mut flush_hand = sts2_core::hooks::dispatch_should_flush(
         combat,
-        &sts2_core::hooks::HandDrawCtx::default(),
+        &sts2_core::hooks::CombatLifecycleCtx::default(),
     );
-    let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
-    let total = sts2_core::relic_effects::dispatch_modify_hand_draw(combat, base);
-    total.max(0) as usize
+    if combat.player_power_amount(sts2_core::PowerKind::RetainHand) > 0 {
+        flush_hand = false;
+    }
+    if combat.game_version >= sts2_core::GameVersion::V0_111_0
+        && combat.player_power_amount(sts2_core::PowerKind::WellLaidPlans) > 0
+    {
+        flush_hand = false;
+    }
+    let mut kept = 0usize;
+    for &uid in &combat.player.hand {
+        let card = sts2_core::card_by_uid(&combat.cards, uid);
+        if card.is_some_and(sts2_core::card_effects::card_ethereal_inst) {
+            continue;
+        }
+        if !flush_hand
+            || combat.player.retain_this_turn.contains(&uid)
+            || card.is_some_and(sts2_core::card_effects::card_retain_inst)
+        {
+            kept += 1;
+        }
+    }
+    kept
+}
+
+const MAX_HAND_SIZE: usize = 10;
+
+fn next_turn_draw_count(combat: &CombatState) -> usize {
+    let hand_capacity = MAX_HAND_SIZE.saturating_sub(retained_hand_count(combat));
+    if hand_capacity == 0 {
+        return 0;
+    }
+    let needs_projection = !combat.relics.is_empty()
+        || combat.player_power_amount(sts2_core::PowerKind::PaleBlueDot) > 0;
+    let total = if needs_projection {
+        let mut next = combat.clone();
+        next.round = combat.round.saturating_add(1);
+        next.combat_log.card_plays_finished_last_player_turn = combat
+            .combat_log
+            .card_plays_finished_player_side
+            .saturating_add(combat.combat_log.card_plays_finished_this_turn);
+        for relic in next.relics.iter_mut() {
+            if !relic.is_melted && relic.kind == sts2_core::RelicKind::Pocketwatch {
+                let this_turn = relic.counter & 0xff;
+                relic.counter = (this_turn & 0xff) << 8;
+            }
+        }
+        let delta = sts2_core::hooks::dispatch_modify_hand_draw(
+            &next,
+            &sts2_core::hooks::HandDrawCtx::default(),
+        );
+        let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
+        sts2_core::relic_effects::dispatch_modify_hand_draw(&next, base)
+    } else {
+        let delta = sts2_core::hooks::dispatch_modify_hand_draw(
+            combat,
+            &sts2_core::hooks::HandDrawCtx::default(),
+        );
+        sts2_core::combat_loop::BASE_DRAW.saturating_add(delta)
+    };
+    (total.max(0) as usize).min(hand_capacity)
 }
 
 fn combat_rows(combat: &CombatState, rows: &mut Vec<CriticRow>) {
@@ -425,5 +482,105 @@ mod tests {
         }
         game.game.run_state.pending_deck_upgrades = 1;
         assert!(game.training_critic(&decision).is_empty());
+    }
+
+    #[test]
+    fn next_turn_draw_flag_excludes_turn_one_relic_bonus_and_respects_hand_capacity() {
+        use std::num::NonZeroU32;
+        use sts2_core::{Relic, RelicKind};
+
+        crate::sim::campaign::init_registries();
+        let game = campaign();
+
+        // 1. Turn 1 with Ring of the Snake (turn-1 only +2 draw), empty hand, 7 cards in draw pile.
+        // Next turn (turn 2) draws only BASE_DRAW = 5 cards, leaving indices 5..7 in draw pile.
+        let mut combat = CombatState::default();
+        combat.game_version = game.game.game_version;
+        combat.phase = CombatPhase::PlayerPlayPhase;
+        combat.round = 1;
+        combat.player.current_hp = 60;
+        combat.player.max_hp = 60;
+        let enemy_uid = combat.spawn_enemy(MonsterKind::Nibbit);
+        if let Some(e) = combat.creatures.iter_mut().find(|c| c.id == enemy_uid.0) {
+            e.current_hp = 30;
+            e.max_hp = 30;
+        }
+        combat.relics.push(Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: RelicKind::RingOfTheSnake,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        for _ in 0..7 {
+            combat.add_card_to_draw_pile(
+                card_pod_for(CardId::StrikeSilent, false, combat.game_version).unwrap(),
+            );
+        }
+
+        let mut rows = Vec::new();
+        combat_rows(&combat, &mut rows);
+        let draw_flags: Vec<bool> = rows
+            .iter()
+            .filter_map(|r| match r {
+                CriticRow::Draw { next_turn, .. } => Some(*next_turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(draw_flags, vec![true, true, true, true, true, false, false]);
+
+        // Cross-check against actual turn-2 start_player_turn draw count.
+        let mut sim = combat.clone();
+        sim.round = 2;
+        let _ = sts2_core::combat_loop::start_player_turn(&mut sim);
+        assert_eq!(sim.player.hand.len(), 5);
+        assert_eq!(sim.player.draw.len(), 2);
+
+        // 2. Retained hand cards reduce next-turn hand capacity (MAX_HAND_SIZE = 10).
+        // With Runic Pyramid + 7 non-Ethereal cards in hand (+ 1 Ethereal card that exhausts),
+        // only 7 cards remain at turn start -> capacity is 10 - 7 = 3, so only 3 cards are drawn.
+        let mut retained_combat = combat.clone();
+        retained_combat.relics.push(Relic {
+            id: NonZeroU32::new(2).unwrap(),
+            kind: RelicKind::RunicPyramid,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        for _ in 0..7 {
+            let uid = retained_combat.add_card_to_draw_pile(
+                card_pod_for(CardId::DefendSilent, false, retained_combat.game_version).unwrap(),
+            );
+            retained_combat.player.draw.retain(|u| *u != uid);
+            retained_combat.player.hand.push(uid);
+        }
+        // Add an Ethereal card (Apparition / Dazed) that exhausts before next turn draw.
+        let eth_uid = retained_combat.add_card_to_draw_pile(
+            card_pod_for(CardId::Dazed, false, retained_combat.game_version).unwrap(),
+        );
+        retained_combat.player.draw.retain(|u| *u != eth_uid);
+        retained_combat.player.hand.push(eth_uid);
+
+        let mut retained_rows = Vec::new();
+        combat_rows(&retained_combat, &mut retained_rows);
+        let retained_flags: Vec<bool> = retained_rows
+            .iter()
+            .filter_map(|r| match r {
+                CriticRow::Draw { next_turn, .. } => Some(*next_turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            retained_flags,
+            vec![true, true, true, false, false, false, false]
+        );
+
+        // Cross-check: flush/exhaust step leaves 7 non-Ethereal cards in hand, then turn-2 draws 3.
+        let mut sim_retained = retained_combat.clone();
+        sim_retained.player.hand.retain(|u| *u != eth_uid);
+        sim_retained.round = 2;
+        let _ = sts2_core::combat_loop::start_player_turn(&mut sim_retained);
+        assert_eq!(sim_retained.player.hand.len(), 10);
+        assert_eq!(sim_retained.player.draw.len(), 4);
     }
 }

@@ -543,3 +543,100 @@ def test_play_pause_single_step_state_machine_and_refund_protocol() -> None:
     with pytest.raises(ValueError, match="Unresolved public reference hand:99"):
         controller.decide(bad_state)
     assert controller.status()["pending_step_tokens"] == 1
+
+
+def test_play_step_tokens_and_refunds_are_scoped_to_pause_generation() -> None:
+    ext = load_native_extension(FORK)
+    vocab = InstalledVocabulary.load(ext, Path("."), FORK)
+    monster_id = next(d for d in vocab.definitions if d.startswith("MONSTER."))
+    state = _sample_public_state(monster_id)
+    controller = LivePlayController(
+        ext,
+        vocab,
+        lambda _frame, n, _char: ([3.0] + [0.0] * (n - 1), None),
+        greedy=True,
+        step_delay_ms=0,
+        paused=False,
+    )
+
+    # 1. Clicking Step while running must NOT accumulate a stale token that leaks into a later Pause.
+    st_running = controller.control({"step": True})
+    assert st_running["paused"] is False
+    assert st_running["pending_step_tokens"] == 0
+    r_run = controller.decide(state)
+    assert r_run["execute"] is True
+    assert r_run["paused"] is False
+    assert r_run["step_granted"] is False
+
+    st_paused = controller.control({"paused": True})
+    assert st_paused["paused"] is True
+    assert st_paused["pending_step_tokens"] == 0
+    r_paused = controller.decide(state)
+    assert r_paused["paused"] is True
+    assert r_paused["step_granted"] is False
+    assert r_paused["execute"] is False
+
+    # 2. Resume invalidates outstanding step_ids; a stale refund cannot grant a token in a new pause generation.
+    controller.control({"step": True})
+    r_step = controller.decide(state)
+    assert r_step["step_granted"] is True
+    old_step_id = r_step["step_id"]
+    assert isinstance(old_step_id, str)
+
+    controller.control({"paused": False})
+    assert controller.status()["pending_step_tokens"] == 0
+    controller.control({"paused": True})
+    st_after_stale_refund = controller.control({"refund_step_id": old_step_id})
+    assert st_after_stale_refund["pending_step_tokens"] == 0
+    r_still_paused = controller.decide(state)
+    assert r_still_paused["paused"] is True
+    assert r_still_paused["execute"] is False
+    assert r_still_paused["step_granted"] is False
+
+    # 3. Bridge-paused status is recorded and cleared when active decisions resume.
+    bridge_paused = {
+        "type": "decision",
+        "phase": "combat",
+        "in_combat": True,
+        "terminal": False,
+        "paused": True,
+        "pause_reason": "action_running",
+        "candidates": [],
+        "progress": state["progress"],
+    }
+    r_bp = controller.decide(bridge_paused)
+    assert r_bp["paused"] is True
+    assert r_bp["pause_reason"] == "action_running"
+    assert controller.status()["bridge_paused"] is True
+    assert controller.status()["bridge_pause_reason"] == "action_running"
+
+    controller.control({"paused": False})
+    r_active = controller.decide(state)
+    assert r_active["execute"] is True
+    assert controller.status()["bridge_paused"] is False
+    assert controller.status()["bridge_pause_reason"] is None
+
+    # 4. If Pause -> Resume -> Pause happens mid-inference, the old generation's step grant is invalidated.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_decide(_frame: object, n: int, _char: str | None) -> tuple[list[float], float | None]:
+        entered.set()
+        release.wait(timeout=5.0)
+        return [2.0] + [0.0] * (n - 1), None
+
+    race_ctrl = LivePlayController(ext, vocab, slow_decide, greedy=True, step_delay_ms=0, paused=True)
+    race_ctrl.control({"step": True})
+    result_box: list[dict] = []
+    worker = threading.Thread(target=lambda: result_box.append(race_ctrl.decide(state)))
+    worker.start()
+    assert entered.wait(timeout=5.0)
+    race_ctrl.control({"paused": False})
+    race_ctrl.control({"paused": True})
+    release.set()
+    worker.join(timeout=5.0)
+    assert len(result_box) == 1
+    assert result_box[0]["paused"] is True
+    assert result_box[0]["execute"] is False
+    assert result_box[0]["step_granted"] is False
+    assert result_box[0]["step_id"] is None

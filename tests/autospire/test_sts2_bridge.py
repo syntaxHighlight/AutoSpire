@@ -242,6 +242,63 @@ def test_encode_public_frame_rejects_invalid_references_and_stale_aliases() -> N
     with pytest.raises(ValueError, match="mismatches map_node"):
         ext.encode_public_frame(vocab._raw, json.dumps(bad_coord))
 
+    # 11. Attack card (AnyEnemy) pointing enemy target at player must be rejected (#26)
+    attack_at_player = copy.deepcopy(combat_state)
+    attack_at_player["candidates"][targeted_idx]["target_ref"] = "player"
+    with pytest.raises(ValueError, match="requires enemy target"):
+        ext.encode_public_frame(vocab._raw, json.dumps(attack_at_player))
+
+    # 12. PLAY_CARD with source_ref pointing at player (and no target) must be rejected (#26)
+    player_as_card = copy.deepcopy(combat_state)
+    player_as_card["candidates"][targeted_idx]["source_ref"] = "player"
+    player_as_card["candidates"][targeted_idx]["target_ref"] = None
+    with pytest.raises(ValueError, match="must have entity_type 'card'"):
+        ext.encode_public_frame(vocab._raw, json.dumps(player_as_card))
+
+    # 13. PLAY_CARD referencing a card outside the hand zone (e.g. draw pile) must be rejected (#26)
+    draw_card_ref = next(
+        e["ref"] for e in combat_state["entities"]
+        if e.get("entity_type") == "card" and e.get("zone") == "draw_pile"
+    )
+    play_from_draw = copy.deepcopy(combat_state)
+    play_from_draw["candidates"][targeted_idx]["source_ref"] = draw_card_ref
+    with pytest.raises(ValueError, match="must be in zone 'hand'"):
+        ext.encode_public_frame(vocab._raw, json.dumps(play_from_draw))
+
+    # 14. END_TURN / MOVE_TO_NODE carrying spurious targets or wrong source type must be rejected (#26)
+    end_turn_idx = next(i for i, c in enumerate(combat_state["candidates"]) if c["kind"] == "END_TURN")
+    end_with_target = copy.deepcopy(combat_state)
+    end_with_target["candidates"][end_turn_idx]["target_ref"] = "enemy:0"
+    with pytest.raises(ValueError, match="END_TURN does not accept a target"):
+        ext.encode_public_frame(vocab._raw, json.dumps(end_with_target))
+
+    bad_move_src = copy.deepcopy(map_state)
+    bad_move_src["candidates"][0]["source_ref"] = "player"
+    with pytest.raises(ValueError, match="Missing travel col"):
+        ext.encode_public_frame(vocab._raw, json.dumps(bad_move_src))
+
+    # 15. Valid self-targeted and untargeted actions must remain accepted (#26)
+    untargeted_idx = next(
+        i for i, c in enumerate(combat_state["candidates"])
+        if c["kind"] == "PLAY_CARD" and not c.get("target_ref")
+    )
+    self_targeted = copy.deepcopy(combat_state)
+    untargeted_src = self_targeted["candidates"][untargeted_idx]["source_ref"]
+    for ent in self_targeted["entities"]:
+        if ent.get("ref") == untargeted_src:
+            ent["target_type"] = "Self"
+    # Self card with no target -> valid
+    frame_untargeted = ext.encode_public_frame(vocab._raw, json.dumps(self_targeted))
+    assert frame_untargeted.operation_count == len(self_targeted["candidates"])
+    # Self card with explicit self target ("player") -> valid
+    self_targeted["candidates"][untargeted_idx]["target_ref"] = "player"
+    frame_self_ref = ext.encode_public_frame(vocab._raw, json.dumps(self_targeted))
+    assert frame_self_ref.operation_count == len(self_targeted["candidates"])
+    # Self card pointing at an enemy -> rejected
+    self_targeted["candidates"][untargeted_idx]["target_ref"] = "enemy:0"
+    with pytest.raises(ValueError, match="only allows player target"):
+        ext.encode_public_frame(vocab._raw, json.dumps(self_targeted))
+
 
 @pytest.mark.skipif(not _HAS_BRIDGE, reason="Requires local dotnet + tools/sts2-bridge/lib/sts2.dll")
 def test_sts2_bridge_static_catalog_matches_v0115() -> None:

@@ -94,6 +94,15 @@
      crate::relic_effects::pendulum::pollinous_core_after_modifying_hand_draw_v0107(state);
      hooks::draw_cards_next_turn_after_modifying_hand_draw_v0113(state);
      // Card-side `BeforeHandDraw`: Bolas / ThrummingHatchet return themselves
+@@ -1922,7 +1961,7 @@
+         // GH #785: the physical top, via `pop_top_card` — under BeliefDraw a
+         // chance event over the unknown middle (not its lowest-uid card),
+         // and the popped card's pin is cleared.
+-        let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
++        let top_uid = cards::pop_top_card_with_cards(&mut state.player, &state.cards, &mut state.run_rng.shuffle);
+         state.player.play.push(top_uid);
+         // C# `AutoPlayFromDrawPile` moves every card to Play before playing any,
+         // so a collected sibling whose own play has not started is not a
 @@ -1983,6 +2022,10 @@
  /// DemonForm / PrepTime / CreativeAi). Skips the folded `AfterPlayerTurnStart`
  /// kinds (those are dispatched in the cluster). Bead `sts2-rs-o0rz3`.
@@ -259,6 +268,15 @@
                  state.player.draw.insert(0, uid);
                  // Pin so a subsequent PIMC re-shuffle doesn't scramble the
                  // known top card. Bead `sts2-rs-09x5n`.
+@@ -12598,7 +12674,7 @@
+ /// [`cards::pop_top_card`] takes it with no RNG read and clears its pin (with
+ /// the BeliefDraw flag clear: `draw.remove(0)` plus `unpin`, the #894 pop).
+ fn auto_play_peeked_i_am_invincible(state: &mut CombatState, uid: crate::CardUid) {
+-    let top = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
++    let top = cards::pop_top_card_with_cards(&mut state.player, &state.cards, &mut state.run_rng.shuffle);
+     debug_assert_eq!(top, uid, "the peeked copy is the popped top");
+     state.player.play.push(top);
+     resolve_auto_played_card(state, top, false);
 @@ -12638,7 +12714,7 @@
      // v0.107.1: a Catastrophe'd Rend under Void Form carried 2, so
      // Intimidating Helmet granted 4 block).
@@ -268,6 +286,15 @@
      state.player.play.push(uid);
      resolve_auto_played_card(state, uid, force_exhaust);
      true
+@@ -12922,7 +12998,7 @@
+         // unknown middle under BeliefDraw (a pinned top — Headbutt, Imbued —
+         // stays deterministic) and clears the popped card's pin. The card
+         // goes on Play above any currently-resolving card (Havoc itself).
+-        let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
++        let top_uid = cards::pop_top_card_with_cards(&mut state.player, &state.cards, &mut state.run_rng.shuffle);
+         if collect.upgrade {
+             let _ = crate::card_effects::upgrade_card_uid(state, top_uid);
+         }
 @@ -13359,6 +13435,7 @@
      card_type: crate::cards::CardType,
      card_idx: usize,

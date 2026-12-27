@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
@@ -141,8 +142,8 @@ public static class PublicStateExporter
         var classification = ClassifyPhase(
             isGameOver: runState.IsGameOver,
             isChangingRooms: RunManager.Instance.IsChangingRooms,
-            isActionRunning: RunManager.Instance.ActionExecutor.IsRunning,
-            hasCardSelector: RunManager.Instance.CardSelectorStack.LocalSelector != null,
+            isActionRunning: RunManager.Instance.ActionExecutor?.IsRunning == true,
+            hasCardSelector: RunManager.Instance.CardSelectorStack?.LocalSelector != null,
             inCombat: inCombat && combat != null && player.PlayerCombatState != null,
             combatIsOverOrEnding: CombatManager.Instance.IsOverOrEnding,
             isPlayerTurn: combat != null
@@ -712,24 +713,60 @@ public static class PublicStateExporter
         }
     }
 
-    private static void EmitMapMoveCandidates(List<CandidateAction> candidates, RunState runState)
+    public static IReadOnlyList<MapPoint> GetLegalNextMapPoints(
+        ActMap map,
+        MapCoord? curCoord,
+        bool allowFreeTravel)
     {
-        if (runState.Map == null) return;
-        var curCoord = runState.CurrentMapCoord;
         IEnumerable<MapPoint> nextPoints;
         if (curCoord.HasValue)
         {
-            var pt = runState.Map.GetPoint(curCoord.Value);
-            nextPoints = pt != null ? pt.Children : [];
+            var pt = map.GetPoint(curCoord.Value);
+            var children = pt != null ? pt.Children : [];
+            if (allowFreeTravel)
+            {
+                var nextRow = map.GetPointsInRow(curCoord.Value.row + 1).ToList();
+                if (nextRow.Count > 0)
+                {
+                    nextRow.Sort((a, b) => a.coord.col.CompareTo(b.coord.col));
+                    return nextRow;
+                }
+            }
+            nextPoints = children;
         }
-        else if (runState.Map.StartingMapPoint is { Children.Count: > 0 } startPt)
+        else if (map.StartingMapPoint is { Children.Count: > 0 } startPt)
         {
             nextPoints = startPt.Children;
         }
         else
         {
-            nextPoints = runState.Map.GetPointsInRow(0);
+            nextPoints = map.GetPointsInRow(0);
         }
+
+        var result = new List<MapPoint>();
+        var seen = new HashSet<MapCoord>();
+        foreach (var p in nextPoints)
+        {
+            if (seen.Add(p.coord))
+                result.Add(p);
+        }
+        result.Sort((a, b) => a.coord.col.CompareTo(b.coord.col));
+        return result;
+    }
+
+    private static void EmitMapMoveCandidates(List<CandidateAction> candidates, RunState runState)
+    {
+        if (runState.Map == null) return;
+        var allowFreeTravel = false;
+        try
+        {
+            allowFreeTravel = Hook.ShouldAllowFreeTravel(runState);
+        }
+        catch (Exception)
+        {
+            allowFreeTravel = false;
+        }
+        var nextPoints = GetLegalNextMapPoints(runState.Map, runState.CurrentMapCoord, allowFreeTravel);
 
         foreach (var next in nextPoints)
         {

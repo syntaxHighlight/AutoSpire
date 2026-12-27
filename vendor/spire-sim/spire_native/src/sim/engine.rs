@@ -86,9 +86,18 @@ fn insert_dp_fields(
     }
 }
 
+#[cfg(test)]
 fn build_static_map_from_run(
     run: &sts2_core::runstate::RunState,
     identity_id: u64,
+) -> Arc<StaticMap> {
+    build_static_map_from_run_with_legal(run, identity_id, None)
+}
+
+fn build_static_map_from_run_with_legal(
+    run: &sts2_core::runstate::RunState,
+    identity_id: u64,
+    legal_first_hop: Option<&[sts2_core::map::MapCoord]>,
 ) -> Arc<StaticMap> {
     let Some(map) = run.current_act_map.as_ref() else {
         let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
@@ -138,9 +147,9 @@ fn build_static_map_from_run(
     let start = map.start.map(|id| map.points[usize::from(id)].coord);
     let entered = run.act_index == 1 || run.act_floor > 0;
     let current = run
-        .visited_map_coords
-        .last()
-        .copied()
+        .current_room
+        .and_then(|r| r.map_coord)
+        .or_else(|| run.visited_map_coords.last().copied())
         .or_else(|| entered.then_some(start).flatten());
 
     let mut refs: Vec<String> = Vec::with_capacity(n);
@@ -281,31 +290,178 @@ fn build_static_map_from_run(
         );
     }
 
+    // WingedBoots off-path travel: while uses remain, any mid-map grid-live node can jump to any
+    // grid-live node in row + 1 (consuming 1 use if not a connected child).
+    let boots_remaining: usize = if run.owns_active_relic(sts2_core::RelicId::WingedBoots) {
+        sts2_core::runstate::RunState::WINGED_BOOTS_MAX_USES
+            .saturating_sub(run.winged_boots_off_path_used) as usize
+    } else {
+        0
+    };
+    let mut coord_to_u: HashMap<sts2_core::map::MapCoord, usize> = HashMap::with_capacity(n);
+    let mut row_nodes: HashMap<i32, Vec<usize>> = HashMap::new();
+    let mut is_grid_live = vec![false; n];
+    let mut coords = Vec::with_capacity(n);
+    for (u, &id) in ordered.iter().enumerate() {
+        let coord = map.points[usize::from(id)].coord;
+        coords.push(coord);
+        coord_to_u.insert(coord, u);
+        let live = map.grid.get(&coord) == Some(&id);
+        is_grid_live[u] = live;
+        if live {
+            row_nodes.entry(coord.row).or_default().push(u);
+        }
+    }
+    let can_fly_from = |u: usize| -> bool {
+        Some(ordered[u]) != map.start
+            && is_grid_live[u]
+            && row_nodes.contains_key(&(coords[u].row + 1))
+    };
+
+    // Multi-layer reverse DP over remaining WingedBoots uses (layer 0 reuses the base DAG DP).
+    let mut dp_floors: Vec<Vec<u32>> = Vec::with_capacity(boots_remaining + 1);
+    let mut dp_min: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
+    let mut dp_max: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
+    let mut dp_boss: Vec<Vec<Option<String>>> = Vec::with_capacity(boots_remaining + 1);
+    dp_floors.push(floors_to_boss);
+    dp_min.push(min_counts);
+    dp_max.push(max_counts);
+    dp_boss.push(act_boss);
+
+    if boots_remaining > 0 {
+        // Order nodes by descending floor so row + 1 is always resolved before row.
+        let mut row_desc: Vec<usize> = (0..n).collect();
+        row_desc.sort_by(|&a, &b| coords[b].row.cmp(&coords[a].row).then(a.cmp(&b)));
+        for b in 1..=boots_remaining {
+            let mut f_layer = dp_floors[b - 1].clone();
+            let mut lo_layer = dp_min[b - 1].clone();
+            let mut hi_layer = dp_max[b - 1].clone();
+            let mut boss_layer = dp_boss[b - 1].clone();
+            for &u in &row_desc {
+                let mut best_floors = 0u32;
+                let mut lo = [u32::MAX; 5];
+                let mut hi = [0u32; 5];
+                let mut boss = boss_layer[u].clone();
+                let mut has_edge = false;
+                for &v in &children[u] {
+                    has_edge = true;
+                    best_floors = best_floors.max(1 + f_layer[v]);
+                    for k in 0..5 {
+                        lo[k] = lo[k].min(self_flags[v][k] + lo_layer[v][k]);
+                        hi[k] = hi[k].max(self_flags[v][k] + hi_layer[v][k]);
+                    }
+                    if boss.is_none() {
+                        boss = boss_layer[v].clone();
+                    }
+                }
+                if can_fly_from(u) {
+                    if let Some(next_row) = row_nodes.get(&(coords[u].row + 1)) {
+                        for &v in next_row {
+                            if children[u].contains(&v) {
+                                continue;
+                            }
+                            has_edge = true;
+                            best_floors = best_floors.max(1 + dp_floors[b - 1][v]);
+                            for k in 0..5 {
+                                lo[k] = lo[k].min(self_flags[v][k] + dp_min[b - 1][v][k]);
+                                hi[k] = hi[k].max(self_flags[v][k] + dp_max[b - 1][v][k]);
+                            }
+                            if boss.is_none() {
+                                boss = dp_boss[b - 1][v].clone();
+                            }
+                        }
+                    }
+                }
+                if has_edge {
+                    f_layer[u] = best_floors;
+                    lo_layer[u] = lo;
+                    hi_layer[u] = hi;
+                    boss_layer[u] = boss;
+                }
+            }
+            dp_floors.push(f_layer);
+            dp_min.push(lo_layer);
+            dp_max.push(hi_layer);
+            dp_boss.push(boss_layer);
+        }
+    }
+
     let mut summary = Map::new();
     summary.insert("entity_type".into(), Value::from("map_summary"));
     summary.insert("ref".into(), Value::from("map_summary"));
     let summary_floors_to_boss: u32;
-    let mut reachable = vec![false; n];
-    let mut bfs = std::collections::VecDeque::new();
+    let mut visited_state = vec![vec![false; boots_remaining + 1]; n];
+    let mut bfs: std::collections::VecDeque<(usize, usize)> = std::collections::VecDeque::new();
     if let Some(origin) = origin_idx {
-        summary_floors_to_boss = floors_to_boss[origin];
-        insert_dp_fields(
-            &mut summary,
-            floors_to_boss[origin],
-            min_counts[origin],
-            max_counts[origin],
-        );
-        if let Some(boss) = &act_boss[origin] {
-            summary.insert("encounter".into(), Value::from(boss.as_str()));
+        // Derive legal first-hop transitions (node, remaining_boots_after_hop).
+        let mut first_hops: Vec<(usize, usize)> = Vec::new();
+        if let Some(legal_coords) = legal_first_hop {
+            for &coord in legal_coords {
+                let Some(&v) = coord_to_u.get(&coord) else {
+                    continue;
+                };
+                let rem_after = if children[origin].contains(&v) {
+                    boots_remaining
+                } else {
+                    boots_remaining.saturating_sub(1)
+                };
+                if !first_hops.iter().any(|&(node, _)| node == v) {
+                    first_hops.push((v, rem_after));
+                }
+            }
+        } else {
+            for &v in &children[origin] {
+                first_hops.push((v, boots_remaining));
+            }
+            if boots_remaining > 0 && can_fly_from(origin) {
+                if let Some(next_row) = row_nodes.get(&(coords[origin].row + 1)) {
+                    for &v in next_row {
+                        if !children[origin].contains(&v) {
+                            first_hops.push((v, boots_remaining - 1));
+                        }
+                    }
+                }
+            }
+        }
+
+        if first_hops.is_empty() {
+            summary_floors_to_boss = dp_floors[boots_remaining][origin];
+            insert_dp_fields(
+                &mut summary,
+                dp_floors[boots_remaining][origin],
+                dp_min[boots_remaining][origin],
+                dp_max[boots_remaining][origin],
+            );
+            if let Some(boss) = &dp_boss[boots_remaining][origin] {
+                summary.insert("encounter".into(), Value::from(boss.as_str()));
+            }
+        } else {
+            let mut best_floors = 0u32;
+            let mut lo = [u32::MAX; 5];
+            let mut hi = [0u32; 5];
+            let mut boss_id = dp_boss[boots_remaining][origin].clone();
+            for &(v, rem_after) in &first_hops {
+                best_floors = best_floors.max(1 + dp_floors[rem_after][v]);
+                for k in 0..5 {
+                    lo[k] = lo[k].min(self_flags[v][k] + dp_min[rem_after][v][k]);
+                    hi[k] = hi[k].max(self_flags[v][k] + dp_max[rem_after][v][k]);
+                }
+                if boss_id.is_none() {
+                    boss_id = dp_boss[rem_after][v].clone();
+                }
+                if !visited_state[v][rem_after] {
+                    visited_state[v][rem_after] = true;
+                    bfs.push_back((v, rem_after));
+                }
+            }
+            summary_floors_to_boss = best_floors;
+            insert_dp_fields(&mut summary, best_floors, lo, hi);
+            if let Some(boss) = boss_id {
+                summary.insert("encounter".into(), Value::from(boss));
+            }
         }
         if let Some(floor) = entities_maps[origin].get("floor") {
             summary.insert("floor".into(), floor.clone());
-        }
-        for &v in &children[origin] {
-            if !reachable[v] {
-                reachable[v] = true;
-                bfs.push_back(v);
-            }
         }
     } else {
         let roots: Vec<usize> = (0..n).filter(|&u| in_deg[u] == 0).collect();
@@ -319,17 +475,17 @@ fn build_static_map_from_run(
         let mut hi = [0u32; 5];
         let mut boss_id: Option<String> = None;
         for &r in &candidates {
-            best_floors = best_floors.max(floors_to_boss[r]);
+            best_floors = best_floors.max(dp_floors[boots_remaining][r]);
             for k in 0..5 {
-                lo[k] = lo[k].min(self_flags[r][k] + min_counts[r][k]);
-                hi[k] = hi[k].max(self_flags[r][k] + max_counts[r][k]);
+                lo[k] = lo[k].min(self_flags[r][k] + dp_min[boots_remaining][r][k]);
+                hi[k] = hi[k].max(self_flags[r][k] + dp_max[boots_remaining][r][k]);
             }
             if boss_id.is_none() {
-                boss_id = act_boss[r].clone();
+                boss_id = dp_boss[boots_remaining][r].clone();
             }
-            if !reachable[r] {
-                reachable[r] = true;
-                bfs.push_back(r);
+            if !visited_state[r][boots_remaining] {
+                visited_state[r][boots_remaining] = true;
+                bfs.push_back((r, boots_remaining));
             }
         }
         summary_floors_to_boss = best_floors;
@@ -338,14 +494,28 @@ fn build_static_map_from_run(
             summary.insert("encounter".into(), Value::from(boss));
         }
     }
-    while let Some(u) = bfs.pop_front() {
+    while let Some((u, rem)) = bfs.pop_front() {
         for &v in &children[u] {
-            if !reachable[v] {
-                reachable[v] = true;
-                bfs.push_back(v);
+            if !visited_state[v][rem] {
+                visited_state[v][rem] = true;
+                bfs.push_back((v, rem));
+            }
+        }
+        if rem > 0 && can_fly_from(u) {
+            if let Some(next_row) = row_nodes.get(&(coords[u].row + 1)) {
+                for &v in next_row {
+                    if !children[u].contains(&v) && !visited_state[v][rem - 1] {
+                        visited_state[v][rem - 1] = true;
+                        bfs.push_back((v, rem - 1));
+                    }
+                }
             }
         }
     }
+    let mut reachable: Vec<bool> = visited_state
+        .iter()
+        .map(|layers| layers.iter().any(|&seen| seen))
+        .collect();
     let mut reachable_elites = 0u32;
     let mut reachable_rests = 0u32;
     let mut reachable_shops = 0u32;
@@ -658,9 +828,24 @@ impl NativeTrainingEngine {
             }));
         }
         if self.map_ver != Some(versions.map) {
-            self.map_static = Some(build_static_map_from_run(
+            let legal_hops: Vec<sts2_core::map::MapCoord> = if decision.phase == "map" {
+                decision
+                    .legal
+                    .iter()
+                    .filter_map(|legal| match *legal {
+                        crate::sim::campaign::training::Legal::Travel(col, row) => {
+                            Some(sts2_core::map::MapCoord::new(col, row))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.map_static = Some(build_static_map_from_run_with_legal(
                 &campaign.game.run_state,
                 versions.map_identity,
+                (!legal_hops.is_empty()).then_some(legal_hops.as_slice()),
             ));
             self.map_ver = Some(versions.map);
         }
@@ -1063,6 +1248,13 @@ mod training_tests {
             c1.intent = Some(Intent::Attack { damage: 8 });
         }
 
+        // Put 4 filler cards in the draw pile so SweepingBeam (draw 1) and Offering (draw 3)
+        // can actually draw their full printed counts in this baseline fixture.
+        for _ in 0..4 {
+            let filler = card_pod_for(CardId::StrikeIronclad, false, combat.game_version).unwrap();
+            let _ = combat.add_card_to_draw_pile(filler);
+        }
+
         // Hand: Strike (6+2=8, *1.5=12 on e0 -> 9 unblocked, kills e0 [5 HP]; 8 on e1 -> 6 unblocked, no kill)
         //       SweepingBeam (AoE 6+2=8, *1.5=12 on e0 -> 9 unblocked, kills e0 [5 HP]; 8 on e1 -> 6 unblocked; draws 1)
         //       Defend (5+3=8 block, cost 1)
@@ -1129,7 +1321,7 @@ mod training_tests {
         assert_eq!(strike_e0.total_aoe_hp_loss, 5);
         assert_eq!(strike_e0.kills_count, 1);
         assert_eq!(strike_e0.gained_block, 0);
-        assert_eq!(strike_e0.net_energy_delta, -1);
+        assert_eq!(strike_e0.net_energy_delta, Some(-1));
 
         // Strike -> e1 (second enemy ref): dmg=8, block=2 -> hp_loss=6, kills=0
         let CandidateConsequence::PlayCard(strike_e1) = find_play(0, Some(e1_ref.as_str())).consequence else {
@@ -1147,23 +1339,23 @@ mod training_tests {
         assert_eq!(beam.actual_damage_to_target, 0);
         assert_eq!(beam.total_aoe_hp_loss, 11);
         assert_eq!(beam.kills_count, 1);
-        assert_eq!(beam.cards_drawn, 1);
-        assert_eq!(beam.net_energy_delta, -1);
+        assert_eq!(beam.cards_drawn, Some(1));
+        assert_eq!(beam.net_energy_delta, Some(-1));
 
         // Defend: gained_block = 5 + 3 = 8, net_energy_delta = -1
         let CandidateConsequence::PlayCard(defend) = find_play(2, None).consequence else {
             panic!("Expected PlayCard consequence");
         };
         assert_eq!(defend.gained_block, 8);
-        assert_eq!(defend.net_energy_delta, -1);
+        assert_eq!(defend.net_energy_delta, Some(-1));
         assert_eq!(defend.actual_damage_to_target, 0);
 
         // Offering: cost=0, +2 energy, +3 draw, -6 hp
         let CandidateConsequence::PlayCard(offering) = find_play(3, None).consequence else {
             panic!("Expected PlayCard consequence");
         };
-        assert_eq!(offering.net_energy_delta, 2);
-        assert_eq!(offering.cards_drawn, 3);
+        assert_eq!(offering.net_energy_delta, Some(2));
+        assert_eq!(offering.cards_drawn, Some(3));
         assert_eq!(offering.player_hp_delta, -6);
 
         // SwordBoomerang (RandomEnemy with 2 living enemies): zero damage/kills leakage!
@@ -1174,7 +1366,7 @@ mod training_tests {
         assert_eq!(boomerang.actual_hp_loss_to_target, 0);
         assert_eq!(boomerang.total_aoe_hp_loss, 0);
         assert_eq!(boomerang.kills_count, 0);
-        assert_eq!(boomerang.net_energy_delta, -1);
+        assert_eq!(boomerang.net_energy_delta, Some(-1));
 
         // END_TURN: incoming = 12 + 8 = 20, block = 4 -> unblocked = 16 >= 15 HP -> lethal!
         let end_turn = obs.candidates.iter().find(|c| c.verb == "END_TURN").unwrap();
@@ -1182,11 +1374,470 @@ mod training_tests {
             end_turn.consequence,
             CandidateConsequence::EndTurn(EndTurnConsequence {
                 incoming_total_damage: 20,
-                incoming_unblocked_hp_loss: 16,
-                hp_after_end_turn: 0,
-                lethal_if_end_turn: 1,
+                incoming_unblocked_hp_loss: Some(16),
+                hp_after_end_turn: Some(0),
+                lethal_if_end_turn: Some(1),
             })
         );
+    }
+
+    #[test]
+    fn play_card_and_end_turn_consequences_respect_empty_piles_full_hand_blocks_and_osty() {
+        use crate::sim::training_actions::{CandidateConsequence, EndTurnConsequence};
+        use std::num::NonZeroU32;
+        use sts2_content::cards::v0111::card_pod_for;
+        use sts2_core::{
+            cards::CardId, runstate::RoomType, CombatPhase, CombatState, Intent, MonsterKind,
+            Power, PowerKind, PowerUid, Relic, RelicKind,
+        };
+
+        let observe_combat = |combat: CombatState| {
+            let mut engine = NativeTrainingEngine::new(false);
+            engine.reset_training("IRONCLAD", "CONSEQ-EDGE", 0).unwrap();
+            let deck_len = engine.current.as_ref().unwrap().game.run_state.master_deck.len();
+            engine
+                .current
+                .as_mut()
+                .unwrap()
+                .game
+                .debug_enter_combat(combat, RoomType::Monster);
+            let TrainingStep::Observed(obs) = engine
+                .training_observation(StepProgress::default())
+                .unwrap()
+            else {
+                panic!("Expected observed combat step");
+            };
+            (obs, deck_len)
+        };
+
+        let make_base = || {
+            let mut combat = CombatState::default();
+            combat.game_version = sts2_core::GameVersion::V0_115_0;
+            combat.phase = CombatPhase::PlayerPlayPhase;
+            combat.player.current_hp = 66;
+            combat.player.max_hp = 66;
+            combat.player.energy = 3;
+            let e0 = combat.spawn_enemy(MonsterKind::Nibbit);
+            {
+                let c0 = combat.creatures.iter_mut().find(|c| c.id == e0.0).unwrap();
+                c0.current_hp = 40;
+                c0.max_hp = 40;
+                c0.intent = Some(Intent::Attack { damage: 7 });
+            }
+            combat
+        };
+
+        // 1. Empty draw + empty discard -> Offering draws 0, SweepingBeam draws 0.
+        //    BurningPact with another card in hand suspends for exhaust selection -> cards_drawn is None.
+        {
+            let mut combat = make_base();
+            for cid in [CardId::Offering, CardId::SweepingBeam, CardId::BurningPact] {
+                let uid = combat.add_card_to_draw_pile(
+                    card_pod_for(cid, false, combat.game_version).unwrap(),
+                );
+                combat.player.draw.retain(|u| *u != uid);
+                combat.player.hand.push(uid);
+            }
+            let (obs, deck_len) = observe_combat(combat);
+            let offering_ref = format!("card:{}", deck_len);
+            let beam_ref = format!("card:{}", deck_len + 1);
+            let pact_ref = format!("card:{}", deck_len + 2);
+            let CandidateConsequence::PlayCard(off) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(offering_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(off.cards_drawn, Some(0));
+            assert_eq!(off.net_energy_delta, Some(2));
+            let CandidateConsequence::PlayCard(beam) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(beam_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(beam.cards_drawn, Some(0));
+            let CandidateConsequence::PlayCard(pact) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(pact_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(pact.cards_drawn, None);
+        }
+
+        // 2. Empty draw + 2 cards in discard -> Offering draws min(3, 2) = 2.
+        {
+            let mut combat = make_base();
+            let off_uid = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::Offering, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != off_uid);
+            combat.player.hand.push(off_uid);
+            for _ in 0..2 {
+                let uid = combat.add_card_to_draw_pile(
+                    card_pod_for(CardId::DefendIronclad, false, combat.game_version).unwrap(),
+                );
+                combat.player.draw.retain(|u| *u != uid);
+                combat.player.discard.push(uid);
+            }
+            let (obs, deck_len) = observe_combat(combat);
+            let offering_ref = format!("card:{deck_len}");
+            let CandidateConsequence::PlayCard(off) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(offering_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(off.cards_drawn, Some(2));
+        }
+
+        // 3. Full hand (10 cards in hand, 5 in draw) -> playing Offering leaves 9 in hand, room = 1.
+        {
+            let mut combat = make_base();
+            for _ in 0..5 {
+                let _ = combat.add_card_to_draw_pile(
+                    card_pod_for(CardId::StrikeIronclad, false, combat.game_version).unwrap(),
+                );
+            }
+            let off_uid = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::Offering, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != off_uid);
+            combat.player.hand.push(off_uid);
+            for _ in 0..9 {
+                let uid = combat.add_card_to_draw_pile(
+                    card_pod_for(CardId::DefendIronclad, false, combat.game_version).unwrap(),
+                );
+                combat.player.draw.retain(|u| *u != uid);
+                combat.player.hand.push(uid);
+            }
+            let (obs, deck_len) = observe_combat(combat);
+            let offering_ref = format!("card:{deck_len}");
+            let CandidateConsequence::PlayCard(off) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(offering_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(off.cards_drawn, Some(1));
+        }
+
+        // 4. NoEnergyGain + Fiddle block both energy gain and draw on Offering.
+        {
+            let mut combat = make_base();
+            for _ in 0..5 {
+                let _ = combat.add_card_to_draw_pile(
+                    card_pod_for(CardId::StrikeIronclad, false, combat.game_version).unwrap(),
+                );
+            }
+            let off_uid = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::Offering, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != off_uid);
+            combat.player.hand.push(off_uid);
+            let pid = NonZeroU32::new(200).unwrap();
+            combat.powers.push(Power::new(pid, PowerKind::NoEnergyGain, 1));
+            combat.player.powers.push(PowerUid(pid));
+            combat.relics.push(Relic {
+                id: NonZeroU32::new(1).unwrap(),
+                kind: RelicKind::Fiddle,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+            let (obs, deck_len) = observe_combat(combat);
+            let offering_ref = format!("card:{deck_len}");
+            let CandidateConsequence::PlayCard(off) = obs
+                .candidates
+                .iter()
+                .find(|c| c.source.as_deref() == Some(offering_ref.as_str()))
+                .unwrap()
+                .consequence
+            else {
+                panic!("Expected PlayCard");
+            };
+            assert_eq!(off.cards_drawn, Some(0));
+            assert_eq!(off.net_energy_delta, Some(0));
+        }
+
+        // 5. Necrobinder Osty DieForYou absorption matches actual END_TURN HP settlement!
+        {
+            let mut engine = NativeTrainingEngine::new(false);
+            engine.reset_training("NECROBINDER", "OSTY-END-TURN", 0).unwrap();
+            let mut combat = make_base();
+            // Include a playable card in hand so END_TURN is observed rather than forced.
+            let card_uid = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::StrikeIronclad, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != card_uid);
+            combat.player.hand.push(card_uid);
+            let _ = combat.summon_osty(1);
+            engine
+                .current
+                .as_mut()
+                .unwrap()
+                .game
+                .debug_enter_combat(combat, RoomType::Monster);
+            let TrainingStep::Observed(obs) = engine
+                .training_observation(StepProgress::default())
+                .unwrap()
+            else {
+                panic!("Expected observed combat step");
+            };
+            let (end_idx, end_turn) = obs
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.verb == "END_TURN")
+                .unwrap();
+            assert_eq!(
+                end_turn.consequence,
+                CandidateConsequence::EndTurn(EndTurnConsequence {
+                    incoming_total_damage: 7,
+                    incoming_unblocked_hp_loss: Some(6),
+                    hp_after_end_turn: Some(60),
+                    lethal_if_end_turn: Some(0),
+                })
+            );
+            // Cross-check against actual engine END_TURN advancement.
+            let _ = engine.step_training(end_idx).unwrap();
+            let actual_hp = engine
+                .current
+                .as_ref()
+                .unwrap()
+                .game
+                .combat
+                .as_ref()
+                .unwrap()
+                .player
+                .current_hp;
+            assert_eq!(actual_hp, 60);
+        }
+
+        // 6. Uncertain end-of-turn Thorns leaves HP-after-end-turn omitted (None) rather than guessing.
+        {
+            let mut combat = make_base();
+            let card_uid = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::StrikeIronclad, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != card_uid);
+            combat.player.hand.push(card_uid);
+            let pid = NonZeroU32::new(201).unwrap();
+            combat.powers.push(Power::new(pid, PowerKind::Thorns, 5));
+            combat.player.powers.push(PowerUid(pid));
+            let (obs, _) = observe_combat(combat);
+            let end_turn = obs.candidates.iter().find(|c| c.verb == "END_TURN").unwrap();
+            assert_eq!(
+                end_turn.consequence,
+                CandidateConsequence::EndTurn(EndTurnConsequence {
+                    incoming_total_damage: 7,
+                    incoming_unblocked_hp_loss: None,
+                    hp_after_end_turn: None,
+                    lethal_if_end_turn: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn winged_boots_expands_reachable_summary_cache_and_hidden_critic_rows() {
+        use crate::training::static_pack::{
+            critic_hidden_map_count, plan_critic_anchors_indices, CriticAnchorEntry,
+        };
+        use crate::training::frame::Frame;
+        use crate::training::scene::Layout;
+        use sts2_core::{
+            map::{ActMap, MapCoord, MapPointType},
+            runstate::{Room, RoomType},
+            RelicId,
+        };
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "WINGED-BOOTS-TEST", 0).unwrap();
+
+        // Build branching map:
+        // Current node at (3, 1) -> connected children (3, 2) Monster & (4, 2) Monster -> (3, 3) Monster -> Boss (3, 4)
+        // Disconnected side lane: (1, 2) Shop -> (1, 3) Elite -> Boss (3, 4)
+        let mut map = ActMap::new(4);
+        let start = map.get_or_create(3, 0);
+        map.point_mut(start).point_type = MapPointType::Ancient;
+        let cur = map.get_or_create(3, 1);
+        map.point_mut(cur).point_type = MapPointType::Monster;
+        let main_2 = map.get_or_create(3, 2);
+        map.point_mut(main_2).point_type = MapPointType::Monster;
+        let main_2b = map.get_or_create(4, 2);
+        map.point_mut(main_2b).point_type = MapPointType::Monster;
+        let main_3 = map.get_or_create(3, 3);
+        map.point_mut(main_3).point_type = MapPointType::Monster;
+        let side_shop = map.get_or_create(1, 2);
+        map.point_mut(side_shop).point_type = MapPointType::Shop;
+        let side_elite = map.get_or_create(1, 3);
+        map.point_mut(side_elite).point_type = MapPointType::Elite;
+        let boss = map.get_or_create(3, 4);
+        map.point_mut(boss).point_type = MapPointType::Boss;
+
+        map.add_child(start, cur);
+        map.add_child(cur, main_2);
+        map.add_child(cur, main_2b);
+        map.add_child(main_2, main_3);
+        map.add_child(main_2b, main_3);
+        map.add_child(main_3, boss);
+        map.add_child(side_shop, side_elite);
+        map.add_child(side_elite, boss);
+        map.start = Some(start);
+        map.boss = Some(boss);
+
+        // Advance past opening Neow event so the run enters the Map phase naturally.
+        for _ in 0..8 {
+            let phase = engine
+                .current
+                .as_ref()
+                .unwrap()
+                .training_decision(engine.current.as_ref().unwrap().game.run_state.master_deck.len())
+                .unwrap()
+                .phase;
+            if phase == "map" {
+                break;
+            }
+            engine.current.as_mut().unwrap().advance_training(0).unwrap();
+        }
+        {
+            let game = &mut engine.current.as_mut().unwrap().game;
+            game.run_state.act_index = 1;
+            game.run_state.act_floor = 2;
+            game.run_state.total_floor = 1;
+            game.run_state.visited_map_coords = vec![MapCoord::new(3, 0), MapCoord::new(3, 1)];
+            game.run_state.current_room = Some(Room::at(
+                MapCoord::new(3, 1),
+                MapPointType::Monster,
+                RoomType::Monster,
+            ));
+            game.run_state.generated_rooms[0].boss_id = "TEST_BOSS";
+            game.run_state.current_act_map = Some(map);
+        }
+
+        let inspect = |eng: &mut NativeTrainingEngine| {
+            let TrainingStep::Observed(obs) = eng
+                .training_observation(StepProgress::default())
+                .unwrap()
+            else {
+                panic!("Expected map observation");
+            };
+            let travel_sources: Vec<String> = obs
+                .candidates
+                .iter()
+                .filter(|c| c.verb == "MOVE_TO_NODE")
+                .filter_map(|c| c.source.clone())
+                .collect();
+            let sm = obs.map.as_ref().expect("map must be present").clone();
+            let summary = sm.summary.as_ref().unwrap();
+            let max_shops = summary["max_shops"].as_u64().unwrap();
+            let max_elites = summary["max_elites"].as_u64().unwrap();
+            let (_, reach_elites, _, reach_shops) = sm.macro_summary;
+
+            // Check Critic hidden map pruning when all map nodes are hidden (combat scene simulation).
+            let n = sm.entities_maps.len();
+            let mut frame = Frame::default();
+            frame.sections = vec![[0, 1], [3, n as u32]];
+            frame.map_reachable = Some(Arc::clone(&sm.reachable));
+            let mut pos = vec![0i32];
+            pos.extend(vec![-1i32; n]);
+            let layout = Layout {
+                positions: pos,
+                actor_inputs: None,
+                retained: Some(vec![0]),
+                actions: Vec::new(),
+                graph: Default::default(),
+                fold_ids: Vec::new(),
+                cold_pool_slots: 0,
+            };
+            let hidden_count = critic_hidden_map_count(&frame, &layout, 3);
+            let anchors = plan_critic_anchors_indices(
+                &[(0, 1)],
+                1,
+                &[CriticAnchorEntry::new(&frame, &layout, 2, 3)],
+            )
+            .unwrap();
+            let hidden_refs: Vec<String> = anchors
+                .hidden_map_local_rows
+                .iter()
+                .map(|&local| {
+                    sm.entities_maps[local as usize]["ref"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(hidden_count, hidden_refs.len());
+            (
+                sm.unique_id,
+                travel_sources,
+                max_shops,
+                max_elites,
+                reach_shops,
+                reach_elites,
+                hidden_refs,
+            )
+        };
+
+        // 1. Without WingedBoots: only connected lane (3,2)/(4,2) is legal; side shop/elite unreachable & pruned.
+        let (uid_none, cands_none, ms_none, me_none, rs_none, re_none, hidden_none) =
+            inspect(&mut engine);
+        assert_eq!(cands_none, vec!["map:3:2", "map:4:2"]);
+        assert_eq!((ms_none, me_none, rs_none, re_none), (0, 0, 0, 0));
+        assert!(!hidden_none.contains(&"map:1:2".to_owned()));
+        assert!(!hidden_none.contains(&"map:1:3".to_owned()));
+
+        // 2. Equip WingedBoots (3 uses left): cache key refreshes, side shop (1,2) & elite (1,3) become reachable!
+        engine
+            .current
+            .as_mut()
+            .unwrap()
+            .game
+            .run_state
+            .relics
+            .push(RelicId::WingedBoots);
+        let (uid_boots, cands_boots, ms_boots, me_boots, rs_boots, re_boots, hidden_boots) =
+            inspect(&mut engine);
+        assert_ne!(uid_boots, uid_none, "cache version must refresh when WingedBoots is acquired");
+        assert!(cands_boots.contains(&"map:1:2".to_owned()));
+        assert!(cands_boots.contains(&"map:3:2".to_owned()));
+        assert!(cands_boots.contains(&"map:4:2".to_owned()));
+        assert_eq!((ms_boots, me_boots, rs_boots, re_boots), (1, 1, 1, 1));
+        assert!(hidden_boots.contains(&"map:1:2".to_owned()));
+        assert!(hidden_boots.contains(&"map:1:3".to_owned()));
+
+        // 3. Exhaust WingedBoots uses (3/3 spent): cache refreshes again, side lane disappears everywhere.
+        engine
+            .current
+            .as_mut()
+            .unwrap()
+            .game
+            .run_state
+            .winged_boots_off_path_used = sts2_core::runstate::RunState::WINGED_BOOTS_MAX_USES;
+        let (uid_spent, cands_spent, ms_spent, me_spent, rs_spent, re_spent, hidden_spent) =
+            inspect(&mut engine);
+        assert_ne!(uid_spent, uid_boots, "cache version must refresh when WingedBoots uses are exhausted");
+        assert_eq!(cands_spent, vec!["map:3:2", "map:4:2"]);
+        assert_eq!((ms_spent, me_spent, rs_spent, re_spent), (0, 0, 0, 0));
+        assert!(!hidden_spent.contains(&"map:1:2".to_owned()));
+        assert!(!hidden_spent.contains(&"map:1:3".to_owned()));
     }
 
     #[test]

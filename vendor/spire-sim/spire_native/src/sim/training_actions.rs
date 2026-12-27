@@ -259,17 +259,17 @@ pub(crate) struct PlayCardConsequence {
     pub total_aoe_hp_loss: i32,
     pub kills_count: i32,
     pub gained_block: i32,
-    pub net_energy_delta: i32,
-    pub cards_drawn: i32,
+    pub net_energy_delta: Option<i32>,
+    pub cards_drawn: Option<i32>,
     pub player_hp_delta: i32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EndTurnConsequence {
     pub incoming_total_damage: i32,
-    pub incoming_unblocked_hp_loss: i32,
-    pub hp_after_end_turn: i32,
-    pub lethal_if_end_turn: i32,
+    pub incoming_unblocked_hp_loss: Option<i32>,
+    pub hp_after_end_turn: Option<i32>,
+    pub lethal_if_end_turn: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -344,14 +344,230 @@ fn eval_enemy_hit(enemy: &sts2_core::Creature, dmg_per_hit: i32, hits: i32) -> (
     (total_dmg, hp_loss, kills)
 }
 
-pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> EndTurnConsequence {
-    let mut incoming_total_damage = 0i32;
-    let mut incoming_unblocked_hp_loss = 0i32;
-    let mut rem_block = combat.player.block.max(0);
-    let mut rem_buffer = combat
-        .player_power_amount(sts2_core::PowerKind::Buffer)
-        .max(0);
+fn public_wuppy_hp(combat: &sts2_core::CombatState) -> i32 {
+    combat
+        .creatures
+        .iter()
+        .find(|c| {
+            c.species == Some(sts2_core::MonsterKind::Wuppy)
+                && c.current_hp > 0
+                && c.powers.iter().any(|u| {
+                    combat
+                        .powers
+                        .get_by_id(u.0)
+                        .is_some_and(|p| p.kind == sts2_core::PowerKind::WuppysLoyalty)
+                })
+        })
+        .map_or(0, |c| c.current_hp.max(0))
+}
 
+fn public_osty_die_for_you_hp(combat: &sts2_core::CombatState) -> i32 {
+    let Some(pet_uid) = combat.player.pet_uid else {
+        return 0;
+    };
+    let Some(osty) = combat.creatures.iter().find(|c| c.id == pet_uid.0) else {
+        return 0;
+    };
+    if osty.current_hp <= 0 {
+        return 0;
+    }
+    let has_die_for_you = osty.powers.iter().any(|u| {
+        combat
+            .powers
+            .get_by_id(u.0)
+            .is_some_and(|p| p.kind == sts2_core::PowerKind::DieForYou)
+    });
+    if has_die_for_you {
+        osty.current_hp.max(0)
+    } else {
+        0
+    }
+}
+
+fn preview_player_hp_loss_from_enemy_hit(
+    combat: &sts2_core::CombatState,
+    dealer: sts2_core::CreatureUid,
+    damage: i32,
+    rem_wuppy_hp: &mut i32,
+    rem_block: &mut i32,
+    rem_osty_hp: &mut i32,
+    rem_buffer: &mut i32,
+) -> i32 {
+    use sts2_core::hooks::{CreatureRef, HpLostCtx, ValueProps};
+
+    let props = ValueProps::MOVE;
+    let dmg = damage.max(0);
+    // 1. Wuppy pre-block redirect (CreatureCmd.cs:313-324).
+    let wuppy_loss = dmg.min(*rem_wuppy_hp);
+    *rem_wuppy_hp -= wuppy_loss;
+    let after_wuppy = dmg - wuppy_loss;
+
+    // 2. Player block absorption.
+    let absorbed = after_wuppy.min(*rem_block);
+    *rem_block -= absorbed;
+    let unblocked = after_wuppy - absorbed;
+    if unblocked <= 0 {
+        return 0;
+    }
+
+    // 3. Pre-Osty power modifiers (Intangible / Slippery / HardToKill).
+    let hp_ctx = HpLostCtx {
+        target: CreatureRef::Player,
+        dealer: CreatureRef::Enemy(dealer),
+        props,
+    };
+    let mut hp_loss = sts2_core::hooks::modify_hp_lost_pre_osty(combat, unblocked, &hp_ctx).max(0);
+
+    // 4. Osty DieForYou redirect (direct HP loss to living Osty; overkill returns to player).
+    if hp_loss > 0 && *rem_osty_hp > 0 {
+        let osty_loss = hp_loss.min(*rem_osty_hp);
+        *rem_osty_hp -= osty_loss;
+        hp_loss -= osty_loss;
+    }
+
+    // 5. AfterOsty relic reducers (e.g. TungstenRod -1).
+    if hp_loss > 0 {
+        if let Some(player_uid) = combat.player.creature_uid {
+            let relic_ctx = sts2_core::relic_effects::ModifyHpLostCtx {
+                target: player_uid,
+                dealer: Some(dealer),
+                props,
+            };
+            hp_loss = sts2_core::relic_effects::dispatch_modify_hp_lost(combat, &relic_ctx, hp_loss)
+                .max(0);
+        }
+    }
+
+    // 6. Buffer absorbs remaining positive player HP loss.
+    if hp_loss > 0 && *rem_buffer > 0 {
+        *rem_buffer -= 1;
+        hp_loss = 0;
+    }
+
+    hp_loss
+}
+
+const MAX_HAND_SIZE: usize = 10;
+
+fn preview_player_self_hp_loss(
+    combat: &sts2_core::CombatState,
+    card_id: sts2_core::cards::CardId,
+    raw_loss: i32,
+) -> i32 {
+    use sts2_core::hooks::{CreatureRef, HpLostCtx, ValueProps};
+
+    if raw_loss <= 0 {
+        return 0;
+    }
+    let props = ValueProps(ValueProps::UNBLOCKABLE.0 | ValueProps::UNPOWERED.0);
+    let hp_ctx = HpLostCtx {
+        target: CreatureRef::Player,
+        dealer: CreatureRef::Player,
+        props,
+    };
+    let mut hp_loss = sts2_core::hooks::modify_hp_lost_pre_osty(combat, raw_loss, &hp_ctx).max(0);
+    if hp_loss > 0 {
+        if let Some(player_uid) = combat.player.creature_uid {
+            let relic_ctx = sts2_core::relic_effects::ModifyHpLostCtx {
+                target: player_uid,
+                dealer: Some(player_uid),
+                props,
+            };
+            hp_loss = sts2_core::relic_effects::dispatch_modify_hp_lost(combat, &relic_ctx, hp_loss)
+                .max(0);
+        }
+    }
+    let buffer_applies = combat.game_version < sts2_core::GameVersion::V0_113_0
+        || card_id != sts2_core::cards::CardId::BrightestFlame;
+    if hp_loss > 0
+        && buffer_applies
+        && combat.player_power_amount(sts2_core::PowerKind::Buffer) > 0
+    {
+        hp_loss = 0;
+    }
+    hp_loss.min(combat.player.current_hp.max(0))
+}
+
+fn end_turn_outcome_is_uncertain(
+    combat: &sts2_core::CombatState,
+    attackers: &[(sts2_core::CreatureUid, i32, i32)],
+) -> bool {
+    use sts2_core::{orbs::Orb, PowerKind, RelicKind};
+
+    // Hand cards with end-of-turn effects (Burn, Beckon, Regret, etc.) mutate HP/block/state.
+    if combat.player.hand.iter().any(|&uid| {
+        sts2_core::card_by_uid(&combat.cards, uid)
+            .is_some_and(|c| sts2_core::combat_loop::has_turn_end_in_hand_effect(c.card_id))
+    }) {
+        return true;
+    }
+
+    // Regen or BeatingRemnant per-turn cap interact across end-of-turn / multi-hit boundaries.
+    if combat.player_power_amount(PowerKind::Regen) > 0
+        || combat.relics.owns(RelicKind::BeatingRemnant)
+    {
+        return true;
+    }
+
+    if attackers.is_empty() {
+        return false;
+    }
+
+    // Reflective powers can kill an attacker mid-sequence before remaining hits resolve.
+    if combat.player_power_amount(PowerKind::Thorns) > 0
+        || combat.player_power_amount(PowerKind::FlameBarrier) > 0
+    {
+        return true;
+    }
+
+    // Lightning/Dark/Glass orb passives fire at end of player turn before enemies attack.
+    // Lightning chooses a random target; only mark uncertain if passive damage could down an enemy.
+    let focus = combat.player_power_amount(PowerKind::Focus);
+    let mut max_end_turn_orb_dmg = 0i32;
+    let mut has_glass = false;
+    for orb in &combat.player.orbs.slots {
+        match orb {
+            Orb::Lightning => {
+                max_end_turn_orb_dmg =
+                    max_end_turn_orb_dmg.saturating_add((3 + focus).max(0));
+            }
+            Orb::Glass { .. } => {
+                has_glass = true;
+            }
+            _ => {}
+        }
+    }
+    if has_glass {
+        return true;
+    }
+
+    for &(uid, _, _) in attackers {
+        let Some(enemy) = combat.creatures.iter().find(|e| e.id == uid.0) else {
+            continue;
+        };
+        let enemy_has_dot = enemy.powers.iter().any(|pu| {
+            combat.powers.get_by_id(pu.0).is_some_and(|p| {
+                p.amount > 0 && matches!(p.kind, PowerKind::Poison | PowerKind::Doom)
+            })
+        });
+        if enemy_has_dot {
+            return true;
+        }
+        if max_end_turn_orb_dmg > 0
+            && max_end_turn_orb_dmg >= enemy.current_hp.saturating_add(enemy.block.max(0))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> EndTurnConsequence {
+    use sts2_core::{orbs::Orb, PowerKind, RelicKind};
+
+    let mut incoming_total_damage = 0i32;
+    let mut attackers: Vec<(sts2_core::CreatureUid, i32, i32)> = Vec::new();
     for uid in combat.active_enemy_uids() {
         let Some(enemy) = combat.creatures.iter().find(|e| e.id == uid.0) else {
             continue;
@@ -365,15 +581,53 @@ pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> E
         let dmg = per_hit.max(0);
         let hit_count = i32::from(hits);
         incoming_total_damage = incoming_total_damage.saturating_add(dmg.saturating_mul(hit_count));
+        if dmg > 0 && hit_count > 0 {
+            attackers.push((uid, dmg, hit_count));
+        }
+    }
+
+    if end_turn_outcome_is_uncertain(combat, &attackers) {
+        return EndTurnConsequence {
+            incoming_total_damage,
+            incoming_unblocked_hp_loss: None,
+            hp_after_end_turn: None,
+            lethal_if_end_turn: None,
+        };
+    }
+
+    let mut rem_block = combat.player.block.max(0);
+    // Deterministic end-of-player-turn block gains before enemy attacks.
+    let focus = combat.player_power_amount(PowerKind::Focus);
+    let frost_passive = (2 + focus).max(0);
+    for orb in &combat.player.orbs.slots {
+        if matches!(orb, Orb::Frost) {
+            rem_block = rem_block.saturating_add(frost_passive);
+        }
+    }
+    let metallicize = combat.player_power_amount(PowerKind::Metallicize).max(0);
+    let plating = combat.player_power_amount(PowerKind::Plating).max(0);
+    rem_block = rem_block.saturating_add(metallicize).saturating_add(plating);
+    if rem_block == 0 && combat.relics.owns(RelicKind::Orichalcum) {
+        rem_block = rem_block.saturating_add(6);
+    }
+
+    let mut rem_wuppy_hp = public_wuppy_hp(combat);
+    let mut rem_osty_hp = public_osty_die_for_you_hp(combat);
+    let mut rem_buffer = combat.player_power_amount(PowerKind::Buffer).max(0);
+    let mut incoming_unblocked_hp_loss = 0i32;
+
+    for &(uid, dmg, hit_count) in &attackers {
         for _ in 0..hit_count {
-            let absorbed = dmg.min(rem_block);
-            rem_block -= absorbed;
-            let mut unblocked = dmg - absorbed;
-            if unblocked > 0 && rem_buffer > 0 {
-                rem_buffer -= 1;
-                unblocked = 0;
-            }
-            incoming_unblocked_hp_loss = incoming_unblocked_hp_loss.saturating_add(unblocked);
+            let loss = preview_player_hp_loss_from_enemy_hit(
+                combat,
+                uid,
+                dmg,
+                &mut rem_wuppy_hp,
+                &mut rem_block,
+                &mut rem_osty_hp,
+                &mut rem_buffer,
+            );
+            incoming_unblocked_hp_loss = incoming_unblocked_hp_loss.saturating_add(loss);
         }
     }
 
@@ -382,10 +636,39 @@ pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> E
     let lethal_if_end_turn = i32::from(player_hp == 0 || incoming_unblocked_hp_loss >= player_hp);
     EndTurnConsequence {
         incoming_total_damage,
-        incoming_unblocked_hp_loss,
-        hp_after_end_turn,
-        lethal_if_end_turn,
+        incoming_unblocked_hp_loss: Some(incoming_unblocked_hp_loss),
+        hp_after_end_turn: Some(hp_after_end_turn),
+        lethal_if_end_turn: Some(lethal_if_end_turn),
     }
+}
+
+fn public_draw_is_blocked(combat: &sts2_core::CombatState) -> bool {
+    combat.player_power_amount(sts2_core::PowerKind::NoDraw) > 0
+        || (combat.side == sts2_core::Side::Player
+            && combat.relics.owns(sts2_core::RelicKind::Fiddle))
+}
+
+fn public_draw_has_uncertain_riders(
+    combat: &sts2_core::CombatState,
+    requested: i32,
+) -> bool {
+    use sts2_core::PowerKind;
+
+    if requested <= 0 {
+        return false;
+    }
+    if combat.player_power_amount(PowerKind::Hellraiser) > 0
+        || combat.player_power_amount(PowerKind::Pagestorm) > 0
+        || combat.player_power_amount(PowerKind::Iteration) > 0
+        || combat.player_power_amount(PowerKind::Speedster) > 0
+        || (combat.game_version >= sts2_core::GameVersion::V0_111_0
+            && combat.powers.present_kinds().contains(PowerKind::Cacophony))
+    {
+        return true;
+    }
+    let needs_reshuffle = (requested as usize) > combat.player.draw.len()
+        && !combat.player.discard.is_empty();
+    needs_reshuffle && combat.player_power_amount(PowerKind::Stratagem) > 0
 }
 
 fn compute_play_card_consequence(
@@ -428,6 +711,11 @@ fn compute_play_card_consequence(
         }
         None
     };
+
+    let living_enemy_count = active_enemies
+        .iter()
+        .filter(|e| e.is_some_and(|c| c.current_hp > 0 && !c.is_beaten_sentinel()))
+        .count() as i32;
 
     if let Some(t_idx) = target_idx {
         if let (Some(eref), Some(Some(enemy))) = (enemy_refs.get(t_idx), active_enemies.get(t_idx))
@@ -515,6 +803,8 @@ fn compute_play_card_consequence(
         }
     }
 
+    let ends_combat = living_enemy_count > 0 && out.kills_count >= living_enemy_count;
+
     // 2. Deterministic block gain (Dexterity / Frail / NoBlock already applied in live.displayed_block).
     let has_block = card_has_block_stat(cid_str, upgraded)
         || (card.card_id == CardId::SovereignBlade && combat.player_power_amount(PowerKind::Parry) > 0);
@@ -524,13 +814,16 @@ fn compute_play_card_consequence(
     out.gained_block = ov.displayed_block.unwrap_or(0).max(0)
         + ov.enchantment_block.unwrap_or(0).max(0);
 
-    // 3. Deterministic net energy delta (gained_energy - spent_energy).
+    // 3. Deterministic net energy delta (gained_energy - spent_energy), respecting NoEnergyGain
+    //    and combat-ending no-op gain semantics from `CombatState::gain_energy`.
     let spent = if card.is_x_cost() {
         combat.player.energy.max(0)
     } else {
         pile_card.live.cost.max(0)
     };
-    let gained_energy = match card.card_id {
+    let energy_gain_blocked =
+        ends_combat || combat.player_power_amount(PowerKind::NoEnergyGain) > 0;
+    let raw_gained_energy = match card.card_id {
         CardId::Adrenaline
         | CardId::Alignment
         | CardId::BelieveInYou
@@ -564,18 +857,46 @@ fn compute_play_card_consequence(
         }
         _ => 0,
     };
-    out.net_energy_delta = gained_energy - spent;
+    let gained_energy = if energy_gain_blocked {
+        0
+    } else {
+        raw_gained_energy.max(0)
+    };
+    out.net_energy_delta = Some(gained_energy - spent);
 
-    // 4. Deterministic cards drawn (0 if NoDraw is active).
-    if combat.player_power_amount(PowerKind::NoDraw) == 0 {
-        out.cards_drawn = match card.card_id {
+    // 4. Deterministic cards drawn: combine card request with NoDraw/Fiddle, combat ending,
+    //    draw+discard availability, hand-size capacity, and mid-draw uncertainty checks.
+    let hand_after_play = combat.player.hand.len().saturating_sub(1);
+    let (requested_draw, available_cards, hand_room): (Option<i32>, usize, usize) =
+        match card.card_id {
+            // BurningPact opens a hand-exhaust choice before drawing when another card is in hand.
+            CardId::BurningPact => {
+                if hand_after_play > 0 {
+                    (None, 0, 0)
+                } else {
+                    (
+                        Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                        combat.player.draw.len() + combat.player.discard.len(),
+                        MAX_HAND_SIZE,
+                    )
+                }
+            }
+            CardId::CalculatedGamble => (
+                Some(hand_after_play as i32),
+                combat.player.draw.len() + combat.player.discard.len() + hand_after_play,
+                MAX_HAND_SIZE,
+            ),
+            CardId::Reboot => (
+                Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                combat.player.draw.len() + combat.player.discard.len() + hand_after_play,
+                MAX_HAND_SIZE,
+            ),
             CardId::Acrobatics
             | CardId::Adrenaline
             | CardId::Backflip
             | CardId::BattleTrance
             | CardId::BigBang
             | CardId::BrightestFlame
-            | CardId::BurningPact
             | CardId::Constellation
             | CardId::Coolheaded
             | CardId::DecisionsDecisions
@@ -600,7 +921,6 @@ fn compute_play_card_consequence(
             | CardId::PommelStrike
             | CardId::Prepared
             | CardId::Prophesize
-            | CardId::Reboot
             | CardId::RocketPunch
             | CardId::Rummage
             | CardId::Scourge
@@ -617,8 +937,16 @@ fn compute_play_card_consequence(
             | CardId::ThinkingAhead
             | CardId::TrickShot
             | CardId::WahChoKi
-            | CardId::WheelOfFortune => card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0),
-            CardId::DaggerThrow | CardId::EscapePlan => 1,
+            | CardId::WheelOfFortune => (
+                Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
+            CardId::DaggerThrow | CardId::EscapePlan => (
+                Some(1),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
             CardId::Ftl => {
                 let played = combat
                     .combat_log
@@ -627,38 +955,55 @@ fn compute_play_card_consequence(
                     .iter()
                     .sum::<u32>() as i32;
                 let max_plays = card_stat_i32(cid_str, upgraded, "PlayMax").unwrap_or(3);
-                if played < max_plays {
+                let req = if played < max_plays {
                     card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(1)
                 } else {
                     0
-                }
+                };
+                (
+                    Some(req),
+                    combat.player.draw.len() + combat.player.discard.len(),
+                    MAX_HAND_SIZE.saturating_sub(hand_after_play),
+                )
             }
             CardId::Impatience => {
                 let has_attack = combat.player.hand.iter().any(|&h_uid| {
                     sts2_core::card_by_uid(&combat.cards, h_uid)
                         .is_some_and(|c| c.card_type == CardType::Attack)
                 });
-                if !has_attack {
+                let req = if !has_attack {
                     card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
                 } else {
                     0
-                }
+                };
+                (
+                    Some(req),
+                    combat.player.draw.len() + combat.player.discard.len(),
+                    MAX_HAND_SIZE.saturating_sub(hand_after_play),
+                )
             }
-            CardId::Restlessness if combat.player.hand.len() == 1 => {
-                card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
-            }
-            CardId::Optimism if combat.combat_log.cards_exhausted_this_turn > 0 => {
-                card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
-            }
-            CardId::CalculatedGamble => combat.player.hand.len().saturating_sub(1) as i32,
-            CardId::Scrawl => {
-                let remaining_hand = combat.player.hand.len().saturating_sub(1);
-                10usize.saturating_sub(remaining_hand) as i32
-            }
+            CardId::Restlessness if combat.player.hand.len() == 1 => (
+                Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
+            CardId::Optimism if combat.combat_log.cards_exhausted_this_turn > 0 => (
+                Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
+            CardId::Scrawl => (
+                Some(MAX_HAND_SIZE.saturating_sub(hand_after_play) as i32),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
             CardId::Expertise => {
                 let target_size = card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0);
-                let remaining_hand = combat.player.hand.len().saturating_sub(1) as i32;
-                (target_size - remaining_hand).max(0)
+                (
+                    Some((target_size - hand_after_play as i32).max(0)),
+                    combat.player.draw.len() + combat.player.discard.len(),
+                    MAX_HAND_SIZE.saturating_sub(hand_after_play),
+                )
             }
             CardId::CompileDriver => {
                 let mut mask = 0u8;
@@ -672,14 +1017,36 @@ fn compute_play_card_consequence(
                         sts2_core::orbs::Orb::Glass { .. } => mask |= 16,
                     }
                 }
-                mask.count_ones() as i32
+                (
+                    Some(mask.count_ones() as i32),
+                    combat.player.draw.len() + combat.player.discard.len(),
+                    MAX_HAND_SIZE.saturating_sub(hand_after_play),
+                )
             }
-            _ => 0,
+            _ => (Some(0), 0, 0),
         };
-    }
+
+    out.cards_drawn = match requested_draw {
+        None => None,
+        Some(0) => Some(0),
+        Some(_) if ends_combat || public_draw_is_blocked(combat) => Some(0),
+        Some(req) => {
+            let clamped = req
+                .max(0)
+                .min(available_cards as i32)
+                .min(hand_room as i32);
+            if clamped == 0 {
+                Some(0)
+            } else if public_draw_has_uncertain_riders(combat, clamped) {
+                None
+            } else {
+                Some(clamped)
+            }
+        }
+    };
 
     // 5. Deterministic player HP delta (known self-damage or heal).
-    let self_loss = match card.card_id {
+    let raw_self_loss = match card.card_id {
         CardId::Bloodletting
         | CardId::BloodWall
         | CardId::Brand
@@ -690,6 +1057,7 @@ fn compute_play_card_consequence(
         | CardId::TheHangedMan => card_stat_i32(cid_str, upgraded, "HpLoss").unwrap_or(0),
         _ => 0,
     };
+    let self_loss = preview_player_self_hp_loss(combat, card.card_id, raw_self_loss);
     let self_heal = match card.card_id {
         CardId::NotYet => {
             let heal = card_stat_i32(cid_str, upgraded, "Heal").unwrap_or(0);

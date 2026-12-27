@@ -542,29 +542,33 @@ impl Frame {
             CandidateConsequence::None => {}
             CandidateConsequence::PlayCard(p) => {
                 for (role, val) in [
-                    ("actual_damage_to_target", p.actual_damage_to_target),
-                    ("actual_hp_loss_to_target", p.actual_hp_loss_to_target),
-                    ("kills_target", p.kills_target),
-                    ("total_aoe_hp_loss", p.total_aoe_hp_loss),
-                    ("kills_count", p.kills_count),
-                    ("gained_block", p.gained_block),
+                    ("actual_damage_to_target", Some(p.actual_damage_to_target)),
+                    ("actual_hp_loss_to_target", Some(p.actual_hp_loss_to_target)),
+                    ("kills_target", Some(p.kills_target)),
+                    ("total_aoe_hp_loss", Some(p.total_aoe_hp_loss)),
+                    ("kills_count", Some(p.kills_count)),
+                    ("gained_block", Some(p.gained_block)),
                     ("net_energy_delta", p.net_energy_delta),
                     ("cards_drawn", p.cards_drawn),
-                    ("player_hp_delta", p.player_hp_delta),
+                    ("player_hp_delta", Some(p.player_hp_delta)),
                 ] {
-                    if val != 0 {
-                        self.optional_scalar_operand(v, role, val);
+                    if let Some(v_i32) = val {
+                        if v_i32 != 0 {
+                            self.optional_scalar_operand(v, role, v_i32);
+                        }
                     }
                 }
             }
             CandidateConsequence::EndTurn(e) => {
                 for (role, val) in [
-                    ("incoming_total_damage", e.incoming_total_damage),
+                    ("incoming_total_damage", Some(e.incoming_total_damage)),
                     ("incoming_unblocked_hp_loss", e.incoming_unblocked_hp_loss),
                     ("hp_after_end_turn", e.hp_after_end_turn),
                     ("lethal_if_end_turn", e.lethal_if_end_turn),
                 ] {
-                    self.optional_scalar_operand(v, role, val);
+                    if let Some(v_i32) = val {
+                        self.optional_scalar_operand(v, role, v_i32);
+                    }
                 }
             }
         }
@@ -1416,6 +1420,304 @@ pub(super) fn encode_after(
     Ok(out)
 }
 
+fn validate_public_candidate(
+    i: usize,
+    cand: &Candidate,
+    coord: Option<(i64, i64)>,
+    refs: &Refs<'_>,
+    records: &[Record<'_>],
+) -> Result<(), String> {
+    let verb = cand.verb.as_str();
+    let is_control = matches!(
+        verb,
+        "END_TURN"
+            | "FINISH_SELECTION"
+            | "CANCEL"
+            | "OPEN_CHEST"
+            | "LEAVE_REWARDS"
+            | "LEAVE_ROOM"
+    );
+    if is_control {
+        if cand.target.is_some() {
+            return Err(format!("Candidate {i}: {verb} does not accept a target"));
+        }
+        return Ok(());
+    }
+
+    let Some(src_ref) = cand.source.as_deref() else {
+        return Ok(());
+    };
+    let src_row = resolve(refs, src_ref).map_err(|err| format!("Candidate {i}: {err}"))?;
+    let src_entity = refs
+        .entity_ref(records, src_row as usize)
+        .ok_or_else(|| format!("Candidate {i}: Missing source entity for {src_ref}"))?;
+    let src_type = src_entity
+        .get("entity_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let tgt_info = match cand.target.as_deref() {
+        Some(tgt_ref) => {
+            let tgt_row =
+                resolve(refs, tgt_ref).map_err(|err| format!("Candidate {i}: {err}"))?;
+            let tgt_entity = refs
+                .entity_ref(records, tgt_row as usize)
+                .ok_or_else(|| format!("Candidate {i}: Missing target entity for {tgt_ref}"))?;
+            let tgt_type = tgt_entity
+                .get("entity_type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some((tgt_ref, tgt_type))
+        }
+        None => None,
+    };
+
+    match verb {
+        "PLAY_CARD" => {
+            if src_type != "card" {
+                return Err(format!(
+                    "Candidate {i}: PLAY_CARD source {src_ref} must have entity_type 'card', got '{src_type}'"
+                ));
+            }
+            let zone = src_entity
+                .get("zone")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if zone != "hand" {
+                return Err(format!(
+                    "Candidate {i}: PLAY_CARD source {src_ref} must be in zone 'hand', got '{zone}'"
+                ));
+            }
+            match refs.target_type(records, src_row as usize) {
+                Some("AnyEnemy") => match tgt_info {
+                    Some((_, "enemy")) => {}
+                    Some((tr, tt)) => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD with target_type AnyEnemy requires enemy target, got {tr} ('{tt}')"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD requires one enemy target"
+                        ));
+                    }
+                },
+                Some("Osty") => match tgt_info {
+                    Some((_, "summon")) => {}
+                    Some((tr, tt)) => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD with target_type Osty requires summon target, got {tr} ('{tt}')"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD requires a target for Osty"
+                        ));
+                    }
+                },
+                Some("AnyAlly") => match tgt_info {
+                    Some((_, "player" | "summon")) => {}
+                    Some((tr, tt)) => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD with target_type AnyAlly requires player or summon target, got {tr} ('{tt}')"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD requires a target for AnyAlly"
+                        ));
+                    }
+                },
+                Some("AnyPlayer") => match tgt_info {
+                    Some((_, "player")) => {}
+                    Some((tr, tt)) => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD with target_type AnyPlayer requires player target, got {tr} ('{tt}')"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD requires a target for AnyPlayer"
+                        ));
+                    }
+                },
+                Some("Self") => {
+                    if let Some((tr, tt)) = tgt_info {
+                        if tt != "player" {
+                            return Err(format!(
+                                "Candidate {i}: PLAY_CARD with target_type Self only allows player target, got {tr} ('{tt}')"
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    if let Some((tr, tt)) = tgt_info {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD with target_type {:?} does not accept target {tr} ('{tt}')",
+                            other.unwrap_or("None")
+                        ));
+                    }
+                }
+            }
+        }
+        "USE_POTION" => {
+            if src_type != "potion" {
+                return Err(format!(
+                    "Candidate {i}: USE_POTION source {src_ref} must have entity_type 'potion', got '{src_type}'"
+                ));
+            }
+            match refs.target_type(records, src_row as usize) {
+                Some("AnyEnemy") => match tgt_info {
+                    Some((_, "enemy")) => {}
+                    Some((tr, tt)) => {
+                        return Err(format!(
+                            "Candidate {i}: USE_POTION with target_type AnyEnemy requires enemy target, got {tr} ('{tt}')"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "Candidate {i}: USE_POTION requires one enemy target"
+                        ));
+                    }
+                },
+                Some("AnyAlly") => {
+                    if let Some((tr, tt)) = tgt_info {
+                        if !matches!(tt, "player" | "summon") {
+                            return Err(format!(
+                                "Candidate {i}: USE_POTION with target_type AnyAlly requires player or summon target, got {tr} ('{tt}')"
+                            ));
+                        }
+                    }
+                }
+                Some("AnyPlayer" | "Self") => {
+                    if let Some((tr, tt)) = tgt_info {
+                        if tt != "player" {
+                            return Err(format!(
+                                "Candidate {i}: USE_POTION with self/player target_type requires player target, got {tr} ('{tt}')"
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    if let Some((tr, tt)) = tgt_info {
+                        return Err(format!(
+                            "Candidate {i}: USE_POTION with target_type {:?} does not accept target {tr} ('{tt}')",
+                            other.unwrap_or("None")
+                        ));
+                    }
+                }
+            }
+        }
+        "DISCARD_POTION" => {
+            if src_type != "potion" {
+                return Err(format!(
+                    "Candidate {i}: DISCARD_POTION source {src_ref} must have entity_type 'potion', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!("Candidate {i}: DISCARD_POTION does not accept a target"));
+            }
+        }
+        "MOVE_TO_NODE" => {
+            if src_type != "map_node" {
+                return Err(format!(
+                    "Candidate {i}: MOVE_TO_NODE source {src_ref} must have entity_type 'map_node', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!("Candidate {i}: MOVE_TO_NODE does not accept a target"));
+            }
+            if let Some((col, row)) = coord {
+                let node_col = src_entity.get("col").and_then(Value::as_i64);
+                let node_floor = src_entity.get("floor").and_then(Value::as_i64);
+                if node_col != Some(col) || node_floor != Some(row) {
+                    return Err(format!(
+                        "Candidate {i}: coord [{col}, {row}] mismatches map_node ({node_col:?}, {node_floor:?})"
+                    ));
+                }
+            }
+        }
+        "CHOOSE_EVENT_OPTION" => {
+            if src_type != "event_option" {
+                return Err(format!(
+                    "Candidate {i}: CHOOSE_EVENT_OPTION source {src_ref} must have entity_type 'event_option', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!(
+                    "Candidate {i}: CHOOSE_EVENT_OPTION does not accept a target"
+                ));
+            }
+        }
+        "CHOOSE_REST_OPTION" => {
+            if src_type != "rest_option" {
+                return Err(format!(
+                    "Candidate {i}: CHOOSE_REST_OPTION source {src_ref} must have entity_type 'rest_option', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!(
+                    "Candidate {i}: CHOOSE_REST_OPTION does not accept a target"
+                ));
+            }
+        }
+        "BUY_ITEM" => {
+            if src_type != "shop_item" {
+                return Err(format!(
+                    "Candidate {i}: BUY_ITEM source {src_ref} must have entity_type 'shop_item', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!("Candidate {i}: BUY_ITEM does not accept a target"));
+            }
+        }
+        "TAKE_CARD_REWARD" => {
+            if src_type != "card" {
+                return Err(format!(
+                    "Candidate {i}: TAKE_CARD_REWARD source {src_ref} must have entity_type 'card', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!(
+                    "Candidate {i}: TAKE_CARD_REWARD does not accept a target"
+                ));
+            }
+        }
+        "TAKE_REWARD" | "CHOOSE_REWARD_ALTERNATIVE" => {
+            if src_type != "reward" {
+                return Err(format!(
+                    "Candidate {i}: {verb} source {src_ref} must have entity_type 'reward', got '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!("Candidate {i}: {verb} does not accept a target"));
+            }
+        }
+        "SELECT_ENTITY" | "TOGGLE_ENTITY" => {
+            if !matches!(
+                src_type,
+                "card"
+                    | "relic"
+                    | "potion"
+                    | "reward"
+                    | "event_option"
+                    | "rest_option"
+                    | "shop_item"
+                    | "bundle"
+            ) {
+                return Err(format!(
+                    "Candidate {i}: {verb} source {src_ref} has invalid entity_type '{src_type}'"
+                ));
+            }
+            if tgt_info.is_some() {
+                return Err(format!("Candidate {i}: {verb} does not accept a target"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Encode a canonical public state JSON payload (from `tools/sts2-bridge`) using the exact same
 /// section layout, combat marker, count folding, effect attachment, and strict candidate/reference
 /// resolution as training frames (`encode_after`).
@@ -1939,39 +2241,7 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
     for (i, (cand, coord)) in candidates.iter().enumerate() {
         out.candidate(v, &refs, &records, &previews, cand)
             .map_err(|err| format!("Candidate {i}: {err}"))?;
-        if let Some(src_ref) = cand.source.as_deref() {
-            let src_row = resolve(&refs, src_ref)?;
-            if cand.verb == "PLAY_CARD" {
-                if let Some(tt) = refs.target_type(&records, src_row as usize) {
-                    if matches!(tt, "Osty" | "AnyAlly" | "AnyPlayer") && cand.target.is_none() {
-                        return Err(format!(
-                            "Candidate {i}: PLAY_CARD requires a target for {tt}"
-                        ));
-                    }
-                }
-            } else if cand.verb == "USE_POTION" {
-                if refs.target_type(&records, src_row as usize) == Some("AnyEnemy")
-                    && cand.target.is_none()
-                {
-                    return Err(format!(
-                        "Candidate {i}: USE_POTION requires one enemy target"
-                    ));
-                }
-            } else if cand.verb == "MOVE_TO_NODE" {
-                if let Some((col, row)) = coord {
-                    let e = refs
-                        .entity_ref(&records, src_row as usize)
-                        .ok_or_else(|| format!("Candidate {i}: Missing map node entity"))?;
-                    let node_col = e.get("col").and_then(Value::as_i64);
-                    let node_floor = e.get("floor").and_then(Value::as_i64);
-                    if node_col != Some(*col) || node_floor != Some(*row) {
-                        return Err(format!(
-                            "Candidate {i}: coord [{col}, {row}] mismatches map_node ({node_col:?}, {node_floor:?})"
-                        ));
-                    }
-                }
-            }
-        }
+        validate_public_candidate(i, cand, *coord, &refs, &records)?;
     }
 
     let explicit_scene_kind = obj

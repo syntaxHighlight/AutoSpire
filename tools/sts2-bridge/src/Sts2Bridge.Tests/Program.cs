@@ -1,6 +1,7 @@
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Rooms;
 using Sts2Bridge.Core;
 using Sts2Bridge.LiveMod;
@@ -51,6 +52,18 @@ static async Task<int> RunAsync(string[] args)
 
     await TestDisposeDuringStepDelayDoesNotThrowObjectDisposedAsync();
     Console.WriteLine("PASS: DisposeDuringStepDelayDoesNotThrowObjectDisposed");
+
+    TestWingedBootsLegalMapPoints();
+    Console.WriteLine("PASS: WingedBootsLegalMapPoints");
+
+    await TestCrossRunExecutorRebindIdleWaitAndDisposeAsync();
+    Console.WriteLine("PASS: CrossRunExecutorRebindIdleWaitAndDispose");
+
+    await TestBridgePausedReasonReportedAndPolledAsync();
+    Console.WriteLine("PASS: BridgePausedReasonReportedAndPolled");
+
+    await TestFailureRefundKeepsPollingAndBoundsRetriesWithControlledTimerAsync();
+    Console.WriteLine("PASS: FailureRefundKeepsPollingAndBoundsRetriesWithControlledTimer");
 
     return 0;
 }
@@ -363,6 +376,185 @@ static async Task TestLiveModAgainstRealPlayServerAsync(string playUrl, string? 
     Assert(okOnNewRun && driver.ExecutedActions.Count == 3, "Refunded token after run switch must allow execution on new run");
 }
 
+static void TestWingedBootsLegalMapPoints()
+{
+    var map = new FakeActMap();
+    var cur = map.AddPoint(3, 1, MapPointType.Monster);
+    var mainChild = map.AddPoint(3, 2, MapPointType.Monster);
+    var sideShop = map.AddPoint(1, 2, MapPointType.Shop);
+    var boss = map.AddPoint(3, 3, MapPointType.Boss);
+    cur.AddChildPoint(mainChild);
+    mainChild.AddChildPoint(boss);
+    sideShop.AddChildPoint(boss);
+    map.SetBoss(boss);
+
+    var withoutBoots = PublicStateExporter.GetLegalNextMapPoints(map, cur.coord, allowFreeTravel: false);
+    Assert(withoutBoots.Count == 1 && withoutBoots[0].coord == mainChild.coord,
+        "Without WingedBoots only connected children should be offered");
+
+    var withBoots = PublicStateExporter.GetLegalNextMapPoints(map, cur.coord, allowFreeTravel: true);
+    Assert(withBoots.Count == 2 && withBoots[0].coord == sideShop.coord && withBoots[1].coord == mainChild.coord,
+        "With WingedBoots off-path next-row nodes should be included in col order");
+
+    var finalRowWithBoots = PublicStateExporter.GetLegalNextMapPoints(map, mainChild.coord, allowFreeTravel: true);
+    Assert(finalRowWithBoots.Count == 1 && finalRowWithBoots[0].coord == boss.coord,
+        "Final row with WingedBoots should still fall back to boss child");
+}
+
+static async Task TestCrossRunExecutorRebindIdleWaitAndDisposeAsync()
+{
+    var bridge = new FakeRuntimeEventBridge();
+    var exec1 = new FakeActionExecutorHandle();
+    var tracker1 = new FakeCombatTrackerHandle();
+    bridge.CurrentActionExecutor = exec1;
+    bridge.CurrentCombatTracker = tracker1;
+
+    var notifications = 0;
+    using var coord = new LiveEventSubscriptionCoordinator(bridge, cb => cb());
+    coord.InteractiveStateChanged += () => Interlocked.Increment(ref notifications);
+    coord.Attach();
+
+    Assert(exec1.SubscriberCount == 1 && tracker1.SubscriberCount == 1,
+        "Initial attach must bind initial executor and tracker");
+    exec1.RaiseAfterAction();
+    Assert(notifications == 1, "Run 1 executor must trigger interactive notification");
+
+    // Start Run 2: RunManager rebuilds ActionExecutor and CombatStateTracker.
+    var exec2 = new FakeActionExecutorHandle();
+    var tracker2 = new FakeCombatTrackerHandle();
+    bridge.CurrentActionExecutor = exec2;
+    bridge.CurrentCombatTracker = tracker2;
+    bridge.RaiseRunLifecycle();
+    Assert(exec1.SubscriberCount == 0 && tracker1.SubscriberCount == 0,
+        "Run 2 rebind must detach old executor and tracker");
+    Assert(exec2.SubscriberCount == 1 && tracker2.SubscriberCount == 1,
+        "Run 2 rebind must attach new executor and tracker");
+    var beforeOld = notifications;
+    exec1.RaiseAfterAction();
+    Assert(notifications == beforeOld, "Detached Run 1 executor must no longer notify");
+    exec2.RaiseAfterAction();
+    Assert(notifications == beforeOld + 1, "Run 2 executor must trigger notifications");
+
+    // Load saved run (Run 3) with an in-flight action running -> waits until idle then re-triggers!
+    var exec3 = new FakeActionExecutorHandle { IsRunning = true };
+    var idleTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    exec3.PendingIdleTask = idleTcs.Task;
+    bridge.CurrentActionExecutor = exec3;
+    bridge.RaiseRunLifecycle();
+    Assert(exec2.SubscriberCount == 0 && exec3.SubscriberCount == 1,
+        "Loaded run must rebind to rebuilt executor 3");
+    var afterBusyNotify = notifications;
+    exec3.IsRunning = false;
+    idleTcs.SetResult();
+    await Task.Delay(30);
+    Assert(notifications == afterBusyNotify + 1,
+        "In-flight action completion must wake interactive notifications once idle");
+
+    // Dispose unbinds from the actual stored handles.
+    coord.Dispose();
+    Assert(exec3.SubscriberCount == 0 && tracker2.SubscriberCount == 0,
+        "Dispose must unbind actual subscribed executor and tracker");
+}
+
+static async Task TestBridgePausedReasonReportedAndPolledAsync()
+{
+    var pausedPayload = MakeCombatState() with
+    {
+        Paused = true,
+        PauseReason = "action_running",
+        Candidates = [],
+    };
+    var driver = new FakeLiveGameDriver("run-p", pausedPayload);
+    var client = new FakeBridgeClient();
+    var timer = new ManualPausePollTimer();
+    var seenPauseReasons = new List<string?>();
+    client.OnDecideState = state => seenPauseReasons.Add(state.PauseReason);
+    client.Responses.Enqueue(new DecideResponse(-1, "PAUSED (action_running)", 0, Paused: true, Execute: false, StepGranted: false, PauseReason: "action_running"));
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: false, Execute: true, StepGranted: false));
+
+    using var controller = new LiveModController(driver, client, pausePollIntervalMs: 100, pausePollTimer: timer);
+    controller.Start();
+    await Task.Delay(30);
+    Assert(seenPauseReasons.Count == 1 && seenPauseReasons[0] == "action_running",
+        "Bridge-paused frame must report pause_reason to server instead of silent early return");
+    Assert(timer.HasPendingCallback, "Bridge-paused frame must keep control poll timer scheduled");
+
+    // Action finishes -> next poll tick recovers and executes without requiring an extra event.
+    driver.SetState("run-p", MakeCombatState());
+    timer.FireNext();
+    await Task.Delay(30);
+    Assert(driver.ExecutedActions.Count == 1, "Control poll tick after transient pause must resume execution");
+}
+
+static async Task TestFailureRefundKeepsPollingAndBoundsRetriesWithControlledTimerAsync()
+{
+    var driver = new FakeLiveGameDriver("run-retry", MakeCombatState());
+    var client = new FakeBridgeClient();
+    var timer = new ManualPausePollTimer();
+    using var controller = new LiveModController(
+        driver,
+        client,
+        pausePollIntervalMs: 100,
+        pausePollTimer: timer,
+        maxConsecutiveActionFailures: 3);
+
+    // 1. Initial start sees paused server -> schedules poll timer.
+    client.Responses.Enqueue(new DecideResponse(-1, "PAUSED", 0, Paused: true, Execute: false, StepGranted: false));
+    controller.Start();
+    await Task.Delay(30);
+    Assert(timer.HasPendingCallback, "Paused response must schedule controllable poll timer");
+
+    // 2. Step granted, execution fails once -> refunds step AND keeps poll timer alive for next Step/Resume!
+    driver.NextExecuteOk = false;
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: true, Execute: true, StepGranted: true, StepId: "step-fail-1"));
+    timer.FireNext();
+    await Task.Delay(30);
+    Assert(client.RefundedStepIds.Contains("step-fail-1"), "First failure must refund step token");
+    Assert(controller.ConsecutiveActionFailures == 1, "Failure counter must increment to 1");
+    Assert(timer.HasPendingCallback, "Failure refund must keep control poll timer scheduled");
+
+    // 3. Subsequent Step succeeds once driver recovers -> timer wakes it cleanly!
+    driver.NextExecuteOk = true;
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: true, Execute: true, StepGranted: true, StepId: "step-ok-1"));
+    timer.FireNext();
+    await Task.Delay(30);
+    Assert(driver.ExecutedActions.Count == 1, "Subsequent step after refund must execute via poll timer");
+    Assert(controller.ConsecutiveActionFailures == 0, "Successful execution must reset failure counter");
+    Assert(timer.HasPendingCallback, "Paused step completion must keep poll timer alive");
+
+    // 4. Persistent failure hits retry cap (3): failures 1 & 2 refund, failure 3 stops refunding and blocks tight retries.
+    driver.NextExecuteOk = false;
+    for (int i = 1; i <= 3; i++)
+    {
+        client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: true, Execute: true, StepGranted: true, StepId: $"step-cap-{i}"));
+        timer.FireNext();
+        await Task.Delay(30);
+    }
+    Assert(client.RefundedStepIds.Contains("step-cap-1") && client.RefundedStepIds.Contains("step-cap-2"),
+        "Failures below retry cap must refund");
+    Assert(!client.RefundedStepIds.Contains("step-cap-3"),
+        "Failure reaching retry cap must stop refunding to prevent infinite loop");
+    Assert(controller.ConsecutiveActionFailures == 3, "Failure counter must reach cap");
+    Assert(timer.HasPendingCallback, "Control poll timer must remain alive even after retry cap");
+
+    // Extra poll on the same unchanged frame with Resume must NOT re-execute the exhausted failing action.
+    var execAttemptsBefore = driver.ExecuteAttemptCount;
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: false, Execute: true, StepGranted: false));
+    timer.FireNext();
+    await Task.Delay(30);
+    Assert(driver.ExecuteAttemptCount == execAttemptsBefore,
+        "Exhausted failing action on unchanged frame must not retry again");
+    Assert(timer.HasPendingCallback, "Poll timer must remain scheduled while waiting for frame change");
+
+    // Once frame changes (e.g. human plays a card / turn advances), Resume executes normally again!
+    driver.NextExecuteOk = true;
+    driver.SetState("run-retry", MakeCombatState(hp: 75, enemyHp: 40));
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 0, Paused: false, Execute: true, StepGranted: false));
+    timer.FireNext();
+    await Task.Delay(30);
+    Assert(driver.ExecutedActions.Count == 2, "Resume on a new frame must reset failure cap and execute");
+}
+
 sealed class FakeLiveGameDriver : ILiveGameDriver
 {
     private string _runId;
@@ -372,6 +564,7 @@ sealed class FakeLiveGameDriver : ILiveGameDriver
     public bool Disposed { get; private set; }
     public int GameThreadPosts { get; private set; }
     public bool NextExecuteOk { get; set; } = true;
+    public int ExecuteAttemptCount { get; private set; }
     public List<CandidateAction> ExecutedActions { get; } = [];
     public event Action? InteractiveStateChanged;
 
@@ -400,6 +593,7 @@ sealed class FakeLiveGameDriver : ILiveGameDriver
 
     public Task<(bool Ok, string? Error)> ExecuteAsync(LiveStateSnapshot snapshot, CandidateAction action, CancellationToken ct = default)
     {
+        ExecuteAttemptCount++;
         if (!NextExecuteOk)
             return Task.FromResult<(bool, string?)>((false, "injected execution failure"));
         ExecutedActions.Add(action);
@@ -423,12 +617,14 @@ sealed class FakeBridgeClient : IBridgeDecideClient
     public bool Disposed { get; private set; }
     public bool ThrowOnDisposedCalls { get; set; }
     public Action? OnDecide { get; set; }
+    public Action<PublicStatePayload>? OnDecideState { get; set; }
 
     public Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default)
     {
         if (Disposed && ThrowOnDisposedCalls)
             throw new ObjectDisposedException(nameof(FakeBridgeClient));
         DecideCalls++;
+        OnDecideState?.Invoke(state);
         OnDecide?.Invoke();
         return Task.FromResult(Responses.Count > 0 ? Responses.Dequeue() : null);
     }
@@ -442,4 +638,113 @@ sealed class FakeBridgeClient : IBridgeDecideClient
     }
 
     public void Dispose() => Disposed = true;
+}
+
+sealed class ManualPausePollTimer : IPausePollTimer
+{
+    private readonly object _gate = new();
+    private Action? _pending;
+    public int ScheduleCount { get; private set; }
+    public bool Disposed { get; private set; }
+    public bool HasPendingCallback { get { lock (_gate) return _pending != null; } }
+
+    public void ScheduleOnce(int delayMs, Action callback)
+    {
+        lock (_gate)
+        {
+            if (Disposed) return;
+            ScheduleCount++;
+            _pending = callback;
+        }
+    }
+
+    public void Cancel()
+    {
+        lock (_gate) _pending = null;
+    }
+
+    public void FireNext()
+    {
+        Action? cb;
+        lock (_gate)
+        {
+            cb = _pending;
+            _pending = null;
+        }
+        cb?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            Disposed = true;
+            _pending = null;
+        }
+    }
+}
+
+sealed class FakeActionExecutorHandle : IActionExecutorHandle
+{
+    private event Action? _afterAction;
+    public int SubscriberCount { get; private set; }
+    public bool IsRunning { get; set; }
+    public Task PendingIdleTask { get; set; } = Task.CompletedTask;
+
+    public event Action? AfterActionExecuted
+    {
+        add { _afterAction += value; SubscriberCount++; }
+        remove { _afterAction -= value; SubscriberCount--; }
+    }
+
+    public Task FinishedExecutingActions() => PendingIdleTask;
+    public void RaiseAfterAction() => _afterAction?.Invoke();
+}
+
+sealed class FakeCombatTrackerHandle : ICombatTrackerHandle
+{
+    private event Action? _changed;
+    public int SubscriberCount { get; private set; }
+
+    public event Action? CombatStateChanged
+    {
+        add { _changed += value; SubscriberCount++; }
+        remove { _changed -= value; SubscriberCount--; }
+    }
+
+    public void RaiseChanged() => _changed?.Invoke();
+}
+
+sealed class FakeRuntimeEventBridge : ILiveRuntimeEventBridge
+{
+    public event Action? RunLifecycleChanged;
+    public event Action? InteractiveEventRaised;
+    public IActionExecutorHandle? CurrentActionExecutor { get; set; }
+    public ICombatTrackerHandle? CurrentCombatTracker { get; set; }
+    public void AttachCore() { }
+    public void DetachCore() { }
+    public void RaiseRunLifecycle() => RunLifecycleChanged?.Invoke();
+    public void RaiseInteractive() => InteractiveEventRaised?.Invoke();
+}
+
+sealed class FakeActMap : ActMap
+{
+    private readonly MapPoint?[,] _grid = new MapPoint?[7, 5];
+    private MapPoint _boss = new(3, 3) { PointType = MapPointType.Boss };
+    private readonly MapPoint _start = new(3, 0) { PointType = MapPointType.Ancient };
+
+    protected override MapPoint?[,] Grid => _grid;
+    public override MapPoint BossMapPoint => _boss;
+    public override MapPoint StartingMapPoint => _start;
+    public override MapPoint? SecondBossMapPoint => null;
+
+    public MapPoint AddPoint(int col, int row, MapPointType type)
+    {
+        var pt = new MapPoint(col, row) { PointType = type };
+        if (type != MapPointType.Boss)
+            _grid[col, row] = pt;
+        return pt;
+    }
+
+    public void SetBoss(MapPoint boss) => _boss = boss;
 }

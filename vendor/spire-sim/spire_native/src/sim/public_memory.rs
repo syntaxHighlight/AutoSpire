@@ -45,11 +45,11 @@ mod tests {
     use std::num::NonZeroU32;
     use sts2_core::{
         cards::{
-            draw_costed, draw_signaling_costed, move_card, shuffle, Card, CardId, CardStore,
-            PileKind, PublicDrawKnowledge,
+            draw_costed, draw_signaling_costed, draw_via_state, move_card, shuffle, Card, CardId,
+            CardStore, PileKind, PublicDrawKnowledge,
         },
         dotnet_rng::Rng as CombatRng,
-        CardUid, GameVersion, PlayerCombatState,
+        CardUid, CombatState, GameVersion, PlayerCombatState, Relic, RelicKind,
     };
 
     fn uid(n: u32) -> CardUid {
@@ -170,6 +170,8 @@ mod tests {
             assert_eq!(r2, vec![(uid(30), 0, 1)]);
             assert_eq!(v1.memory.len(), 1);
             assert_eq!(v2.memory.len(), 1);
+            assert!(v1.relations.is_empty());
+            assert!(v2.relations.is_empty());
             match (&v1.memory[0], &v2.memory[0]) {
                 (
                     TypedEntity::KnownDrawPosition(p1),
@@ -178,6 +180,97 @@ mod tests {
                     assert_eq!(p1.owner_ref, p2.owner_ref);
                     assert_eq!(p1.min_position, p2.min_position);
                     assert_eq!(p1.max_position, p2.max_position);
+                    assert_eq!(p1.position, None);
+                    assert_eq!(p2.position, None);
+                }
+                _ => panic!("expected KnownDrawPosition"),
+            }
+        }
+    }
+
+    #[test]
+    fn indistinguishable_per_card_draw_with_the_abacus_matches_across_worlds() {
+        // Same two-world fixture driven through `draw_via_state` with and without The Abacus.
+        // With The Abacus equipped, `draw_via_state` takes the per-card `draw_suspending_collecting`
+        // loop (`pop_next_card_with_cards`) rather than the batch draw path.
+        let run_world = |draw_order: [u32; 5], equip_abacus: bool| {
+            let mut state = CombatState::default();
+            state.game_version = GameVersion::V0_113_0;
+            state.player.current_hp = 50;
+            state.player.max_hp = 50;
+            let enemy_uid = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+            if let Some(e) = state.creatures.iter_mut().find(|c| c.id == enemy_uid.0) {
+                e.current_hp = 30;
+                e.max_hp = 30;
+            }
+            // CombatState cards arena is 1-indexed by CardUid::get(), so allocate sequential uids.
+            // 1 = Strike A1, 2 = Strike A2, 3 = Bash B, 4..5 = Defend fillers.
+            let card_specs = [
+                (1u32, CardId::StrikeIronclad),
+                (2u32, CardId::StrikeIronclad),
+                (3u32, CardId::Bash),
+                (4u32, CardId::DefendIronclad),
+                (5u32, CardId::DefendIronclad),
+            ];
+            for (id_num, cid) in card_specs {
+                state.cards.push(mk_card(id_num, cid));
+            }
+            for id_num in draw_order {
+                state.player.draw.push(uid(id_num));
+            }
+            if equip_abacus {
+                state.relics.push(Relic {
+                    id: NonZeroU32::new(1).unwrap(),
+                    kind: RelicKind::TheAbacus,
+                    counter: 0,
+                    is_wax: false,
+                    is_melted: false,
+                });
+            }
+            state.player.public_draw.placed(uid(3), true, 2);
+            state.player.public_draw.placed(uid(1), true, 3);
+            state.player.public_draw.unknown_added(4);
+            assert_eq!(
+                state.player.public_draw.ranges(5),
+                &[(uid(1), 0, 1), (uid(3), 1, 2)]
+            );
+
+            let drawn = draw_via_state(&mut state, 1);
+            assert_eq!(drawn, 1);
+
+            let ranges = state.player.public_draw.ranges(4).to_vec();
+            let known: Vec<(u64, usize, usize)> = ranges
+                .iter()
+                .map(|&(u, lo, hi)| (u64::from(u.0.get()), lo, hi))
+                .collect();
+            let mut uid_refs = HashMap::new();
+            uid_refs.insert(1u64, "card:strike_a".to_owned());
+            uid_refs.insert(2u64, "card:strike_b".to_owned());
+            uid_refs.insert(3u64, "card:bash".to_owned());
+            let view = project_typed(Vec::new(), known, &uid_refs);
+            (ranges, view)
+        };
+
+        for equip_abacus in [false, true] {
+            let (r1, v1) = run_world([1, 3, 2, 4, 5], equip_abacus);
+            let (r2, v2) = run_world([2, 1, 3, 4, 5], equip_abacus);
+            assert_eq!(r1, vec![(uid(3), 0, 1)], "abacus={equip_abacus}");
+            assert_eq!(r2, vec![(uid(3), 0, 1)], "abacus={equip_abacus}");
+            assert_eq!(v1.memory.len(), 1, "abacus={equip_abacus}");
+            assert_eq!(v2.memory.len(), 1, "abacus={equip_abacus}");
+            assert!(v1.relations.is_empty(), "abacus={equip_abacus}");
+            assert!(v2.relations.is_empty(), "abacus={equip_abacus}");
+            match (&v1.memory[0], &v2.memory[0]) {
+                (
+                    TypedEntity::KnownDrawPosition(p1),
+                    TypedEntity::KnownDrawPosition(p2),
+                ) => {
+                    assert_eq!(p1.owner_ref, "card:bash");
+                    assert_eq!(p2.owner_ref, "card:bash");
+                    assert_eq!(p1.min_position, 0);
+                    assert_eq!(p2.min_position, 0);
+                    assert_eq!(p1.max_position, 1);
+                    assert_eq!(p2.max_position, 1);
                     assert_eq!(p1.position, None);
                     assert_eq!(p2.position, None);
                 }

@@ -96,7 +96,7 @@
      let child_seeded = version >= crate::GameVersion::V0_113_0;
      if player.draw.len() < 2 {
          if child_seeded && !player.deferred_draw_order {
-@@ -2508,7 +2532,157 @@
+@@ -2508,7 +2532,158 @@
  ///
  /// Panics if `player.draw` is empty — callers check first, mirroring the
  /// unchecked `draw.remove(0)` this replaces.
@@ -219,6 +219,7 @@
 +        if self.count == count { &self.ordered } else { &[] }
 +    }
 +}
++#[cfg_attr(not(test), allow(dead_code))]
  pub(crate) fn pop_next_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
 +    let before = player.draw.len();
 +    let uid = pop_next_card_inner(player, rng);
@@ -254,7 +255,31 @@
      if !player.deferred_draw_order {
          return player.draw.remove(0);
      }
-@@ -3716,6 +3890,7 @@
+@@ -2565,12 +2740,23 @@
+ /// call site used to hand-write, with no RNG read.
+ ///
+ /// Panics if `player.draw` is empty — callers check first.
++#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn pop_top_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
+     let uid = pop_next_card(player, rng);
+     unpin(player, uid);
+     uid
+ }
+ 
++pub(crate) fn pop_top_card_with_cards(
++    player: &mut PlayerCombatState,
++    cards: &CardStore,
++    rng: &mut CombatRng,
++) -> CardUid {
++    let uid = pop_next_card_with_cards(player, cards, rng);
++    unpin(player, uid);
++    uid
++}
++
+ /// PEEK at the physical top of the draw pile for an effect that only acts
+ /// when that card satisfies `pred`, leaving the card where it is: C#
+ /// `IAmInvincible.AfterAutoPostPlayPhaseEntered`'s
+@@ -3716,6 +3902,7 @@
      // the post-shuffle ordering is fully randomized (no card from the
      // refilled draw pile was pinned in any meaningful sense — the
      // pins were referring to the now-empty pre-reshuffle draw pile).
@@ -262,7 +287,7 @@
      player.pinned_top.clear();
      player.pinned_bottom.clear();
      // Perf: one block copy of the `Copy` uids, then the clear; the same
-@@ -3807,6 +3982,7 @@
+@@ -3807,6 +3994,7 @@
  ) {
      emit_pile_trace(player, cards, "shuf", rng.counter(), None);
      // A full shuffle scrambles all draw-pile position knowledge.
@@ -270,7 +295,7 @@
      player.pinned_top.clear();
      player.pinned_bottom.clear();
      // C# `CardPileCmd.Shuffle` (`CardPileCmd.cs:1077-1088`) lists the DISCARD
-@@ -3882,12 +4058,13 @@
+@@ -3882,12 +4070,13 @@
          if player.deferred_draw_order
              || !player.pinned_top.is_empty()
              || !player.pinned_bottom.is_empty()
@@ -285,7 +310,7 @@
              // Bead `sts2-rs-o6xw`: drawing a pinned card consumes its pin.
              unpin(player, uid);
              player.hand.push(uid);
-@@ -4037,7 +4214,7 @@
+@@ -4037,7 +4226,7 @@
          // typical draws on the stack). Bead `sts2-rs-09x5n` (F2):
          // `pop_next_card` defers the random choice to here under
          // `deferred_draw_order` — byte-identical `draw.remove(0)` otherwise.

@@ -227,6 +227,15 @@
              // C# `RedSkull.AfterCurrentHpChanged` fires on EVERY player HP
              // change — including a heal that lifts HP back above the 50%
              // threshold, which removes the +3 Strength. Rust previously only
+@@ -9598,7 +9667,7 @@
+             // under `deferred_draw_order` (byte-identical `draw.remove(0)`
+             // otherwise) — keeps the Stratagem-suspend draw loop consistent
+             // with `cards::draw`/`cards::draw_signaling`.
+-            let uid = crate::cards::pop_next_card(&mut self.player, &mut self.run_rng.shuffle);
++            let uid = crate::cards::pop_next_card_with_cards(&mut self.player, &self.cards, &mut self.run_rng.shuffle);
+             crate::cards::unpin(&mut self.player, uid);
+             let hand_len_before = self.player.hand.len();
+             self.player.hand.push(uid);
 @@ -9767,6 +9836,7 @@
          if self.player.hand.len() <= 1 {
              if let Some(uid) = self.player.hand.first().copied() {
@@ -235,6 +244,24 @@
                  self.player.draw.insert(0, uid);
                  // Pin top-of-draw so MCTS PIMC re-shuffles preserve the
                  // next-drawn guarantee (mirrors `resolve_putback_choice`).
+@@ -11515,7 +11585,7 @@
+             None
+         };
+         let uid = first_non_innate.unwrap_or_else(|| {
+-            crate::cards::pop_top_card(&mut self.player, &mut self.run_rng.shuffle)
++            crate::cards::pop_top_card_with_cards(&mut self.player, &self.cards, &mut self.run_rng.shuffle)
+         });
+         self.exhaust_popped_draw_card(uid);
+     }
+@@ -11528,7 +11598,7 @@
+     /// under BeliefDraw the exhausted card is a chance event over the
+     /// unknown middle (not its lowest-uid card), and its pin is cleared.
+     fn exhaust_one_from_draw_top(&mut self) {
+-        let uid = crate::cards::pop_top_card(&mut self.player, &mut self.run_rng.shuffle);
++        let uid = crate::cards::pop_top_card_with_cards(&mut self.player, &self.cards, &mut self.run_rng.shuffle);
+         self.exhaust_popped_draw_card(uid);
+     }
+ 
 @@ -12001,8 +12071,10 @@
              // position callers (TheInsatiable LIQUIFY, Entomancer Dazed
              // flood) advance the Shuffle stream the harness reads.
@@ -246,20 +273,20 @@
              self.player.draw.insert(0, uid);
              // Definite-position insert at draw-top — same "player watched
              // it land on top" class as Headbutt/CosmicIndifference/
-@@ -12893,6 +12965,13 @@
+@@ -12892,6 +12964,13 @@
+                 }
                  ChoiceKind::CloneChosenCardNextTurn => {
                      resolve_clone_chosen_card_next_turn(state, &pc, selection);
-                 }
++                }
 +                ChoiceKind::EntropyTransformFromHand => {
 +                    for &index in selection {
 +                        if let Some(uid) = pc.options.get(usize::from(index)).and_then(|o| o.card_uid) {
 +                            let _ = card_effects::transform_card_to_random(state, uid);
 +                        }
 +                    }
-+                }
+                 }
                  ChoiceKind::DiscardFromHand => {
                      resolve_discard_from_hand(state, &pc, selection);
-                 }
 @@ -14880,6 +14959,7 @@
          crate::cards::PileKind::Play => false,
      };

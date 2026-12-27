@@ -26,44 +26,310 @@ public interface ILiveGameDriver : IDisposable
     void PostToGameThread(Action callback);
 }
 
-/// <summary>
-/// Real STS2 game-thread event adapter binding RunManager / CombatManager / ActionExecutor events.
-/// </summary>
-public sealed class Sts2LiveGameDriver : ILiveGameDriver
+public interface IPausePollTimer : IDisposable
 {
-    private readonly ConditionalWeakTable<RunState, string> _runIds = new();
+    void ScheduleOnce(int delayMs, Action callback);
+    void Cancel();
+}
+
+internal sealed class SystemPausePollTimer : IPausePollTimer
+{
     private readonly object _gate = new();
-    private SynchronizationContext? _gameSyncContext;
+    private Timer? _timer;
+    private Action? _callback;
+    private bool _disposed;
+
+    public void ScheduleOnce(int delayMs, Action callback)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _callback = callback;
+            _timer ??= new Timer(OnTick, null, Timeout.Infinite, Timeout.Infinite);
+            _timer.Change(Math.Max(0, delayMs), Timeout.Infinite);
+        }
+    }
+
+    public void Cancel()
+    {
+        lock (_gate)
+        {
+            _callback = null;
+            if (!_disposed && _timer != null)
+                _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    private void OnTick(object? _)
+    {
+        Action? cb;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            cb = _callback;
+            _callback = null;
+        }
+        cb?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        Timer? toDispose;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _callback = null;
+            toDispose = _timer;
+            _timer = null;
+        }
+        toDispose?.Dispose();
+    }
+}
+
+public interface IActionExecutorHandle
+{
+    event Action? AfterActionExecuted;
+    bool IsRunning { get; }
+    Task FinishedExecutingActions();
+}
+
+public interface ICombatTrackerHandle
+{
+    event Action? CombatStateChanged;
+}
+
+public interface ILiveRuntimeEventBridge
+{
+    event Action? RunLifecycleChanged;
+    event Action? InteractiveEventRaised;
+    IActionExecutorHandle? CurrentActionExecutor { get; }
+    ICombatTrackerHandle? CurrentCombatTracker { get; }
+    void AttachCore();
+    void DetachCore();
+}
+
+internal sealed class Sts2ActionExecutorHandle : IActionExecutorHandle
+{
+    private readonly ActionExecutor _executor;
+    private readonly object _gate = new();
+    private event Action? _afterActionExecuted;
+    private bool _wired;
+
+    public Sts2ActionExecutorHandle(ActionExecutor executor)
+    {
+        _executor = executor;
+    }
+
+    public ActionExecutor Raw => _executor;
+
+    public event Action? AfterActionExecuted
+    {
+        add
+        {
+            lock (_gate)
+            {
+                _afterActionExecuted += value;
+                if (!_wired && _afterActionExecuted != null)
+                {
+                    _executor.AfterActionExecuted += OnAfterActionExecuted;
+                    _wired = true;
+                }
+            }
+        }
+        remove
+        {
+            lock (_gate)
+            {
+                _afterActionExecuted -= value;
+                if (_wired && _afterActionExecuted == null)
+                {
+                    _executor.AfterActionExecuted -= OnAfterActionExecuted;
+                    _wired = false;
+                }
+            }
+        }
+    }
+
+    public bool IsRunning => _executor.IsRunning;
+
+    public Task FinishedExecutingActions() => _executor.FinishedExecutingActions();
+
+    private void OnAfterActionExecuted(GameAction _) => _afterActionExecuted?.Invoke();
+}
+
+internal sealed class Sts2CombatTrackerHandle : ICombatTrackerHandle
+{
+    private readonly CombatStateTracker _tracker;
+    private readonly object _gate = new();
+    private event Action? _combatStateChanged;
+    private bool _wired;
+
+    public Sts2CombatTrackerHandle(CombatStateTracker tracker)
+    {
+        _tracker = tracker;
+    }
+
+    public CombatStateTracker Raw => _tracker;
+
+    public event Action? CombatStateChanged
+    {
+        add
+        {
+            lock (_gate)
+            {
+                _combatStateChanged += value;
+                if (!_wired && _combatStateChanged != null)
+                {
+                    _tracker.CombatStateChanged += OnCombatStateChanged;
+                    _wired = true;
+                }
+            }
+        }
+        remove
+        {
+            lock (_gate)
+            {
+                _combatStateChanged -= value;
+                if (_wired && _combatStateChanged == null)
+                {
+                    _tracker.CombatStateChanged -= OnCombatStateChanged;
+                    _wired = false;
+                }
+            }
+        }
+    }
+
+    private void OnCombatStateChanged(CombatState _) => _combatStateChanged?.Invoke();
+}
+
+internal sealed class Sts2RuntimeEventBridge : ILiveRuntimeEventBridge
+{
+    private readonly ConditionalWeakTable<ActionExecutor, Sts2ActionExecutorHandle> _executorHandles = new();
+    private readonly ConditionalWeakTable<CombatStateTracker, Sts2CombatTrackerHandle> _trackerHandles = new();
+
+    public event Action? RunLifecycleChanged;
+    public event Action? InteractiveEventRaised;
+
+    public IActionExecutorHandle? CurrentActionExecutor
+    {
+        get
+        {
+            var exec = RunManager.Instance.ActionExecutor;
+            return exec == null ? null : _executorHandles.GetValue(exec, e => new Sts2ActionExecutorHandle(e));
+        }
+    }
+
+    public ICombatTrackerHandle? CurrentCombatTracker
+    {
+        get
+        {
+            var tracker = CombatManager.Instance.StateTracker;
+            return tracker == null ? null : _trackerHandles.GetValue(tracker, t => new Sts2CombatTrackerHandle(t));
+        }
+    }
+
+    public void AttachCore()
+    {
+        var runManager = RunManager.Instance;
+        runManager.RunStarted += OnRunStarted;
+        runManager.ActEntered += OnRunLifecycle;
+        runManager.RoomEntered += OnInteractive;
+        runManager.RoomExited += OnInteractive;
+        runManager.MapChanged += OnMapChanged;
+        runManager.OnIsChangingRoomsModified += OnInteractive;
+
+        var combatManager = CombatManager.Instance;
+        combatManager.CombatSetUp += OnCombatLifecycle;
+        combatManager.CombatBegan += OnCombatLifecycle;
+        combatManager.CombatEnded += OnCombatEnded;
+        combatManager.TurnStarted += OnCombatEvent;
+        combatManager.PlayerActionsDisabledChanged += OnCombatEvent;
+    }
+
+    public void DetachCore()
+    {
+        var runManager = RunManager.Instance;
+        runManager.RunStarted -= OnRunStarted;
+        runManager.ActEntered -= OnRunLifecycle;
+        runManager.RoomEntered -= OnInteractive;
+        runManager.RoomExited -= OnInteractive;
+        runManager.MapChanged -= OnMapChanged;
+        runManager.OnIsChangingRoomsModified -= OnInteractive;
+
+        var combatManager = CombatManager.Instance;
+        combatManager.CombatSetUp -= OnCombatLifecycle;
+        combatManager.CombatBegan -= OnCombatLifecycle;
+        combatManager.CombatEnded -= OnCombatEnded;
+        combatManager.TurnStarted -= OnCombatEvent;
+        combatManager.PlayerActionsDisabledChanged -= OnCombatEvent;
+    }
+
+    private void OnRunStarted(RunState _) => RunLifecycleChanged?.Invoke();
+    private void OnRunLifecycle() => RunLifecycleChanged?.Invoke();
+    private void OnCombatLifecycle(CombatState _) => RunLifecycleChanged?.Invoke();
+    private void OnMapChanged(bool _) => InteractiveEventRaised?.Invoke();
+    private void OnCombatEvent(CombatState _) => InteractiveEventRaised?.Invoke();
+    private void OnCombatEnded(CombatRoom _) => InteractiveEventRaised?.Invoke();
+    private void OnInteractive() => InteractiveEventRaised?.Invoke();
+}
+
+/// <summary>
+/// Manages dynamic cross-run / cross-save subscriptions to rebuilt ActionExecutor and
+/// CombatStateTracker instances, keeps actual subscribed object references for clean unbinding,
+/// and waits for in-flight action queues to become idle before re-triggering.
+/// </summary>
+public sealed class LiveEventSubscriptionCoordinator : IDisposable
+{
+    private readonly ILiveRuntimeEventBridge _bridge;
+    private readonly Action<Action> _postToGameThread;
+    private readonly object _gate = new();
+
+    private IActionExecutorHandle? _boundExecutor;
+    private ICombatTrackerHandle? _boundTracker;
+    private Task? _pendingIdleWait;
     private bool _attached;
     private bool _disposed;
 
     public event Action? InteractiveStateChanged;
+
+    public LiveEventSubscriptionCoordinator(
+        ILiveRuntimeEventBridge bridge,
+        Action<Action> postToGameThread)
+    {
+        _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
+        _postToGameThread = postToGameThread ?? throw new ArgumentNullException(nameof(postToGameThread));
+    }
+
+    public IActionExecutorHandle? BoundExecutor
+    {
+        get { lock (_gate) return _boundExecutor; }
+    }
+
+    public ICombatTrackerHandle? BoundTracker
+    {
+        get { lock (_gate) return _boundTracker; }
+    }
 
     public void Attach()
     {
         lock (_gate)
         {
             if (_disposed || _attached) return;
-            CaptureSyncContext();
-
-            var runManager = RunManager.Instance;
-            runManager.RunStarted += OnRunStarted;
-            runManager.RoomEntered += OnGameStateChanged;
-            runManager.RoomExited += OnGameStateChanged;
-            runManager.MapChanged += OnMapChanged;
-            runManager.OnIsChangingRoomsModified += OnGameStateChanged;
-            if (runManager.ActionExecutor != null)
-                runManager.ActionExecutor.AfterActionExecuted += OnActionExecuted;
-
-            var combatManager = CombatManager.Instance;
-            combatManager.CombatBegan += OnCombatEvent;
-            combatManager.CombatEnded += OnCombatEnded;
-            combatManager.TurnStarted += OnCombatEvent;
-            combatManager.PlayerActionsDisabledChanged += OnCombatEvent;
-            if (combatManager.StateTracker != null)
-                combatManager.StateTracker.CombatStateChanged += OnCombatEvent;
-
+            _bridge.RunLifecycleChanged += OnRunLifecycleChanged;
+            _bridge.InteractiveEventRaised += OnInteractiveEventRaised;
+            _bridge.AttachCore();
             _attached = true;
+            RebindDynamicSubscriptionsLocked();
+        }
+    }
+
+    public void RebindDynamicSubscriptions()
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_attached) return;
+            RebindDynamicSubscriptionsLocked();
         }
     }
 
@@ -73,37 +339,211 @@ public sealed class Sts2LiveGameDriver : ILiveGameDriver
         {
             if (!_attached) return;
             _attached = false;
-
             try
             {
-                var runManager = RunManager.Instance;
-                runManager.RunStarted -= OnRunStarted;
-                runManager.RoomEntered -= OnGameStateChanged;
-                runManager.RoomExited -= OnGameStateChanged;
-                runManager.MapChanged -= OnMapChanged;
-                runManager.OnIsChangingRoomsModified -= OnGameStateChanged;
-                if (runManager.ActionExecutor != null)
-                    runManager.ActionExecutor.AfterActionExecuted -= OnActionExecuted;
-
-                var combatManager = CombatManager.Instance;
-                combatManager.CombatBegan -= OnCombatEvent;
-                combatManager.CombatEnded -= OnCombatEnded;
-                combatManager.TurnStarted -= OnCombatEvent;
-                combatManager.PlayerActionsDisabledChanged -= OnCombatEvent;
-                if (combatManager.StateTracker != null)
-                    combatManager.StateTracker.CombatStateChanged -= OnCombatEvent;
+                _bridge.RunLifecycleChanged -= OnRunLifecycleChanged;
+                _bridge.InteractiveEventRaised -= OnInteractiveEventRaised;
+                _bridge.DetachCore();
             }
             catch (Exception)
             {
                 // Best-effort cleanup during game shutdown.
             }
+            UnbindExecutorLocked();
+            UnbindTrackerLocked();
+            _pendingIdleWait = null;
         }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        Detach();
+    }
+
+    private void RebindDynamicSubscriptionsLocked()
+    {
+        var currentExec = _bridge.CurrentActionExecutor;
+        if (!ReferenceEquals(currentExec, _boundExecutor))
+        {
+            UnbindExecutorLocked();
+            if (currentExec != null)
+            {
+                currentExec.AfterActionExecuted += OnActionExecuted;
+                _boundExecutor = currentExec;
+            }
+            _pendingIdleWait = null;
+        }
+
+        var currentTracker = _bridge.CurrentCombatTracker;
+        if (!ReferenceEquals(currentTracker, _boundTracker))
+        {
+            UnbindTrackerLocked();
+            if (currentTracker != null)
+            {
+                currentTracker.CombatStateChanged += OnInteractiveEventRaised;
+                _boundTracker = currentTracker;
+            }
+        }
+    }
+
+    private void UnbindExecutorLocked()
+    {
+        if (_boundExecutor != null)
+        {
+            try
+            {
+                _boundExecutor.AfterActionExecuted -= OnActionExecuted;
+            }
+            catch (Exception)
+            {
+            }
+            _boundExecutor = null;
+        }
+    }
+
+    private void UnbindTrackerLocked()
+    {
+        if (_boundTracker != null)
+        {
+            try
+            {
+                _boundTracker.CombatStateChanged -= OnInteractiveEventRaised;
+            }
+            catch (Exception)
+            {
+            }
+            _boundTracker = null;
+        }
+    }
+
+    private void OnRunLifecycleChanged()
+    {
+        RebindDynamicSubscriptions();
+        NotifyOrWaitForIdle();
+    }
+
+    private void OnInteractiveEventRaised()
+    {
+        RebindDynamicSubscriptions();
+        NotifyOrWaitForIdle();
+    }
+
+    private void OnActionExecuted()
+    {
+        RebindDynamicSubscriptions();
+        NotifyOrWaitForIdle();
+    }
+
+    private void NotifyOrWaitForIdle()
+    {
+        IActionExecutorHandle? runningExecutor = null;
+        lock (_gate)
+        {
+            if (_disposed || !_attached) return;
+            RebindDynamicSubscriptionsLocked();
+            if (_boundExecutor is { IsRunning: true })
+            {
+                runningExecutor = _boundExecutor;
+            }
+        }
+
+        if (runningExecutor != null)
+        {
+            ScheduleIdleWakeup(runningExecutor);
+        }
+
+        InteractiveStateChanged?.Invoke();
+    }
+
+    private void ScheduleIdleWakeup(IActionExecutorHandle executor)
+    {
+        Task waitTask;
+        lock (_gate)
+        {
+            if (_disposed || !_attached) return;
+            if (_pendingIdleWait is { IsCompleted: false })
+                return;
+            try
+            {
+                waitTask = executor.FinishedExecutingActions();
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            _pendingIdleWait = waitTask;
+        }
+
+        _ = waitTask.ContinueWith(_ =>
+        {
+            bool shouldNotify;
+            lock (_gate)
+            {
+                if (ReferenceEquals(_pendingIdleWait, waitTask))
+                    _pendingIdleWait = null;
+                shouldNotify = _attached && !_disposed;
+            }
+            if (!shouldNotify) return;
+            _postToGameThread(() =>
+            {
+                lock (_gate)
+                {
+                    if (!_attached || _disposed) return;
+                    RebindDynamicSubscriptionsLocked();
+                }
+                InteractiveStateChanged?.Invoke();
+            });
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+}
+
+/// <summary>
+/// Real STS2 game-thread event adapter binding RunManager / CombatManager / ActionExecutor events.
+/// Rebinds rebuilt ActionExecutor / CombatStateTracker across runs and loads, and waits for
+/// in-flight action queues to drain before re-triggering.
+/// </summary>
+public sealed class Sts2LiveGameDriver : ILiveGameDriver
+{
+    private readonly ConditionalWeakTable<RunState, string> _runIds = new();
+    private readonly object _gate = new();
+    private readonly LiveEventSubscriptionCoordinator _subscriptions;
+    private SynchronizationContext? _gameSyncContext;
+    private bool _disposed;
+
+    public event Action? InteractiveStateChanged;
+
+    public Sts2LiveGameDriver()
+        : this(new Sts2RuntimeEventBridge())
+    {
+    }
+
+    public Sts2LiveGameDriver(ILiveRuntimeEventBridge eventBridge)
+    {
+        _subscriptions = new LiveEventSubscriptionCoordinator(eventBridge, PostToGameThread);
+        _subscriptions.InteractiveStateChanged += OnSubscriptionInteractiveChanged;
+    }
+
+    public void Attach()
+    {
+        CaptureSyncContext();
+        _subscriptions.Attach();
+    }
+
+    public void Detach()
+    {
+        _subscriptions.Detach();
     }
 
     public bool TryCaptureSnapshot(out LiveStateSnapshot? snapshot)
     {
         snapshot = null;
         CaptureSyncContext();
+        _subscriptions.RebindDynamicSubscriptions();
         var runState = RunManager.Instance.DebugOnlyGetState();
         if (runState == null || runState.IsGameOver)
             return false;
@@ -165,23 +605,22 @@ public sealed class Sts2LiveGameDriver : ILiveGameDriver
             if (_disposed) return;
             _disposed = true;
         }
-        Detach();
+        _subscriptions.InteractiveStateChanged -= OnSubscriptionInteractiveChanged;
+        _subscriptions.Dispose();
     }
 
     private void CaptureSyncContext()
     {
         if (SynchronizationContext.Current != null)
-            _gameSyncContext = SynchronizationContext.Current;
+        {
+            lock (_gate)
+            {
+                _gameSyncContext = SynchronizationContext.Current;
+            }
+        }
     }
 
-    private void OnRunStarted(RunState _) => NotifyInteractive();
-    private void OnMapChanged(bool _) => NotifyInteractive();
-    private void OnActionExecuted(GameAction _) => NotifyInteractive();
-    private void OnCombatEvent(CombatState _) => NotifyInteractive();
-    private void OnCombatEnded(CombatRoom _) => NotifyInteractive();
-    private void OnGameStateChanged() => NotifyInteractive();
-
-    private void NotifyInteractive()
+    private void OnSubscriptionInteractiveChanged()
     {
         CaptureSyncContext();
         InteractiveStateChanged?.Invoke();
@@ -190,16 +629,27 @@ public sealed class Sts2LiveGameDriver : ILiveGameDriver
 
 /// <summary>
 /// Thin Steam STS2 live-play driver. Binds game-thread interactive events, queries `autospire play`
-/// over localhost HTTP, distinguishes single-step execution grants from persistent pause state,
-/// re-verifies run/frame/candidate identity after async waits, and refunds unused step tokens on failure.
+/// over localhost HTTP, reports live pause reasons, distinguishes single-step execution grants from
+/// persistent pause state, re-verifies run/frame/candidate identity after async waits, keeps control
+/// polling alive after failures, and bounds repeated retries of a failing action.
 /// </summary>
 public sealed class LiveModController : IDisposable
 {
+    public const int DefaultMaxConsecutiveActionFailures = 3;
+
+    private enum ExecutionAttemptOutcome
+    {
+        Executed,
+        StaleOrCancelled,
+        ExecutionFailed,
+    }
+
     private readonly ILiveGameDriver _driver;
     private readonly IBridgeDecideClient _client;
+    private readonly IPausePollTimer _pausePollTimer;
     private readonly int _pausePollIntervalMs;
+    private readonly int _maxConsecutiveActionFailures;
     private readonly object _lifecycleLock = new();
-    private readonly Timer _pausePollTimer;
 
     private CancellationTokenSource? _runCts;
     private bool _attached;
@@ -208,24 +658,42 @@ public sealed class LiveModController : IDisposable
     private int _inFlight;
     private int _pendingTrigger;
 
+    // Tracks repeated failures of the exact same (run, frame, action) to prevent tight retry loops.
+    private string? _failedRunIdentity;
+    private string? _failedFrameFingerprint;
+    private int _failedActionIndex = -1;
+    private int _consecutiveActionFailures;
+
     public LiveModController(string endpoint = "http://127.0.0.1:8765", int pausePollIntervalMs = 250)
-        : this(new Sts2LiveGameDriver(), new BridgeHttpClient(endpoint), pausePollIntervalMs)
+        : this(
+            new Sts2LiveGameDriver(),
+            new BridgeHttpClient(endpoint),
+            pausePollIntervalMs,
+            pausePollTimer: null,
+            maxConsecutiveActionFailures: DefaultMaxConsecutiveActionFailures)
     {
     }
 
     public LiveModController(
         ILiveGameDriver driver,
         IBridgeDecideClient client,
-        int pausePollIntervalMs = 250)
+        int pausePollIntervalMs = 250,
+        IPausePollTimer? pausePollTimer = null,
+        int maxConsecutiveActionFailures = DefaultMaxConsecutiveActionFailures)
     {
         _driver = driver ?? throw new ArgumentNullException(nameof(driver));
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _pausePollIntervalMs = Math.Max(0, pausePollIntervalMs);
-        _pausePollTimer = new Timer(_ => OnPausePollTick(), null, Timeout.Infinite, Timeout.Infinite);
+        _pausePollTimer = pausePollTimer ?? new SystemPausePollTimer();
+        _maxConsecutiveActionFailures = Math.Max(1, maxConsecutiveActionFailures);
     }
 
     public bool IsAttached => _attached;
     public bool IsDisposed => _disposed;
+    public int ConsecutiveActionFailures
+    {
+        get { lock (_lifecycleLock) return _consecutiveActionFailures; }
+    }
 
     public bool Enabled
     {
@@ -262,6 +730,7 @@ public sealed class LiveModController : IDisposable
             if (_enabled) return;
             _runCts?.Dispose();
             _runCts = new CancellationTokenSource();
+            ResetFailureTrackerLocked();
             _enabled = true;
         }
         ScheduleStepOnGameThread();
@@ -274,7 +743,8 @@ public sealed class LiveModController : IDisposable
         {
             _enabled = false;
             Interlocked.Exchange(ref _pendingTrigger, 0);
-            _pausePollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _pausePollTimer.Cancel();
+            ResetFailureTrackerLocked();
             toCancel = _runCts;
             _runCts = null;
         }
@@ -308,8 +778,50 @@ public sealed class LiveModController : IDisposable
 
             var initial = await RunOnGameThreadAsync(() =>
                 _driver.TryCaptureSnapshot(out var snap) ? snap : null, token);
-            if (initial == null || initial.Payload.Terminal || initial.Payload.Paused || initial.Payload.Candidates.Count == 0)
+            if (initial == null || initial.Payload.Terminal)
                 return false;
+
+            // Reset per-frame failure tracker whenever run or frame moves on.
+            lock (_lifecycleLock)
+            {
+                if (!string.Equals(_failedRunIdentity, initial.RunIdentity, StringComparison.Ordinal) ||
+                    !string.Equals(_failedFrameFingerprint, initial.FrameFingerprint, StringComparison.Ordinal))
+                {
+                    ResetFailureTrackerLocked();
+                }
+            }
+
+            // Report bridge-side paused frames (e.g. action_running, unsupported_phase) to the
+            // server instead of silently dropping them, and keep polling so transient pauses recover.
+            if (initial.Payload.Paused)
+            {
+                try
+                {
+                    await _client.DecideAsync(initial.Payload, token);
+                }
+                catch (HttpRequestException)
+                {
+                }
+                catch (TaskCanceledException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (JsonException)
+                {
+                }
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
+                return false;
+            }
+
+            if (initial.Payload.Candidates.Count == 0)
+            {
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
+                return false;
+            }
 
             try
             {
@@ -317,10 +829,14 @@ public sealed class LiveModController : IDisposable
             }
             catch (HttpRequestException)
             {
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
                 return false;
             }
             catch (TaskCanceledException)
             {
+                if (_enabled && !_disposed && !runToken.IsCancellationRequested)
+                    SchedulePausePoll();
                 return false;
             }
             catch (ObjectDisposedException)
@@ -329,11 +845,17 @@ public sealed class LiveModController : IDisposable
             }
             catch (JsonException)
             {
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
                 return false;
             }
 
             if (decision == null)
+            {
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
                 return false;
+            }
 
             var canExecute = decision.Execute
                 && (!decision.Paused || decision.StepGranted)
@@ -342,7 +864,25 @@ public sealed class LiveModController : IDisposable
 
             if (!canExecute)
             {
-                if (decision.Paused && _enabled && !_disposed)
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
+                return false;
+            }
+
+            // Prevent infinite retry loops when the same action on the same unchanged frame has
+            // already exhausted its retry budget.
+            bool retryBudgetExhausted;
+            lock (_lifecycleLock)
+            {
+                retryBudgetExhausted =
+                    string.Equals(_failedRunIdentity, initial.RunIdentity, StringComparison.Ordinal)
+                    && string.Equals(_failedFrameFingerprint, initial.FrameFingerprint, StringComparison.Ordinal)
+                    && _failedActionIndex == decision.ActionIndex
+                    && _consecutiveActionFailures >= _maxConsecutiveActionFailures;
+            }
+            if (retryBudgetExhausted)
+            {
+                if (_enabled && !_disposed)
                     SchedulePausePoll();
                 return false;
             }
@@ -364,48 +904,86 @@ public sealed class LiveModController : IDisposable
 
             // Re-verify run identity, frame fingerprint, and candidate identity on the game thread
             // after HTTP round-trip and step delay before executing.
-            bool ok;
+            ExecutionAttemptOutcome outcome;
             try
             {
-                ok = await RunOnGameThreadAsync(async () =>
+                outcome = await RunOnGameThreadAsync(async () =>
                 {
                     if (!_enabled || _disposed || token.IsCancellationRequested)
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     if (!_driver.TryCaptureSnapshot(out var current) || current == null)
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     if (current.Payload.Terminal || current.Payload.Paused)
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     if (!string.Equals(current.RunIdentity, initial.RunIdentity, StringComparison.Ordinal))
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     if (!string.Equals(current.FrameFingerprint, initial.FrameFingerprint, StringComparison.Ordinal))
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     if (decision.ActionIndex < 0 || decision.ActionIndex >= current.Payload.Candidates.Count)
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     var currentCandidate = current.Payload.Candidates[decision.ActionIndex];
                     if (!CandidateMatches(currentCandidate, chosenCandidate))
-                        return false;
+                        return ExecutionAttemptOutcome.StaleOrCancelled;
 
                     var (execOk, _) = await _driver.ExecuteAsync(current, currentCandidate, token);
-                    return execOk;
+                    return execOk
+                        ? ExecutionAttemptOutcome.Executed
+                        : ExecutionAttemptOutcome.ExecutionFailed;
                 }, token);
+            }
+            catch (OperationCanceledException)
+            {
+                outcome = ExecutionAttemptOutcome.StaleOrCancelled;
             }
             catch (Exception)
             {
-                ok = false;
+                outcome = ExecutionAttemptOutcome.ExecutionFailed;
             }
 
-            if (!ok)
+            if (outcome != ExecutionAttemptOutcome.Executed)
             {
-                await RefundGrantedStepIfNeededAsync(decision);
+                bool shouldRefund = true;
+                if (outcome == ExecutionAttemptOutcome.ExecutionFailed)
+                {
+                    lock (_lifecycleLock)
+                    {
+                        if (string.Equals(_failedRunIdentity, initial.RunIdentity, StringComparison.Ordinal)
+                            && string.Equals(_failedFrameFingerprint, initial.FrameFingerprint, StringComparison.Ordinal)
+                            && _failedActionIndex == decision.ActionIndex)
+                        {
+                            _consecutiveActionFailures++;
+                        }
+                        else
+                        {
+                            _failedRunIdentity = initial.RunIdentity;
+                            _failedFrameFingerprint = initial.FrameFingerprint;
+                            _failedActionIndex = decision.ActionIndex;
+                            _consecutiveActionFailures = 1;
+                        }
+                        // Stop refunding once the retry budget is exhausted so a persistently
+                        // broken action cannot loop forever on a single step token.
+                        shouldRefund = _consecutiveActionFailures < _maxConsecutiveActionFailures;
+                    }
+                }
+                if (shouldRefund)
+                {
+                    await RefundGrantedStepIfNeededAsync(decision);
+                }
+                if (_enabled && !_disposed)
+                    SchedulePausePoll();
                 return false;
             }
 
+            lock (_lifecycleLock)
+            {
+                ResetFailureTrackerLocked();
+            }
             executed = true;
             if (decision.Paused && _enabled && !_disposed)
                 SchedulePausePoll();
@@ -440,6 +1018,14 @@ public sealed class LiveModController : IDisposable
             && a.PotionSlot == b.PotionSlot
             && a.OptionIndex == b.OptionIndex
             && CoordsEqual(a.Coord, b.Coord);
+    }
+
+    private void ResetFailureTrackerLocked()
+    {
+        _failedRunIdentity = null;
+        _failedFrameFingerprint = null;
+        _failedActionIndex = -1;
+        _consecutiveActionFailures = 0;
     }
 
     private static bool CoordsEqual(int[]? a, int[]? b)
@@ -492,7 +1078,7 @@ public sealed class LiveModController : IDisposable
         lock (_lifecycleLock)
         {
             if (_disposed || !_enabled) return;
-            _pausePollTimer.Change(_pausePollIntervalMs, Timeout.Infinite);
+            _pausePollTimer.ScheduleOnce(_pausePollIntervalMs, OnPausePollTick);
         }
     }
 

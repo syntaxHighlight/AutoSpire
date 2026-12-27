@@ -65,11 +65,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       exit 1; \
     fi
 
-# Keep the shared library, its Python module alias, and verified stamp together.
+# Keep the shared library, its Python module alias, verified stamp, and build-input identity together.
 RUN mkdir -p /opt/native \
     && cp -a vendor/spire-sim/target/campaign/release/libspire_native.so /opt/native/ \
     && cp -a vendor/spire-sim/target/campaign/release/_spire_native.so /opt/native/ \
-    && cp -a vendor/spire-sim/target/campaign/release/.autospire-native-hash /opt/native/
+    && cp -a vendor/spire-sim/target/campaign/release/.autospire-native-hash /opt/native/ \
+    && cp -a vendor/spire-sim/target/campaign/release/.autospire-native-identity.json /opt/native/
 
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
