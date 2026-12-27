@@ -125,36 +125,44 @@ def _triton_grouped_linear_fwd(
     m_mask = offs_m < M
     first = tl.load(GROUP_IDS + m_start)
     last = tl.load(GROUP_IDS + tl.minimum(m_start + BLOCK_M, M) - 1)
+    first_exp = tl.load(EXPERT_IDS + first)
 
-    # Only tiles crossing a character boundary need additional products.
+    # Only tiles crossing a boundary need additional products; deduplicate repeated experts.
     if SWIGLU:
         out = _grouped_linear_swiglu_tile(
-            X, W, tl.load(EXPERT_IDS + first), offs_m, offs_n, m_mask,
+            X, W, first_exp, offs_m, offs_n, m_mask,
             K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
             BLOCK_M, BLOCK_N, BLOCK_K,
         )
     else:
         out = _grouped_linear_tile(
-            X, W, tl.load(EXPERT_IDS + first), offs_m, offs_n, m_mask,
+            X, W, first_exp, offs_m, offs_n, m_mask,
             K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
             BLOCK_M, BLOCK_N, BLOCK_K,
         )
     if first != last:
         row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
+        row_exp = tl.load(EXPERT_IDS + row_g.to(tl.int64), mask=m_mask & (row_g >= 0), other=-1)
+        one64 = tl.full((), 1, dtype=tl.int64)
+        seen_mask = one64 << first_exp.to(tl.int64)
         for g in range(first + 1, last + 1):
-            if SWIGLU:
-                tile = _grouped_linear_swiglu_tile(
-                    X, W, tl.load(EXPERT_IDS + g), offs_m, offs_n, m_mask,
-                    K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-                    BLOCK_M, BLOCK_N, BLOCK_K,
-                )
-            else:
-                tile = _grouped_linear_tile(
-                    X, W, tl.load(EXPERT_IDS + g), offs_m, offs_n, m_mask,
-                    K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-                    BLOCK_M, BLOCK_N, BLOCK_K,
-                )
-            out = tl.where((row_g == g)[:, None], tile, out)
+            exp = tl.load(EXPERT_IDS + g)
+            exp_bit = one64 << exp.to(tl.int64)
+            if (seen_mask & exp_bit) == 0:
+                seen_mask = seen_mask | exp_bit
+                if SWIGLU:
+                    tile = _grouped_linear_swiglu_tile(
+                        X, W, exp, offs_m, offs_n, m_mask,
+                        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+                        BLOCK_M, BLOCK_N, BLOCK_K,
+                    )
+                else:
+                    tile = _grouped_linear_tile(
+                        X, W, exp, offs_m, offs_n, m_mask,
+                        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+                        BLOCK_M, BLOCK_N, BLOCK_K,
+                    )
+                out = tl.where((row_exp == exp)[:, None], tile, out)
     tl.store(
         OUT + offs_m.to(tl.int64)[:, None] * N + offs_n.to(tl.int64)[None, :],
         out,
@@ -273,6 +281,117 @@ def triton_grouped_linear_swiglu(
         x, w_t, group_ids.contiguous(), expert_ids.contiguous(), out,
         m_dim, k_dim, d_dim, *x.stride(), *w_t.stride(),
         BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, SWIGLU=True,
+        num_warps=4, num_stages=3,
+    )
+    return out
+
+
+@triton.jit
+def _triton_grouped_linear_by_row_fwd(
+    X, W, ROW_EXPERTS, OUT,
+    M, K: tl.constexpr, N: tl.constexpr,
+    stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+    NUM_EXPERTS: tl.constexpr = 4,
+    SWIGLU: tl.constexpr = False,
+):
+    m_start = tl.program_id(0) * BLOCK_M
+    offs_m = m_start + tl.arange(0, BLOCK_M)
+    offs_n = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)
+    m_mask = offs_m < M
+    row_exp = tl.load(ROW_EXPERTS + offs_m, mask=m_mask, other=-1)
+
+    if SWIGLU:
+        out = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.bfloat16)
+    else:
+        out = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
+
+    for e in tl.static_range(NUM_EXPERTS):
+        is_e = row_exp == e
+        if tl.sum(is_e.to(tl.int32), axis=0) > 0:
+            exp = tl.full((), e, dtype=tl.int32)
+            if SWIGLU:
+                tile = _grouped_linear_swiglu_tile(
+                    X, W, exp, offs_m, offs_n, m_mask,
+                    K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+                    BLOCK_M, BLOCK_N, BLOCK_K,
+                )
+            else:
+                tile = _grouped_linear_tile(
+                    X, W, exp, offs_m, offs_n, m_mask,
+                    K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+                    BLOCK_M, BLOCK_N, BLOCK_K,
+                )
+            out = tl.where(is_e[:, None], tile, out)
+
+    tl.store(
+        OUT + offs_m.to(tl.int64)[:, None] * N + offs_n.to(tl.int64)[None, :],
+        out,
+        mask=m_mask[:, None] & (offs_n[None, :] < N),
+    )
+
+
+def triton_grouped_linear_by_row(
+    x: torch.Tensor,
+    w_t: torch.Tensor,
+    row_expert_ids: torch.Tensor,
+    *,
+    num_experts: int = 4,
+) -> torch.Tensor:
+    """CUDA-Graph-safe grouped linear indexed per row for small fixed ``num_experts``."""
+    if num_experts <= 0 or w_t.shape[0] < num_experts:
+        raise ValueError(f"Expected w_t with at least {num_experts} experts, got {w_t.shape[0]}")
+    m_dim, k_dim = x.shape
+    n_dim = w_t.shape[2]
+    out = x.new_empty((m_dim, n_dim))
+    if m_dim == 0 or n_dim == 0:
+        return out
+    sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 8
+    block_m, block_n, block_k, warps, stages = _grouped_linear_config(
+        m_dim, k_dim, n_dim, sm_major=sm_major, dtype=x.dtype,
+    )
+    grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
+    _triton_grouped_linear_by_row_fwd[grid](
+        x, w_t, row_expert_ids.contiguous(), out,
+        m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(),
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
+        NUM_EXPERTS=num_experts, SWIGLU=False,
+        num_warps=warps, num_stages=stages,
+    )
+    return out
+
+
+def triton_grouped_linear_swiglu_by_row(
+    x: torch.Tensor,
+    w_t: torch.Tensor,
+    row_expert_ids: torch.Tensor,
+    *,
+    num_experts: int = 4,
+) -> torch.Tensor:
+    """CUDA-Graph-safe fused per-row grouped linear + SwiGLU for small fixed ``num_experts``."""
+    if x.dtype != torch.bfloat16:
+        raise ValueError("triton_grouped_linear_swiglu_by_row requires bfloat16 inputs")
+    if num_experts <= 0 or w_t.shape[0] < num_experts:
+        raise ValueError(f"Expected w_t with at least {num_experts} experts, got {w_t.shape[0]}")
+    m_dim, k_dim = x.shape
+    n_dim = w_t.shape[2]
+    if n_dim % 2:
+        raise ValueError("triton_grouped_linear_swiglu_by_row requires even output width (gate + up)")
+    d_dim = n_dim // 2
+    out = x.new_empty((m_dim, d_dim))
+    if m_dim == 0 or d_dim == 0:
+        return out
+    sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 8
+    if sm_major >= 9 and k_dim % 64 == 0:
+        block_m, block_n, block_k = (64, 64, 64)
+    else:
+        block_m, block_n, block_k = (64, 128, 32) if m_dim <= 1024 else (64, 64, 32)
+    grid = (triton.cdiv(m_dim, block_m), triton.cdiv(d_dim, block_n))
+    _triton_grouped_linear_by_row_fwd[grid](
+        x, w_t, row_expert_ids.contiguous(), out,
+        m_dim, k_dim, d_dim, *x.stride(), *w_t.stride(),
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
+        NUM_EXPERTS=num_experts, SWIGLU=True,
         num_warps=4, num_stages=3,
     )
     return out

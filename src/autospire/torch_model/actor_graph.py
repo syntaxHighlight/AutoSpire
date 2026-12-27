@@ -291,7 +291,9 @@ class StaticRoot:
         indices, offsets, coefficients, edges, weights, gather, visible = columns[:7]
         entities = model.entities.encode_static(indices, offsets, coefficients)
         uploaded = DeviceColumns((self.scene.indices, self.scene.weights), (edges, weights))
-        keys, cold, _ = model.scene_encoder.encode_scene_prepared(self.scene, entities, uploaded)
+        keys, cold, _ = model.scene_encoder.encode_scene_prepared(
+            self.scene, entities, uploaded, static_pad_sentinel=True,
+        )
         source = torch.cat((model.scene_summary.to(keys.dtype), keys, cold))
         tokens = source.index_select(0, gather)
         context = run_backbone(model, tokens, columns[7:self.backbone_end])
@@ -446,7 +448,7 @@ class ActorGraphs:
             scene_index = _frozen_scene_index(model)
         size = int(batch_obj.total_terms)
         total_rows = int(batch_obj.total_rows)
-        span = int(batch_obj.scene_span)
+        span = int(batch_obj.scene_span) + n_items
         replay_only = model.scene.graph_replay_only
         cache = model.scene._cuda_graphs
         skipped_uncaptured = False
@@ -492,7 +494,7 @@ class ActorGraphs:
                         if char_index is not None:
                             chars = batch_obj.characters
                             cids = [char_index[normalize_character_name(c)] for c in chars]
-                            order = sorted(range(n_items), key=cids.__getitem__)
+                            order = sorted(range(n_items), key=lambda i: (cids[i], int(raw_scene_kinds[i])))
                         else:
                             order = list(range(n_items))
                         spans_in_order = [(int(cu_seq[p]), int(cu_seq[p + 1])) for p in range(n_items)]
@@ -621,14 +623,14 @@ class ActorGraphs:
             entry.inputs.copy_(host.inputs, non_blocking=True)
             entry.graph.replay()
             draws, visible = entry.outputs
-            if on_visible is not None:
-                on_visible(visible)
             if read_logps:
                 host.results.copy_(draws, non_blocking=True)
             else:
                 # The sampler marks invalid probabilities with a negative ordinal.
                 host.results[0].copy_(draws[0], non_blocking=True)
             host.done.record()
+            if on_visible is not None:
+                on_visible(visible)
         except BaseException:
             self._release_host(host)
             raise

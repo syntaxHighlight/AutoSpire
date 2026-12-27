@@ -106,6 +106,10 @@ def _scatter_silu(
     D: tl.constexpr, BLOCK: tl.constexpr, DX=None, DScale=None, DBias=None,
 ):
     edge = tl.program_id(0).to(tl.int64)
+    scale = tl.load(Scale + edge)
+    if DX is None:  # noqa: SIM102
+        if scale == 0.0:
+            return
     d = tl.arange(0, BLOCK)
     idx = edge * D + d
     row = tl.load(Rows + edge).to(tl.int64) * D + d
@@ -113,10 +117,9 @@ def _scatter_silu(
     if Bias is not None:
         kind = tl.load(Kinds + edge).to(tl.int64)
         x += tl.load(Bias + kind * D + d, d < D, 0.).to(tl.float32)
-    scale = tl.load(Scale + edge)
     sig = tl.sigmoid(x)
     if DX is None:
-        tl.atomic_add(Out + row, x * sig * scale, mask=(d < D) & (scale != 0), sem="relaxed")
+        tl.atomic_add(Out + row, x * sig * scale, mask=d < D, sem="relaxed")
     else:
         grad = tl.load(Out + row, d < D, 0.)
         dx = grad * scale * sig * (1. + x * (1. - sig))
@@ -129,12 +132,12 @@ def _scatter_silu(
 
 class _Scatter(torch.autograd.Function):
     @staticmethod
-    def forward(ctx: Any, x, up, parents, ps, kinds, bias):
+    def forward(ctx: Any, x, up, parents, ps, kinds, bias, inplace: bool = False):
         if ctx is not None:
             ctx.save_for_backward(up, parents, ps, kinds, bias)
         if not len(parents) or not x.numel():
             return x
-        out = x.clone(memory_format=torch.contiguous_format)
+        out = x if (inplace and ctx is None and x.is_contiguous()) else x.clone(memory_format=torch.contiguous_format)
         width = x.shape[1]
         _scatter_silu[(len(parents),)](
             up, parents, ps, kinds, bias, out, width, triton.next_power_of_2(width),
@@ -154,19 +157,291 @@ class _Scatter(torch.autograd.Function):
                 up, parents, ps, kinds, bias, grad.contiguous(), width,
                 triton.next_power_of_2(width), du, dp, db,
             )
-        return grad, du, None, dp, None, db
+        return grad, du, None, dp, None, db, None
 
 
 def scatter_silu(
     x: torch.Tensor, up: torch.Tensor, parents: torch.Tensor, parent_scale: torch.Tensor, *,
-    kinds: torch.Tensor | None = None, bias: torch.Tensor | None = None,
+    kinds: torch.Tensor | None = None, bias: torch.Tensor | None = None, inplace: bool = False,
 ) -> torch.Tensor:
     if x.dtype != torch.float32 or up.dtype not in (torch.float32, torch.bfloat16):
         raise ValueError("scatter requires an FP32 accumulator and matching FP32 or BF16 projections")
+    use_inplace = inplace and not torch.is_grad_enabled()
     return _dispatch(
         _Scatter, x, up.contiguous(), parents.contiguous(),
-        parent_scale.contiguous(), _optional(kinds), _optional(bias),
+        parent_scale.contiguous(), _optional(kinds), _optional(bias), use_inplace,
     )
+
+
+@triton.jit
+def _weighted_scatter_add_fwd(
+    Src, Dst, Weights, Out,
+    D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    w = tl.load(Weights + row).to(tl.float32)
+    if w == 0.0:
+        return
+    dst = tl.load(Dst + row).to(tl.int64)
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
+    tl.atomic_add(Out + dst * D + d, val * w, mask=mask, sem="relaxed")
+
+
+@triton.jit
+def _weighted_scatter_add_bwd(
+    Src, Dst, Weights, GradOut, DSrc, DWeights,
+    D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    w = tl.load(Weights + row).to(tl.float32)
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    if w == 0.0:
+        if DSrc is not None:
+            tl.store(DSrc + row * D + d, tl.zeros((BLOCK,), dtype=tl.float32), mask)
+        if DWeights is not None:
+            dst = tl.load(Dst + row).to(tl.int64)
+            go = tl.load(GradOut + dst * D + d, mask, 0.0).to(tl.float32)
+            val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
+            tl.store(DWeights + row, tl.sum(go * val, axis=0))
+        return
+    dst = tl.load(Dst + row).to(tl.int64)
+    go = tl.load(GradOut + dst * D + d, mask, 0.0).to(tl.float32)
+    if DSrc is not None:
+        tl.store(DSrc + row * D + d, go * w, mask)
+    if DWeights is not None:
+        val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
+        tl.store(DWeights + row, tl.sum(go * val, axis=0))
+
+
+class _WeightedScatterAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any, src: torch.Tensor, dst_indices: torch.Tensor, weights: torch.Tensor, out_rows: int,
+    ) -> torch.Tensor:
+        if ctx is not None:
+            ctx.save_for_backward(src, dst_indices, weights)
+        rows, width = src.shape
+        out = torch.zeros((out_rows, width), dtype=torch.float32, device=src.device)
+        if rows and width:
+            _weighted_scatter_add_fwd[(rows,)](
+                src, dst_indices, weights, out, width, triton.next_power_of_2(width),
+                num_warps=1 if width <= 256 else 4,
+            )
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, None, torch.Tensor | None, None]:
+        (grad_out,) = grad_outputs
+        src, dst_indices, weights = ctx.saved_tensors
+        dsrc = torch.empty_like(src) if ctx.needs_input_grad[0] else None
+        dw = _edge_grad(ctx, 2, weights)
+        rows, width = src.shape
+        if rows and width and (dsrc is not None or dw is not None):
+            _weighted_scatter_add_bwd[(rows,)](
+                src, dst_indices, weights, grad_out.contiguous(), dsrc, dw,
+                width, triton.next_power_of_2(width),
+                num_warps=1 if width <= 256 else 4,
+            )
+        return dsrc, None, dw, None
+
+
+def weighted_scatter_add(
+    src: torch.Tensor, dst_indices: torch.Tensor, weights: torch.Tensor, out_rows: int,
+) -> torch.Tensor:
+    """CUDA-Graph-safe weighted scatter-add skipping zero-weight rows before atomic_add."""
+    if src.ndim != 2:
+        raise ValueError(f"weighted_scatter_add expects 2D src, got {tuple(src.shape)}")
+    if src.dtype not in (torch.float32, torch.bfloat16):
+        raise ValueError(f"weighted_scatter_add requires float32 or bfloat16 src, got {src.dtype}")
+    return _dispatch(
+        _WeightedScatterAdd,
+        src.contiguous(),
+        dst_indices.contiguous(),
+        weights.contiguous(),
+        out_rows,
+    )
+
+
+@triton.jit
+def _owner_scatter_add_inplace(
+    Out, Rows, Tags, Slots, Pos,
+    TagPerm, TagEmb, TagWeight, RelScale, RelBias, PosWeight,
+    skip_row, NUM_TAGS: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    edge = tl.program_id(0).to(tl.int64)
+    row = tl.load(Rows + edge).to(tl.int64)
+    if (skip_row >= 0) & (row == skip_row):
+        return
+    tag = tl.load(Tags + edge).to(tl.int64)
+    rem = tag % NUM_TAGS
+    tag_mod = tl.where(rem < 0, rem + NUM_TAGS, rem)
+    mapped = tl.load(TagPerm + tag_mod).to(tl.int64)
+    slot = tl.load(Slots + edge).to(tl.int64)
+    pos = tl.load(Pos + edge).to(tl.float32)
+
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    base_tag = tl.load(TagEmb + mapped * D + d, mask, 0.0).to(tl.float32)
+    tag_w = tl.load(TagWeight + d, mask, 0.0).to(tl.float32)
+    rel_s = tl.load(RelScale + slot * D + d, mask, 0.0).to(tl.float32)
+    rel_b = tl.load(RelBias + slot * D + d, mask, 0.0).to(tl.float32)
+    pos_w = tl.load(PosWeight + d, mask, 0.0).to(tl.float32)
+    msg = base_tag * (tag_w + rel_s) + rel_b + pos * pos_w
+    tl.atomic_add(Out + row * D + d, msg, mask=mask, sem="relaxed")
+
+
+def owner_scatter_add_inplace(
+    out: torch.Tensor,
+    rows: torch.Tensor,
+    tags: torch.Tensor,
+    slots: torch.Tensor,
+    pos: torch.Tensor,
+    tag_perm: torch.Tensor,
+    tag_emb: torch.Tensor,
+    tag_weight: torch.Tensor,
+    rel_scale: torch.Tensor,
+    rel_bias: torch.Tensor,
+    pos_weight: torch.Tensor,
+    *,
+    skip_row: int = -1,
+) -> torch.Tensor:
+    """Fused no-grad owner binding scatter-add directly into FP32 ``out``, skipping ``skip_row``."""
+    if out.dtype != torch.float32 or not out.is_contiguous():
+        raise ValueError("owner_scatter_add_inplace requires a contiguous float32 output tensor")
+    edges = rows.numel()
+    width = out.shape[1]
+    if edges and width:
+        _owner_scatter_add_inplace[(edges,)](
+            out,
+            rows.contiguous(),
+            tags.contiguous(),
+            slots.contiguous(),
+            pos.contiguous(),
+            tag_perm.contiguous(),
+            tag_emb.contiguous(),
+            tag_weight.contiguous(),
+            rel_scale.contiguous(),
+            rel_bias.contiguous(),
+            pos_weight.contiguous(),
+            int(skip_row),
+            int(tag_perm.shape[0]),
+            width,
+            triton.next_power_of_2(width),
+            num_warps=1 if width <= 256 else 4,
+        )
+    return out
+
+
+def _norm_tile(width: int) -> tuple[int, int, int]:
+    block = triton.next_power_of_2(width)
+    rows = max(1, min(16, 2048 // block))
+    warps = 2 if block <= 64 else (4 if block <= 1024 else 8)
+    return block, rows, warps
+
+
+@triton.jit
+def _grouped_rms_norm_fwd(
+    X, Weight, RowExperts, Out, Eps, N,
+    D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+):
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    col = tl.arange(0, BLOCK)
+    row_mask = row < N
+    col_mask = col < D
+    mask = row_mask[:, None] & col_mask[None, :]
+    idx = row.to(tl.int64)[:, None] * D + col[None, :]
+    x = tl.load(X + idx, mask, 0.0).to(tl.float32)
+    scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
+    exp = tl.load(RowExperts + row, row_mask, 0).to(tl.int64)
+    w = tl.load(Weight + exp[:, None] * D + col[None, :], mask, 0.0).to(tl.float32)
+    tl.store(Out + idx, x * scale[:, None] * w, mask)
+
+
+def grouped_rms_norm_fwd(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    row_experts: torch.Tensor,
+    eps: float,
+    *,
+    out_dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """Per-row-expert RMSNorm in FP32 registers (inference-only, CUDA-Graph-safe)."""
+    shape = x.shape
+    width = shape[-1]
+    x_2d = x.contiguous().reshape(-1, width)
+    n = x_2d.shape[0]
+    target_dtype = x.dtype if out_dtype is None else out_dtype
+    out = x_2d.new_empty((n, width), dtype=target_dtype)
+    if n and width:
+        block, rows, warps = _norm_tile(width)
+        _grouped_rms_norm_fwd[(triton.cdiv(n, rows),)](
+            x_2d, weight.contiguous(), row_experts.contiguous(), out, eps, n,
+            width, block, rows, num_warps=warps,
+        )
+    return out.reshape(shape)
+
+
+@triton.jit
+def _grouped_qk_rms_norm_fwd(
+    QKV, QWeight, KWeight, RowExperts, Out, QEps, KEps, T,
+    H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS_T: tl.constexpr,
+    COPY_V: tl.constexpr,
+):
+    t = tl.program_id(0) * ROWS_T + tl.arange(0, ROWS_T)
+    h = tl.program_id(1).to(tl.int64)
+    col = tl.arange(0, BLOCK)
+    t_mask = t < T
+    col_mask = col < D
+    mask = t_mask[:, None] & col_mask[None, :]
+    q_idx = (t.to(tl.int64) * (3 * H) + h)[:, None] * D + col[None, :]
+    k_idx = q_idx + H * D
+
+    exp = tl.load(RowExperts + t, t_mask, 0).to(tl.int64)
+    w_idx = exp[:, None] * D + col[None, :]
+
+    qw = tl.load(QWeight + w_idx, mask, 0.0).to(tl.float32)
+    q = tl.load(QKV + q_idx, mask, 0.0).to(tl.float32)
+    q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
+    tl.store(Out + q_idx, q * q_scale[:, None] * qw, mask)
+
+    kw = tl.load(KWeight + w_idx, mask, 0.0).to(tl.float32)
+    k = tl.load(QKV + k_idx, mask, 0.0).to(tl.float32)
+    k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
+    tl.store(Out + k_idx, k * k_scale[:, None] * kw, mask)
+
+    if COPY_V:
+        v_idx = q_idx + 2 * H * D
+        v = tl.load(QKV + v_idx, mask, 0.0)
+        tl.store(Out + v_idx, v, mask)
+
+
+def grouped_qk_rms_norm_fwd(
+    qkv: torch.Tensor,
+    q_weight: torch.Tensor,
+    k_weight: torch.Tensor,
+    row_experts: torch.Tensor,
+    q_eps: float,
+    k_eps: float,
+    *,
+    inplace: bool = False,
+) -> torch.Tensor:
+    """Apply per-row-expert RMSNorm to packed Q and K in [T, 3, H, D] while preserving V."""
+    if qkv.ndim != 4 or qkv.shape[1] != 3:
+        raise ValueError(f"grouped_qk_rms_norm_fwd expects [T, 3, H, D], got {tuple(qkv.shape)}")
+    t_dim, _, h_dim, d_dim = qkv.shape
+    qkv_c = qkv.contiguous()
+    out = qkv_c if inplace else torch.empty_like(qkv_c)
+    if t_dim and h_dim and d_dim:
+        block, rows_t, warps = _norm_tile(d_dim)
+        _grouped_qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
+            qkv_c, q_weight.contiguous(), k_weight.contiguous(), row_experts.contiguous(),
+            out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t, not inplace,
+            num_warps=warps,
+        )
+    return out
 
 
 @triton.jit

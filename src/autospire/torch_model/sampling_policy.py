@@ -42,6 +42,7 @@ from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
     ActionHead,
+    FrozenSceneActionHeads,
     RecipePolicyDecision,
     RootSampling,
     _root_sampling,
@@ -246,6 +247,7 @@ class SamplingPolicy(nn.Module):
         self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self._cache_frozen = False
         self._frozen_cache_valid = False
+        self._frozen_scene_action_heads: FrozenSceneActionHeads | None = None
 
     @property
     def device(self) -> torch.device:
@@ -371,6 +373,8 @@ class SamplingPolicy(nn.Module):
                 self._clear_frozen_linears(self.scene_encoder, release=False)
                 for head in self._iter_action_heads():
                     self._clear_frozen_linears(head, release=False)
+                if self._frozen_scene_action_heads is not None:
+                    self._frozen_scene_action_heads.active = False
                 self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
 
     def enable_frozen_cache(self) -> None:
@@ -393,12 +397,31 @@ class SamplingPolicy(nn.Module):
             if isinstance(layer, FrozenLinear):
                 layer.clear_compute_weights(release=release)
 
+    def _publish_frozen_scene_action_heads(self) -> None:
+        if self.scene_action_heads is None:
+            return
+        dtype = self.entities.compute_dtype
+        device = self.device
+        existing = self._frozen_scene_action_heads
+        if (
+            existing is not None
+            and existing.scorer_in_w.device == device
+            and existing.scorer_in_w.dtype == dtype
+        ):
+            existing.refresh_from_heads(self.scene_action_heads)
+        else:
+            self._frozen_scene_action_heads = FrozenSceneActionHeads.from_heads(
+                self.scene_action_heads, compute_dtype=dtype,
+            )
+
     def _publish_non_scene_weights(self) -> None:
         self.entities.publish_compute_weights()
         if self.device.type == "cuda":
             self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
             for head in self._iter_action_heads():
                 self._publish_frozen_linears(head, self.entities.compute_dtype)
+            if self.scene_action_heads is not None:
+                self._publish_frozen_scene_action_heads()
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
@@ -431,6 +454,10 @@ class SamplingPolicy(nn.Module):
         self._clear_frozen_linears(self.scene_encoder, release=release)
         for head in self._iter_action_heads():
             self._clear_frozen_linears(head, release=release)
+        if release:
+            self._frozen_scene_action_heads = None
+        elif self._frozen_scene_action_heads is not None:
+            self._frozen_scene_action_heads.active = False
         for block in self.scene.blocks:
             block.clear_compute_weights(release=release)
         if release:

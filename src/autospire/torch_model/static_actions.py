@@ -119,6 +119,7 @@ def sample_actions(
         scores = score_static_scene_heads(
             model.scene_action_heads, inputs, starts, action_scene_kinds,
             max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
+            frozen_heads=model._frozen_scene_action_heads,
         )
     else:
         assert model.action_head is not None

@@ -585,6 +585,158 @@ def score_decisions_with_heads(
     )
 
 
+@dataclass(slots=True)
+class FrozenSceneActionHeads:
+    """Contiguous stacked weights for the 4 SCENE_KINDS static ActionHeads (in-place updatable)."""
+
+    width: int
+    heads: int
+    head_width: int
+    logit_softcap: float | None
+    action_norm_eps: float
+    norm_eps: float
+    q_norm_eps: float
+    k_norm_eps: float
+    ffn_norm_eps: float
+    scorer_in_w: torch.Tensor
+    qkv_w: torch.Tensor
+    out_w: torch.Tensor
+    ffn_in_w: torch.Tensor
+    ffn_out_w: torch.Tensor
+    action_norm_w: torch.Tensor
+    norm_w: torch.Tensor
+    ffn_norm_w: torch.Tensor
+    q_norm_w: torch.Tensor
+    k_norm_w: torch.Tensor
+    scorer_out_w: torch.Tensor
+    scorer_out_b: torch.Tensor
+    active: bool = True
+
+    @classmethod
+    def from_heads(
+        cls,
+        heads: Mapping[str, ActionHead],
+        *,
+        compute_dtype: torch.dtype,
+    ) -> FrozenSceneActionHeads:
+        first = heads[SCENE_KINDS[0]]
+        width = first.width
+        num_heads = first.cross_attn.heads
+        head_width = first.cross_attn.head_width
+        device = first.scorer_in.weight.device
+        num_scenes = len(SCENE_KINDS)
+        eps_fallback = torch.finfo(torch.float32).eps
+        with torch.inference_mode(False), torch.no_grad():
+            instance = cls(
+                width=width,
+                heads=num_heads,
+                head_width=head_width,
+                logit_softcap=first.logit_softcap,
+                action_norm_eps=eps_fallback if first.action_norm.eps is None else first.action_norm.eps,
+                norm_eps=eps_fallback if first.cross_attn.norm.eps is None else first.cross_attn.norm.eps,
+                q_norm_eps=eps_fallback if first.cross_attn.q_norm.eps is None else first.cross_attn.q_norm.eps,
+                k_norm_eps=eps_fallback if first.cross_attn.k_norm.eps is None else first.cross_attn.k_norm.eps,
+                ffn_norm_eps=eps_fallback if first.cross_attn.ffn_norm.eps is None else first.cross_attn.ffn_norm.eps,
+                scorer_in_w=torch.empty((num_scenes, 2 * width, 2 * width), dtype=compute_dtype, device=device),
+                qkv_w=torch.empty((num_scenes, 3 * width, width), dtype=compute_dtype, device=device),
+                out_w=torch.empty((num_scenes, width, width), dtype=compute_dtype, device=device),
+                ffn_in_w=torch.empty((num_scenes, 2 * width, width), dtype=compute_dtype, device=device),
+                ffn_out_w=torch.empty((num_scenes, width, width), dtype=compute_dtype, device=device),
+                action_norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
+                norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
+                ffn_norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
+                q_norm_w=torch.empty((num_scenes, head_width), dtype=torch.float32, device=device),
+                k_norm_w=torch.empty((num_scenes, head_width), dtype=torch.float32, device=device),
+                scorer_out_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
+                scorer_out_b=torch.empty((num_scenes,), dtype=torch.float32, device=device),
+                active=True,
+            )
+            instance.refresh_from_heads(heads)
+            return instance
+
+    def refresh_from_heads(self, heads: Mapping[str, ActionHead]) -> None:
+        """Copy all 4 scene ActionHead weights in-place so captured CUDA Graph pointers stay valid."""
+        with torch.inference_mode(False), torch.no_grad():
+            for i, name in enumerate(SCENE_KINDS):
+                h = heads[name]
+                ca = h.cross_attn
+                self.scorer_in_w[i].copy_(h.scorer_in.weight.detach())
+                self.qkv_w[i].copy_(ca.qkv.weight.detach())
+                self.out_w[i].copy_(ca.out.weight.detach())
+                self.ffn_in_w[i].copy_(ca.ffn_in.weight.detach())
+                self.ffn_out_w[i].copy_(ca.ffn_out.weight.detach())
+                assert h.action_norm.weight is not None
+                assert ca.norm.weight is not None
+                assert ca.ffn_norm.weight is not None
+                assert ca.q_norm.weight is not None
+                assert ca.k_norm.weight is not None
+                self.action_norm_w[i].copy_(h.action_norm.weight.detach())
+                self.norm_w[i].copy_(ca.norm.weight.detach())
+                self.ffn_norm_w[i].copy_(ca.ffn_norm.weight.detach())
+                self.q_norm_w[i].copy_(ca.q_norm.weight.detach())
+                self.k_norm_w[i].copy_(ca.k_norm.weight.detach())
+                self.scorer_out_w[i].copy_(h.scorer_out.weight.detach().squeeze(0))
+                self.scorer_out_b[i].copy_(h.scorer_out.bias.detach().squeeze(0))
+            self.active = True
+
+
+def _score_static_scene_heads_grouped(
+    frozen: FrozenSceneActionHeads,
+    inputs: torch.Tensor,
+    starts: torch.Tensor,
+    action_scene_kinds: torch.Tensor,
+    *,
+    max_choices: int,
+) -> torch.Tensor:
+    """Single-pass CUDA-Graph-safe ActionHead scoring across all 4 scene kinds."""
+    from kernels._triton_actor import grouped_qk_rms_norm_fwd, grouped_rms_norm_fwd
+    from kernels._triton_cuda import triton_grouped_linear_by_row, triton_grouped_linear_swiglu_by_row
+
+    total_actions = inputs.shape[0]
+    if total_actions == 0:
+        return inputs.new_empty((0,), dtype=torch.float32)
+    num_scenes = len(SCENE_KINDS)
+    width = frozen.width
+    action_vecs, summaries = inputs.split(width, dim=-1)
+    normed_actions = grouped_rms_norm_fwd(
+        action_vecs, frozen.action_norm_w, action_scene_kinds, frozen.action_norm_eps,
+        out_dtype=torch.bfloat16,
+    )
+    pair = torch.cat((normed_actions, summaries.to(torch.bfloat16)), dim=-1)
+    stream = triton_grouped_linear_swiglu_by_row(
+        pair, frozen.scorer_in_w.mT, action_scene_kinds, num_experts=num_scenes,
+    )
+    normed = grouped_rms_norm_fwd(
+        stream, frozen.norm_w, action_scene_kinds, frozen.norm_eps, out_dtype=torch.bfloat16,
+    )
+    qkv = triton_grouped_linear_by_row(
+        normed, frozen.qkv_w.mT, action_scene_kinds, num_experts=num_scenes,
+    ).reshape(total_actions, 3, frozen.heads, frozen.head_width)
+    qkv = grouped_qk_rms_norm_fwd(
+        qkv, frozen.q_norm_w, frozen.k_norm_w, action_scene_kinds,
+        frozen.q_norm_eps, frozen.k_norm_eps, inplace=True,
+    )
+    attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, width)
+    h = stream + triton_grouped_linear_by_row(
+        attended, frozen.out_w.mT, action_scene_kinds, num_experts=num_scenes,
+    )
+    ffn_h = grouped_rms_norm_fwd(
+        h, frozen.ffn_norm_w, action_scene_kinds, frozen.ffn_norm_eps, out_dtype=torch.bfloat16,
+    )
+    act = triton_grouped_linear_swiglu_by_row(
+        ffn_h, frozen.ffn_in_w.mT, action_scene_kinds, num_experts=num_scenes,
+    )
+    h = h + triton_grouped_linear_by_row(
+        act, frozen.ffn_out_w.mT, action_scene_kinds, num_experts=num_scenes,
+    )
+    kinds_l = action_scene_kinds.long()
+    raw_scores = (
+        (h.float() * frozen.scorer_out_w.index_select(0, kinds_l)).sum(-1)
+        + frozen.scorer_out_b.index_select(0, kinds_l)
+    )
+    return _apply_logit_softcap(raw_scores, frozen.logit_softcap)
+
+
 def score_static_scene_heads(
     heads: Mapping[str, ActionHead],
     inputs: torch.Tensor,
@@ -594,19 +746,32 @@ def score_static_scene_heads(
     max_choices: int,
     compute_dtype: torch.dtype,
     fixed_scene: str | None = None,
+    frozen_heads: FrozenSceneActionHeads | None = None,
 ) -> torch.Tensor:
     """CUDA-Graph-safe static dispatch across the 4 scene ActionHeads.
 
     Inside a captured CUDA Graph, ``action_scene_kinds`` is an on-device tensor
-    whose values change across replays. Dynamic bucketing or host inspection
-    would break graph capture or introduce host syncs, so mixed-scene replays
-    evaluate all 4 heads with fixed shapes and gather by ``action_scene_kinds``.
+    whose values change across replays. On CUDA BF16 with ``frozen_heads``, all
+    4 scene heads are evaluated in a single grouped pass with 1 varlen attention
+    call instead of 4 separate head passes. On CPU, non-BF16, or without
+    ``frozen_heads``, falls back to evaluating all 4 heads and gathering.
     When a static frame is known out-of-band to belong to one scene, callers
     may pass ``fixed_scene`` to run only that head with identical output.
     """
     if fixed_scene is not None:
         return heads[fixed_scene].score_static(
             inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype,
+        )
+    if (
+        frozen_heads is not None
+        and frozen_heads.active
+        and inputs.is_cuda
+        and compute_dtype == torch.bfloat16
+        and use_actor_kernels(inputs.device)
+        and frozen_heads.head_width % 8 == 0
+    ):
+        return _score_static_scene_heads_grouped(
+            frozen_heads, inputs, starts, action_scene_kinds, max_choices=max_choices,
         )
     per_scene = torch.stack(
         [

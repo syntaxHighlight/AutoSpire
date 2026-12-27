@@ -440,8 +440,15 @@ class SceneEncoder(nn.Module):
         members = select_rows(encoded_entities, int_t[i_mem]).to(proj_dtype)
         pile_ids = int_t[i_pile]
         base_q = select_rows(self.cold_pool_queries, pile_ids).to(proj_dtype)  # [G, S_cold, W]
-        hot_summary = torch.zeros((dec_slots, self._width), dtype=torch.float32, device=device)
-        hot_summary.index_add_(0, int_t[i_hot_dec], encoded_entities.float() * flt_t[f_hot_w][:, None])
+        if use_scene_kernels(device) and encoded_entities.dtype in (torch.float32, torch.bfloat16):
+            from kernels import _triton_actor
+
+            hot_summary = _triton_actor.weighted_scatter_add(
+                encoded_entities, int_t[i_hot_dec], flt_t[f_hot_w], dec_slots,
+            )
+        else:
+            hot_summary = torch.zeros((dec_slots, self._width), dtype=torch.float32, device=device)
+            hot_summary.index_add_(0, int_t[i_hot_dec], encoded_entities.float() * flt_t[f_hot_w][:, None])
         ctx_delta = policy_linear(self.cold_pool_ctx, hot_summary.to(proj_dtype))
         group_ctx = select_rows(ctx_delta, int_t[i_cold_dec])
         q_in = base_q + group_ctx[:, None, :]
@@ -469,7 +476,7 @@ class SceneEncoder(nn.Module):
 
     def encode_scene_prepared(
         self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
-        *, include_cold: bool = True,
+        *, include_cold: bool = True, static_pad_sentinel: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, ...]]:
         starts = prepared.starts
         if len(starts) == 1:
@@ -492,7 +499,13 @@ class SceneEncoder(nn.Module):
         projection_dtype = dtype if entities.is_cuda else torch.float32
 
         fused = use_scene_kernels(device) and total_rows > 0
-        cur = entities.float()
+        no_grad_inplace = fused and not torch.is_grad_enabled() and (fold_spec is not None or owner_spec is not None)
+        if entities.dtype != torch.float32:
+            cur = entities.float()
+        elif no_grad_inplace:
+            cur = entities.clone(memory_format=torch.contiguous_format)
+        else:
+            cur = entities.float()
         if fused:
             from kernels import _triton_actor
 
@@ -509,7 +522,7 @@ class SceneEncoder(nn.Module):
                 )
                 cur = _triton_actor.scatter_silu(
                     cur, policy_linear(self.fold_projection, inputs), int_t[i_src], flt_t[f_scale],
-                    kinds=kind_idx, bias=self.fold_kind_bias.weight,
+                    kinds=kind_idx, bias=self.fold_kind_bias.weight, inplace=no_grad_inplace,
                 )
             else:
                 order = 1.0 + self.fold_kind_scale(kind_idx).float() + flt_t[f_pos][:, None] * rel_pos_w
@@ -520,13 +533,33 @@ class SceneEncoder(nn.Module):
 
         if owner_spec is not None:
             i_rows, i_tags, i_slots, f_pos, _ = owner_spec
-            mapped_tags = select_rows(self.owner_tag_perm, int_t[i_tags].remainder(_OWNER_TAGS))
-            base_tag = select_rows(self.owner_tag_embedding.weight, mapped_tags).float()
-            slot_idx = int_t[i_slots]
-            scale = self.owner_tag_weight.float() + self.owner_rel_scale(slot_idx).float()
-            bias = self.owner_rel_bias(slot_idx).float()
-            pos_term = flt_t[f_pos][:, None] * self.owner_pos_weight.float()
-            cur = cur.index_add(0, int_t[i_rows], base_tag * scale + bias + pos_term)
+            if no_grad_inplace:
+                cur = _triton_actor.owner_scatter_add_inplace(
+                    cur,
+                    int_t[i_rows],
+                    int_t[i_tags],
+                    int_t[i_slots],
+                    flt_t[f_pos],
+                    self.owner_tag_perm,
+                    self.owner_tag_embedding.weight,
+                    self.owner_tag_weight,
+                    self.owner_rel_scale.weight,
+                    self.owner_rel_bias.weight,
+                    self.owner_pos_weight,
+                    skip_row=(total_rows - 1) if static_pad_sentinel else -1,
+                )
+            else:
+                mapped_tags = select_rows(self.owner_tag_perm, int_t[i_tags].remainder(_OWNER_TAGS))
+                base_tag = select_rows(self.owner_tag_embedding.weight, mapped_tags).float()
+                slot_idx = int_t[i_slots]
+                scale = self.owner_tag_weight.float() + self.owner_rel_scale(slot_idx).float()
+                bias = self.owner_rel_bias(slot_idx).float()
+                pos_term = flt_t[f_pos][:, None] * self.owner_pos_weight.float()
+                owner_msg = base_tag * scale + bias + pos_term
+                row_idx = int_t[i_rows]
+                if static_pad_sentinel:
+                    owner_msg = owner_msg * (row_idx != total_rows - 1).to(owner_msg.dtype)[:, None]
+                cur = cur.index_add(0, row_idx, owner_msg)
 
         encoded_entities = policy_norm(self.output_norm, cur).to(dtype)
         if include_cold and cold_spec is not None:
