@@ -12,7 +12,7 @@ parent: code-quality-remediation
 
 关联规格：[code-quality-remediation.md](../specs/code-quality-remediation.md)（对应审计 `#05`）。
 
-> **合入时机约束**：本工单更新检查点中优化器专家活跃状态的张量契约（按 `AGENTS.md` 不保留旧格式兼容分支），须等当前在线 `g4-l8-d384-64x4-4096-20261226` 续训收官后再合入主线，避免阻断从 `round-6144` / `round-8192` 续训。
+> **合入时机约束**：本工单更新检查点中优化器专家活跃状态的张量契约（按 `AGENTS.md` 不保留旧格式兼容分支）。由于后续将通过 V3 独立蒸馏实验切换新模型（蒸馏仅读取旧检查点 `model.pt` + `checkpoint.json`，不读 `optimizer.pt`），本工单已整合进 [task-046.md](task-046.md) 随角色+场景双专家优化器一并实施并验证关闭。
 
 ## 目标与上下文
 
