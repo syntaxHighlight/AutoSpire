@@ -29,11 +29,6 @@ _GPU_FIELDS: tuple[str, ...] = tuple(_METRICS_CFG["gpu"])
 _OPTIMIZATION_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["optimization"])
 _CRITIC_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["critic"])
 _SIGNAL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["signal"])
-_DISTILL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG.get("distill", ()))
-_DISTILL_PHASE_CODES: dict[str, float] = {
-    "teacher_rollout": 0.0,
-    "student_dagger": 1.0,
-}
 _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
     (rule["namespace"], tuple(rule["keywords"])) for rule in _METRICS_CFG["namespace_rules"]
 )
@@ -46,13 +41,12 @@ _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_native_progress", "native_progress", "valid_runs", "planned_runs",
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
-    "did_update", "optimizer_updates", "round", "distill_phase",
-    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS, *_DISTILL_FIELDS)),
+    "did_update", "optimizer_updates", "round",
+    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS)),
 })
 
 _IGNORED_STARTED_KEYS = frozenset({
     "type", "timestamp", "experiment", "run_id", "learner_session", "model_configuration",
-    "teacher_model_configuration",
     "vocabulary", "started_at", "device", "checkpoint", "restored_from", "resumed_from",
     "completed_rounds", "completed_updates", "policy_id", "mode", "commit", "adjustment_note",
 })
@@ -97,7 +91,7 @@ def _extract_model_scale(model_cfg: object) -> dict[str, Any]:
     scene_layers = model_cfg.get("sceneLayers")
     if isinstance(scene_layers, str) and scene_layers.strip():
         try:
-            actor_layers, _ = parse_scene_schedule(scene_layers)
+            actor_layers = parse_scene_schedule(scene_layers)
             layers = len(actor_layers)
         except ValueError:
             layers = None
@@ -144,12 +138,6 @@ def _finite(value: object) -> float | None:
 
 def _is_finite_number(value: object) -> bool:
     return type(value) is int or (isinstance(value, float) and isfinite(value))
-
-
-def _encode_distill_phase(value: object) -> float | None:
-    if isinstance(value, str):
-        return _DISTILL_PHASE_CODES.get(value)
-    return _finite(value)
 
 
 def _sanitize_config_scalar(value: object) -> tuple[bool, str | int | float | bool | None]:
@@ -631,14 +619,9 @@ class RunCache:
             "throughput_dec_s": _metric_at("sys/throughput_dec_s"),
             "gpu_peak_gib": _metric_at("sys/gpu_peak_gib"),
             "critic_ev": _metric_at("critic/explained_variance"),
-            "difference_loss": _metric_at("opt/difference_loss"),
             "round_interval_s": _metric_at("sys/round_interval_s"),
             "elapsed_seconds": self.round_elapsed[idx] if idx < len(self.round_elapsed) else None,
         }
-        if (distill_kl := _metric_at("distill/policy_kl")) is not None:
-            self.latest_kpi["distill_policy_kl"] = distill_kl
-        if (distill_bce := _metric_at("distill/critic_bce")) is not None:
-            self.latest_kpi["distill_critic_bce"] = distill_bce
 
     @staticmethod
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
@@ -777,20 +760,8 @@ class RunCache:
             values["core/act1_boss_win_rate"] = boss / valid if boss is not None else None
             values["core/act2_boss_win_rate"] = boss2 / valid if boss2 is not None else None
 
-        is_distill = (
-            self.config.get("mode") == "distill"
-            or "distill_phase" in summary
-            or "distill_policy_kl" in summary
-        )
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
-            val = _finite(summary.get(src))
-            if not is_distill or val is not None:
-                values[dst] = val
-        for src, dst in _DISTILL_FIELDS:
-            if (distill_val := _finite(summary.get(src))) is not None:
-                values[dst] = distill_val
-        if (phase_val := _encode_distill_phase(summary.get("distill_phase"))) is not None:
-            values["distill/phase"] = phase_val
+            values[dst] = _finite(summary.get(src))
 
         buckets = summary.get("credit_diagnostics")
         if isinstance(buckets, dict):

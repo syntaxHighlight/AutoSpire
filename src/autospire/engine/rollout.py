@@ -15,7 +15,6 @@ from autospire.engine.native_frame import (
     _ROLES,
     BorrowedFrame,
     BorrowedTrajectory,
-    NativePairs,
     select_rows,
     selected_row_columns,
 )
@@ -39,7 +38,7 @@ from autospire.representation.scene_layout import (
 
 if TYPE_CHECKING:
     from autospire.engine.training_vocabulary import InstalledVocabulary
-    from autospire.recipes import DecisionRecipes, RecipeRowGroup
+    from autospire.recipes import DecisionRecipes
     from autospire.representation.recipe_steps import RecipeStep
 
 __all__ = [
@@ -51,7 +50,6 @@ __all__ = [
     "BorrowedTrajectory",
     "FusedSettled",
     "LeasedBatchSlots",
-    "NativePairs",
     "NativeRollout",
     "NativeScene",
     "Root",
@@ -152,14 +150,12 @@ class Root:
             return None
         return scene_layout_from_native(self._frame, self._opening, depth)
 
-    def take_settled(
-        self, before_frame: BorrowedFrame, after_entities: RecipeRowGroup, depth: int,
-    ) -> FusedSettled | None:
+    def take_settled(self, depth: int) -> FusedSettled | None:
         settled_obj = self._settled
         if settled_obj is None or self._frame is None:
             return None
         self._settled = None
-        return decode_settled(settled_obj, before_frame, self._frame, after_entities, depth)
+        return decode_settled(settled_obj, self._frame, depth)
 
     def decision(self) -> DecisionRecipes:
         if self.failure:
@@ -248,7 +244,6 @@ class NativeRollout:
         retries: int = 1,
         capacity: int,
         scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
-        need_successor: bool = True,
     ) -> NativeRollout:
         self = cls.__new__(cls)
         self.number = next(_rounds)
@@ -291,7 +286,6 @@ class NativeRollout:
                 retries,
                 privileged,
                 scene_depth,
-                need_successor,
             )
         except RuntimeError as exc:
             raise EngineError(str(exc)) from exc

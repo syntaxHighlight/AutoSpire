@@ -8,7 +8,7 @@ from autospire.representation.preview_parameters import detailed_parameter_break
 
 def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     config = ModelConfig.from_json({
-        "width": 24, "heads": 3, "sceneLayers": "ABA | CD",
+        "width": 24, "heads": 3, "sceneLayers": "ABA",
         "critic": {"layers": 1},
     })
     fixed, fixed_sub = detailed_parameter_breakdown(config, training=True)
@@ -21,15 +21,15 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     resolved = parameter_breakdown(config, training=True, vocabulary_size=5100, critic_move_count=21)
     assert resolved == {**fixed, "embedding": fixed["embedding"] + 5100 * 24, "critic": fixed["critic"] + 21 * 24}
     assert parameter_breakdown(config, training=False, vocabulary_size=5100, critic_move_count=21) == {
-        **resolved, "critic": 0, "successor_scene": 0,
+        **resolved, "critic": 0,
     }
 
 
 @pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers"), [
-    ("ABAC | D", 1, 0),
-    ("ABAB | EF", 1, 0),
-    ("[A-D] | E", 1, 1),
-    ("ABA | CDD", 2, 3),
+    ("ABAC", 1, 0),
+    ("ABAB", 1, 0),
+    ("[A-D]", 1, 1),
+    ("ABA", 2, 3),
 ])
 def test_parameter_breakdown_matches_model_weights(
     schedule: str, critic_layers: int, readout_layers: int,
@@ -56,9 +56,8 @@ def test_parameter_breakdown_matches_model_weights(
         "action_scoring": (
             "operation_embeddings.", "role_embeddings.",
             "scalar_weight", "position_weight",
-            "action_head.",
+            "scene_action_heads.",
         ),
-        "successor_scene": ("successor_head.", "removed"),
         "critic": ("critic.",),
     }
     assert {group: sum(size for name, size in weights.items() if name.startswith(prefixes))
@@ -67,14 +66,14 @@ def test_parameter_breakdown_matches_model_weights(
 
     sampling = parameter_breakdown(config, training=False, vocabulary_size=vocabulary_size, critic_move_count=move_count)
     assert sum(sampling.values()) == sum(size for name, size in weights.items()
-                                         if not name.startswith((*groups["successor_scene"], "critic.")))
+                                         if not name.startswith("critic."))
 
 
 def test_parameter_breakdown_matches_character_expert_model_weights() -> None:
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     config = ModelConfig.from_json({
-        "width": 32, "heads": 4, "sceneLayers": "[A-D] | E",
+        "width": 32, "heads": 4, "sceneLayers": "[A-D]",
         "precision": "bfloat16", "critic": {"layers": 1},
         "characterExperts": {
             "layers": "[C-D]", "sharedWidth": 48, "expertWidth": 48,
@@ -100,7 +99,7 @@ def test_architecture_digest_and_preview_critic_aux_outputs() -> None:
     from autospire.representation.preview import render_model_preview
 
     config = ModelConfig.from_json({
-        "width": 32, "heads": 4, "sceneLayers": "AB | C",
+        "width": 32, "heads": 4, "sceneLayers": "AB",
         "critic": {"layers": 1},
     })
     assert len(config.architecture_digest) == 64
@@ -110,7 +109,8 @@ def test_architecture_digest_and_preview_critic_aux_outputs() -> None:
     outputs = [port["name"] for port in doc["modules"][0]["outputs"]]
     assert "act1_boss_logit" in outputs
     assert "act2_boss_logit" in outputs
-    assert "act3_boss_logit" in outputs
+    assert "act3_boss1_logit" in outputs
+    assert "act3_boss2_logit" in outputs
 
 
 def test_static_bucket_specs_propagate_to_layout() -> None:

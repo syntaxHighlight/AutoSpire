@@ -12,7 +12,7 @@ from autospire.engine import EngineError
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+from autospire.representation.recipe_steps import RecipeStep
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor" / "spire-sim"
@@ -152,7 +152,7 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     torch.manual_seed(37)
-    model = recipe_policy(vocabulary.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(vocabulary.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout(
         vocabulary, [("SILENT", "test2", 0)], workers=1, capacity=1, privileged=True,
         max_steps=500, timeout_ms=5000, retries=0,
@@ -182,13 +182,8 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
         assert not root.failure
         after = root.decision()
         assert after.native_frame is not None
-        continuity = after.native_frame.continuity(decision.revision, after.revision)
         total += root.view.native_steps
-        targets = RecipeTargets(
-            tuple(a for a, _ in continuity.pairs), after.entities,
-            tuple(b for _, b in continuity.pairs), continuity.removed_rows, _from_native=True,
-        )
-        steps.append(RecipeStep(decision, 0, targets, after=after))
+        steps.append(RecipeStep(decision, 0, after=after))
     run.close()
     # An optional two-card selection produces two independent policy observations.
     first, second = next(
@@ -202,15 +197,13 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     assert ("selection", 1) in second.decision.sections
     edge, = (edge for edge in second.decision.relations if edge.kind == "selected")
     assert edge.position == 0
-    pairs = dict(zip(first.targets.before_rows, first.targets.target_rows, strict=True))
-    assert pairs[0] == 0  # Stable player row.
     assert all(edge.target != arg.value for action in second.decision.routes.actions for arg in action.operands)
     assert root.view.outcome in (1, 2) and not root.view.has_critic
     assert root.position == len(steps)
     recorded = root.trajectory(steps).logps(steps)
     assert recorded == tuple(probabilities)
     with torch.no_grad():
-        request = (steps, tuple(selection_positions), (True,) * len(selection_positions), False)
+        request = (steps, tuple(selection_positions), (True,) * len(selection_positions))
         replay = model.training_batch_losses((request,)).log_probs
     assert replay.tolist() == pytest.approx([recorded[i] for i in selection_positions], abs=1e-5)
     stats = run.stats()
@@ -278,7 +271,7 @@ def test_online_round_isolates_failed_slot_and_releases_arena(
         monkeypatch.setattr(NativeRollout, "submit_batch", fail_first_slot)
         options = EngineOptions(repository=ROOT, fork=FORK)
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
-        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A"), device="cpu")
         async with (
             RecipeCollector(options, 2) as collector,
             RecipeActor(model, width=2, wait_seconds=.002, work_limit=65536) as actor,
@@ -313,7 +306,7 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
     async def exercise() -> None:
         options = EngineOptions(repository=ROOT, fork=FORK)
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
-        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A"), device="cpu")
         loop_thread = get_ident()
         seen: set[str] = set()
         original_take = NativeRollout.take_batch
@@ -358,7 +351,7 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
 
     async def exercise() -> None:
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
-        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A"), device="cpu")
         options = EngineOptions(repository=ROOT, fork=FORK)
         async with (
             RecipeCollector(options, 1) as collector,
@@ -400,7 +393,7 @@ def test_capture_propagates_actor_failure(
 
     async def exercise() -> None:
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
-        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, "A"), device="cpu")
         monkeypatch.setattr(model, "sample_roots_arrays", fail_sampling)
         options = EngineOptions(repository=ROOT, fork=FORK)
         async with (
@@ -438,7 +431,7 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
     torch.manual_seed(909)
     model = recipe_policy(
         vocabulary.plan.table_size,
-        ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1)),
+        ModelConfig(16, 2, "A", critic=CriticConfig(layers=1)),
         critic_move_count=len(vocabulary.moves),
         device="cpu",
     )
@@ -495,19 +488,14 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
             episode.critic_inputs, episode.critic_credit, episode.boss_cleared, character="Ironclad",
         )
         options = RLOOOptions()
-        assert options.difference_enabled
         planned, tied, policy_decisions = prepare_episodes(
-            [[rollout_a, rollout_b]], [episode.steps], options, debug_validation=True,
+            [[rollout_a, rollout_b]], options, debug_validation=True,
         )
         assert tied == 0 and policy_decisions == 2 * sum(s.has_choice for s in episode.steps)
-        expected_covered = tuple(len(s.visible_target_rows) > 0 for s in episode.steps)
-        assert planned[0].covered == expected_covered
-        assert planned[2].covered == expected_covered
-        assert tuple(s.has_visible_targets for s in episode.steps) == expected_covered
 
         memory = model.training_memory(0, 0)
         work = round_work(model, planned, memory)
-        assert len(work.episodes) == 3
+        assert len(work.episodes) == 2
         cols = PlanningCounts.columns([s.planning for s in episode.steps])
         assert cols.public_rows.size == n and int(cols.public_rows.min()) > 0
         assert int(cols.roots.min()) > 0
@@ -515,12 +503,11 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
         # Model training batch preparation & evaluation run cleanly on the settled tuple.
         positions = tuple(range(n))
         choices = tuple(s.has_choice for s in episode.steps)
-        req = ((episode.steps, positions, choices, True),)
+        req = ((episode.steps, positions, choices),)
         with torch.no_grad():
             prep = model.prepare_training_batch(req)
             out = model.training_batch_losses(req, prepared=prep)
         assert torch.isfinite(out.log_probs).all()
-        assert torch.isfinite(out.differences).all()
         assert torch.isfinite(out.entropies).all()
 
         # Borrowed native storage survives batch.release() and rollout close.
@@ -539,14 +526,13 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
             batching={},
             scene_compile={},
             groups=[[rollout_a, rollout_b]],
-            auxiliary=[episode.steps],
             sources=["r0", "r0"],
             curriculum_observations=[],
             visible_round=VisibleRound(model.device, 16, 8),
             precomputed=work,
         )
         batch.release()
-        assert batch.groups == [] and batch.auxiliary == [] and batch.precomputed is None
+        assert batch.groups == [] and batch.precomputed is None
         del rollout_a, rollout_b, planned, work, req, prep, out, episode, attempt, completed_slots
     finally:
         run.close()
@@ -656,76 +642,3 @@ def test_submit_batch_binds_identity_rejects_stale_foreign_and_partial_invalid(
     finally:
         run_a.close()
         run_b.close()
-
-
-def test_map_travel_preserves_visible_node_continuity_and_combat_hides_map_targets(
-    vocabulary: InstalledVocabulary,
-) -> None:
-    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
-    from autospire.rollouts.native_steps import _materialize_raw_steps
-
-    run = NativeRollout.new_batched(
-        vocabulary,
-        [("Ironclad", "quality-visible-map", 0, "r0", 0, 101, True, False)],
-        workers=1, capacity=1, privileged=False, max_steps=60, timeout_ms=5000, retries=0,
-        scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
-    )
-    completed_slots = []
-    try:
-        while True:
-            batch_obj, completed, done = run.take_batch(1, 1, 65536, 50)
-            completed_slots.extend(completed)
-            if batch_obj is not None:
-                # In combat prefer first play_card, otherwise pick ordinal 0 (reproduces audit #18).
-                item = batch_obj.to_eager_inputs()[0]
-                raw_frame = item[7]
-                ordinal = 0
-                if raw_frame.in_combat:
-                    from autospire.engine.rollout import BorrowedFrame
-
-                    routes = BorrowedFrame(raw_frame).decision("probe").routes
-                    assert routes is not None
-                    for i, act in enumerate(routes.actions):
-                        if act.operation == "play_card":
-                            ordinal = i
-                            break
-                run.submit_batch(batch_obj, [ordinal], [-0.5], None)
-            if done and not batch_obj:
-                break
-        assert len(completed_slots) == 1
-        steps = _materialize_raw_steps(
-            completed_slots[0].materialize_steps(),
-            engine=run,
-            key_prefix="r0:",
-            character="Ironclad",
-            ascension=0,
-            privileged=False,
-            audit=False,
-            scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
-        ).steps
-        noncombat_travel_map_pairs = []
-        combat_travel_map_targets = []
-        for step in steps:
-            if step.action.operation != "travel" or step.after is None:
-                continue
-            after_sec_ranges: dict[str, range] = {}
-            pos = 0
-            for name, cnt in step.after.sections:
-                after_sec_ranges[name] = range(pos, pos + cnt)
-                pos += cnt
-            map_range = after_sec_ranges.get("map_nodes", range(0, 0))
-            paired_map_rows = [r for r in step.visible_target_rows if r in map_range]
-            if "combat" in after_sec_ranges:
-                combat_travel_map_targets.append(len(paired_map_rows))
-            else:
-                noncombat_travel_map_pairs.append(len(paired_map_rows))
-        assert noncombat_travel_map_pairs, "expected at least one non-combat travel step"
-        assert max(noncombat_travel_map_pairs) >= 1, (
-            f"expected continuously visible map nodes to pair across non-combat travel, got {noncombat_travel_map_pairs}"
-        )
-        assert combat_travel_map_targets, "expected at least one travel-into-combat step"
-        assert all(cnt == 0 for cnt in combat_travel_map_targets), (
-            f"expected zero visible map targets when entering combat, got {combat_travel_map_targets}"
-        )
-    finally:
-        run.close()

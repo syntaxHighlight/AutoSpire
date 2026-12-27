@@ -56,7 +56,6 @@ class OptimizerConfigError(ValueError):
 
 
 _ADAMW_ONLY_LINEAR_WEIGHTS = frozenset({
-    "critic.readout.weight",
     "critic.readout_combat.weight",
     "critic.readout_between.weight",
 })
@@ -433,19 +432,17 @@ class MoonlightOptimizer:
             prefix = f"{'muon' if muon else 'adamw'}.{name}"
             slots = ("momentum_buffer",) if muon else ("exp_avg", "exp_avg_sq", "step")
             expert_key = self._expert_by_name.get(name)
-            # RLOO fills missing ordinary gradients with zeros. Only absent experts
-            # and annealed-off successor parameters may skip a step.
-            is_successor = name.startswith("successor_head.") or name == "removed"
+            # RLOO fills missing ordinary gradients with zeros; only absent experts may skip a step.
             if not step or (training_checkpoint and expert_key is not None and expert_key not in active):
                 continue
-            if (not training_checkpoint or is_successor) and not any(f"{prefix}.{slot}" in remaining for slot in slots):
+            if not training_checkpoint and not any(f"{prefix}.{slot}" in remaining for slot in slots):
                 continue
             local = 0
             if not muon:
                 local = _read_adamw_step(remaining, f"{prefix}.step")
                 if not 1 <= local <= step:
                     raise OptimizerConfigError(f"Checkpoint {prefix}.step={local} must be in [1, {step}]")
-                if training_checkpoint and not is_successor and local != counts.setdefault(expert_key, local):
+                if training_checkpoint and local != counts.setdefault(expert_key, local):
                     raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {counts[expert_key]}")
             values: dict[str, torch.Tensor] = {}
             for slot in slots:

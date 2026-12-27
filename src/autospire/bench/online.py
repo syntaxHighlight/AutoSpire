@@ -166,9 +166,6 @@ def _round(
         **{k: summary[k] for k in (
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_return",
             "actor_gradient_norm", "actor_gradient_clip_scale", "critic_gradient_norm", "critic_gradient_clip_scale",
-            
-            "difference_loss", "difference_grad_cos", "difference_grad_conflict_fraction",
-            "difference_grad_raw_ratio", "difference_grad_effective_ratio",
         )},
         "critic_visible": summary.get("critic_visible"),
         **({"memory_calibrator": summary["memory_calibrator"]} if "memory_calibrator" in summary else {}),

@@ -797,7 +797,7 @@ def _put_complete_ckpt(
             ).read_bytes()
         return
     manifest: dict[str, Any] = {
-        "format": "autospire-checkpoint-v5",
+        "format": "autospire-checkpoint-v6",
         "completed_rounds": round_number,
         "model": {"width": 16},
         "vocabulary": {"recipeVocabularyID": "vocab-1", "tableSize": 100},

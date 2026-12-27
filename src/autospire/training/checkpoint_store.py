@@ -576,15 +576,14 @@ def open_readonly_checkpoint(
             shutil.rmtree(temp_root, ignore_errors=True)
         return
 
-    # Fall back to standard local run categories (`train`, `distill`).
-    for category in ("train", "distill"):
-        run_dir = Path(".local/runs") / category / exp_name
-        checkpoints_dir = run_dir / "checkpoints"
-        if checkpoints_dir.is_dir():
-            if round_number is not None:
-                yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
-            else:
-                yield _resolve_local_readonly_checkpoint(checkpoints_dir)
-            return
+    # Fall back to the local `train` run category.
+    run_dir = Path(".local/runs") / "train" / exp_name
+    checkpoints_dir = run_dir / "checkpoints"
+    if checkpoints_dir.is_dir():
+        if round_number is not None:
+            yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
+        else:
+            yield _resolve_local_readonly_checkpoint(checkpoints_dir)
+        return
 
     raise CheckpointError(f"Could not find checkpoint source: {source_str}")

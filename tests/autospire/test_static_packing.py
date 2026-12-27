@@ -79,8 +79,8 @@ def test_root_routes_static_padding_and_overflow() -> None:
         root.sampling.uniforms, root.sampling.width, 16, out=_alloc_out(static_actions_layout(16)),
     )
     assert padded is not None
-    pairs, arguments, starts, draws = padded
-    assert all(c.dtype == np.int32 for c in (pairs, arguments, starts))
+    pairs, arguments, starts, draws, scene_kinds = padded
+    assert all(c.dtype == np.int32 for c in (pairs, arguments, starts, scene_kinds))
     assert draws.dtype == np.float32
     np.testing.assert_array_equal(draws[:2], root.sampling.uniforms)
     np.testing.assert_array_equal(np.diff(starts), [1, 3] + [1] * 14)
@@ -143,7 +143,10 @@ def test_static_action_graph_replays_tail_and_refreshed_weights(bucket: int, cho
             model.operation_embeddings.weight[0].add_(2.5)
             model.publish_compute_weights("all")
         graph.replay()
-        states = model.action_head.score_decisions(
+        from autospire.torch_model.action_head import score_decisions_with_heads
+
+        states = score_decisions_with_heads(
+            model.scene_action_heads,
             items,
             device=model.device,
             entity_offset=model._entity_offset,
@@ -201,7 +204,7 @@ def _backbone_model() -> RecipePolicy:
 
     return RecipePolicy(
         16, 64, operations=OPERATIONS, roles=ROLES, compute_dtype=torch.bfloat16,
-        heads=4, schedule="AB | C",
+        heads=4, schedule="AB",
         character_experts=CharacterExpertsConfig(layers="B", shared_width=64, expert_width=32, characters=("A", "B")),
     ).eval()
 

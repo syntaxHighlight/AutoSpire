@@ -1,4 +1,4 @@
-"""Precision boundaries across replay, the EMA teacher and the value head."""
+"""Precision boundaries across replay and the value head."""
 
 import numpy as np
 import pytest
@@ -27,7 +27,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     torch.manual_seed(942)
     model = RecipePolicy(
         32, 32, operations=OPERATIONS, roles=ROLES,
-        heads=4, schedule="AB | C",
+        heads=4, schedule="AB",
         compute_dtype=torch.bfloat16,
         critic=CriticConfig(layers=2, readout_layers=2),
     ).to(device)
@@ -35,14 +35,11 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 
     frames: list[DecisionRecipes] = []
     for i in range(4):
-        prev = frames[-1] if frames else None
         frames.append(native_decision(
             str(i), [[0], [i + 1], [7]],
             sections=(("hand", 3),),
             relations=(RecipeRelation(1, 2, "parameter", 1),),
             actions=actions,
-            previous=prev,
-            pairs=((1, 1),) if prev is not None else None,
         ))
     steps = tuple(
         native_step(before, after, 1)
@@ -52,7 +49,6 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
         CriticInputs(f.revision, CriticDrawOrder(np.array([2], np.uint32), np.array([1], np.uint32)), None, None, None, None)
         for f in frames[:-1]
     )
-    model.scene_ema_parameters()
     recorded = []
     with model.frozen_weights():
         for current in frames[:-1]:
@@ -60,7 +56,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
             recorded.append(decision.root_log_probs[1])
 
     # Inspect actual matmul inputs. All linear calls except the two final logit
-    # projections should use BF16 on CUDA, including detached teacher calls.
+    # projections should use BF16 on CUDA.
     calls = []
     linear = F.linear
 
@@ -70,33 +66,33 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 
     monkeypatch.setattr(F, "linear", observe)
     outputs = model.training_batch_losses(
-        ((steps, (0, 1, 2), (True, True, True), True),), critic_inputs=private,
+        ((steps, (0, 1, 2), (True, True, True)),), critic_inputs=private,
     )
-    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3, 3)
+    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3, 4)
     assert all(
         column.dtype == torch.float32
-        for column in (outputs.log_probs, outputs.differences, outputs.entropies, outputs.critic_logits)
+        for column in (outputs.log_probs, outputs.entropies, outputs.critic_logits)
         if column is not None
     )
     assert (outputs.log_probs - torch.stack(recorded)).abs().max() < 0.005
     if device == "cuda":
-        assert any(not grad for _, _, _, grad in calls)
         for rows, weight_dtype, input_dtype, _ in calls:
-            expected = torch.float32 if rows in (1, model.critic.readout.out_features) else torch.bfloat16
+            expected = torch.float32 if rows in (1, 4) else torch.bfloat16
             assert weight_dtype == input_dtype == expected
 
     value_loss = F.binary_cross_entropy_with_logits(
-        outputs.critic_logits, torch.tensor([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], device=device),
+        outputs.critic_logits,
+        torch.tensor([[1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]], device=device),
     )
     assert value_loss.dtype == torch.float32
-    (value_loss.sum() + outputs.differences.sum() - outputs.log_probs.sum()).backward()
+    (value_loss.sum() - outputs.log_probs.sum()).backward()
     weights = dict(model.named_parameters())
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
         "entities.embedding", "entities.entity_ffn_out", "scene_encoder.output_norm", "scene_encoder.fold_projection",
         "critic.entity_projection",
-        "critic.readout_blocks.1", "critic.readout",
-        "action_head.scorer_in", "action_head.scorer_out", "successor_head.out",
+        "critic.readout_blocks_between.1", "critic.readout_between",
+        "scene_action_heads.meta.scorer_in", "scene_action_heads.meta.scorer_out",
     ):
         grad = weights[f"{name}.weight"].grad
         assert grad is not None and grad.dtype == torch.float32 and torch.isfinite(grad).all() and grad.any(), name
@@ -115,9 +111,6 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     ).to(device)
     actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
-    original = learner.scene_ema_parameters()
-    teacher = learner.successor_head._teacher
-    assert teacher is not None
     layout = SceneEncoding(
         4, None, None, (RecipeRelation(0, 3, "intent", 1),),
         _cold_groups=((0, (1, 2)),),
@@ -129,8 +122,8 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     def snapshot_pointers() -> list[int]:
         copies = []
         for layer in (
-            *actor.scene_encoder.projections, *teacher.scene_encoder.projections,
-            actor.action_head.scorer_in,
+            *actor.scene_encoder.projections,
+            *(head.scorer_in for head in actor.scene_action_heads.values()),
         ):
             assert layer.weight.dtype == torch.float32
             if device == "cuda":
@@ -155,7 +148,6 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
         layer.weight.neg_()
     learner.refresh_training_weights()
     install_actor_weights(actor, learner)
-    learner.advance_scene_ema(0.)
     assert snapshot_pointers() == pointers
     if device == "cuda":
         graph.replay()
@@ -164,10 +156,6 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     expected = learner.scene_encoder.encode_prepared(plan, inputs, columns)[0]
     assert not torch.equal(expected, initial)
     torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(teacher.scene_encoder.encode_prepared(plan, inputs, columns)[0], expected)
-    learner.load_scene_ema_parameters(original)
-    assert snapshot_pointers() == pointers
-    torch.testing.assert_close(teacher.scene_encoder.encode_prepared(plan, inputs, columns)[0], initial)
 
     with torch.enable_grad():
         encoded, cold, _ = actor.scene_encoder.encode_scene_prepared(plan, inputs, columns)

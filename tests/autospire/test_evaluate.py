@@ -22,7 +22,7 @@ from autospire.training.online import train_configured_online
 
 
 def _model_config() -> ModelConfig:
-    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4))
+    return ModelConfig(16, 2, "A", critic=CriticConfig(layers=1))
 
 
 def _training_fields(**overrides: JSONValue) -> JSONObject:
@@ -218,7 +218,7 @@ def test_load_sampling_policy_validates_character_experts(
 
     assert isinstance(installed_vocab, InstalledVocabulary)
     model_cfg = ModelConfig(
-        16, 2, "A | B",
+        16, 2, "A",
         character_experts=CharacterExpertsConfig(
             layers="A", shared_width=16, expert_width=16, characters=("Ironclad", "Silent"),
         ),

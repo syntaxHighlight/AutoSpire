@@ -192,7 +192,7 @@ def test_model_info_uses_project_model_without_training(
     config.mkdir()
     (config / "autospire.yaml").write_text("model: model.yaml\ntraining: missing.yaml\n")
     (config / "model.yaml").write_text(
-        "width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n"
+        "width: 16\nheads: 2\nsceneLayers: A\ncritic: {}\n"
         "noncombatMapDepth: 3\n"
     )
     monkeypatch.chdir(tmp_path)
@@ -212,7 +212,7 @@ def test_model_info_model_override_and_checkpoint_vocabulary(
     project = tmp_path / "project.yaml"
     project.write_text("model: missing.yaml\ntraining: missing.yaml\n")
     model = tmp_path / "model.yaml"
-    model.write_text("width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n")
+    model.write_text("width: 16\nheads: 2\nsceneLayers: A\ncritic: {}\n")
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "checkpoint.json").write_text(
@@ -493,13 +493,13 @@ def test_cli_parses_storage_watch_and_resume_rounds() -> None:
     assert watch_args.json is True
 
     resume_args = parser.parse_args([
-        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-48x4-g4-v2.yaml",
+        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-64x4-g4-v3.yaml",
         "--note", "raise criticLambda", "--storage", "s3://autospire",
     ])
     assert resume_args.command == "resume"
     assert resume_args.experiment == "exp1"
     assert resume_args.rounds == 8192
-    assert resume_args.training == Path("configs/training/rloo-48x4-g4-v2.yaml")
+    assert resume_args.training == Path("configs/training/rloo-64x4-g4-v3.yaml")
     assert resume_args.note == "raise criticLambda"
 
 
@@ -702,128 +702,6 @@ def _write_dummy_readonly_checkpoint(directory: Path, completed_rounds: int = 4)
     )
     (meta.directory / "optimizer.pt").unlink()
     return meta.directory
-
-
-def test_distill_cli_forwards_teacher_and_overrides_locally(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    teacher_dir = _write_dummy_readonly_checkpoint(tmp_path / "teacher" / "checkpoints", completed_rounds=6)
-    training_cfg = tmp_path / "distill.json"
-    training_cfg.write_text(json.dumps({
-        "rounds": 10,
-        "groupsPerRound": 1,
-        "groupSize": 2,
-        "trainingSeed": 1,
-        "learningRate": 0.001,
-        "engine": {
-            "fork": "vendor/spire-sim", "character": "Ironclad", "ascension": 0,
-            "decisionBudget": 100, "timeoutSeconds": 30,
-        },
-    }))
-    model_cfg = tmp_path / "model.yaml"
-    model_cfg.write_text("width: 16\nheads: 2\nsceneLayers: A\ncritic: {layers: 1}\n")
-
-    captured: dict[str, object] = {}
-
-    async def distill_online(
-        model: Path, training: Path, experiment: Path, *,
-        teacher: CheckpointMetadata,
-        teacher_source: str | None = None,
-        teacher_rollout_rounds: int = 32,
-        emit: Callable[[JSONValue], None],
-        debug_validation: bool = False,
-        checkpoint_store: Path | None = None,
-        checkpoint_every_rounds: int | None = None,
-        checkpoint_archive_every_rounds: int | None = None,
-        run_id: str | None = None,
-        mode: str | None = None,
-        commit: str | None = None,
-        adjustment_note: str | None = None,
-    ) -> None:
-        del emit, debug_validation, checkpoint_store, checkpoint_every_rounds, checkpoint_archive_every_rounds, commit
-        captured.update({
-            "model": model,
-            "training": training,
-            "training_rounds": json.loads(training.read_text())["rounds"],
-            "experiment": experiment,
-            "teacher_round": teacher.completed_rounds,
-            "teacher_source": teacher_source,
-            "teacher_rollout_rounds": teacher_rollout_rounds,
-            "run_id": run_id,
-            "mode": mode,
-            "note": adjustment_note,
-        })
-
-    distill_mod = ModuleType("autospire.training.distill")
-    monkeypatch.setattr(distill_mod, "distill_online", distill_online, raising=False)
-    monkeypatch.setitem(sys.modules, distill_mod.__name__, distill_mod)
-
-    exp = tmp_path / "distill-exp"
-    rc = main([
-        "distill", str(exp),
-        "--teacher", str(teacher_dir),
-        "--model", str(model_cfg),
-        "--training", str(training_cfg),
-        "--rounds", "5",
-        "--teacher-rollout-rounds", "2",
-        "--note", "smoke distill",
-    ])
-    assert rc == 0
-    assert captured["teacher_round"] == 6
-    assert captured["teacher_source"] == str(teacher_dir)
-    assert captured["teacher_rollout_rounds"] == 2
-    assert captured["training_rounds"] == 5
-    assert captured["mode"] == "distill"
-    assert captured["note"] == "smoke distill"
-
-    # Negative --teacher-rollout-rounds and non-positive --rounds are rejected cleanly.
-    assert main([
-        "distill", str(tmp_path / "bad-1"),
-        "--teacher", str(teacher_dir),
-        "--model", str(model_cfg),
-        "--training", str(training_cfg),
-        "--teacher-rollout-rounds", "-1",
-    ]) == 1
-    assert "--teacher-rollout-rounds" in capsys.readouterr().err
-
-    assert main([
-        "distill", str(tmp_path / "bad-2"),
-        "--teacher", str(teacher_dir),
-        "--model", str(model_cfg),
-        "--training", str(training_cfg),
-        "--rounds", "0",
-    ]) == 1
-    assert "--rounds" in capsys.readouterr().err
-
-
-def test_distill_cli_dispatches_to_gpu_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire import launcher
-
-    dispatched: dict[str, object] = {}
-
-    def fake_dispatch(**kwargs: object) -> int:
-        dispatched.update(kwargs)
-        return 0
-
-    monkeypatch.setattr(launcher, "dispatch", fake_dispatch)
-    rc = main([
-        "distill", "v3-distill-exp",
-        "--teacher", "v2-teacher-exp",
-        "--rounds", "192",
-        "--teacher-rollout-rounds", "32",
-        "--storage", "s3://autospire",
-        "--gpu", "G4",
-    ])
-    assert rc == 0
-    assert dispatched["gpu"] == ("g4",)
-    assert dispatched["storage"] == "s3://autospire"
-    assert dispatched["command"] == [
-        "distill", "v3-distill-exp",
-        "--teacher", "v2-teacher-exp",
-        "--rounds", "192",
-        "--teacher-rollout-rounds", "32",
-        "--storage", "s3://autospire",
-    ]
 
 
 def test_train_init_from_cli_and_resume_rejection(

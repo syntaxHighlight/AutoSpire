@@ -32,7 +32,7 @@ def _model() -> RecipePolicy:
     torch.manual_seed(905)
     return RecipePolicy(
         8, 8, operations=OPERATIONS, roles=ROLES,
-        critic=CriticConfig(layers=1, act_boss_heads=4), critic_move_count=2,
+        critic=CriticConfig(layers=1), critic_move_count=2,
     )
 
 
@@ -137,11 +137,11 @@ def test_rloo_releases_behavior_rows_before_joint_training(debug: bool) -> None:
     visible.seal()
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01))
     passes = []
-    with model.critic.readout.register_forward_hook(
+    with model.critic.readout_combat.register_forward_hook(
         lambda _layer, _args, logits: passes.append((logits.requires_grad, visible.rows.numel())),
     ):
         metrics = train_rloo(
-            model, optimizer, (group,), options=RLOOOptions(difference_grad_cap=0.0),
+            model, optimizer, (group,), options=RLOOOptions(),
             training_memory_budget_bytes=128 << 20, debug_validation=debug, visible_round=visible,
         )
     assert metrics.did_update and metrics.critic_decisions == 2

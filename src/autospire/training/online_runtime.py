@@ -154,12 +154,10 @@ class _OnlineBatch:
     batching: JSONObject
     scene_compile: JSONObject
     groups: list[list[Rollout[RecipeStep]]]
-    auxiliary: list[Sequence[RecipeStep]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
     visible_round: VisibleRound
     precomputed: object | None = None
-    planned_difference_enabled: bool | None = None
     owner_tag_perm: torch.Tensor | None = None
 
     @property
@@ -196,17 +194,8 @@ class _OnlineBatch:
             raise ValueError("Training batch exceeded configured asyncPipelineLag")
         off_policy = current.optimizer_updates != self.behavior.optimizer_updates
         round_opts = _round_options(round_index, options, state.adaptive_entropy, state.adaptive_schedules)
-        if (
-            self.precomputed is not None
-            and self.planned_difference_enabled is not None
-            and self.planned_difference_enabled != round_opts.difference_enabled
-        ):
-            self.precomputed = None
-        if not self.groups and (not round_opts.difference_enabled or not any(
-            any(step.has_visible_targets for step in steps)
-            for steps in self.auxiliary
-        )):
-            raise ValueError("No eligible RLOO group or usable successor targets")
+        if not self.groups:
+            raise ValueError("No eligible RLOO group")
         return off_policy, round_opts
 
     def metrics_payload(
@@ -232,7 +221,6 @@ class _OnlineBatch:
         # Drop the trajectory owners explicitly. The capture task may still
         # retain the batch, and free-threaded Python can defer its finalizer.
         self.groups.clear()
-        self.auxiliary.clear()
         self.precomputed = None
 
 
@@ -267,7 +255,7 @@ class _RoundExecutor:
         active_options = self.options if round_options is None else round_options
         try:
             metrics = self.train_step(
-                self.model, self.optimizer, batch.groups, options=active_options, auxiliary=batch.auxiliary,
+                self.model, self.optimizer, batch.groups, options=active_options,
                 debug_validation=self.debug_validation, training_memory_budget_bytes=self.memory_budget_bytes,
                 visible_round=batch.visible_round, calibrator=self.calibrator, off_policy=off_policy,
                 precomputed=batch.precomputed,
@@ -314,12 +302,6 @@ def _started_event(
     optimizer_settings: JSONObject = {
         event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
     }
-    has_active_subset = (
-        model_config.character_experts is not None
-        or model_config.scene_experts is not None
-        or model_config.scene_action_heads
-        or model_config.critic.domain_readouts
-    )
     return {
         "type": "rloo_started",
         "policy_id": version.policy_id,
@@ -343,17 +325,13 @@ def _started_event(
         "rollout_concurrency": configuration.rollout.concurrency,
         "training_memory_budget_mib": configuration.training_memory_budget_mib,
         "optimizer_updates": version.optimizer_updates,
-        "difference_grad_cap": options.difference_grad_cap,
         "checkpoint_every_rounds": checkpoint_every_rounds,
         "checkpoint_archive_every_rounds": checkpoint_archive_every_rounds,
         "parameter_count": sum(value.numel() for value in model.parameters()),
-        **({"active_parameter_count": model.active_parameter_count()} if has_active_subset else {}),
+        "active_parameter_count": model.active_parameter_count(),
         "elapsed_seconds": elapsed_seconds,
         **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
         **({"scene_experts": model_config.scene_experts.to_json()} if model_config.scene_experts is not None else {}),
-        "scene_action_heads": model_config.scene_action_heads,
-        "critic_act_boss_heads": model_config.critic.act_boss_heads,
-        "critic_domain_readouts": model_config.critic.domain_readouts,
         **optimizer_settings,
         "weight_decay": configuration.optimizer.weight_decay,
         "critic_learning_rate_multiplier": configuration.optimizer.critic_learning_rate_multiplier,
@@ -369,11 +347,6 @@ def _started_event(
         "ppo_epochs": options.ppo_epochs,
         "pure_victory": options.pure_victory,
         **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
-        **(
-            {"difference_min_cold_start_rounds": options.difference_min_cold_start_rounds}
-            if options.difference_min_cold_start_rounds is not None else {}
-        ),
-        "difference_anneal_rounds": options.difference_anneal_rounds,
         **(
             {"adaptive_entropy": options.adaptive_entropy.to_json()}
             if options.adaptive_entropy is not None else {}

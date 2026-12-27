@@ -47,9 +47,6 @@ def native_frame(
     outcome: int = 0,
     in_combat: int = 0,
     player_hp_fraction: float = -1.0,
-    previous: DecisionRecipes | None = None,
-    pairs: Sequence[tuple[int, int]] | None = None,
-    removed: Sequence[int] | None = None,
 ) -> BorrowedFrame:
     from tests.autospire._native_support import native_frame as _native_frame
 
@@ -65,9 +62,6 @@ def native_frame(
         outcome=outcome,
         in_combat=in_combat,
         player_hp_fraction=player_hp_fraction,
-        previous=previous,
-        pairs=pairs,
-        removed=removed,
     )
 
 
@@ -85,9 +79,6 @@ def native_decision(
     outcome: int = 0,
     in_combat: int = 0,
     player_hp_fraction: float = -1.0,
-    previous: DecisionRecipes | None = None,
-    pairs: Sequence[tuple[int, int]] | None = None,
-    removed: Sequence[int] | None = None,
 ) -> DecisionRecipes:
     from tests.autospire._native_support import native_decision as _native_decision
 
@@ -104,9 +95,6 @@ def native_decision(
         outcome=outcome,
         in_combat=in_combat,
         player_hp_fraction=player_hp_fraction,
-        previous=previous,
-        pairs=pairs,
-        removed=removed,
     )
 
 

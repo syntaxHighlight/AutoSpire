@@ -73,7 +73,7 @@
 整体验收条件：
 - [x] (`task-056`, US-1/US-5) 在删除 V3 代码前落地 `autospire-bootstrap-v1` 软标签导出器并验证与确定性重放的动作数/序号严格一致；完成 `CPython 3.14t + torch 2.15` 下 `liger-kernel`、`torch._grouped_mm` 与区域 `torch.compile` 的可行性实测并记录结论。
 - [x] (`task-057`, US-4) Rust 原生引擎移除 `Settlement::Proof`/`pairs`/`removed` 与 `CompiledLayout::layout_graph`，优化 `next_turn_draw_count`（消除常规战斗步 `CombatState` 克隆）、招式 ID 预编译、`SectionCache::map` 动静分离、`materialize_steps` 包装去重与 `sim_destroy` 异步回收，并将 Actor 场景路由预检与 Critic 锚点/私有打包下沉 Rust；Rust 构建与全量单测通过。
-- [ ] (`task-058`, US-1/US-2) 彻底移除 `successor.py`、`PCGrad`、EMA Teacher、`auxiliary`、`RecipeTargets`、全部 V2 兼容分支与在线 `distill.py`；检查点格式升级至 `autospire-checkpoint-v6`，无遗留死路径。
+- [x] (`task-058`, US-1/US-2) 彻底移除 `successor.py`、`PCGrad`、EMA Teacher、`auxiliary`、`RecipeTargets`、全部 V2 兼容分支与在线 `distill.py`；检查点格式升级至 `autospire-checkpoint-v6`，无遗留死路径。
 - [ ] (`task-059`, US-2/US-4) 完成算子栈现代化：集成 `liger-kernel`（及实测通过的区域 `torch.compile`）接管 SwiGLU/RMSNorm/残差融合，保留 `PackedSceneAttention` 与 `DualEmbeddingBag`，消除 `EntityRecipeEncoder`（含 `hidden_map`）与外围 `FrozenLinear` 每微批重复 FP32↔BF16 cast、`_gather_scene` 多余 FP32 往返与 `cold_pool_k/v` 双次 GEMM；CUDA 训练强制 BF16 + Pinned Slab + Fail-Fast，CPU 仅保留单测与 `autospire play` 推理。
 - [ ] (`task-060`, US-2) 落地 V4 模型架构：统一 `StaticMoEBranch`（`Shared` 独立整批 GEMM + 角色/场景共享 3D 静态路由引擎，彻底删除 `_mixed_character_ffn` 并修复 Critic 键序与第 3 层 `readout`）、共享条件化 `ActionHead`（单 `CrossActionAttention` + 场景调制 + 4 路轻量输出头，彻底消除 `fill(0)` padding 浪费）、精简 Critic 单 MLP + 2 路域输出头，并新增 `configs/models/scene-l8-d256-v4.yaml` 与同步 `model-info`/`preview`。
 - [ ] (`task-061`, US-3) 落地采样期异步攒批 Critic 估值（复用 Learner 同款 Critic，单向只读无特权泄露），彻底删除 `visible_round.py` 与整个 Phase A GPU 循环，实现列式 NumPy 信用分配贯穿与 3 层 Critic 权重快速刷新。

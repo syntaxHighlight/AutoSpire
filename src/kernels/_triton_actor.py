@@ -504,7 +504,7 @@ def sample_roots(
 @triton.jit
 def _root_pairs(
     Context, Keys, Operations, Roles, Scalar, Position, Pairs, Arguments, Out,
-    D: tl.constexpr, BLOCK: tl.constexpr, ROLE_SCALAR: tl.constexpr,
+    D: tl.constexpr, BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
@@ -528,10 +528,7 @@ def _root_pairs(
             v = value.to(tl.float32)
             mag = tl.log(1.0 + tl.abs(v))
             sv = tl.where(v >= 0.0, mag, -mag)
-            if ROLE_SCALAR:
-                sw = tl.load(Scalar + role * D + d, mask, 0.).to(tl.float32)
-            else:
-                sw = tl.load(Scalar + d, mask, 0.).to(tl.float32)
+            sw = tl.load(Scalar + role * D + d, mask, 0.).to(tl.float32)
             operand = sv * sw
         else:
             angle = value * tl.exp((d // 2).to(tl.float32) * (_NEG_TWO_LOG_10K / D))
@@ -547,29 +544,17 @@ def root_pairs(
     context: torch.Tensor, keys: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
     scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
 ) -> torch.Tensor:
-    """Assemble one [action, summary] row per program, without an operand scatter.
-
-    Accepts either a 1D ``[width]`` (V2 shared) or 2D ``[num_roles, width]`` (V3 per-role)
-    scalar weight tensor.
-    """
+    """Assemble one [action, summary] row per program using 2D [num_roles, width] scalar weights."""
     width = context.shape[1]
-    if scalar.ndim == 2:
-        if scalar.shape != roles.shape:
-            raise ValueError(f"2D scalar weight shape {tuple(scalar.shape)} must match roles {tuple(roles.shape)}")
-        role_scalar = True
-    elif scalar.ndim == 1:
-        if scalar.shape[0] != width:
-            raise ValueError(f"1D scalar weight length {scalar.shape[0]} must match width {width}")
-        role_scalar = False
-    else:
-        raise ValueError(f"scalar weight must be 1D or 2D, got {scalar.ndim}D")
+    if scalar.ndim != 2 or scalar.shape != roles.shape:
+        raise ValueError(f"2D scalar weight shape {tuple(scalar.shape)} must match roles {tuple(roles.shape)}")
     rows = pairs.numel() // 4
     out = context.new_empty((rows, 2 * width), dtype=torch.float32)
     if rows and width:
         _root_pairs[(rows,)](
             context.contiguous(), keys.contiguous(), operations, roles,
             scalar.contiguous(), position, pairs, arguments,
-            out, width, triton.next_power_of_2(width), role_scalar,
+            out, width, triton.next_power_of_2(width),
         )
     return out
 
@@ -691,12 +676,20 @@ def static_dual_embedding_bag(
     offsets: torch.Tensor,
     numeric_mask: torch.Tensor,
     per_sample_weights: torch.Tensor | None = None,
+    *,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Single-pass CSR embedding bag splitting discrete and numeric channels."""
+    """Single-pass CSR embedding bag splitting discrete and numeric channels.
+
+    Reads ``weight`` rows directly in FP32 registers (supporting both FP32 training
+    weights and BF16 frozen inference weights) and writes outputs in ``out_dtype``
+    (defaulting to ``weight.dtype``).
+    """
     rows = max(0, offsets.numel() - 1)
     width = weight.shape[1]
-    out_disc = weight.new_empty((rows, width))
-    out_num = weight.new_empty((rows, width))
+    target_dtype = weight.dtype if out_dtype is None else out_dtype
+    out_disc = weight.new_empty((rows, width), dtype=target_dtype)
+    out_num = weight.new_empty((rows, width), dtype=target_dtype)
     if out_disc.numel():
         mask_c = numeric_mask.contiguous()
         if mask_c.dtype == torch.bool:
@@ -719,7 +712,7 @@ def static_dual_embedding_bag(
 @triton.jit
 def _dual_bag_bwd(
     Indices, Offsets, NumericMask, Coefficients, GradDisc, GradNum, DWeight,
-    D: tl.constexpr, BLOCK: tl.constexpr,
+    D: tl.constexpr, BLOCK: tl.constexpr, WEIGHT_BF16: tl.constexpr = False,
 ):
     row = tl.program_id(0).to(tl.int64)
     start = tl.load(Offsets + row)
@@ -735,8 +728,10 @@ def _dual_bag_bwd(
         is_num = tl.load(NumericMask + index) != 0
         g = tl.where(is_num, g_num, g_disc)
         if Coefficients is not None:
-            scale = tl.load(Coefficients + i).to(GradDisc.dtype.element_ty).to(tl.float32)
-            g = g * scale
+            scale = tl.load(Coefficients + i)
+            if WEIGHT_BF16:
+                scale = scale.to(tl.bfloat16)
+            g = g * scale.to(tl.float32)
         tl.atomic_add(DWeight + index * D + d, g, mask=mask, sem="relaxed")
 
 
@@ -749,6 +744,7 @@ class _DualEmbeddingBag(torch.autograd.Function):
         offsets: torch.Tensor,
         numeric_mask: torch.Tensor,
         per_sample_weights: torch.Tensor | None,
+        out_dtype: torch.dtype | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         indices_c = indices.contiguous()
         offsets_c = offsets.contiguous()
@@ -756,14 +752,16 @@ class _DualEmbeddingBag(torch.autograd.Function):
         if mask_c.dtype == torch.bool:
             mask_c = mask_c.view(torch.uint8)
         coeffs_c = None if per_sample_weights is None else per_sample_weights.contiguous()
-        out_disc, out_num = static_dual_embedding_bag(indices_c, weight, offsets_c, mask_c, coeffs_c)
+        out_disc, out_num = static_dual_embedding_bag(
+            indices_c, weight, offsets_c, mask_c, coeffs_c, out_dtype=out_dtype,
+        )
         ctx.save_for_backward(indices_c, offsets_c, mask_c, coeffs_c)
         ctx.table_size = weight.shape[0]
         ctx.weight_dtype = weight.dtype
         return out_disc, out_num
 
     @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[None, torch.Tensor, None, None, None]:
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[None, torch.Tensor, None, None, None, None]:
         grad_disc, grad_num = grad_outputs
         indices_c, offsets_c, mask_c, coeffs_c = ctx.saved_tensors
         rows = max(0, offsets_c.numel() - 1)
@@ -780,9 +778,12 @@ class _DualEmbeddingBag(torch.autograd.Function):
                 dw,
                 width,
                 triton.next_power_of_2(width),
+                WEIGHT_BF16=ctx.weight_dtype == torch.bfloat16,
                 num_warps=1 if width <= 256 else 4,
             )
-        return None, dw.to(ctx.weight_dtype), None, None, None
+        # Avoid a full-table FP32->BF16->FP32 round-trip when training directly on FP32 weights.
+        dw_out = dw if ctx.weight_dtype == torch.float32 else dw.to(ctx.weight_dtype)
+        return None, dw_out, None, None, None, None
 
 
 def dual_embedding_bag(
@@ -791,10 +792,16 @@ def dual_embedding_bag(
     offsets: torch.Tensor,
     numeric_mask: torch.Tensor,
     per_sample_weights: torch.Tensor | None = None,
+    *,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Differentiable single-pass CSR embedding bag splitting discrete and numeric channels."""
     if per_sample_weights is not None and per_sample_weights.requires_grad:
         raise ValueError("dual_embedding_bag does not support gradients for per_sample_weights")
     if torch.is_grad_enabled() and weight.requires_grad:
-        return _DualEmbeddingBag.apply(indices, weight, offsets, numeric_mask, per_sample_weights)
-    return static_dual_embedding_bag(indices, weight, offsets, numeric_mask, per_sample_weights)
+        return _DualEmbeddingBag.apply(
+            indices, weight, offsets, numeric_mask, per_sample_weights, out_dtype,
+        )
+    return static_dual_embedding_bag(
+        indices, weight, offsets, numeric_mask, per_sample_weights, out_dtype=out_dtype,
+    )

@@ -1,4 +1,4 @@
-"""Experiment lifecycle subcommands (`train`, `resume`, `distill`, `eval`)."""
+"""Experiment lifecycle subcommands (`train`, `resume`, `eval`, `export-bootstrap`)."""
 
 from __future__ import annotations
 
@@ -55,10 +55,6 @@ def _restore(
     return restored
 
 
-_DEFAULT_DISTILL_MODEL = Path("configs/models/scene-l8-d256-v3.yaml")
-_DEFAULT_DISTILL_TRAINING = Path("configs/training/distill-v3.yaml")
-
-
 def _train(
     model: Path, training: Path, directory: Path, mirror: Path | CheckpointMirror | None, debug: bool, *,
     publisher: DashboardPublisher | None = None,
@@ -98,51 +94,6 @@ def _train(
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
             run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
             **extra,
-        ))
-
-
-def _distill(
-    model: Path, training: Path, directory: Path, mirror: Path | CheckpointMirror | None, debug: bool, *,
-    teacher: CheckpointMetadata,
-    teacher_source: str | None = None,
-    teacher_rollout_rounds: int = 32,
-    publisher: DashboardPublisher | None = None,
-    checkpoint_every_rounds: int | None = None,
-    checkpoint_archive_every_rounds: int | None = None,
-    run_id: str | None = None,
-    mode: str | None = "distill",
-    commit: str | None = None,
-    adjustment_note: str | None = None,
-) -> None:
-    from autospire.training.console import TrainingConsole
-    from autospire.training.distill import distill_online
-
-    json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-    send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
-    with TrainingConsole() as console:
-        def report(event: JSONValue) -> None:
-            console.handle(event)
-            if isinstance(event, dict):
-                kind = event.get("type")
-                if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
-                    send(event)
-                if publisher is not None:
-                    publisher.notify_event(event)
-
-        asyncio.run(distill_online(
-            model, training, directory,
-            teacher=teacher,
-            teacher_source=teacher_source,
-            teacher_rollout_rounds=teacher_rollout_rounds,
-            emit=report,
-            debug_validation=debug,
-            checkpoint_store=mirror,
-            checkpoint_every_rounds=checkpoint_every_rounds,
-            checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
-            run_id=run_id,
-            mode=mode,
-            commit=commit,
-            adjustment_note=adjustment_note,
         ))
 
 
@@ -236,9 +187,6 @@ def _experiment(args: argparse.Namespace) -> None:
         stack.enter_context(lock)
         init_from_metadata: CheckpointMetadata | None = None
         init_from_source: str | None = None
-        teacher_metadata: CheckpointMetadata | None = None
-        teacher_source: str | None = None
-        teacher_rollout_rounds = 32
         if args.command == "train":
             already_exists = (
                 remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
@@ -253,33 +201,6 @@ def _experiment(args: argparse.Namespace) -> None:
                 init_from_metadata = stack.enter_context(open_readonly_checkpoint(
                     init_from_source, remote=remote, local_root=ctx.local_root,
                 ))
-        elif args.command == "distill":
-            already_exists = (
-                remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
-            )
-            if already_exists or (directory / "checkpoints").exists():
-                raise ValueError(f"Experiment already exists: {name}. Choose a new experiment name.")
-            teacher_rollout_rounds = int(args.teacher_rollout_rounds)
-            if teacher_rollout_rounds < 0:
-                raise ValueError("--teacher-rollout-rounds must be >= 0")
-            model = args.model
-            training = args.training
-            if args.rounds is not None:
-                from autospire.config import TrainingConfig
-                from autospire.json_types import write_json
-
-                if int(args.rounds) < 1:
-                    raise ValueError("--rounds must be >= 1")
-                training_data = dict(read_config(training))
-                training_data["rounds"] = int(args.rounds)
-                TrainingConfig.from_json(training_data)
-                directory.mkdir(parents=True, exist_ok=True)
-                training = directory / "training.json"
-                write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
-            teacher_source = str(args.teacher)
-            teacher_metadata = stack.enter_context(open_readonly_checkpoint(
-                teacher_source, remote=remote, local_root=ctx.local_root,
-            ))
         elif remote is not None or mirror is not None:
             if directory.exists():
                 directory = directory.with_name(f"{directory.name}-{run_id}")
@@ -293,12 +214,6 @@ def _experiment(args: argparse.Namespace) -> None:
             assert store is not None
             metadata = latest_complete_checkpoint(store)
             model, training = store / "model.json", store / "training.json"
-
-        if args.command == "resume" and metadata is not None and metadata.experiment_kind == "distill":
-            raise ValueError(
-                "Cannot resume a distillation experiment with 'autospire resume'; "
-                "use 'autospire train <new-experiment> --init-from <source>' to launch RL from its weights."
-            )
 
         sync_training = False
         override_training = getattr(args, "training", None) if args.command == "resume" else None
@@ -373,29 +288,15 @@ def _experiment(args: argparse.Namespace) -> None:
         raw_note = getattr(args, "note", None)
         adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
         try:
-            if args.command == "distill":
-                assert teacher_metadata is not None
-                _distill(
-                    model, training, directory, train_mirror, args.debug_validation,
-                    teacher=teacher_metadata,
-                    teacher_source=teacher_source,
-                    teacher_rollout_rounds=teacher_rollout_rounds,
-                    publisher=publisher,
-                    checkpoint_every_rounds=checkpoint_every_rounds,
-                    checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
-                    run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
-                    adjustment_note=adjustment_note,
-                )
-            else:
-                _train(
-                    model, training, directory, train_mirror, args.debug_validation,
-                    publisher=publisher, restored=metadata,
-                    init_from=init_from_metadata, init_from_source=init_from_source,
-                    checkpoint_every_rounds=checkpoint_every_rounds,
-                    checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
-                    run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
-                    adjustment_note=adjustment_note,
-                )
+            _train(
+                model, training, directory, train_mirror, args.debug_validation,
+                publisher=publisher, restored=metadata,
+                init_from=init_from_metadata, init_from_source=init_from_source,
+                checkpoint_every_rounds=checkpoint_every_rounds,
+                checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+                run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
+                adjustment_note=adjustment_note,
+            )
         finally:
             if publisher is not None:
                 publisher.close()
@@ -484,19 +385,16 @@ def register(subparsers: Any) -> None:
     resume = subparsers.add_parser(
         "resume", help="continue the latest checkpoint with its saved configuration", allow_abbrev=False,
     )
-    distill = subparsers.add_parser(
-        "distill", help="distill a frozen teacher checkpoint into a new student experiment", allow_abbrev=False,
-    )
     evaluate = subparsers.add_parser(
         "eval", help="evaluate the latest complete checkpoint on fixed openings", allow_abbrev=False,
     )
-    for subcommand in (train, resume, distill, evaluate):
+    for subcommand in (train, resume, evaluate):
         subcommand.add_argument("experiment", help="experiment name or local directory")
         subcommand.add_argument("--checkpoint-store", type=Path, help="external checkpoint directory for cross-machine runs")
         add_storage_option(subcommand)
         add_device_options(subcommand)
         subcommand.set_defaults(handler=_run_experiment)
-    for subcommand in (train, resume, distill):
+    for subcommand in (train, resume):
         subcommand.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
         subcommand.add_argument("--note", type=str, help="adjustment note recorded in training events and dashboard changelog")
         add_dashboard_storage_option(subcommand)
@@ -512,23 +410,6 @@ def register(subparsers: Any) -> None:
     resume.add_argument(
         "--rounds", type=int,
         help="override target total rounds when resuming (must exceed completed rounds)",
-    )
-    distill.add_argument(
-        "--teacher", type=str, required=True,
-        help="frozen teacher checkpoint path, round-N directory, or experiment name (resolved via --storage)",
-    )
-    distill.add_argument(
-        "--model", type=Path, default=_DEFAULT_DISTILL_MODEL,
-        help=f"student model configuration (default: {_DEFAULT_DISTILL_MODEL})",
-    )
-    distill.add_argument(
-        "--training", type=Path, default=_DEFAULT_DISTILL_TRAINING,
-        help=f"distillation training configuration (default: {_DEFAULT_DISTILL_TRAINING})",
-    )
-    distill.add_argument("--rounds", type=int, help="override total distillation rounds")
-    distill.add_argument(
-        "--teacher-rollout-rounds", type=int, default=32,
-        help="number of initial rounds collected by the frozen teacher before switching to student DAgger (default: 32)",
     )
     evaluate.add_argument("--output", type=Path, help="new results directory, defaults to a fresh evaluation run")
     evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")

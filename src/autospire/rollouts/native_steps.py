@@ -6,9 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
-from numpy.typing import NDArray
-
 from autospire.critic_inputs import CriticInputs
 from autospire.engine.rollout import (
     BorrowedFrame,
@@ -19,7 +16,7 @@ from autospire.engine.rollout import (
 )
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
-from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_layout import SceneLayout
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
@@ -80,63 +77,25 @@ class _MaterializedSteps:
     critic_credit: list[CriticCreditStep] | None
 
 
-_EMPTY_U32: NDArray[np.uint32] = np.empty(0, dtype=np.uint32)
-_EMPTY_U32.flags.writeable = False
-
-
-def _build_recipe_targets(
-    after_frame: BorrowedFrame,
-    after_dec: DecisionRecipes,
-    before_rev: str,
-    after_rev: str,
-    *,
-    audit: bool,
-) -> RecipeTargets:
-    if not audit:
-        col9 = after_frame.column(9)
-        removed = tuple(col9.tolist()) if col9.size else ()
-        column = after_frame.column(8)
-        if column.size:
-            return RecipeTargets(
-                column[::2], after_dec.entities, column[1::2], removed, _from_native=True,
-            )
-        return RecipeTargets(
-            _EMPTY_U32, after_dec.entities, _EMPTY_U32, removed, _from_native=True,
-        )
-    proof = after_frame.continuity(before_rev, after_rev)
-    pairs = proof.pairs
-    return RecipeTargets(
-        tuple(i for i, _ in pairs),
-        after_dec.entities,
-        tuple(j for _, j in pairs),
-        proof.removed_rows,
-        _from_native=True,
-    )
-
-
 def _decode_recipe_step(
     *,
     before_frame: BorrowedFrame,
     before_dec: DecisionRecipes,
     after_frame: BorrowedFrame,
     after_dec: DecisionRecipes,
-    before_rev: str,
-    after_rev: str,
     py_before_layout: Any,
     py_settled: Any,
     action_ordinal: int,
     visible_key: int,
     character: str,
     scene_depth: int,
-    audit: bool,
     prev_after_scene: SceneLayout | None = None,
 ) -> tuple[RecipeStep, SceneLayout | None]:
     fused = (
-        decode_settled(py_settled, before_frame, after_frame, after_dec.entities, scene_depth)
+        decode_settled(py_settled, after_frame, scene_depth)
         if py_settled is not None
         else None
     )
-    targets = _build_recipe_targets(after_frame, after_dec, before_rev, after_rev, audit=audit)
     before_scene = (
         prev_after_scene
         if prev_after_scene is not None
@@ -150,7 +109,6 @@ def _decode_recipe_step(
     step = RecipeStep(
         before_dec,
         int(action_ordinal),
-        targets,
         None,
         after=after_dec,
         character=character,
@@ -198,7 +156,6 @@ def _materialize_raw_steps(
     character: str,
     ascension: int,
     privileged: bool,
-    audit: bool,
     scene_depth: int,
 ) -> _MaterializedSteps:
     steps: list[RecipeStep] = []
@@ -211,7 +168,7 @@ def _materialize_raw_steps(
     prev_after_dec: DecisionRecipes | None = None
     prev_after_scene: SceneLayout | None = None
     for idx, (
-        py_before, py_after, py_before_layout, _py_after_layout,
+        py_before, py_after, py_before_layout,
         py_settled, action_ordinal, logp, visible_key, credit_meta,
     ) in enumerate(raw_steps):
         before_rev = f"{key_prefix}{idx}"
@@ -233,15 +190,12 @@ def _materialize_raw_steps(
             before_dec=before_dec,
             after_frame=after_frame,
             after_dec=after_dec,
-            before_rev=before_rev,
-            after_rev=after_rev,
             py_before_layout=py_before_layout,
             py_settled=py_settled,
             action_ordinal=action_ordinal,
             visible_key=visible_key,
             character=character,
             scene_depth=scene_depth,
-            audit=audit,
             prev_after_scene=prev_after_scene if idx > 0 else None,
         )
         steps.append(step)
@@ -351,14 +305,17 @@ def materialize_completed_slot(
         character=character,
         ascension=ascension,
         privileged=privileged,
-        audit=audit,
         scene_depth=scene_depth,
     )
     py_traj = completed.trajectory
     trajectory = BorrowedTrajectory(py_traj, engine, materialized.boundaries)
-    logps = trajectory.logps(materialized.steps)
-    if audit and logps != tuple(materialized.recorded_logps):
-        raise RecipeError("Native trajectory disagrees with sampled behavior")
+    recorded_logps = tuple(materialized.recorded_logps)
+    if audit:
+        logps = trajectory.logps(materialized.steps)
+        if logps != recorded_logps:
+            raise RecipeError("Native trajectory disagrees with sampled behavior")
+    else:
+        logps = recorded_logps
     if diagnostic:
         return _Attempt(row)
 

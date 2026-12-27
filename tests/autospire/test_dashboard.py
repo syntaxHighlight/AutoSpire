@@ -505,7 +505,7 @@ def test_dashboard_extracts_model_scale_from_started_event(tmp_path: Path) -> No
             "model_configuration": {
                 "width": 384,
                 "heads": 6,
-                "sceneLayers": "[A-L] | M",
+                "sceneLayers": "[A-L]",
                 "characterExperts": {"layers": "[G-L]", "sharedWidth": 320, "expertWidth": 640},
                 "critic": {"layers": 4},
             },
@@ -544,8 +544,8 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert charts_by_key["opt/adamw_learning_rate"]["fmt"] == "sci"
     assert charts_by_key["critic/critic_learning_rate"]["fmt"] == "sci"
     assert charts_by_key["sys/utilization.gpu"]["y_bounds"] == [0, 100]
-    assert charts_by_key["opt/difference_grad_cos"]["y_bounds"] == [-1, 1]
-    assert "opt/effective_difference_grad_cap" in charts_by_key
+    assert "opt/difference_grad_cos" not in charts_by_key
+    assert "opt/effective_difference_grad_cap" not in charts_by_key
     assert "opt/effective_difference_weight" not in charts_by_key
     assert "critic/critic_rel_loss" not in charts_by_key
     assert "sys/history_adjoint_cohort_count" not in cfg["metric_labels"]
@@ -554,9 +554,9 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert progress_by_id["beta_progress"]["field"] == "optimal_beta"
     assert progress_by_id["beta_progress"]["tab"] == "signal"
 
-    for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share", "difference_grad_cap"):
+    for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share"):
         assert key in cfg["config_labels"]
-    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "beta_target_ev"):
+    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "difference_grad_cap", "beta_target_ev"):
         assert removed not in cfg["config_labels"]
     assert cfg["config_labels"]["combatTarget"] == "战斗目标熵"
     assert cfg["config_labels"]["betweenCombatTarget"] == "非战斗目标熵"
@@ -631,7 +631,7 @@ def test_dashboard_imports_without_ruamel() -> None:
         "import sys; sys.modules['ruamel'] = None; sys.modules['ruamel.yaml'] = None; "
         "import autospire.training.dashboard as d; import autospire.training.run_metrics as m; "
         "assert hasattr(d, 'RunStore'); "
-        "scale = m._extract_model_scale({'width': 256, 'sceneLayers': 'AB|CD', 'historyLayers': 2}); "
+        "scale = m._extract_model_scale({'width': 256, 'sceneLayers': 'AB'}); "
         "assert scale['model_width'] == 256 and scale['model_layers'] == 2"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
@@ -675,7 +675,7 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
         def read_bytes_optional(self, key: str) -> bytes | None:
             if key == "experiments/E1/checkpoints/model.json":
                 return json.dumps({
-                    "width": 64, "heads": 2, "sceneLayers": "A|B",
+                    "width": 64, "heads": 2, "sceneLayers": "A",
                     "critic": {"layers": 1},
                 }).encode("utf-8")
             if key == "experiments/E1/checkpoints/round-12/checkpoint.json":
@@ -809,7 +809,7 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
             "target_kl": 0.01,
             "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35},
             "learning_rate": 0.0004,
-            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D] | E"},
+            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D]"},
         },
         _sample_round(1, floors=10.0),
         {
@@ -820,7 +820,7 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
             "rounds": 4096,
             "ppo_epochs": 1,
             "learning_rate": 0.0004,
-            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D] | E"},
+            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D]"},
         },
         _sample_round(2, floors=12.0),
     ])
@@ -928,14 +928,14 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
     )
 
     events_stationary: list[dict[str, object]] = []
-    _, _, _, summary_stationary, _ = _round_objectives(
+    _, _, summary_stationary, _ = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
         emit=lambda ev: events_stationary.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
         decision_budget=1500, pure_victory=False,
     )
     events_pure: list[dict[str, object]] = []
-    _, _, _, summary_pure, _ = _round_objectives(
+    _, _, summary_pure, _ = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
         emit=lambda ev: events_pure.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
@@ -1152,73 +1152,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "betweenCombatTarget": [0.30, 0.16],
     }
 
-    # 2. Independent distillation run with teacher rollout -> student DAgger phase transition.
-    distill_events = tmp_path / "v3-distill" / "events.jsonl"
-    _write_events(distill_events, [
-        {
-            "type": "rloo_started",
-            "mode": "distill",
-            "run_id": "distill-001",
-            "completed_rounds": 0,
-            "rounds": 192,
-            "learning_rate": 0.001,
-            "teacher_source": "v2-r8192",
-            "teacher_round": 8192,
-            "teacher_rollout_rounds": 32,
-            "distill_aligned_critic_heads": 3,
-            "teacher_model_configuration": {"width": 384, "heads": 6, "sceneLayers": "[A-H] | I"},
-        },
-        {
-            "type": "rloo_round_committed",
-            "round": 1,
-            "committed_policy_decisions": 3000,
-            "summary": {
-                "valid_runs": 16,
-                "wins": 5,
-                "mean_floors_reached": 35.0,
-                "distill_phase": "teacher_rollout",
-                "distill_policy_kl": 0.62,
-                "distill_combat_policy_kl": 0.58,
-                "distill_between_combat_policy_kl": 0.70,
-                "distill_critic_bce": 0.48,
-                "distill_aligned_critic_heads": 3,
-            },
-        },
-        {
-            "type": "rloo_round_committed",
-            "round": 33,
-            "committed_policy_decisions": 3100,
-            "summary": {
-                "valid_runs": 16,
-                "wins": 4,
-                "mean_floors_reached": 33.0,
-                "distill_phase": "student_dagger",
-                "distill_policy_kl": 0.19,
-                "distill_combat_policy_kl": 0.17,
-                "distill_between_combat_policy_kl": 0.23,
-                "distill_critic_bce": 0.24,
-                "distill_aligned_critic_heads": 3,
-            },
-        },
-    ])
-    d_cache = RunCache(run_id="v3-distill", path=distill_events)
-    assert d_cache.refresh()
-    d_cfg = d_cache.summary_payload(now=0.0)["config"]
-    assert d_cfg["teacher_source"] == "v2-r8192"
-    assert d_cfg["teacher_round"] == 8192
-    assert d_cfg["teacher_rollout_rounds"] == 32
-    assert d_cfg["distill_aligned_critic_heads"] == 3
-    assert "teacher_model_configuration" not in d_cfg
-
-    d_metrics = d_cache.series_payload(max_points=None)["round_metrics"]
-    assert d_metrics["distill/policy_kl"] == [pytest.approx(0.62), pytest.approx(0.19)]
-    assert d_metrics["distill/combat_policy_kl"] == [pytest.approx(0.58), pytest.approx(0.17)]
-    assert d_metrics["distill/between_combat_policy_kl"] == [pytest.approx(0.70), pytest.approx(0.23)]
-    assert d_metrics["distill/critic_bce"] == [pytest.approx(0.48), pytest.approx(0.24)]
-    assert d_metrics["distill/aligned_critic_heads"] == [3.0, 3.0]
-    assert d_metrics["distill/phase"] == [0.0, 1.0]
-
-    # 3. Verify configs/dashboard.json declares all V3 charts and Chinese config labels.
+    # 2. Verify configs/dashboard.json declares all V3/V4 charts and Chinese config labels (and no distill/successor).
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
     for required_key in (
@@ -1231,23 +1165,15 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "critic/critic_q4_ev",
         "critic/critic_q4_mc_ev",
         "critic/effective_combat_lambda",
-        "distill/policy_kl",
-        "distill/critic_bce",
-        "distill/phase",
     ):
         assert required_key in charts_by_key, f"Missing chart for {required_key}"
+    for removed_key in ("distill/policy_kl", "distill/critic_bce", "distill/phase", "opt/difference_loss"):
+        assert removed_key not in charts_by_key
     for required_cfg_key in (
         "adaptive_lr",
         "pure_victory",
         "scene_experts",
-        "scene_action_heads",
-        "critic_act_boss_heads",
-        "critic_domain_readouts",
         "init_from",
-        "teacher_source",
-        "teacher_round",
-        "teacher_rollout_rounds",
-        "distill_aligned_critic_heads",
     ):
         assert required_cfg_key in cfg["config_labels"], f"Missing config_label for {required_cfg_key}"
 
@@ -1383,226 +1309,3 @@ def test_run_cache_requires_explicit_rloo_completed_event_for_completion(tmp_pat
     assert summary_resumed["completed"] is False
     assert summary_resumed["completed_round"] is None
     assert summary_resumed["active"] is True
-
-
-def test_real_distill_metrics_and_events_render_cleanly_in_console_and_run_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import io
-    import sys
-
-    from rich.text import Text
-
-    from autospire.training.console import TrainingConsole
-    from autospire.training.distill import DistillMetrics
-    from autospire.training.run_metrics import RunCache
-
-    m1 = DistillMetrics(
-        loss=0.93,
-        policy_kl=0.52,
-        critic_bce=0.41,
-        combat_policy_kl=0.48,
-        between_combat_policy_kl=0.59,
-        policy_decision_count=1200,
-        critic_decisions=1250,
-        did_update=True,
-        device_batch_count=4,
-        actor_gradient_norm=1.4,
-        actor_gradient_clip_scale=0.85,
-        critic_gradient_norm=1.1,
-        critic_gradient_clip_scale=1.0,
-        combat_entropy=0.61,
-        between_combat_entropy=0.49,
-        combat_normalized_entropy=0.42,
-        between_combat_normalized_entropy=0.38,
-        aligned_critic_heads=3,
-    )
-    m2 = DistillMetrics(
-        loss=0.39,
-        policy_kl=0.21,
-        critic_bce=0.18,
-        combat_policy_kl=0.19,
-        between_combat_policy_kl=0.25,
-        policy_decision_count=1280,
-        critic_decisions=1310,
-        did_update=True,
-        device_batch_count=4,
-        actor_gradient_norm=0.95,
-        actor_gradient_clip_scale=1.0,
-        critic_gradient_norm=0.72,
-        critic_gradient_clip_scale=1.0,
-        combat_entropy=0.55,
-        between_combat_entropy=0.44,
-        combat_normalized_entropy=0.39,
-        between_combat_normalized_entropy=0.34,
-        aligned_critic_heads=3,
-    )
-
-    p1 = m1.to_json()
-    p2 = m2.to_json()
-    for payload in (p1, p2):
-        assert "policy_loss" not in payload
-        assert "difference_loss" not in payload
-        assert "critic_value_loss" not in payload
-        assert "mean_abs_advantage" not in payload
-        assert "nonzero_advantage_fraction" not in payload
-        assert "credit_diagnostics" not in payload
-        assert "policy_objective_decision_count" not in payload
-
-    started_event: dict[str, object] = {
-        "type": "rloo_started",
-        "mode": "distill",
-        "rounds": 2,
-        "completed_rounds": 0,
-        "groups_per_round": 2,
-        "group_size": 2,
-        "rollout_concurrency": 2,
-        "experiment_dir": str(tmp_path / "distill-live"),
-        "parameter_count": 1_234_567,
-        "active_parameter_count": 987_654,
-        "precision": "bfloat16",
-        "teacher_source": "v2-r8192",
-        "teacher_round": 8192,
-        "teacher_rollout_rounds": 1,
-        "distill_aligned_critic_heads": 3,
-        "model_configuration": {
-            "width": 256,
-            "heads": 4,
-            "sceneLayers": "[A-H]",
-            "precision": "bfloat16",
-            "critic": {"layers": 3},
-        },
-    }
-    round1_event: dict[str, object] = {
-        "type": "rloo_round_committed",
-        "round": 1,
-        "committed_policy_decisions": m1.policy_decision_count,
-        "committed_policy_decisions_per_second": 420.0,
-        "commit_interval_seconds": 3.0,
-        "elapsed_seconds": 3.0,
-        "summary": {
-            "planned_runs": 4,
-            "valid_runs": 4,
-            "wins": 1,
-            "act1_boss_wins": 3,
-            "act2_boss_wins": 2,
-            "mean_floors_reached": 28.5,
-            "max_floors_reached": 50,
-            "mean_native_progress": 0.45,
-            "mean_return": 0.35,
-            "terminal_runs": 4,
-            "budget_exhausted": 0,
-            "capture_seconds": 1.8,
-            "update_seconds": 1.1,
-            "learning_rate": 0.001,
-            "adamw_learning_rate": 0.0003,
-            "distill_phase": "teacher_rollout",
-            **p1,
-        },
-    }
-    round2_event: dict[str, object] = {
-        "type": "rloo_round_committed",
-        "round": 2,
-        "committed_policy_decisions": m2.policy_decision_count,
-        "committed_policy_decisions_per_second": 450.0,
-        "commit_interval_seconds": 2.9,
-        "elapsed_seconds": 5.9,
-        "summary": {
-            "planned_runs": 4,
-            "valid_runs": 4,
-            "wins": 2,
-            "act1_boss_wins": 4,
-            "act2_boss_wins": 3,
-            "mean_floors_reached": 34.0,
-            "max_floors_reached": 51,
-            "mean_native_progress": 0.58,
-            "mean_return": 0.52,
-            "terminal_runs": 4,
-            "budget_exhausted": 0,
-            "capture_seconds": 1.7,
-            "update_seconds": 1.0,
-            "learning_rate": 0.0009,
-            "adamw_learning_rate": 0.00027,
-            "distill_phase": "student_dagger",
-            **p2,
-        },
-    }
-    completed_event: dict[str, object] = {
-        "type": "rloo_completed",
-        "round": 2,
-        "target_rounds": 2,
-        "policy_id": "sess:2",
-        "optimizer_updates": 2,
-    }
-
-    # 1. Verify TrainingConsole renders real distillation events without KeyError or RL artifacts.
-    class _Terminal(io.StringIO):
-        def isatty(self) -> bool:
-            return True
-
-    stderr = _Terminal()
-    monkeypatch.setattr(sys, "stderr", stderr)
-    monkeypatch.setenv("TERM", "xterm")
-    monkeypatch.setenv("COLUMNS", "110")
-    monkeypatch.setenv("LINES", "26")
-
-    with TrainingConsole() as console:
-        console.handle(started_event)  # type: ignore[arg-type]
-        console.handle({"type": "rloo_round_started", "round": 1, "planned_runs": 4, "distill_phase": "teacher_rollout"})
-        console.handle({"type": "rloo_update_started", "round": 1, "distill_phase": "teacher_rollout"})
-        console.handle(round1_event)  # type: ignore[arg-type]
-        frame1 = Text.from_ansi(stderr.getvalue().rsplit("\x1b[2K", 1)[-1]).plain
-        assert "在线蒸馏 · 教师引导 / 学生 DAgger" in frame1
-        assert "阶段 教师引导采集" in frame1
-        assert "策略 KL 0.520" in frame1
-        assert "Critic BCE 0.410" in frame1
-        assert "组内标准差" not in frame1
-        assert "优势 RMS" not in frame1
-        assert "后继" not in frame1
-
-        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 4, "distill_phase": "student_dagger"})
-        console.handle({"type": "rloo_update_started", "round": 2, "distill_phase": "student_dagger"})
-        console.handle(round2_event)  # type: ignore[arg-type]
-        frame2 = Text.from_ansi(stderr.getvalue().rsplit("\x1b[2K", 1)[-1]).plain
-        assert "阶段 学生 DAgger" in frame2
-        assert "策略 KL 0.210" in frame2
-        assert "Critic BCE 0.180" in frame2
-        assert "分阶段 KL" in frame2
-        assert "Actor" in frame2 and "Critic" in frame2
-        assert "组内标准差" not in frame2
-        assert "后继" not in frame2
-
-    # 2. Verify RunCache ingests the same real events cleanly without duplicate objectives or fake 0 successor loss.
-    events_path = tmp_path / "distill-live" / "events.jsonl"
-    _write_events(events_path, [started_event, round1_event, round2_event, completed_event])
-    cache = RunCache(run_id="distill-live", path=events_path)
-    assert cache.refresh()
-    series = cache.series_payload(max_points=None)
-    metrics = series["round_metrics"]
-    assert metrics["distill/policy_kl"] == [pytest.approx(0.52), pytest.approx(0.21)]
-    assert metrics["distill/critic_bce"] == [pytest.approx(0.41), pytest.approx(0.18)]
-    assert metrics["distill/combat_policy_kl"] == [pytest.approx(0.48), pytest.approx(0.19)]
-    assert metrics["distill/between_combat_policy_kl"] == [pytest.approx(0.59), pytest.approx(0.25)]
-    assert metrics["distill/aligned_critic_heads"] == [3.0, 3.0]
-    assert metrics["distill/phase"] == [0.0, 1.0]
-    assert metrics["opt/actor_gradient_norm"] == [pytest.approx(1.4), pytest.approx(0.95)]
-    assert metrics["opt/critic_gradient_norm"] == [pytest.approx(1.1), pytest.approx(0.72)]
-    assert metrics["signal/combat_entropy"] == [pytest.approx(0.61), pytest.approx(0.55)]
-    assert metrics["opt/loss"] == [pytest.approx(0.93), pytest.approx(0.39)]
-
-    # Must NOT have duplicate RL loss aliases, fake 0.0 successor loss, or fake RL advantage/clip series.
-    for forbidden in (
-        "opt/policy_loss",
-        "opt/difference_loss",
-        "critic/value_loss",
-        "opt/approx_kl",
-        "opt/clip_fraction",
-        "signal/mean_abs_advantage",
-        "signal/nonzero_advantage_fraction",
-    ):
-        assert forbidden not in metrics, f"Distillation RunCache should not contain {forbidden}"
-
-    kpi = series["kpi"]
-    assert kpi["difference_loss"] is None
-    assert kpi["distill_policy_kl"] == pytest.approx(0.21)
-    assert kpi["distill_critic_bce"] == pytest.approx(0.18)

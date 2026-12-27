@@ -1,0 +1,447 @@
+"""V4 operator primitives: Liger/Triton norms, SwiGLU, grouped MoE FFN, and fused residual norms."""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Sequence
+from functools import lru_cache
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+from .actor import use_scene_kernels
+
+
+@lru_cache(maxsize=1)
+def _load_liger_rms_norm() -> type[torch.autograd.Function] | None:
+    try:
+        mod = importlib.import_module("liger_kernel.ops.rms_norm")
+    except ImportError:
+        return None
+    fn = getattr(mod, "LigerRMSNormFunction", None)
+    return fn if isinstance(fn, type) and issubclass(fn, torch.autograd.Function) else None
+
+
+@lru_cache(maxsize=1)
+def _load_liger_silu_mul() -> type[torch.autograd.Function] | None:
+    try:
+        mod = importlib.import_module("liger_kernel.ops.swiglu")
+    except ImportError:
+        return None
+    fn = getattr(mod, "LigerSiLUMulFunction", None)
+    return fn if isinstance(fn, type) and issubclass(fn, torch.autograd.Function) else None
+
+
+def _triton_rms_norm_weight(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    from ._triton_learner import _FusedRMSNorm
+
+    shape = x.shape
+    x_2d = x.contiguous().reshape(-1, shape[-1])
+    w_c = weight.contiguous()
+    if torch.is_grad_enabled() and (x_2d.requires_grad or w_c.requires_grad):
+        out = _FusedRMSNorm.apply(x_2d, w_c, eps, out_dtype)
+    else:
+        out = _FusedRMSNorm.forward(None, x_2d, w_c, eps, out_dtype)
+    return out.reshape(shape)
+
+
+def liger_rms_norm(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float | None = 1e-5,
+    *,
+    out_dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """RMSNorm using Liger on CUDA when output dtype matches input, else fused Triton/eager.
+
+    On CUDA:
+    - When ``liger_kernel`` is installed and ``out_dtype`` matches ``x.dtype`` (or is ``None``),
+      calls ``LigerRMSNormFunction`` with ``offset=0.0``, ``casting_mode="gemma"`` (full FP32
+      variance, normalization, and weight multiply matching AutoSpire's FP32 RMSNorm contract,
+      including mixed BF16 activation / FP32 master weight), and ``in_place=False`` (autograd-safe).
+    - When ``out_dtype`` differs from ``x.dtype`` (e.g. FP32 residual -> BF16 projection input),
+      or when ``liger_kernel`` is unavailable, dispatches to ``_triton_learner._FusedRMSNorm``
+      so the output cast is fused into the kernel store with zero extra DRAM pass.
+    On CPU (or when CUDA Triton kernels are disabled), runs standard FP32 ``F.rms_norm``.
+    """
+    if x.ndim < 1:
+        raise ValueError(f"liger_rms_norm expects at least 1D input, got {tuple(x.shape)}")
+    width = x.shape[-1]
+    if weight.ndim != 1 or weight.shape[0] != width:
+        raise ValueError(f"liger_rms_norm weight shape {tuple(weight.shape)} must match width ({width},)")
+    if weight.device != x.device:
+        raise ValueError(f"liger_rms_norm weight device {weight.device} must match input device {x.device}")
+
+    resolved_eps = torch.finfo(torch.float32).eps if eps is None else float(eps)
+    target_dtype = x.dtype if out_dtype is None else out_dtype
+
+    if x.numel() == 0:
+        return F.rms_norm(x.float(), (width,), weight.float(), resolved_eps).to(target_dtype)
+
+    if x.is_cuda and use_scene_kernels(x.device):
+        if target_dtype == x.dtype:
+            liger_fn = _load_liger_rms_norm()
+            if liger_fn is not None:
+                out = liger_fn.apply(x, weight, resolved_eps, 0.0, "gemma", False)
+                assert isinstance(out, torch.Tensor)
+                return out
+        return _triton_rms_norm_weight(x, weight, resolved_eps, target_dtype)
+
+    return F.rms_norm(x.float(), (width,), weight.float(), resolved_eps).to(target_dtype)
+
+
+def liger_silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    """Elementwise ``silu(gate) * up`` using Liger on CUDA when inputs are already separate."""
+    if gate.shape != up.shape:
+        raise ValueError(f"liger_silu_mul requires matching shapes, got {tuple(gate.shape)} and {tuple(up.shape)}")
+    if gate.device != up.device or gate.dtype != up.dtype:
+        raise ValueError(
+            f"liger_silu_mul requires matching device/dtype, got ({gate.device}, {gate.dtype}) "
+            f"and ({up.device}, {up.dtype})",
+        )
+    if gate.numel() == 0:
+        return F.silu(gate) * up
+    if gate.is_cuda and use_scene_kernels(gate.device):
+        liger_fn = _load_liger_silu_mul()
+        if liger_fn is not None:
+            out = liger_fn.apply(gate, up)
+            assert isinstance(out, torch.Tensor)
+            return out
+    return F.silu(gate) * up
+
+
+def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
+    """SwiGLU over a fused ``[..., 2 * H]`` gate/up projection.
+
+    Layout trade-off (verified against ``liger_kernel.ops.swiglu.LigerSiLUMulFunction``):
+    ``LigerSiLUMulFunction.forward`` is decorated with ``@ensure_contiguous``. Slicing a fused
+    ``[M, 2H]`` GEMM output via ``projected.chunk(2, dim=-1)`` yields non-contiguous ``(2H, 1)``
+    views whenever ``M > 1``, which would trigger two ``[M, H]`` DRAM copies in forward plus a
+    ``SplitBackward`` concatenation copy in backward (+4x ``[M, H]`` traffic on a memory-bound op).
+    On CUDA BF16 we therefore dispatch directly to ``kernels._triton_cuda.swiglu``, which reads
+    and writes both halves of the packed ``[M, 2H]`` tensor in a single pass with zero extra
+    copies and full CUDA Graph compatibility. Callers holding separate contiguous ``(gate, up)``
+    tensors can use ``liger_silu_mul`` to invoke ``LigerSiLUMulFunction`` directly.
+    """
+    if projected.ndim < 1 or projected.shape[-1] % 2 != 0:
+        raise ValueError(f"liger_swiglu expects even trailing dimension, got {tuple(projected.shape)}")
+    if projected.numel() == 0:
+        gate, up = projected.chunk(2, dim=-1)
+        return F.silu(gate) * up
+    if projected.is_cuda and projected.dtype == torch.bfloat16 and use_scene_kernels(projected.device):
+        from ._triton_cuda import swiglu
+
+        return swiglu(projected)
+    gate, up = projected.chunk(2, dim=-1)
+    return F.silu(gate) * up
+
+
+class _ContiguousGrad(torch.autograd.Function):
+    """Force upstream grad_out contiguous before entering ``F.grouped_mm`` backward.
+
+    PyTorch ``torch._grouped_mm`` backward validates 16-byte stride alignment and rejects
+    non-contiguous or broadcast gradients (e.g. stride ``(0, 0)`` from ``out.sum().backward()``)
+    with ``Invalid strides/sizes``.
+    """
+
+    @staticmethod
+    def forward(ctx: Any, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> torch.Tensor:
+        (grad_out,) = grad_outputs
+        return grad_out.contiguous()
+
+
+class _ZeroMoE(torch.autograd.Function):
+    """Return exact zero output and zero gradients when all experts receive 0 active rows."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        w_in_t: torch.Tensor,
+        w_out_t: torch.Tensor,
+    ) -> torch.Tensor:
+        ctx.shapes = (x.shape, w_in_t.shape, w_out_t.shape)
+        ctx.dtypes = (x.dtype, w_in_t.dtype, w_out_t.dtype)
+        ctx.device = x.device
+        return torch.zeros_like(x)
+
+    @staticmethod
+    def backward(
+        ctx: Any, *grad_outputs: Any,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+        x_shape, wi_shape, wo_shape = ctx.shapes
+        x_dtype, wi_dtype, wo_dtype = ctx.dtypes
+        device = ctx.device
+        gx = torch.zeros(x_shape, dtype=x_dtype, device=device) if ctx.needs_input_grad[0] else None
+        gwi = torch.zeros(wi_shape, dtype=wi_dtype, device=device) if ctx.needs_input_grad[1] else None
+        gwo = torch.zeros(wo_shape, dtype=wo_dtype, device=device) if ctx.needs_input_grad[2] else None
+        return gx, gwi, gwo
+
+
+def _zero_moe_output(
+    x: torch.Tensor,
+    w_in_t: torch.Tensor,
+    w_out_t: torch.Tensor,
+) -> torch.Tensor:
+    if torch.is_grad_enabled() and (x.requires_grad or w_in_t.requires_grad or w_out_t.requires_grad):
+        out = _ZeroMoE.apply(x, w_in_t, w_out_t)
+        assert isinstance(out, torch.Tensor)
+        return out
+    return torch.zeros_like(x)
+
+
+def _safe_grouped_mm(a: torch.Tensor, b: torch.Tensor, offs: torch.Tensor) -> torch.Tensor:
+    out = F.grouped_mm(a, b, offs=offs)
+    if torch.is_grad_enabled() and out.requires_grad:
+        guarded = _ContiguousGrad.apply(out)
+        assert isinstance(guarded, torch.Tensor)
+        return guarded
+    return out
+
+
+def _validate_grouped_mm_3d_layout(name: str, w: torch.Tensor, alignment: int) -> None:
+    s0, s1, s2 = w.stride()
+    rows, cols = w.shape[1], w.shape[2]
+    row_major = s2 == 1 and s1 >= max(1, cols) and s1 % alignment == 0
+    col_major = s1 == 1 and s2 >= max(1, rows) and s2 % alignment == 0
+    if not (row_major or col_major) or (w.shape[0] > 1 and s0 < rows * cols):
+        raise ValueError(
+            f"grouped_moe_ffn requires {name} to have 16-byte aligned row-major or col-major "
+            f"3D strides for F.grouped_mm, got shape={tuple(w.shape)}, stride={w.stride()}",
+        )
+
+
+def _validate_moe_inputs(
+    x: torch.Tensor,
+    w_in_t: torch.Tensor,
+    w_out_t: torch.Tensor,
+    starts: Sequence[int],
+) -> tuple[int, int, int, int, int]:
+    if x.ndim != 2:
+        raise ValueError(f"grouped_moe_ffn expects 2D x [M, W], got {tuple(x.shape)}")
+    if w_in_t.ndim != 3 or w_out_t.ndim != 3:
+        raise ValueError(
+            f"grouped_moe_ffn expects 3D weights w_in_t [E, W, 2H] and w_out_t [E, H, W], "
+            f"got {tuple(w_in_t.shape)} and {tuple(w_out_t.shape)}",
+        )
+    m_dim, width = x.shape
+    num_experts, w_in_k, two_h = w_in_t.shape
+    e_out, hidden, w_out_n = w_out_t.shape
+    if num_experts <= 0 or width <= 0 or two_h <= 0 or two_h % 2 != 0:
+        raise ValueError(
+            f"grouped_moe_ffn invalid dimensions: x={tuple(x.shape)}, w_in_t={tuple(w_in_t.shape)}",
+        )
+    if e_out != num_experts or w_in_k != width or hidden != two_h // 2 or w_out_n != width:
+        raise ValueError(
+            f"grouped_moe_ffn shape mismatch: x={tuple(x.shape)}, "
+            f"w_in_t={tuple(w_in_t.shape)}, w_out_t={tuple(w_out_t.shape)}",
+        )
+    if w_in_t.device != x.device or w_out_t.device != x.device:
+        raise ValueError(
+            f"grouped_moe_ffn device mismatch: x={x.device}, w_in_t={w_in_t.device}, w_out_t={w_out_t.device}",
+        )
+    if w_in_t.dtype != x.dtype or w_out_t.dtype != x.dtype:
+        raise ValueError(
+            f"grouped_moe_ffn dtype mismatch: x={x.dtype}, w_in_t={w_in_t.dtype}, w_out_t={w_out_t.dtype}",
+        )
+    if len(starts) != num_experts + 1:
+        raise ValueError(
+            f"grouped_moe_ffn expects starts of length E + 1 ({num_experts + 1}), got {len(starts)}",
+        )
+    if starts[0] != 0:
+        raise ValueError(f"grouped_moe_ffn requires starts[0] == 0, got {starts[0]}")
+    prev = 0
+    for idx in range(1, num_experts + 1):
+        cur = starts[idx]
+        if cur < prev:
+            raise ValueError(f"grouped_moe_ffn requires monotonically non-decreasing starts, got {tuple(starts)}")
+        prev = cur
+    active = starts[-1]
+    if active > m_dim:
+        raise ValueError(f"grouped_moe_ffn starts[-1] ({active}) exceeds input rows ({m_dim})")
+    return m_dim, width, num_experts, hidden, active
+
+
+def grouped_moe_ffn(
+    x: torch.Tensor,
+    w_in_t: torch.Tensor,
+    w_out_t: torch.Tensor,
+    starts: Sequence[int],
+    *,
+    use_grouped_mm: bool = True,
+    offs: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Unified static-routing MoE SwiGLU FFN over contiguous expert slices.
+
+    Args:
+        x: Packed activations ``[M, W]`` sorted by expert; rows ``[starts[-1]:M]`` are treated
+            as inactive padding and produce exact zeros (and zero input gradients).
+        w_in_t: Stacked input projection weights ``[E, W, 2H]`` (row-major or transposed col-major).
+        w_out_t: Stacked output projection weights ``[E, H, W]`` (row-major or transposed col-major).
+        starts: Monotonically non-decreasing length ``E + 1`` boundary tuple with ``starts[0] == 0``
+            and ``starts[-1] <= M``. Empty expert slices ``starts[e] == starts[e + 1]`` are supported.
+        use_grouped_mm: On CUDA BF16, run PyTorch native ``F.grouped_mm`` with ``grad_out``
+            contiguity protection (Fail-Fast if alignment/dtype constraints are violated).
+            Note: on SM89, ``F.grouped_mm`` performs an internal CPU copy incompatible with CUDA
+            Graph capture; Learner uses ``grouped_moe_ffn`` while Actor CUDA Graphs keep
+            ``kernels._triton_cuda.triton_grouped_linear{,_swiglu}``.
+        offs: Optional pre-uploaded 1D ``int32`` device tensor of length ``E`` equal to
+            ``starts[1:]`` to avoid per-layer H2D copies across transformer layers.
+    """
+    m_dim, width, num_experts, hidden, active = _validate_moe_inputs(x, w_in_t, w_out_t, starts)
+    if offs is not None and (
+        offs.ndim != 1
+        or offs.shape[0] != num_experts
+        or offs.dtype != torch.int32
+        or offs.device != x.device
+        or offs.stride() != (1,)
+    ):
+        raise ValueError(
+            f"grouped_moe_ffn expects contiguous 1D int32 offs of length {num_experts} on "
+            f"{x.device}, got shape={tuple(offs.shape)}, dtype={offs.dtype}, "
+            f"device={offs.device}, stride={offs.stride()}",
+        )
+
+    if x.is_cuda and use_grouped_mm:
+        if x.dtype != torch.bfloat16:
+            raise ValueError(
+                f"grouped_moe_ffn with use_grouped_mm=True on CUDA requires bfloat16, got {x.dtype}",
+            )
+        alignment = 16 // x.element_size()
+        if width % alignment != 0 or hidden % alignment != 0:
+            raise ValueError(
+                f"grouped_moe_ffn F.grouped_mm requires width ({width}) and hidden ({hidden}) "
+                f"to be multiples of {alignment} (16-byte alignment for {x.dtype})",
+            )
+        _validate_grouped_mm_3d_layout("w_in_t", w_in_t, alignment)
+        _validate_grouped_mm_3d_layout("w_out_t", w_out_t, alignment)
+        offs_dev = offs if offs is not None else torch.tensor(starts[1:], dtype=torch.int32, device=x.device)
+
+        if active == 0:
+            return _zero_moe_output(x, w_in_t, w_out_t)
+
+        # Slice to active rows before F.grouped_mm: torch._grouped_mm leaves rows beyond
+        # offs[-1] uninitialized in torch.empty_strided(), and slicing also skips SwiGLU on
+        # inactive tail padding rows.
+        x_active = x[:active].contiguous()
+        pre = _safe_grouped_mm(x_active, w_in_t, offs_dev)
+        act = liger_swiglu(pre)
+        y_active = _safe_grouped_mm(act, w_out_t, offs_dev)
+        return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))
+
+    if active == 0:
+        return _zero_moe_output(x, w_in_t, w_out_t)
+
+    chunks: list[torch.Tensor] = []
+    for idx in range(num_experts):
+        start = starts[idx]
+        stop = starts[idx + 1]
+        if start == stop:
+            continue
+        pre = torch.mm(x[start:stop], w_in_t[idx])
+        act = liger_swiglu(pre)
+        chunks.append(torch.mm(act, w_out_t[idx]))
+    y_active = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+    return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))
+
+
+def _apply_norm_layer(
+    x: torch.Tensor,
+    layer: torch.nn.RMSNorm,
+    *,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    if layer.weight is not None:
+        return liger_rms_norm(x, layer.weight, layer.eps, out_dtype=out_dtype)
+    return F.rms_norm(x.float(), layer.normalized_shape, None, layer.eps).to(out_dtype)
+
+
+def fused_residual_norm(
+    x: torch.Tensor,
+    branch: torch.Tensor,
+    layer: torch.nn.RMSNorm,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Passthrough fused residual add + RMSNorm (Triton on CUDA, eager reference on CPU)."""
+    if x.shape != branch.shape:
+        raise ValueError(
+            f"fused_residual_norm requires matching shapes, got {tuple(x.shape)} and {tuple(branch.shape)}",
+        )
+    if x.is_cuda and layer.weight is not None and use_scene_kernels(x.device):
+        from ._triton_learner import residual_norm
+
+        return residual_norm(x, branch, layer)
+    residual = (x.float() + branch.float()).to(x.dtype)
+    return residual, _apply_norm_layer(residual, layer, out_dtype=branch.dtype)
+
+
+def fused_residual_norm_add2(
+    x: torch.Tensor,
+    branch1: torch.Tensor,
+    branch2: torch.Tensor,
+    layer: torch.nn.RMSNorm,
+    *,
+    branch2_inv: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Passthrough fused 2-branch residual add (+ optional branch2 scatter map) + RMSNorm."""
+    if x.is_cuda and layer.weight is not None and use_scene_kernels(x.device):
+        from ._triton_learner import residual_norm_add2
+
+        return residual_norm_add2(x, branch1, branch2, layer, branch2_inv=branch2_inv)
+
+    if branch1.dtype != branch2.dtype:
+        raise ValueError(
+            f"fused_residual_norm_add2 requires matching branch dtypes, got {branch1.dtype} and {branch2.dtype}",
+        )
+    if branch2_inv is None:
+        if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
+            raise ValueError(
+                f"fused_residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
+                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+            )
+        mapped_b2 = branch2
+    else:
+        if (
+            x.ndim != 2
+            or branch1.shape != x.shape
+            or branch2.ndim != 2
+            or branch2.shape[1] != x.shape[1]
+            or branch2.shape[0] > x.shape[0]
+        ):
+            raise ValueError(
+                f"fused_residual_norm_add2 with branch2_inv expects 2D shapes with matching width and "
+                f"branch2.shape[0] <= x.shape[0], got {tuple(x.shape)}, "
+                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+            )
+        if branch2_inv.ndim != 1 or branch2_inv.shape[0] != x.shape[0]:
+            raise ValueError(
+                f"fused_residual_norm_add2 expects 1D branch2_inv of length {x.shape[0]}, "
+                f"got {tuple(branch2_inv.shape)}",
+            )
+        if branch2_inv.dtype not in (torch.int32, torch.int64):
+            raise ValueError(
+                f"fused_residual_norm_add2 requires int32 or int64 branch2_inv, got {branch2_inv.dtype}",
+            )
+        if branch2_inv.device != x.device:
+            raise ValueError(
+                f"fused_residual_norm_add2 requires branch2_inv on {x.device}, got {branch2_inv.device}",
+            )
+        if branch2.shape[0] == 0:
+            mapped_b2 = branch1.new_zeros(branch1.shape) + branch2.sum() * 0
+        else:
+            valid = branch2_inv >= 0
+            safe_idx = branch2_inv.clamp_min(0).to(torch.int64)
+            mapped_b2 = torch.where(valid[:, None], branch2.index_select(0, safe_idx), 0.0)
+
+    branch = (branch1.float() + mapped_b2.float()).to(branch1.dtype)
+    residual = (x.float() + branch.float()).to(x.dtype)
+    return residual, _apply_norm_layer(residual, layer, out_dtype=branch1.dtype)

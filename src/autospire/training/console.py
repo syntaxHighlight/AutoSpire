@@ -269,11 +269,7 @@ class TrainingConsole:
             _line("评估成绩 · 暂无结果", "dim") if self._evaluation_round is None
             else _line(f"评估成绩 · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
         )
-        title = (
-            "在线蒸馏 · 教师引导 / 学生 DAgger"
-            if self._mode == "distill"
-            else "整局训练 · 战斗 GAE · 局外 RLOO"
-        )
+        title = "整局训练 · 战斗 GAE · 局外 RLOO"
         return _Dashboard(
             progress, len(self._phases) + 1, self._model, self._plan, self._status,
             self._training_title, self._training, evaluation_title, tuple(self._evaluations.values()),
@@ -298,49 +294,22 @@ class TrainingConsole:
         details.add_column(no_wrap=True)
         details.add_column(no_wrap=True)
         details.add_column(no_wrap=True)
-        is_distill = (
-            self._mode == "distill"
-            or "distill_phase" in summary
-            or "distill_policy_kl" in summary
+        details.add_row(
+            "优势", f"组内标准差 {_metric(summary.get('mean_within_group_score_sd'))}",
+            f"平均绝对值 {_metric(summary.get('mean_abs_advantage'))}",
+            f"非零比例 {_metric(summary.get('nonzero_advantage_fraction'), '.1%')}",
         )
-        if is_distill:
-            raw_phase = summary.get("distill_phase")
-            phase_label = {
-                "teacher_rollout": "教师引导采集",
-                "student_dagger": "学生 DAgger",
-            }.get(raw_phase if isinstance(raw_phase, str) else "", raw_phase if isinstance(raw_phase, str) else "—")
-            critic_bce = summary.get("distill_critic_bce")
+        phases = cast(dict[str, JSONObject] | None, summary.get("credit_diagnostics"))
+        if phases:
             details.add_row(
-                "蒸馏",
-                f"阶段 {phase_label}",
-                f"策略 KL {_metric(summary.get('distill_policy_kl'))}",
-                f"Critic BCE {_metric(critic_bce)}" if critic_bce is not None else "",
+                "优势 RMS", f"战斗 {_metric(phases['combat']['advantage_rms'])}",
+                f"局外 {_metric(phases['between_combat']['advantage_rms'])}",
             )
-            c_kl = summary.get("distill_combat_policy_kl")
-            b_kl = summary.get("distill_between_combat_policy_kl")
-            if c_kl is not None or b_kl is not None:
-                details.add_row(
-                    "分阶段 KL",
-                    f"战斗 {_metric(c_kl)}" if c_kl is not None else "",
-                    f"局外 {_metric(b_kl)}" if b_kl is not None else "",
-                )
-        else:
-            details.add_row(
-                "优势", f"组内标准差 {_metric(summary.get('mean_within_group_score_sd'))}",
-                f"平均绝对值 {_metric(summary.get('mean_abs_advantage'))}",
-                f"非零比例 {_metric(summary.get('nonzero_advantage_fraction'), '.1%')}",
-            )
-            phases = cast(dict[str, JSONObject] | None, summary.get("credit_diagnostics"))
-            if phases:
-                details.add_row(
-                    "优势 RMS", f"战斗 {_metric(phases['combat']['advantage_rms'])}",
-                    f"局外 {_metric(phases['between_combat']['advantage_rms'])}",
-                )
-            critic = summary.get("critic_value_loss")
-            details.add_row(
-                "损失", f"策略 {_metric(summary.get('policy_loss'))}", f"后继 {_metric(summary.get('difference_loss'))}",
-                f"Critic {_metric(critic)}" if critic is not None else "",
-            )
+        critic = summary.get("critic_value_loss")
+        details.add_row(
+            "损失", f"策略 {_metric(summary.get('policy_loss'))}",
+            f"Critic {_metric(critic)}" if critic is not None else "",
+        )
         c_ent = summary.get("combat_entropy")
         b_ent = summary.get("between_combat_entropy")
         if c_ent is not None or b_ent is not None:

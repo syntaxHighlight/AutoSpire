@@ -28,7 +28,7 @@ def _tiny_model_config() -> ModelConfig:
     return ModelConfig.from_json({
         "width": 16,
         "heads": 2,
-        "sceneLayers": "A | B",
+        "sceneLayers": "A",
         "critic": {"layers": 1, "readoutLayers": 1},
     })
 
@@ -225,7 +225,7 @@ def test_v0115_fool_tags_tune_and_embedded_symbol_migration() -> None:
     assert remapped["entities.embedding.weight"].shape == (vocab.table_size, 8)
 
 
-def test_remap_checkpoint_vocabulary_migrates_training_optimizer_state_with_scene_ema() -> None:
+def test_remap_checkpoint_vocabulary_migrates_training_optimizer_state() -> None:
     old_symbols = ["cat:card_family:Defend", "cat:card_family:Strike", "def:CARD.FOOLISH_SHOT"]
     new_symbols = ["cat:card_family:Defend", "cat:card_family:Shoot", "cat:card_family:Strike", "def:CARD.FOOLISH_SHOT"]
     old_moves = ["MOVE:A.HIT", "MOVE:C.BUFF"]
@@ -241,18 +241,16 @@ def test_remap_checkpoint_vocabulary_migrates_training_optimizer_state_with_scen
     loss.backward()
     old_opt.step()
     old_opt.zero_grad()
-    old_model.advance_scene_ema(0.98)
 
     old_weights = {k: v.detach().clone() for k, v in old_model.state_dict().items()}
     old_opt_state = _training_optimizer_state(old_model, old_opt)
-    assert "scene_encoder_ema.entities.embedding.weight" in old_opt_state
 
     new_model = recipe_policy(len(new_symbols) + 1, cfg, critic_move_count=len(new_moves))
     remapped_w, remapped_opt, report = remap_checkpoint_vocabulary(
         old_weights,
         old_opt_state,
         old_vocabulary={
-            "recipeVocabularyID": "old-ema",
+            "recipeVocabularyID": "old-vocab",
             "tableSize": len(old_symbols) + 1,
             "symbols": old_symbols,
             "moves": old_moves,
@@ -263,17 +261,8 @@ def test_remap_checkpoint_vocabulary_migrates_training_optimizer_state_with_scen
     )
     assert report.migrated is True
     assert remapped_opt is not None
-    ema_new = remapped_opt["scene_encoder_ema.entities.embedding.weight"]
-    ema_old = old_opt_state["scene_encoder_ema.entities.embedding.weight"]
-    assert ema_new.shape == (len(new_symbols) + 1, 16)
-    assert torch.equal(ema_new[0], ema_old[0])
-    assert torch.equal(ema_new[1], ema_old[1])
-    assert torch.count_nonzero(ema_new[2]) == 0  # Shoot (new -> zero-init)
-    assert torch.equal(ema_new[3], ema_old[2])  # Strike (shifted 2 -> 3)
-    assert torch.equal(ema_new[4], ema_old[3])  # FOOLISH_SHOT (shifted 3 -> 4)
 
     verify_checkpoint_tensors(remapped_w, new_model.state_dict())
     restored_opt = _optimizer(new_model, opt_cfg.to_json(), remapped_opt, expected_updates=1)
     assert restored_opt.step_count == 1
-    assert torch.equal(new_model.scene_ema_parameters()["entities.embedding.weight"], ema_new)
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence, Sized
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import fsum, isfinite, sqrt
 from typing import NamedTuple, Protocol
@@ -12,10 +12,8 @@ import torch
 from autospire.config import (
     DEFAULT_ADVANTAGE_NORM_FLOOR,
     DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE,
-    DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD,
     DEFAULT_EFFICIENCY_PENALTY,
     DEFAULT_PPO_CLIP_EPS,
-    DEFAULT_SCENE_ENCODER_EMA_DECAY,
     RLOOError,
     RLOOOptions,
 )
@@ -30,13 +28,9 @@ from autospire.training.critic_credit import (
 __all__ = [
     "DEFAULT_ADVANTAGE_NORM_FLOOR",
     "DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE",
-    "DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD",
     "DEFAULT_EFFICIENCY_PENALTY",
     "DEFAULT_PPO_CLIP_EPS",
-    "DEFAULT_SCENE_ENCODER_EMA_DECAY",
-    "AuxiliaryEpisode",
     "CriticEpisodeData",
-    "PlannedEpisode",
     "PolicyScales",
     "PreparedEpisode",
     "RLOOBehaviorAuditError",
@@ -52,7 +46,6 @@ __all__ = [
     "compute_policy_scales",
     "explained_variance_from_moments",
     "group_advantages",
-    "has_difference_targets",
     "prepare_episodes",
     "valid_behavior_logs",
 ]
@@ -60,14 +53,13 @@ __all__ = [
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _EXPLAINED_VARIANCE_MIN_TARGET_VARIANCE = 1e-24
 _DEFAULT_VALUE_WEIGHTS = milestone_value_weights(pure_victory=False, dual_boss=False)
-type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
+type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...]]
 
 
 class TrainingBatchLosses[Array](NamedTuple):
-    """Request-ordered policy columns, successor errors and optional Critic logits."""
+    """Request-ordered policy columns and optional Critic logits."""
 
     log_probs: Array
-    differences: Array
     entropies: Array
     critic_logits: Array | None = None
     choice_counts: Array | None = None
@@ -97,9 +89,6 @@ class RLOOStep(Protocol):
     @property
     def has_choice(self) -> bool: ...
 
-    @property
-    def targets(self) -> Sized: ...
-
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
@@ -122,14 +111,11 @@ class Rollout[Step: RLOOStep]:
 class RLOOMetrics:
     loss: float
     policy_loss: float
-    difference_loss: float
     max_behavior_log_probability_error: float | None
     group_count: int
     tied_group_count: int
     policy_decision_count: int
     policy_objective_decision_count: int
-    difference_decision_count: int
-    difference_only_decision_count: int
     did_update: bool
     device_batch_count: int = 0
     multi_episode_batch_count: int = 0
@@ -163,11 +149,6 @@ class RLOOMetrics:
     critic_gradient_norm: float | None = None
     critic_gradient_clip_scale: float | None = None
     critic_device_batch_count: int = 0
-    difference_grad_cos: float | None = None
-    difference_grad_conflict_fraction: float | None = None
-    difference_grad_raw_ratio: float | None = None
-    difference_grad_effective_ratio: float | None = None
-    effective_difference_grad_cap: float | None = None
     effective_critic_lambda: float | None = None
     effective_combat_lambda: float | None = None
     between_causal_beta: float | None = None
@@ -188,7 +169,6 @@ class RLOOMetrics:
         result: JSONObject = {
             "loss": self.loss,
             "policy_loss": self.policy_loss,
-            "difference_loss": self.difference_loss,
             "max_behavior_log_probability_error": self.max_behavior_log_probability_error,
             "group_count": self.group_count,
             "tied_groups": self.tied_group_count,
@@ -198,8 +178,6 @@ class RLOOMetrics:
                 self.policy_objective_decision_count / self.policy_decision_count
                 if self.policy_decision_count else None
             ),
-            "difference_decision_count": self.difference_decision_count,
-            "difference_only_decision_count": self.difference_only_decision_count,
             "did_update": self.did_update,
             "device_batch_count": self.device_batch_count,
             "multi_episode_batch_count": self.multi_episode_batch_count,
@@ -233,11 +211,6 @@ class RLOOMetrics:
             "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
             "critic_gradient_norm": self.critic_gradient_norm,
             "critic_gradient_clip_scale": self.critic_gradient_clip_scale,
-            "difference_grad_cos": self.difference_grad_cos,
-            "difference_grad_conflict_fraction": self.difference_grad_conflict_fraction,
-            "difference_grad_raw_ratio": self.difference_grad_raw_ratio,
-            "difference_grad_effective_ratio": self.difference_grad_effective_ratio,
-            "effective_difference_grad_cap": self.effective_difference_grad_cap,
             "effective_critic_lambda": self.effective_critic_lambda,
             "between_causal_beta": self.between_causal_beta,
             "combat_entropy": self.combat_entropy,
@@ -296,12 +269,11 @@ class CriticEpisodeData:
 
 @dataclass(frozen=True, slots=True)
 class PreparedEpisode[Step: RLOOStep]:
-    """Qualified rollout contributing policy, critic, and optional successor targets."""
+    """Qualified rollout contributing policy and critic targets."""
 
     index: int
     steps: Sequence[Step]
     choices: tuple[bool, ...]
-    covered: tuple[bool, ...]
     behavior_logs: Sequence[float]
     advantage: float
     policy_signal: bool
@@ -311,18 +283,6 @@ class PreparedEpisode[Step: RLOOStep]:
     normalization_choices: tuple[bool, ...] = ()
     character: str | None = None
     ascension: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class AuxiliaryEpisode[Step: RLOOStep]:
-    """Non-qualified trajectory contributing only successor supervision."""
-
-    index: int
-    steps: Sequence[Step]
-    covered: tuple[bool, ...]
-
-
-type PlannedEpisode[Step: RLOOStep] = PreparedEpisode[Step] | AuxiliaryEpisode[Step]
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,19 +300,13 @@ def valid_behavior_logs(logs: Sequence[float], choices: tuple[bool, ...]) -> boo
     )
 
 
-def has_difference_targets(step: RLOOStep) -> bool:
-    visible = getattr(step, "has_visible_targets", None)
-    return bool(step.targets) if visible is None else bool(visible)
-
-
 def prepare_episodes[Step: RLOOStep](
-    groups: Sequence[Sequence[Rollout[Step]]], auxiliary: Sequence[Sequence[Step]], options: RLOOOptions,
+    groups: Sequence[Sequence[Rollout[Step]]], options: RLOOOptions,
     *, debug_validation: bool,
-) -> tuple[list[PlannedEpisode[Step]], int, int]:
-    episodes: list[PlannedEpisode[Step]] = []
+) -> tuple[list[PreparedEpisode[Step]], int, int]:
+    episodes: list[PreparedEpisode[Step]] = []
     tied_groups = 0
     policy_decisions = 0
-    use_difference = options.difference_enabled
     for group in groups:
         advantages = group_advantages([run.reward for run in group])
         tied_groups += not any(advantages)
@@ -400,30 +354,20 @@ def prepare_episodes[Step: RLOOStep](
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
             actor_choices = choices if policy_signal or debug_validation else (False,) * len(choices)
-            if use_difference:
-                covered = tuple(has_difference_targets(step) for step in run.steps)
-            else:
-                covered = (False,) * len(choices)
             episodes.append(PreparedEpisode(
                 len(episodes), run.steps, actor_choices,
-                covered,
                 run.behavior_log_probabilities, advantage, policy_signal, critic,
                 normalization_choices=choices, character=run.character, ascension=run.ascension,
-            ))
-    if use_difference:
-        for steps in auxiliary:
-            episodes.append(AuxiliaryEpisode(
-                len(episodes), steps, tuple(has_difference_targets(step) for step in steps),
             ))
     return episodes, tied_groups, policy_decisions
 
 
 def build_policy_advantages[Step: RLOOStep](
-    episodes: Sequence[PlannedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
+    episodes: Sequence[PreparedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
 ) -> dict[int, tuple[float, ...]]:
     base: dict[int, tuple[float, ...]] = {}
     for episode in episodes:
-        if isinstance(episode, AuxiliaryEpisode) or not episode.policy_signal:
+        if not episode.policy_signal:
             continue
         if episode.critic is not None:
             advantages = raw_advantages.get(episode.index)
@@ -439,8 +383,6 @@ def build_policy_advantages[Step: RLOOStep](
     combat_sq_by_char: dict[str, list[float]] = {}
     between_sq_by_char: dict[str, list[float]] = {}
     for episode in episodes:
-        if isinstance(episode, AuxiliaryEpisode):
-            continue
         char = episode.character or "*"
         advs = base.get(episode.index)
         for pos, chosen in enumerate(episode.normalization_choices):
@@ -462,7 +404,7 @@ def build_policy_advantages[Step: RLOOStep](
 
     scaled: dict[int, tuple[float, ...]] = {}
     for episode in episodes:
-        if isinstance(episode, AuxiliaryEpisode) or episode.index not in base:
+        if episode.index not in base:
             continue
         char = episode.character or "*"
         c_scale = combat_scales.get(char, 1.0)
@@ -479,12 +421,10 @@ def build_policy_advantages[Step: RLOOStep](
 
 
 def compute_policy_scales[Step: RLOOStep](
-    episodes: Sequence[PlannedEpisode[Step]], options: RLOOOptions,
+    episodes: Sequence[PreparedEpisode[Step]], options: RLOOOptions,
 ) -> PolicyScales:
     combat_choices = between_choices = 0
     for episode in episodes:
-        if isinstance(episode, AuxiliaryEpisode):
-            continue
         for pos, chosen in enumerate(episode.normalization_choices):
             if not chosen:
                 continue
@@ -511,15 +451,9 @@ def explained_variance_from_moments(target_centered_sq: float, residual_centered
     return 1 - residual_centered_sq / target_centered_sq
 
 
-def checked_objective(
-    options: RLOOOptions, policy_loss: float, difference_loss: float, value_loss: float,
-) -> float:
-    objective_value = (
-        policy_loss
-        + (difference_loss if options.difference_enabled else 0.0)
-        + value_loss
-    )
+def checked_objective(policy_loss: float, value_loss: float) -> float:
+    objective_value = policy_loss + value_loss
     if any(not isfinite(value) or abs(value) > _FLOAT32_MAX
-           for value in (objective_value, policy_loss, difference_loss, value_loss)):
+           for value in (objective_value, policy_loss, value_loss)):
         raise RLOOError("Nonfinite RLOO objective or metrics")
     return objective_value

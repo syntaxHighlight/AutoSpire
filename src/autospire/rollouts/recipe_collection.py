@@ -249,7 +249,7 @@ class RecipeCollector:
         await native_round.capture(
             plans, vocabulary, choose, capacity=capacity, timeout=self.options.timeout, budget=decision_budget,
             privileged=False, audit=debug_validation, executor=self._host_executor, on_finished=None,
-            retries=0, summary_only=True, need_successor=False, on_attempt=record,
+            retries=0, summary_only=True, on_attempt=record,
         )
         if positions:
             raise CollectionError("Native evaluation did not return the planned runs")
@@ -260,7 +260,7 @@ class RecipeCollector:
         rollout_concurrency: int | None = None, debug_validation: bool = False,
         on_slot_finished: Callable[[int], None] | None = None,
         write_summary: Callable[[Path, JSONObject], None] = write_json,
-        opening_priority: Mapping[tuple[str, int], float] | None = None, need_successor: bool = True,
+        opening_priority: Mapping[tuple[str, int], float] | None = None,
     ) -> RecipeRoundResult:
         if (not plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
@@ -296,7 +296,7 @@ class RecipeCollector:
             results, stats = await native_round.capture(
                 launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
                 timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
-                executor=self._host_executor, on_finished=on_slot_finished, need_successor=need_successor, completed=settled,
+                executor=self._host_executor, on_finished=on_slot_finished, completed=settled,
             )
             if results.keys() != run_ids:
                 raise CollectionError("Native capture did not return the planned runs")

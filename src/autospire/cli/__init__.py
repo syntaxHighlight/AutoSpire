@@ -86,7 +86,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if (dispatched := _dispatch_if_requested(args, raw_argv, parser)) is not None:
         return dispatched
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    if args.command in ("train", "resume", "distill", "bench", "eval", "collect"):
+    if args.command in ("train", "resume", "bench", "eval", "collect"):
         from autospire.runtime import warn_if_gil_unpinned
 
         warn_if_gil_unpinned()
@@ -96,6 +96,6 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"autospire: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        if args.command in ("train", "resume", "distill"):
+        if args.command in ("train", "resume"):
             print("autospire: training interrupted", file=sys.stderr)
         return 130

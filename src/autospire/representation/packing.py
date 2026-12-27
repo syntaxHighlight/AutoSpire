@@ -25,7 +25,6 @@ from autospire.recipes import (
     RecipeRows,
     RecipeUnsignedColumn,
 )
-from autospire.representation.scene_schema import OPERATIONS, ROLES
 
 from .recipe_steps import (
     ActionRoutes,
@@ -391,59 +390,6 @@ def _pack_routes(
         start = stop
     row, preview, scalar, position = routes
     return ActionRoutes(buffer[:roots], row, scalar, position, preview, packed=buffer)
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class PackedSuccessorPlan:
-    op_ids: tuple[int, ...]
-    row_roles: tuple[int, ...]
-    row_base_indices: tuple[int, ...]
-    scalar_roles: tuple[int, ...]
-    scalar_values: tuple[int, ...]
-    starts: tuple[int, ...]
-    gather: NDArray[np.int32]
-
-
-def plan_successor_pack(
-    base_length: int,
-    actor_output_spans: Sequence[tuple[int, int]],
-    actor_indices: Sequence[int],
-    successor_indices: Sequence[int],
-    prepared: Mapping[int, PreparedRecipeDecision],
-    steps: Sequence[RecipeStep],
-    *,
-    entity_offset: int,
-    operation_ids: Mapping[str, int],
-    role_ids: Mapping[str, int],
-) -> PackedSuccessorPlan:
-    """Plan pool layout and gather indices for action-conditioned successor scenes."""
-    actor_pos = {idx: pos for pos, idx in enumerate(actor_indices)}
-    ext = load_native_extension()
-    specs: list[tuple[Any, Any, int, int, int]] = []
-    for idx in successor_indices:
-        step = steps[idx]
-        frame = step.decision.native_frame
-        native_scene = prepared[idx].scene._native
-        if frame is None or native_scene is None:
-            raise RecipeError("plan_successor_pack requires native Rust frames and scenes")
-        lo, hi = actor_output_spans[actor_pos[idx]]
-        specs.append((frame._raw, native_scene._raw, step.command_ordinal, lo, hi))
-    op_map = [operation_ids[op] for op in OPERATIONS]
-    role_map = [role_ids[r] for r in ROLES]
-    op_ids, row_roles, row_base_idx, scalar_roles, scalar_vals, succ_starts, gather = (
-        ext.plan_successor_pack_native(
-            specs, op_map, role_map, entity_offset, base_length,
-        )
-    )
-    return PackedSuccessorPlan(
-        op_ids=tuple(op_ids),
-        row_roles=tuple(row_roles),
-        row_base_indices=tuple(row_base_idx),
-        scalar_roles=tuple(scalar_roles),
-        scalar_values=tuple(scalar_vals),
-        starts=tuple(succ_starts),
-        gather=gather,
-    )
 
 
 class CriticTokenKind(IntEnum):

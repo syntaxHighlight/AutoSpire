@@ -17,7 +17,6 @@ from autospire.representation.recipe_steps import (
     ActionRoutes,
     PreparedRecipeDecision,
     RecipeStep,
-    RecipeTargets,
 )
 from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
 
@@ -67,12 +66,10 @@ def _check_routes(actual: ActionRoutes) -> None:
     assert isinstance(actual.operations, np.ndarray) and not actual.operations.flags.writeable
 
 
-def _check_step(
-    decision: DecisionRecipes, after: DecisionRecipes, targets: RecipeTargets,
-) -> RecipeStep:
+def _check_step(decision: DecisionRecipes, after: DecisionRecipes) -> RecipeStep:
     prepared = _prepared(decision)
     _check_routes(prepared.actions)
-    return RecipeStep(decision, 0, targets, prepared, after=after)
+    return RecipeStep(decision, 0, prepared, after=after)
 
 
 def test_native_scene_routes_six_characters() -> None:
@@ -133,12 +130,7 @@ def test_native_scene_routes_six_characters() -> None:
                         break
                     after = root.decision()
                     assert after.native_frame is not None
-                    proof = after.native_frame.continuity(decision.revision, after.revision)
-                    targets = RecipeTargets(
-                        tuple(a for a, _ in proof.pairs), after.entities, tuple(b for _, b in proof.pairs), proof.removed_rows,
-                        _from_native=True,
-                    )
-                    step = _check_step(decision, after, targets)
+                    step = _check_step(decision, after)
                     assert step.scene_kind == sk
                     steps_by_char[character] += 1
                     # Cross-check deterministic preview scalars against the actual settled successor frame.

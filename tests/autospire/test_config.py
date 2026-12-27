@@ -16,7 +16,7 @@ from tests.autospire._support_fields import base_training_fields as _base_traini
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4,
-    "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
+    "sceneLayers": "AB", "precision": "bfloat16", "critic": {"layers": 1},
 }
 _MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 5}
 _ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
@@ -53,22 +53,12 @@ def test_model_rejects_invalid_or_unknown_settings(override: JSONObject, error: 
         ModelConfig.from_json({**_MODEL_FIELDS, **override})
 
 
-def test_difference_grad_cap_validation() -> None:
-    fields = _base_training_fields()
-    TrainingConfig.from_json({**fields, "differenceGradCap": 0.2})
-    TrainingConfig.from_json({**fields, "differenceGradCap": 0.0})
-    with pytest.raises(ValueError, match="differenceGradCap"):
-        TrainingConfig.from_json({**fields, "differenceGradCap": -0.1})
-    with pytest.raises(ValueError, match="differenceGradCap"):
-        TrainingConfig.from_json({**fields, "differenceGradCap": True})
-
-
 def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -139,12 +129,7 @@ def test_project_model_is_l8_d256_v3_with_six_character_and_scene_experts() -> N
     assert model.precision == "bfloat16"
     assert model.critic.layers == 3
     assert model.critic.readout_layers == 1
-    assert model.critic.act_boss_heads == 4
-    assert model.critic.domain_readouts is True
     assert model.actor_scene_layers == "ABCDEFGH"
-    assert model.successor_scene_layers == ""
-    assert not model.has_successor_head
-    assert model.scene_action_heads is True
     assert model.logit_softcap == 24.0
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
@@ -159,7 +144,7 @@ def test_project_model_is_l8_d256_v3_with_six_character_and_scene_experts() -> N
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
+    training_fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -168,7 +153,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -296,44 +281,39 @@ def test_model_and_critic_reject_unknown_fields() -> None:
         ModelConfig.from_json({**_MODEL_FIELDS, "critic": {"layers": 1, "extraCriticField": 1}})
 
 
-def test_scene_schedule_keeps_execution_order_and_independent_successor_layer_names() -> None:
-    model = ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": " ABCABC   DE|  FG "})
-    assert model.to_json()["sceneLayers"] == "ABCABCDE | FG"
+def test_scene_schedule_keeps_execution_order() -> None:
+    model = ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": " ABCABC   DE "})
+    assert model.to_json()["sceneLayers"] == "ABCABCDE"
     assert model.actor_scene_layers == "ABCABCDE"
     assert model.scene_layers == 8
-    assert model.successor_scene_layers == "FG"
 
 
 def test_scene_schedule_expands_ranges(tmp_path: Path) -> None:
     path = tmp_path / "model.yaml"
-    path.write_text('sceneLayers: "[A-D][A-B] Z | [E-F] [X-X]"\n', encoding="utf-8")
+    path.write_text('sceneLayers: "[A-D][A-B] Z [X-X]"\n', encoding="utf-8")
     shorthand = ModelConfig.from_json({**_MODEL_FIELDS, **read_config(path)})
-    expanded = ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": "ABCDABZ | EFX"})
+    expanded = ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": "ABCDABZX"})
 
     assert shorthand == expanded
-    assert replace(expanded, scene_schedule="[A-D]ABZ | [E-F]X") == expanded
-    assert shorthand.to_json()["sceneLayers"] == "ABCDABZ | EFX"
+    assert replace(expanded, scene_schedule="[A-D]ABZX") == expanded
+    assert shorthand.to_json()["sceneLayers"] == "ABCDABZX"
 
 
 @pytest.mark.parametrize("schedule", [
-    2, "", " | B", "A |", "A | B | C", "Ab | C", "A, B | C",
-    "[D-A] | B", "[A-D | B", "[A-d] | B", "[AB] | B", "A-D | B",
-    "A | A", "AB | B", "[A-D] | D",
+    2, "", " | B", "A |", "A | B", "A | B | C", "Ab", "A, B",
+    "[D-A]", "[A-D", "[A-d]", "[AB]", "A-D",
 ])
 def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
     with pytest.raises(ValueError, match="sceneLayers"):
         ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": schedule})
 
 
-def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> None:
+def test_v3_model_config_scene_experts_and_validation() -> None:
     v3_fields = read_config(_CONFIGS / "models/scene-l8-d256-v3.yaml")
     v3 = ModelConfig.from_json(v3_fields)
     assert (v3.width, v3.heads) == (256, 4)
     assert v3.actor_scene_layers == "ABCDEFGH"
-    assert v3.successor_scene_layers == ""
-    assert not v3.has_successor_head
     assert v3.scene_schedule == "ABCDEFGH"
-    assert v3.scene_action_heads is True
     assert v3.character_experts is not None
     assert (v3.character_experts.shared_width, v3.character_experts.expert_width) == (256, 384)
     assert v3.scene_experts is not None
@@ -342,22 +322,12 @@ def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> N
     assert v3.scene_experts.scenes == ("combat", "card_select", "map", "meta")
     assert v3.critic.layers == 3
     assert v3.critic.readout_layers == 1
-    assert v3.critic.act_boss_heads == 4
-    assert v3.critic.domain_readouts is True
     assert ModelConfig.from_json(v3.to_json()) == v3
 
-    # V2 configs omit V3 defaults in to_json() to keep V2 manifests & digests intact.
-    v2 = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v2.yaml"))
-    v2_json = v2.to_json()
-    assert "sceneExperts" not in v2_json
-    assert "sceneActionHeads" not in v2_json
-    assert "actBossHeads" not in v2_json["critic"]  # type: ignore[operator]
-    assert "domainReadouts" not in v2_json["critic"]  # type: ignore[operator]
-
-    # Validation checks for sceneExperts, sceneActionHeads, actBossHeads, domainReadouts.
+    # Validation checks for sceneExperts and rejection of removed legacy switches.
     base = {**_MODEL_FIELDS, "sceneLayers": "[A-D]"}
     for bad, error in (
-        ({"layers": "E", "expertWidth": 32}, "subset of actor"),
+        ({"layers": "E", "expertWidth": 32}, "subset of sceneLayers"),
         ({"layers": "CC", "expertWidth": 32}, "distinct uppercase"),
         ({"layers": "A", "expertWidth": 0}, "expertWidth"),
         ({"layers": "A", "expertWidth": 32, "scenes": []}, "nonempty"),
@@ -369,18 +339,16 @@ def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> N
     ):
         with pytest.raises(ValueError, match=error):
             ModelConfig.from_json({**base, "sceneExperts": bad})
-    with pytest.raises(ValueError, match="actBossHeads"):
-        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 5}})
-    with pytest.raises(ValueError, match="actBossHeads"):
-        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 2}})
-    with pytest.raises(ValueError, match="domainReadouts"):
-        ModelConfig.from_json({**base, "critic": {"layers": 1, "domainReadouts": "yes"}})
-    with pytest.raises(ValueError, match="sceneActionHeads"):
-        ModelConfig.from_json({**base, "sceneActionHeads": 1})
+    with pytest.raises(ValueError, match="Unknown critic fields"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 4}})
+    with pytest.raises(ValueError, match="Unknown critic fields"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "domainReadouts": True}})
+    with pytest.raises(ValueError, match="Unknown model fields"):
+        ModelConfig.from_json({**base, "sceneActionHeads": True})
 
 
-def test_default_project_config_targets_v3_distill_caps_a9_and_rl_validation_guards() -> None:
-    from autospire.config import RLOOError, validate_rl_training_config
+def test_default_project_config_targets_v3_and_passes_rl_validation() -> None:
+    from autospire.config import validate_rl_training_config
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l8-d256-v3.yaml"
@@ -390,20 +358,9 @@ def test_default_project_config_targets_v3_distill_caps_a9_and_rl_validation_gua
     v3_training = TrainingConfig.from_json(read_config(defaults["training"]))
     validate_rl_training_config(v3_model, v3_training)
 
-    distill_cfg = TrainingConfig.from_json(read_config(_CONFIGS / "training/distill-v3.yaml"))
-    assert distill_cfg.curriculum is not None
-    assert distill_cfg.curriculum.max_ascension == 9
-
-    # 3-head V2 model is rejected for RL training (read-only inference / frozen teacher only).
-    v2_model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v2.yaml"))
-    assert v2_model.critic.act_boss_heads == 3
-    with pytest.raises(RLOOError, match="4-head V3 critic"):
-        validate_rl_training_config(v2_model, v3_training)
-
-    # Successor-free 4-head model with differenceGradCap > 0 is rejected statically.
-    bad_diff = TrainingConfig.from_json({**_base_training_fields(), "differenceGradCap": 0.2})
-    with pytest.raises(RLOOError, match="SuccessorHead"):
-        validate_rl_training_config(v3_model, bad_diff)
+    # Removed successor knobs are rejected as unknown training fields.
+    with pytest.raises(ValueError, match="Unknown training fields"):
+        TrainingConfig.from_json({**_base_training_fields(), "differenceGradCap": 0.2})
 
 
 def test_training_defaults_to_moonlight_muon() -> None:
@@ -459,8 +416,6 @@ def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
     assert config.rloo_options.critic_trunk_grad_scale == pytest.approx(0.5)
-    assert config.rloo_options.difference_grad_cap == pytest.approx(0.0)
-    assert config.rloo_options.difference_enabled is False
     assert config.adaptive_lr is not None and config.adaptive_lr.enabled is True
 
 
@@ -525,7 +480,7 @@ def test_model_config_validates_logit_softcap() -> None:
 
 
 def test_model_config_validates_and_round_trips_character_experts() -> None:
-    base = {**_MODEL_FIELDS, "sceneLayers": "[A-D] | E"}
+    base = {**_MODEL_FIELDS, "sceneLayers": "[A-D]"}
     cfg = ModelConfig.from_json({
         **base,
         "characterExperts": {"layers": "[C-D]", "sharedWidth": 64, "expertWidth": 32},
@@ -549,7 +504,7 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
     assert dynamic.character_experts.characters == tuple(custom_characters)
 
     for bad, error in (
-        ({"layers": "E", "sharedWidth": 32, "expertWidth": 32}, "subset of actor"),
+        ({"layers": "E", "sharedWidth": 32, "expertWidth": 32}, "subset of sceneLayers"),
         ({"layers": "CC", "sharedWidth": 32, "expertWidth": 32}, "distinct uppercase"),
         ({"layers": "[D-C]", "sharedWidth": 32, "expertWidth": 32}, "ascending"),
         ({"layers": "C", "sharedWidth": 0, "expertWidth": 32}, "sharedWidth"),
@@ -564,27 +519,13 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
             ModelConfig.from_json({**base, "characterExperts": bad})
 
 
-def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
-    expected_models = [
-        "scene-l8-d256-v3.yaml",
-        "scene-l8-d384-v2.yaml",
-        "scene-l12-d384-v2.yaml",
-        "scene-l12-d512-v2.yaml",
-    ]
+def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
+    expected_models = ["scene-l8-d256-v3.yaml"]
     expected_all_trainings = [
         "base.yaml",
-        "distill-v3.yaml",
-        "rloo-48x4-g4-v2.yaml",
-        "rloo-64x4-g4-v2.yaml",
         "rloo-64x4-g4-v3.yaml",
-        "rloo-64x4-pro6000.yaml",
     ]
-    expected_trainings = [
-        "rloo-48x4-g4-v2.yaml",
-        "rloo-64x4-g4-v2.yaml",
-        "rloo-64x4-g4-v3.yaml",
-        "rloo-64x4-pro6000.yaml",
-    ]
+    expected_trainings = ["rloo-64x4-g4-v3.yaml"]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("*.yaml")) == sorted(expected_all_trainings)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
@@ -592,27 +533,8 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l8-d256-v3.yaml"
     assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
-    ModelConfig.from_json(read_config(defaults["model"]))
-    TrainingConfig.from_json(read_config(defaults["training"]))
-
-    for name in expected_models:
-        ModelConfig.from_json(read_config(_CONFIGS / "models" / name))
-    parsed_trainings: dict[str, TrainingConfig] = {}
-    for name in expected_trainings:
-        parsed_trainings[name] = TrainingConfig.from_json(read_config(_CONFIGS / "training" / name))
-    distill_v3 = TrainingConfig.from_json(read_config(_CONFIGS / "training" / "distill-v3.yaml"))
-    assert distill_v3.rounds == 192
-    assert distill_v3.groups_per_round == 64
-    assert distill_v3.group_size == 2
-
-    g4_v2 = parsed_trainings["rloo-64x4-g4-v2.yaml"]
-    assert g4_v2.rloo_options.ppo_epochs == 1
-    assert g4_v2.rloo_options.max_grad_norm == pytest.approx(1.2)
-    assert g4_v2.optimizer.learning_rate == pytest.approx(0.00075)
-    assert g4_v2.adaptive_lr is None
     assert ModelConfig.from_json(read_config(defaults["model"])).logit_softcap == pytest.approx(24.0)
-
-    g4_v3 = parsed_trainings["rloo-64x4-g4-v3.yaml"]
+    g4_v3 = TrainingConfig.from_json(read_config(defaults["training"]))
     assert g4_v3.groups_per_round == 64
     assert g4_v3.group_size == 4
     assert g4_v3.optimizer.learning_rate == pytest.approx(0.0009)
@@ -624,8 +546,6 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     assert g4_v3.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert g4_v3.rloo_options.combat_terminal_mix == pytest.approx(0.15)
     assert g4_v3.rloo_options.pure_victory is False
-    assert g4_v3.rloo_options.difference_grad_cap == pytest.approx(0.0)
-    assert g4_v3.rloo_options.difference_enabled is False
     assert g4_v3.rloo_options.critic_lambda is None
     assert g4_v3.rloo_options.combat_lambda is None
     assert g4_v3.rloo_options.efficiency_penalty == pytest.approx(0.0)
@@ -677,13 +597,13 @@ def test_v3_training_knobs_adaptive_lr_pure_victory_and_nullable_lambdas() -> No
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "rloo-48x4-g4-v2.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "rloo-64x4-g4-v3.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
-    # 48 * 4 = 192 planned -> reserves min(64, 192 // 4) = 48 -> 144
-    assert cfg.rollout_concurrency == 144
+    # 64 * 4 = 256 planned -> reserves min(64, 256 // 4) = 64 -> 192
+    assert cfg.rollout_concurrency == 192
     assert cfg.rloo_options.ppo_epochs == 1
-    assert cfg.rloo_options.target_kl is None
+    assert cfg.rloo_options.target_kl == pytest.approx(0.02)
 
     from autospire.training.rloo_math import RLOOOptions
 

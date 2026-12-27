@@ -90,10 +90,11 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
 
     torch.manual_seed(53)
     model = RecipePolicy(4100, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1))
-    # Give critic readout non-trivial weights so the three output columns are clearly distinct.
+    # Give critic readout non-trivial weights so the four output columns are clearly distinct.
     with torch.no_grad():
-        model.critic.readout.weight.normal_(0.0, 0.5)
-        model.critic.readout.bias.copy_(torch.tensor([0.2, -0.35, 0.7]))
+        for head in (model.critic.readout_between, model.critic.readout_combat):
+            head.weight.normal_(0.0, 0.5)
+            head.bias.copy_(torch.tensor([0.2, -0.35, 0.7, -0.15]))
 
     actions_a = (
         RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 2))),
@@ -107,7 +108,6 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     after_a = native_decision(
         "ra2", [[1], [2], [3]], coefficients=[0.5, 1.5, 0.75],
         sections=(("player", 1), ("hand", 1), ("enemies", 1)), actions=actions_a,
-        previous=frame_a, pairs=((1, 1),),
     )
 
     actions_b = (
@@ -121,7 +121,6 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     after_b = native_decision(
         "rb2", [[4], [2]], coefficients=[1.25, 0.25],
         sections=(("player", 1), ("hand", 1)), actions=actions_b,
-        previous=frame_b, pairs=((1, 1),),
     )
 
     item_a = model.prepare_decision(frame_a)
@@ -141,7 +140,7 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     root = model.prepare_root_batch((item_a, item_b), (1, 2)).bind(model.device)
     assert root.uploaded is not None
     states = model.decisions((item_a, item_b), root=root)
-    requests = (((step_a, step_b), (0, 1), (True, True), False),)
+    requests = (((step_a, step_b), (0, 1), (True, True)),)
     prepared = model.prepare_training_batch(requests, critic_inputs=(private_a, private_b))
     assert prepared.transfer is not None
     losses = model.training_batch_losses(requests, critic_inputs=(private_a, private_b), prepared=prepared)
@@ -160,15 +159,15 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     ))
     ref_grad, = torch.autograd.grad(ref_log_probs.sum(), model.entities.embedding.weight)
 
-    def _independent_critic(state_tokens: torch.Tensor, priv: CriticInputs) -> torch.Tensor:
-        layout = model.critic.plan_batch((0, state_tokens.shape[0]), (priv,))
+    def _independent_critic(state_tokens: torch.Tensor, priv: CriticInputs, scene_kind: int) -> torch.Tensor:
+        layout = model.critic.plan_batch((0, state_tokens.shape[0]), (priv,), scene_kinds=(scene_kind,))
         batch = layout.bind(model.device, None)
         return model.critic.forward_prepared(batch, state_tokens, None, None, model.entities.embedding)[0]
 
     with torch.no_grad():
         ref_critic_values = torch.stack((
-            _independent_critic(ref_state_a.context_tokens, private_a),
-            _independent_critic(ref_state_b.context_tokens, private_b),
+            _independent_critic(ref_state_a.context_tokens, private_a, item_a.scene_kind),
+            _independent_critic(ref_state_b.context_tokens, private_b, item_b.scene_kind),
         ))
 
     # Sanity-check input asymmetry and distinct critic columns so swaps/shifts cannot mask errors.

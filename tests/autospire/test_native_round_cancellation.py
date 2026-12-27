@@ -180,7 +180,7 @@ def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_w
     from autospire.config import ModelConfig
     from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     stopped, waiting_second_take = Event(), Event()
     finished_flights: list[int] = []
     submitted: list[list[int]] = []

@@ -29,7 +29,7 @@ def _episode(
         milestone_value_weights(), reward, reward,
     )
     return PreparedEpisode(
-        0, tuple(_Step(choice) for choice in choices), choices, (False,) * len(choices), (), 0.0, True, data,
+        0, tuple(_Step(choice) for choice in choices), choices, (), 0.0, True, data,
     )
 
 
@@ -139,7 +139,7 @@ def test_progress_optimal_beta_matches_exact_covariance_across_batches() -> None
 
 def test_gradient_metrics_report_both_clips_and_trunk_contribution() -> None:
     metrics = RLOOMetrics(
-        1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True,
+        1.0, 0.2, None, 1, 0, 4, 4, True,
         actor_gradient_norm=1.0, actor_gradient_clip_scale=1.0,
         critic_gradient_norm=6.0, critic_gradient_clip_scale=0.25,
     ).to_json()
@@ -159,7 +159,7 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
     assert adv.tolist() == pytest.approx((0.0, 0.0), abs=1e-12)
 
     metrics_json = RLOOMetrics(
-        1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True,
+        1.0, 0.2, None, 1, 0, 4, 4, True,
     ).to_json()
     assert "critic_rel_loss" not in metrics_json
 

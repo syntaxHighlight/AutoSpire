@@ -127,7 +127,7 @@ async def capture(
     capacity: int, timeout: float, budget: int, privileged: bool,
     audit: bool, executor: ThreadPoolExecutor, on_finished: Callable[[int], None] | None,
     retries: int = 1, diagnostic: bool = False,
-    summary_only: bool = False, need_successor: bool = True,
+    summary_only: bool = False,
     on_attempt: Callable[[_Attempt], None] | None = None,
     completed: dict[str, tuple[_Attempt, str | None]] | None = None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
@@ -146,7 +146,6 @@ async def capture(
         retries=retries,
         capacity=capacity,
         scene_depth=scene_depth,
-        need_successor=need_successor,
     )
     loop = asyncio.get_running_loop()
     if completed is None:

@@ -18,12 +18,10 @@ class PlanningCounts[T](NamedTuple):
 
     public_rows: T
     roots: T
-    successor_suffix_rows: T
-    successor_readout_rows: T
 
     @classmethod
     def columns(
-        cls, records: Sequence[tuple[int, int, int, int]] | NDArray[np.int32] | NDArray[np.int64],
+        cls, records: Sequence[tuple[int, int]] | NDArray[np.int32] | NDArray[np.int64],
     ) -> PlanningCounts[Column]:
         rows = np.asarray(records, dtype=np.int64).reshape(-1, len(cls._fields))
         return PlanningCounts(*rows.T.astype(np.int64, order="C"))
@@ -46,8 +44,6 @@ class RecipeDecisionWork:
     scene_rows: int
     scene_pairs: int
     critic_tokens: int = 0
-    successor_rows: int = 0
-    successor_pairs: int = 0
     public_rows: int = 0
     root_score_bytes: int = 0
     critic_pool_records: int = 0
@@ -68,24 +64,18 @@ def _attention_pairs(rows: Column) -> Column:
 
 
 def decision_columns(
-    records: Sequence[tuple[int, int, int, int]] | NDArray[np.int32] | NDArray[np.int64],
+    records: Sequence[tuple[int, int]] | NDArray[np.int32] | NDArray[np.int64],
     policy: NDArray[np.bool_],
-    difference: NDArray[np.bool_],
     *,
     slots: int = 0,
     width: int,
 ) -> Column:
     """Expand one round in bulk, leaving the two private columns zeroed."""
     counts = PlanningCounts.columns(records)
-    difference = difference & (counts.successor_readout_rows > 0)
-    active = policy | difference
-    base = (counts.public_rows + slots) * active
-    successor = (base + counts.successor_suffix_rows) * difference
+    base = (counts.public_rows + slots) * policy
     work = np.zeros((len(_WORK_NAMES), len(policy)), dtype=np.int64)
     work[WORK_COLUMN.scene_rows] = base
     work[WORK_COLUMN.scene_pairs] = _attention_pairs(base)
-    work[WORK_COLUMN.successor_rows] = successor
-    work[WORK_COLUMN.successor_pairs] = _attention_pairs(successor)
     work[WORK_COLUMN.public_rows] = counts.public_rows
     # Estimate paired action/summary inputs, SwiGLU projections and saved activations per candidate.
     work[WORK_COLUMN.root_score_bytes] = counts.roots * policy * (32 * width)

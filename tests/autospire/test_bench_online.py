@@ -103,9 +103,7 @@ def _run(path: Path) -> list[dict[str, Any]]:
                        mean_return=0.02, terminal_runs=2, budget_exhausted=0,
                        actor_gradient_norm=4, actor_gradient_clip_scale=0.75,
                        critic_gradient_norm=3, critic_gradient_clip_scale=0.5,
-                       critic_trunk_grad_cos=-0.3, critic_trunk_grad_ratio=1.2, difference_loss=0.4,
-                       difference_grad_cos=-0.2, difference_grad_conflict_fraction=0.7,
-                       difference_grad_raw_ratio=0.8, difference_grad_effective_ratio=0.19)
+                       critic_trunk_grad_cos=-0.3, critic_trunk_grad_ratio=1.2)
         actor = {
             "batch_triggers": {"full_width": n, "wait_timeout": 10 - n},
             "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
@@ -227,7 +225,7 @@ def test_full_episodes_verify_terminal_runs_and_gradient_metrics(tmp_path: Path)
     assert "terminal=6 budget_exhausted=0" in format_run_summary("run", bench)
     row = bench["rounds"][0]
     assert row["actor_gradient_clip_scale"] == 0.75 and row["critic_gradient_clip_scale"] == 0.5
-    assert row["difference_grad_raw_ratio"] == 0.8 and row["difference_grad_effective_ratio"] == 0.19
+    assert row["actor_gradient_norm"] == 4 and row["critic_gradient_norm"] == 3
 
 
 @pytest.mark.parametrize("field", ["terminal_runs", "budget_exhausted", "planned_runs", "valid_runs"])

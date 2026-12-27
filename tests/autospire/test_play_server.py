@@ -120,7 +120,7 @@ def test_encode_public_frame_preserves_table_size_and_encodes_state() -> None:
     assert frame.in_combat == 1
 
     # Real SamplingPolicy end-to-end forward on the encoded public frame
-    model_cfg = ModelConfig.from_json({"width": 64, "heads": 2, "sceneLayers": "[A-B] | C", "precision": "float32"})
+    model_cfg = ModelConfig.from_json({"width": 64, "heads": 2, "sceneLayers": "[A-B]", "precision": "float32"})
     model = sampling_policy(vocab.table_size, model_cfg)
     assert type(model) is SamplingPolicy
     model.eval()
@@ -312,7 +312,7 @@ def test_play_loads_only_manifest_and_model(
 
     from autospire.training.checkpoint import OPTIMIZER_NAME, save_checkpoint
 
-    model = ModelConfig(16, 2, "A | B")
+    model = ModelConfig(16, 2, "A")
     saved = save_checkpoint(
         tmp_path, 1, model_configuration=model.to_json(),
         vocabulary={"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size},
@@ -347,7 +347,7 @@ def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
 
     ext = load_native_extension(FORK)
     monkeypatch.chdir(tmp_path)
-    model = ModelConfig(16, 2, "A | B")
+    model = ModelConfig(16, 2, "A")
     weights = sampling_policy(installed_vocab.table_size, model, device="cpu").state_dict()
     vocab_meta = {"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size}
 
@@ -426,7 +426,7 @@ def test_play_unavailable_critic_value_renders_dash_without_privileged_inputs(
 
     ext = load_native_extension(FORK)
     monster_id = next(d for d in installed_vocab.definitions if d.startswith("MONSTER."))
-    model_cfg = ModelConfig.from_json({"width": 32, "heads": 2, "sceneLayers": "[A-B] | C", "precision": "float32"})
+    model_cfg = ModelConfig.from_json({"width": 32, "heads": 2, "sceneLayers": "[A-B]", "precision": "float32"})
     model = sampling_policy(installed_vocab.table_size, model_cfg, device="cpu")
     # Critic weights from a full training checkpoint must still be filtered out without error.
     weights_with_critic = dict(model.state_dict())

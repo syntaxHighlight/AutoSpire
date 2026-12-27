@@ -324,7 +324,7 @@ def dispatch(
     command: list[str],
 ) -> int:
     if not command:
-        raise ValueError("expected a command to run (e.g. train, resume, distill, eval, bench)")
+        raise ValueError("expected a command to run (e.g. train, resume, eval, bench)")
     location = parse_storage(storage)
     if storage is not None and location is None:
         raise ValueError("--storage requires a non-empty directory or S3 URI")

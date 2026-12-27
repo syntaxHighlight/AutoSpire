@@ -156,7 +156,6 @@ def test_changing_only_private_draw_order_preserves_policy() -> None:
     frame = native_decision("r", [[1], [2]], sections=(("player", 1), ("hand", 1)), actions=actions)
     after = native_decision(
         "r2", [[1], [2]], sections=(("player", 1), ("hand", 1)), actions=actions,
-        previous=frame, pairs=((1, 1),),
     )
     prepared = model.prepare_decision(frame)
     step = native_step(frame, after, 0, prepared=prepared)
@@ -164,7 +163,7 @@ def test_changing_only_private_draw_order_preserves_policy() -> None:
     def evaluate(cards: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
         draw = CriticDrawOrder(np.array(cards, np.uint32), np.zeros(3, np.uint32))
         private = CriticInputs("r", draw, None, None, None, None)
-        critic = model.training_critic_values((((step,), (0,), (False,), False),),
+        critic = model.training_critic_values((((step,), (0,), (False,)),),
                                               critic_inputs=(private,))
         policy, = model.decisions((prepared,))
         return critic, policy.root_log_probs

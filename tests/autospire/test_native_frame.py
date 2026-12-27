@@ -12,9 +12,9 @@ import pytest
 from autospire.engine import load_catalog
 from autospire.engine import rollout as native_frame
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import BorrowedFrame, BorrowedTrajectory, NativePairs
+from autospire.engine.rollout import BorrowedFrame, BorrowedTrajectory
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
-from autospire.recipes import DecisionRecipes, RecipeContinuity, RecipeRows, RecipeVocabulary
+from autospire.recipes import DecisionRecipes, RecipeRows, RecipeVocabulary
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"
@@ -48,8 +48,6 @@ class _FakeRawFrame:
         weights: list[float] | None = None,
         sections: list[tuple[int, int]] | None = None,
         operations: list[int] | None = None,
-        pairs: list[int] | None = None,
-        removed: list[int] | None = None,
         outcome: int = 0,
         native_steps: int = 0,
         forced_steps: int = 0,
@@ -67,14 +65,11 @@ class _FakeRawFrame:
             5: np.array(operations or [], dtype=np.uint32),
             6: np.array([], dtype=np.int32),
             7: np.array([], dtype=np.uint32),
-            8: np.array(pairs or [], dtype=np.uint32),
-            9: np.array(removed or [], dtype=np.uint32),
-            10: np.array([], dtype=np.uint32),
-            11: np.array([], dtype=np.uint32),
         }
         for arr in self._cols.values():
             arr.setflags(write=False)
         self._sections = sections or []
+        self.sections_reads = 0
         self.outcome = outcome
         self.native_steps = native_steps
         self.forced_steps = forced_steps
@@ -105,41 +100,26 @@ class _FakeRawFrame:
         return bool(self._cols[7].size)
 
     def sections_raw(self) -> list[tuple[int, int]]:
+        self.sections_reads += 1
         return list(self._sections)
 
     def column(self, index: int) -> np.ndarray:
         return self._cols[index]
 
 
-def test_section_and_continuity_pairs_are_values_independent_of_frame() -> None:
-    frame = BorrowedFrame(_FakeRawFrame(offsets=[0, 0, 0], sections=[(1, 1), (0, 1)], pairs=[1, 0, 0, 1], removed=[2]))
-    sections = frame.decision("b").sections
-    link = frame.continuity("a", "b")
+def test_sections_are_read_lazily_and_cached() -> None:
+    raw = _FakeRawFrame(offsets=[0, 0, 0], sections=[(1, 1), (0, 1)])
+    frame = BorrowedFrame(raw)
+    decision = frame.decision("b")
+    assert raw.sections_reads == 0
+    sections = decision.sections
+    assert raw.sections_reads == 1
+    assert decision.sections == sections
+    assert raw.sections_reads == 1
     del frame
     assert sections == ((native_frame.SECTIONS[1], 1), (native_frame.SECTIONS[0], 1))
-    assert link.pairs == ((1, 0), (0, 1))
-    assert link.removed_rows == (2,)
     empty = BorrowedFrame(_FakeRawFrame(offsets=[0]))
     assert empty.decision("b").sections == ()
-    assert empty.continuity("a", "b").pairs == ()
-
-
-def test_native_continuity_borrows_both_columns_and_keeps_pair_semantics() -> None:
-    frame = BorrowedFrame(_FakeRawFrame(pairs=[5, 1, 3, 0], removed=[4]))
-    link = frame.continuity("a", "b")
-    pairs = link.pairs
-    assert isinstance(pairs, NativePairs)
-    assert np.shares_memory(pairs.first, frame.column(8))
-    assert np.shares_memory(pairs.second, frame.column(8))
-    del frame
-    reference = RecipeContinuity("a", "b", ((5, 1), (3, 0)), (4,))
-    assert link == reference and reference == link and hash(link) == hash(reference)
-    assert pairs[::-1] == ((3, 0), (5, 1))
-    assert dict(link.pairs) == {5: 1, 3: 0}
-    last = pairs.second[:1]
-    assert last.tolist() == [1]
-    with pytest.raises(ValueError):
-        last.setflags(write=True)
 
 
 def test_complete_csr_is_borrowed_only_on_first_use(
@@ -229,8 +209,8 @@ def test_borrowed_frame_columns_preserve_native_dtypes_and_readonly_views(
         frame.column(2, dtype=np.float32)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         frame.decision("r1", "r0")  # type: ignore[call-arg]
-    link = frame.continuity("r0", "r1")
-    assert (link.from_revision, link.to_revision) == ("r0", "r1")
+    with pytest.raises(ValueError, match="out of range"):
+        frame.column(8)
 
 
 def test_trajectory_owner_and_batch_destruction_release_every_owner() -> None:

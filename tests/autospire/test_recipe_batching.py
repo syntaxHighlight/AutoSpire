@@ -7,10 +7,10 @@ from random import Random
 import numpy as np
 import pytest
 
-from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation, RecipeRoutes, RecipeRows
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRelation, RecipeRoutes, RecipeRows
 from autospire.representation.packing import scene_capacity
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns, work_columns
-from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory
 from autospire.training.critic_credit import milestone_value_weights
@@ -77,13 +77,13 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
     memory = RecipeTrainingMemory(
         active_bytes=10 << 20, gradient_bytes=5 << 20, width=64, heads=4,
         scene_layers=2, scene_hidden=128, scene_compute_bytes=2,
-        successor_layers=1, critic_layers=2, critic_feed_forward=128, triton_attention=True,
+        critic_layers=2, critic_feed_forward=128, triton_attention=True,
     )
     cal = memory.make_calibrator()
     calibrated = replace(memory, calibrator=cal)
     # Warm up past the 32-observation threshold so normal sampling drops to every 8th batch.
     # Features must exceed the 16 MiB minimum observation signal to register.
-    actor_features = (5000.0, 1000.0, 0.0, 0.0, 5000.0, 100.0, 0.0)
+    actor_features = (5000.0, 0.0, 0.0, 5000.0, 100.0, 0.0)
     prior_bytes = cal.actor.predict_bytes(actor_features)
     for _ in range(32):
         cal.observe("actor", actor_features, base_bytes=0, peak_bytes=prior_bytes)
@@ -93,7 +93,7 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
     seq = tuple(
         RecipeDecisionWork(
             64, 64 * 64, root_score_bytes=2048, critic_tokens=64,
-            successor_rows=32, successor_pairs=32 * 32, critic_pool_records=8,
+            critic_pool_records=8,
         )
         for _ in range(16)
     )
@@ -129,7 +129,7 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
 def test_scene_planners_respect_monotonicity_and_triton_scaling() -> None:
     memory = RecipeTrainingMemory(
         active_bytes=80 << 20, gradient_bytes=64 << 20, width=256, heads=8,
-        scene_layers=6, scene_hidden=640, scene_compute_bytes=2, successor_layers=1,
+        scene_layers=6, scene_hidden=640, scene_compute_bytes=2,
         critic_layers=3, critic_feed_forward=640, triton_attention=True,
     )
 
@@ -161,7 +161,7 @@ def test_greedy_scene_and_critic_invariants_on_random_sequences(triton: bool) ->
     rng = Random(20261216)
     memory = RecipeTrainingMemory(
         active_bytes=2 << 20, gradient_bytes=1 << 20, width=64, heads=4, scene_layers=2, scene_hidden=128,
-        scene_compute_bytes=2, successor_layers=1, critic_layers=2, critic_feed_forward=128, triton_attention=triton,
+        scene_compute_bytes=2, critic_layers=2, critic_feed_forward=128, triton_attention=triton,
     )
     unlimited = 1 << 60
     assert memory.plan_scenes((), resident_bytes=0, budget_bytes=unlimited) == ()
@@ -172,8 +172,7 @@ def test_greedy_scene_and_critic_invariants_on_random_sequences(triton: bool) ->
         seq = tuple(
             RecipeDecisionWork(
                 rng.randint(8, 128), rng.randint(64, 4096), root_score_bytes=rng.randint(0, 16) * 32 * memory.width,
-                critic_tokens=rng.randint(8, 128), successor_rows=rng.randint(0, 128),
-                successor_pairs=rng.randint(0, 4096), critic_pool_records=rng.randint(0, 32),
+                critic_tokens=rng.randint(8, 128), critic_pool_records=rng.randint(0, 32),
             )
             for _ in range(n)
         )
@@ -204,7 +203,7 @@ def test_greedy_planner_preserves_order_handles_long_spans_and_rejects_over_budg
     memory = RecipeTrainingMemory(
         active_bytes=1 << 20, gradient_bytes=1 << 20, width=64, heads=4,
         scene_layers=2, scene_hidden=128, scene_compute_bytes=2,
-        successor_layers=1, critic_layers=2, critic_feed_forward=128, triton_attention=True,
+        critic_layers=2, critic_feed_forward=128, triton_attention=True,
     )
     unlimited = 1 << 60
 
@@ -297,48 +296,32 @@ def _step(
     after: DecisionRecipes,
     ordinal: int = 0,
     *,
-    pairs: Sequence[tuple[int, int]] = (),
-    removed: Sequence[int] = (),
     prepared: object | None = None,
     character: str | None = None,
 ) -> RecipeStep:
-    from tests.autospire._native_support import native_decision, native_step
+    from tests.autospire._native_support import native_step
 
-    linked = native_decision(
-        after.revision,
-        after.entities,
-        sections=after.sections,
-        relations=tuple(after.relations),
-        actions=after.routes.actions if after.routes is not None else (),
-        previous=before,
-        pairs=pairs,
-        removed=removed,
-    )
     return native_step(
-        before, linked, ordinal, prepared=prepared, character=character,  # type: ignore[arg-type]
+        before, after, ordinal, prepared=prepared, character=character,  # type: ignore[arg-type]
     )
 
 
 def test_planning_record_matches_rust_sentinels_and_expands_all_work_columns() -> None:
     import numpy as np
 
-    counts = PlanningCounts(
-        public_rows=3, roots=4, successor_suffix_rows=5, successor_readout_rows=6,
-    )
+    counts = PlanningCounts(public_rows=3, roots=4)
     work = decision_columns(
-        (counts, counts, counts, counts._replace(successor_readout_rows=0)),
-        np.array([True, True, False, False]), np.array([True, False, True, True]), width=16,
+        (counts, counts),
+        np.array([True, False]), width=16,
     )
-    full = RecipeDecisionWork(
+    active = RecipeDecisionWork(
         scene_rows=3, scene_pairs=32**2,
-        successor_rows=8, successor_pairs=32**2, public_rows=3, root_score_bytes=2048,
+        public_rows=3, root_score_bytes=2048,
     )
-    policy_only = replace(full, successor_rows=0, successor_pairs=0)
-    successor_only = replace(full, root_score_bytes=0)
-    inactive = replace(policy_only, scene_rows=0, scene_pairs=0, root_score_bytes=0)
+    inactive = replace(active, scene_rows=0, scene_pairs=0, root_score_bytes=0)
     assert work.flags.c_contiguous and work.dtype == np.int64
-    assert work.shape == (8, 4)
-    np.testing.assert_array_equal(work, work_columns((full, policy_only, successor_only, inactive)))
+    assert work.shape == (6, 2)
+    np.testing.assert_array_equal(work, work_columns((active, inactive)))
 
 
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
@@ -352,40 +335,11 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
     prepared = [model.prepare_decision(frame) for frame in frames]
     steps = [_step(frame, frame, 0, prepared=item)
              for frame, item in zip(frames, prepared, strict=True)]
-    work = model.training_memory_work(steps, include_policy=(True, True), include_difference=(False, False))
+    work = model.training_memory_work(steps, include_policy=(True, True))
     pack_data, _, _ = model._scene_pack_encoded(prepared, model._encoded_entities(prepared))
     assert pack_data.starts == (0, 256, 513)
     assert tuple(item.scene_rows for item in work) == (256, 257)
     assert len(pack_data.tokens) == scene_capacity(sum(item.scene_rows for item in work)) == 576
-
-
-def test_successor_scene_estimate_matches_root_operands() -> None:
-    from itertools import pairwise
-
-    from autospire.torch_model.recipe_policy import RecipePolicy
-    from kernels.torch_device import default_device
-
-    operands = (RecipeOperand("source", "row", 1),
-                RecipeOperand("row", "scalar", 3),
-                RecipeOperand("target", "row", 2))
-    decision = _decode(_rows(*(0,) * 28), RecipeRoutes((
-        RecipeAction("use", 0, ()),
-        RecipeAction("use", 1, operands[:1]),
-        RecipeAction("use", 2, operands),
-    )))
-    device = default_device()
-    model = RecipePolicy(8, 16, operations=OPERATIONS, roles=ROLES, heads=2).to(device)
-    prepared = model.prepare_decision(decision)
-    steps = tuple(_step(decision, decision, i, pairs=((0, 0),), prepared=prepared) for i in range(3))
-    policies = (False,) * len(steps)
-    requests = ((steps, tuple(range(len(steps))), policies, True),)
-    batch = model.prepare_training_batch(requests)
-    assert batch.successor_batch is not None
-    rows = tuple(stop - start for start, stop in pairwise(batch.successor_batch.plan.starts))
-    estimated = model.training_memory_work(steps, include_policy=policies, include_difference=(True,) * len(steps))
-    assert tuple(shape.scene_rows for shape in estimated) == (29,) * 3
-    assert rows == tuple(shape.successor_rows for shape in estimated) == (30, 31, 33)
-    assert tuple(shape.successor_pairs for shape in estimated) == (1024, 1024, 4096)
 
 
 def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:
@@ -414,10 +368,10 @@ def test_candidate_scoring_changes_joint_peak_and_cuts_without_charging_frozen_c
     def plan(candidates: int, limit: int = 1 << 30, estimate: RecipeTrainingMemory = memory):
         routes = RecipeRoutes(tuple(RecipeAction("wait", i, ()) for i in range(candidates)))
         frame = _decode(_rows(0, 1, 2), routes)
-        step = _step(frame, frame, 0, pairs=((0, 0),))
+        step = _step(frame, frame, 0)
         private = CriticInputs(frame.revision, None, None, None, None, None)
         episode = _Episode(
-            0, (step,) * 2, (True,) * 2, (True,) * 2, (0.,) * 2, 1., True,
+            0, (step,) * 2, (True,) * 2, (0.,) * 2, 1., True,
             CriticEpisodeData((private,) * 2, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
@@ -433,7 +387,7 @@ def test_candidate_scoring_changes_joint_peak_and_cuts_without_charging_frozen_c
     calibrator = memory.make_calibrator()
     calibrated = plan(64, estimate=replace(memory, calibrator=calibrator))
     joint, = calibrated.shared_batches
-    assert joint.features[3] == 2 * 64 * 32 * memory.width
+    assert joint.features[2] == 2 * 64 * 32 * memory.width
     assert joint.peak_bytes == calibrator.actor.predict_bytes(joint.features)
 
 
@@ -452,23 +406,22 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
     memory = replace(
         model.training_memory(512 << 20, 80 << 20), width=256, heads=8,
         scene_layers=12, scene_hidden=672, scene_compute_bytes=torch.bfloat16.itemsize,
-        successor_layers=1, critic_layers=3, critic_feed_forward=672,
+        critic_layers=3, critic_feed_forward=672,
     )
     assert memory.triton_attention
 
     monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
     routes = RecipeRoutes(tuple(RecipeAction("wait", i, ()) for i in range(5)))
     frame = _decode(_rows(*(1,) * 52), routes)
-    targets = RecipeTargets(tuple(range(52)), frame.entities, tuple(range(52)))
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episodes = []
     characters = DEFAULT_CHARACTER_EXPERT_CHARACTERS
     for index in range(64):
         character = characters[index // 12 % len(characters)]
-        step = _step(frame, frame, 0, pairs=((0, 0),) if len(targets) else (), character=character)
+        step = _step(frame, frame, 0, character=character)
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
-            index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, True,
+            index, (step,) * length, (True,) * length, (0.0,) * length, 1.0, True,
             _CriticEpisode((private,) * length, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         ))
 
@@ -483,8 +436,6 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
     assert sum(len(b.positions) for batch in wide.shared_batches for b in batch.blocks) == sum(
         len(e.steps) for e in episodes
     )
-    for batch in wide.shared_batches:
-        assert all(b.request[3] for b in batch.blocks)
 
 
 def test_visible_round_capacity_only_limits_frozen_batches() -> None:
@@ -499,7 +450,7 @@ def test_visible_round_capacity_only_limits_frozen_batches() -> None:
     step = _step(frame, frame, 0)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episode = _Episode(
-        0, (step,) * 8, (False,) * 8, (False,) * 8, (0.,) * 8, 0., False,
+        0, (step,) * 8, (False,) * 8, (0.,) * 8, 0., False,
         CriticEpisodeData((private,) * 8, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
@@ -533,13 +484,13 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
     step = _step(frame, frame, 0)
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
-        0, (step,) * 5, (False,) * 5, (False,) * 5, (0.,) * 5, 0., False,
+        0, (step,) * 5, (False,) * 5, (0.,) * 5, 0., False,
         CriticEpisodeData((private,) * 5, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
     # 32 entities + summary = 33 rows cross the 32-row attention boundary.
     # One private group contributes 3 extra tokens and 2 pooled records.
-    scene, _, pairs, _ = memory.actor_prior()
+    scene, pairs, _ = memory.actor_prior()
     token, record, attention = memory.critic_prior()
     critic = int(token * 37 + record * 2 + attention * 37**2)
     joint = int(scene * 33 + pairs * 64**2) + critic
@@ -582,9 +533,9 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
         for count in (0, 3, 2, 0)
     )
     episodes = (
-        _Episode(0, steps, (True, False, True, True), (False,) * 4, (0.,) * 4, 1., True,
+        _Episode(0, steps, (True, False, True, True), (0.,) * 4, 1., True,
                  _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0)),
-        _Episode(1, steps, (False, False, True, False), (False,) * 4, (0.,) * 4, 1., True),
+        _Episode(1, steps, (False, False, True, False), (0.,) * 4, 1., True),
     )
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
@@ -623,7 +574,7 @@ def test_plan_recipe_update_splits_large_critic_batches_four_ways() -> None:
         steps = (step,) * count
         private = (priv,) * count
         ep = _Episode(
-            0, steps, (True,) * count, (False,) * count, (0.,) * count, 1., True,
+            0, steps, (True,) * count, (0.,) * count, 1., True,
             _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, (ep,), memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)

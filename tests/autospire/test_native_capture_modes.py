@@ -1,4 +1,4 @@
-"""Native lifetime, audit, and successor contracts for batched rollout consumers."""
+"""Native lifetime and audit contracts for batched rollout consumers."""
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +38,7 @@ def _capture(
         results, stats = asyncio.run(capture(
             [plan], vocabulary, _UniformActor(1), capacity=1, timeout=5, budget=2048,
             privileged=not (summary_only or diagnostic), audit=audit, executor=executor, on_finished=None,
-            retries=0, diagnostic=diagnostic, summary_only=summary_only, need_successor=False,
+            retries=0, diagnostic=diagnostic, summary_only=summary_only,
         ))
     attempt, reason = results["run"]
     assert reason is None and attempt.row["failure"] is None, attempt.row
@@ -69,60 +69,35 @@ def test_evaluation_releases_frames_and_only_reads_terminal_evidence(
     assert stats["live_frame_bytes"] == 0
 
 
-def test_training_without_successors_keeps_actions_continuity_and_critic(vocabulary: RecipeVocabulary) -> None:
-    attempt, stats = _capture(vocabulary, "training-no-targets", summary_only=False)
+def test_training_keeps_actions_and_critic_and_skips_logp_recompute_when_unaudited(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_logps(*_args, **_kwargs):
+        pytest.fail("non-audit training materialization must use recorded_logps without calling trajectory.logps()")
+
+    monkeypatch.setattr(BorrowedTrajectory, "logps", unexpected_logps)
+    attempt, stats = _capture(vocabulary, "training-no-targets", summary_only=False, audit=False)
     episode = attempt.run
     assert episode is not None and attempt.summary is None
     steps = episode.steps
     assert len(steps) == stats["boundaries"] - 1
     assert episode.critic_inputs and len(episode.critic_inputs) == len(steps)
     assert episode.critic_credit and len(episode.critic_credit) == len(steps)
-    assert any(step.targets for step in steps)
+    # Sections must stay lazily unloaded during normal non-audit materialization.
+    assert all(step.decision._sections is None for step in steps)
     for step, logp in zip(steps, episode.behavior_logps, strict=True):
         assert step.decision.routes is not None
         assert logp == -log(len(step.decision.routes.actions))
         assert step.planning.roots == len(step.decision.routes.actions)
         assert step.planning.public_rows == step.scene.token_count + 1
-        assert step.planning.successor_suffix_rows == step.planning.successor_readout_rows == 0
-        assert not step.has_visible_targets and step.target_recipes is None and step.target_encoding is None
-        assert step.targets.after is step.after.entities
     for step, following in pairwise(steps):
         assert step.after is following.decision
         assert step.after_scene is following.scene
-
-
-def test_v3_empty_successor_columns_share_readonly_arrays_and_skip_continuity_wrappers(
-    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import numpy as np
-
-    from autospire.engine.rollout import BorrowedFrame
-
-    def unexpected_continuity(*_args, **_kwargs):
-        pytest.fail("non-audit materialization must not allocate RecipeContinuity/NativePairs wrappers")
-
-    monkeypatch.setattr(BorrowedFrame, "continuity", unexpected_continuity)
-    attempt, _ = _capture(vocabulary, "v3-zero-alloc-empty", summary_only=False, audit=False)
-    episode = attempt.run
-    assert episode is not None
-    steps = episode.steps
-    assert len(steps) >= 2
-    shared = steps[0].visible_before_rows
-    assert shared.size == 0 and shared.dtype == np.int64 and not shared.flags.writeable
-    with pytest.raises(ValueError, match="read-only"):
-        shared[...] = 0
-    for step in steps:
-        assert step.visible_before_rows is shared
-        assert step.visible_target_rows is shared
-        assert step.visible_removed_rows is shared
-        if len(step.targets.before_rows) == 0:
-            assert step.targets.before_rows is native_steps._EMPTY_U32
-            assert step.targets.target_rows is native_steps._EMPTY_U32
-            assert not step.targets.before_rows.flags.writeable
+    assert steps[-1].after_scene is None
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
-def test_audited_evaluation_requires_successors_and_checks_sampled_logps(
+def test_audited_evaluation_checks_sampled_logps(
     vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, corrupt: bool,
 ) -> None:
     logps = BorrowedTrajectory.logps
@@ -130,7 +105,7 @@ def test_audited_evaluation_requires_successors_and_checks_sampled_logps(
 
     def inspect(self, steps):
         nonlocal checked
-        assert any(step.target_encoding is not None and step.target_recipes is not None for step in steps)
+        assert steps
         recorded = logps(self, steps)
         checked = True
         return (1.0, *recorded[1:]) if corrupt else recorded

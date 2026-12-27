@@ -388,7 +388,6 @@ def replay_bootstrap_shard(
         retries=0,
         capacity=eff_capacity,
         scene_depth=scene_depth,
-        need_successor=False,
     )
     cursors: dict[int, int] = {}
     slot_to_ep: dict[int, int] = {}

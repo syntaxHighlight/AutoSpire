@@ -1,4 +1,4 @@
-"""Whole-run Route B credit and joint policy, successor and Critic updates."""
+"""Whole-run Route B credit and joint policy and Critic updates."""
 
 from __future__ import annotations
 
@@ -29,9 +29,6 @@ from autospire.training.rloo_credit import (
     _RoundCredit,
     critic_report_stat_width,
     unpack_critic_report_stats,
-)
-from autospire.training.rloo_math import (
-    PlannedEpisode as _PlannedEpisode,
 )
 from autospire.training.rloo_math import (
     PreparedEpisode as _Episode,
@@ -79,7 +76,7 @@ __all__ = [
 
 
 def _compute_update(
-    model: RecipePolicy, episodes: Sequence[_PlannedEpisode[RecipeStep]], *, groups: Sequence[Sequence[Rollout[RecipeStep]]],
+    model: RecipePolicy, episodes: Sequence[_Episode[RecipeStep]], *, groups: Sequence[Sequence[Rollout[RecipeStep]]],
     tied_groups: int, policy_decisions: int, options: RLOOOptions, debug_validation: bool,
     memory_plan: _RecipeMemoryPlan, device: torch.device, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
@@ -90,8 +87,6 @@ def _compute_update(
 ) -> tuple[RLOOMetrics, bool, _RoundCredit]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
-    difference_decisions = sum(sum(episode.covered) for episode in episodes) if options.difference_enabled else 0
-    difference_scale = 1 / difference_decisions if difference_decisions else 0.0
 
     batches = memory_plan.shared_batches
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
@@ -194,7 +189,7 @@ def _compute_update(
                 retries = memory_alloc_retries()
                 sample_memory_peak()
             did_bwd, batch_error = _differentiate_device_batch(
-                batch, difference_scale, options, model,
+                batch, options, model,
                 head_scales=head_scales, credit=credit,
                 reports=reports, debug_validation=debug_validation,
                 audit_behavior=audit_behavior, off_policy=off_policy, advantages_by_episode=advantages_by_episode,
@@ -218,64 +213,52 @@ def _compute_update(
         for fut in pending_futures:
             fut.cancel()
 
-    policy_loss = difference_loss = 0.0
+    policy_loss = 0.0
     combat_ent_sum = between_ent_sum = combat_prob_sum = between_prob_sum = 0.0
     combat_choice_sum = between_choice_sum = 0.0
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = 0.0
     approx_kl_sum = clipped_sum = ppo_choice_sum = 0.0
     critic_stat_width = critic_report_stat_width(round_stats.num_heads)
     critic_flat: Sequence[float] = (0.0,) * critic_stat_width
-    diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
 
-    # Fuse policy, critic, and pcgrad GPU metric reductions into a single D2H transfer.
+    # Fuse policy and critic GPU metric reductions into a single D2H transfer.
     packed_parts: list[torch.Tensor] = []
     if reports.policy:
         packed_parts.append(torch.cat(reports.policy, dim=0).sum(dim=0))
     if reports.critic:
         packed_parts.append(torch.cat(reports.critic, dim=0).sum(dim=0))
-    if reports.pcgrad:
-        packed_parts.append(torch.stack(reports.pcgrad, dim=0).sum(dim=0))
     if packed_parts:
         flat = cast(list[float], torch.cat(packed_parts, dim=0).cpu().tolist())
         offset = 0
         if reports.policy:
-            row = flat[offset:offset + 16]
-            offset += 16
+            row = flat[offset:offset + 15]
+            offset += 15
             policy_loss = row[1]
-            difference_loss = row[2]
-            combat_ent_sum = row[3]
-            between_ent_sum = row[4]
-            combat_prob_sum = row[5]
-            between_prob_sum = row[6]
-            combat_choice_sum = row[7]
-            between_choice_sum = row[8]
-            approx_kl_sum = row[9]
-            clipped_sum = row[10]
-            ppo_choice_sum = row[11]
-            combat_norm_ent_sum = row[12]
-            between_norm_ent_sum = row[13]
-            combat_norm_count = row[14]
-            between_norm_count = row[15]
+            combat_ent_sum = row[2]
+            between_ent_sum = row[3]
+            combat_prob_sum = row[4]
+            between_prob_sum = row[5]
+            combat_choice_sum = row[6]
+            between_choice_sum = row[7]
+            approx_kl_sum = row[8]
+            clipped_sum = row[9]
+            ppo_choice_sum = row[10]
+            combat_norm_ent_sum = row[11]
+            between_norm_ent_sum = row[12]
+            combat_norm_count = row[13]
+            between_norm_count = row[14]
         if reports.critic:
             critic_flat = flat[offset:offset + critic_stat_width]
             offset += critic_stat_width
-        if reports.pcgrad:
-            pcgrad_summed = flat[offset:offset + 5]
-            active_batches = pcgrad_summed[4]
-            if active_batches > 0:
-                diff_grad_cos = pcgrad_summed[0] / active_batches
-                diff_grad_conflict = pcgrad_summed[1] / active_batches
-                diff_grad_raw = pcgrad_summed[2] / active_batches
-                diff_grad_eff = pcgrad_summed[3] / active_batches
 
     critic_summary = unpack_critic_report_stats(critic_flat, round_stats)
     value_loss = critic_summary.value_loss
-    objective_value = checked_objective(options, policy_loss, difference_loss, value_loss)
+    objective_value = checked_objective(policy_loss, value_loss)
 
     has_grads = has_signal_grad and any(p.grad is not None for p in model.parameters())
     return RLOOMetrics(
-        objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
-        reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
+        objective_value, policy_loss, max_error, len(groups), tied_groups, policy_decisions,
+        reports.policy_objective_decisions,
         has_grads, len(batches), multi_episode_batches, max_width,
         estimated_peak_active_bytes=memory_plan.peak_bytes,
         critic_value_loss=value_loss if critic_decisions else None,
@@ -300,11 +283,6 @@ def _compute_update(
         critic_q3_mc_ev=critic_summary.q3_mc_ev,
         critic_q4_mc_ev=critic_summary.q4_mc_ev,
         critic_device_batch_count=len(reports.critic),
-        difference_grad_cos=diff_grad_cos,
-        difference_grad_conflict_fraction=diff_grad_conflict,
-        difference_grad_raw_ratio=diff_grad_raw,
-        difference_grad_effective_ratio=diff_grad_eff,
-        effective_difference_grad_cap=options.difference_grad_cap,
         effective_critic_lambda=(
             round_stats.effective_critic_lambda
             if round_stats.effective_critic_lambda is not None
@@ -333,15 +311,14 @@ def _compute_update(
 def prepare_round_work(
     model: RecipePolicy,
     groups: Sequence[Sequence[Rollout[RecipeStep]]],
-    auxiliary: Sequence[Sequence[RecipeStep]],
     options: RLOOOptions,
     *,
     debug_validation: bool,
     memory: RecipeTrainingMemory,
-) -> tuple[list[_PlannedEpisode[RecipeStep]], int, int, _RoundWork]:
+) -> tuple[list[_Episode[RecipeStep]], int, int, _RoundWork]:
     """Pure-CPU episode preparation and shape matrix construction for cross-round overlap."""
     episodes, tied_groups, policy_decisions = _prepare(
-        groups, auxiliary, options, debug_validation=debug_validation,
+        groups, options, debug_validation=debug_validation,
     )
     work = _round_work(model, episodes, memory)
     return episodes, tied_groups, policy_decisions, work
@@ -349,7 +326,7 @@ def prepare_round_work(
 
 def train_rloo(
     model: RecipePolicy, optimizer: MoonlightOptimizer, groups: Sequence[Sequence[Rollout[RecipeStep]]], *,
-    options: RLOOOptions, training_memory_budget_bytes: int, auxiliary: Sequence[Sequence[RecipeStep]] = (),
+    options: RLOOOptions, training_memory_budget_bytes: int,
     debug_validation: bool = False, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
     precomputed: tuple[list[_Episode[RecipeStep]], int, int, _RoundWork] | None = None,
@@ -359,29 +336,11 @@ def train_rloo(
     """Accumulate one batch and publish up to ppo_epochs optimizer steps."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
-    if model.critic.act_boss_heads != 4:
-        raise RLOOError(
-            "RL training requires a 4-head V3 critic (critic.actBossHeads=4); "
-            "3-head V2 models only support read-only inference or frozen distillation teacher "
-            "via 'autospire distill --teacher'"
-        )
-    if model.successor_head is None and options.difference_enabled:
-        raise RLOOError(
-            "Cannot train with differenceGradCap > 0 on a model without a SuccessorHead (set differenceGradCap: 0)"
-        )
     if precomputed is not None:
-        pre_episodes, pre_tied, pre_policy, pre_work = precomputed
-        has_pre_diff = any(any(ep.covered) for ep in pre_episodes)
-        if not options.difference_enabled and has_pre_diff:
-            episodes, tied_groups, policy_decisions = _prepare(
-                groups, auxiliary, options, debug_validation=debug_validation,
-            )
-            precomputed_work = None
-        else:
-            episodes, tied_groups, policy_decisions, precomputed_work = pre_episodes, pre_tied, pre_policy, pre_work
+        episodes, tied_groups, policy_decisions, precomputed_work = precomputed
     else:
         episodes, tied_groups, policy_decisions = _prepare(
-            groups, auxiliary, options, debug_validation=debug_validation,
+            groups, options, debug_validation=debug_validation,
         )
         precomputed_work = None
     device = model.device
@@ -454,8 +413,6 @@ def train_rloo(
             if not has_grads:
                 break
             steps_performed += 1
-            if options.difference_enabled and model.successor_head is not None:
-                model.advance_scene_ema(options.scene_encoder_ema_decay)
     finally:
         if cached_credit is not None:
             cached_credit.clear_device_caches()

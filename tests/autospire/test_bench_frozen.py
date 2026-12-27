@@ -54,7 +54,7 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
         pytest.skip("requires compiled Rust simulator")
     # Exercise the actual CLI without installing its native batch library in the test runner.
     model = tmp_path / "model.json"
-    model.write_text(json.dumps(ModelConfig(16, 2, "A | B").to_json()))
+    model.write_text(json.dumps(ModelConfig(16, 2, "A").to_json()))
     output = tmp_path / "frozen"
     subprocess.run(
         [
@@ -104,7 +104,7 @@ def test_probe_replays_real_sampler_via_native_drive_without_scheduler_thread(
     from tests.autospire.conftest import native_decision
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
+    model = sampling_policy(8, ModelConfig(16, 2, "A"))
     after = native_decision(
         "next", [[1], [2]],
         actions=(
@@ -194,7 +194,7 @@ def test_probe_separates_dispatch_and_decision_at_exhaustion(monkeypatch: pytest
     from tests.autospire.conftest import native_decision
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
+    model = sampling_policy(8, ModelConfig(16, 2, "A"))
     decision = native_decision(
         "probe", [[1]], actions=(RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ())),
     )
@@ -265,7 +265,7 @@ def test_frozen_replay_consumes_final_native_draw_key_without_rederiving(monkeyp
     assert uniform_from_key(final_key) < 0.5 < uniform_from_key(draw_key(final_key))
 
     torch.manual_seed(0)
-    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
+    model = sampling_policy(8, ModelConfig(16, 2, "A"))
     with torch.no_grad():
         for param in model.parameters():
             param.zero_()

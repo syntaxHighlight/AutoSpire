@@ -73,7 +73,6 @@ _VICTORY = ArchiveOutcome("victory", "native")
 
 def _decision(
     vocabulary_id: str, table_size: int, revision: str, index: int,
-    *, previous: DecisionRecipes | None = None, pairs: tuple[tuple[int, int], ...] | None = None,
 ) -> DecisionRecipes:
     from tests.autospire.conftest import native_decision
 
@@ -86,8 +85,6 @@ def _decision(
             RecipeAction("end_turn", 0, ()),
             RecipeAction("leave_room", 1, ()),
         ),
-        previous=previous,
-        pairs=pairs,
     )
 
 
@@ -95,14 +92,14 @@ def _base_fields(**overrides: JSONValue) -> JSONObject:
     fields = read_config(_FIXTURE_RLOO)
     fields.update({
         "rounds": 1, "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 1,
-        "differenceGradCap": 0.2, "evaluation": None,
+        "evaluation": None,
         **overrides,
     })
     return fields
 
 
 def _default_model_config() -> ModelConfig:
-    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4))
+    return ModelConfig(16, 2, "A", critic=CriticConfig(layers=1))
 
 
 def _write_configs(
@@ -142,7 +139,6 @@ def _install_stub_collector(
     checkpoints: Path,
     critic_move_id: Callable[[], str] = lambda: "f" * 64,
     expected_debug_validation: bool = False,
-    expected_successor: bool | None = None,
     qualified_groups: Collection[int] = frozenset({1}),
     no_update_rounds: Collection[int] = frozenset(),
     before_group: Callable[[int, int, GroupPlan], Awaitable[None]] | None = None,
@@ -186,12 +182,10 @@ def _install_stub_collector(
             rollout_concurrency: int | None = None, debug_validation: bool = False,
             on_slot_finished: Callable[[int], None] | None = None,
             write_summary: Callable[[Path, JSONObject], None] = recipe_collection.write_json,
-            opening_priority: object = None, need_successor: bool,
+            opening_priority: object = None,
         ) -> RecipeRoundResult:
             assert rollout_concurrency is not None
             assert debug_validation == expected_debug_validation
-            if expected_successor is not None:
-                assert need_successor is expected_successor
             assert self._collect_critic_inputs
             results: list[RecipeGroupResult] = []
             completed = 0
@@ -217,7 +211,6 @@ def _install_stub_collector(
                     before = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "before", 0)
                     after = _decision(
                         vocabulary.message.vocabulary_id, vocabulary.table_size, "after", 1,
-                        previous=before, pairs=((0, 0),),
                     )
                     sample = await actor(slot.run_id, before, (), slot.seed(0))
                     assert len(sample) == 3
@@ -386,76 +379,23 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     row = json_object(data["summary"], "RLOO update")
     assert row["did_update"] is True
     assert row["policy_objective_decision_count"] == 2
-    assert row["difference_decision_count"] == 4
-    assert row["difference_only_decision_count"] == 2
     summary = json_object(published[0]["summary"], "RLOO round summary")
     assert summary["planned_runs"] == 4 and summary["valid_runs"] == 2
     assert summary["nonzero_advantage_fraction"] == 1.0
 
 
-def test_lagged_capture_keeps_successors_until_annealing_is_known_to_be_complete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.training import online
-
-    model, training, _ = _write_configs(
-        tmp_path, _base_fields(rounds=3, differenceMinColdStartRounds=1, differenceAnnealRounds=1),
-    )
-    experiment = tmp_path / "anneal"
-    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
-    collect = recipe_collection.RecipeCollector.collect_recipe_round
-    committed = online._committed_state
-    requested = []
-
-    async def record(self, *args, **kwargs):
-        requested.append(kwargs["need_successor"])
-        return await collect(self, *args, **kwargs)
-
-    def trigger(*args, **kwargs):
-        state = committed(*args, **kwargs)
-        return replace(state, adaptive_schedules=replace(state.adaptive_schedules, diff_anneal_triggered_round=1))
-
-    monkeypatch.setattr(recipe_collection.RecipeCollector, "collect_recipe_round", record)
-    monkeypatch.setattr(online, "_committed_state", trigger)
-    events = []
-    asyncio.run(online.train_online(model, training, experiment, emit=events.append))
-    assert requested == [True, True, False]
-    updates = _events_of_type(events, "rloo_round_committed")
-    assert [event["summary"]["difference_decision_count"] for event in updates] == [4, 0, 0]
-
-
-def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_round(
+def test_online_training_rejects_ineligible_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.training.online import train_online
 
-    aux_dir = tmp_path / "auxiliary"
-    aux_dir.mkdir()
-    model_path, training_path, _ = _write_configs(aux_dir, _base_fields(differenceGradCap=0.2))
-    aux_experiment = aux_dir / "experiment"
-    _install_stub_collector(monkeypatch, checkpoints=aux_experiment / "checkpoints", qualified_groups=set(), expected_successor=True)
-    aux_events: list[JSONValue] = []
-    asyncio.run(train_online(model_path, training_path, aux_experiment, emit=aux_events.append))
-
-    aux_journal = _assert_journal_matches(aux_experiment, aux_events)
-    published = _events_of_type(aux_journal, "rloo_round_committed")
-    assert len(published) == 1
-    _assert_local_checkpoint(aux_experiment / "checkpoints", 1)
-    report, = aux_experiment.glob("rollouts/attempt-*/metrics.json")
-    row = json_object(read_config(report)["summary"], "RLOO update")
-    assert row["did_update"] is True
-    assert row["policy_objective_decision_count"] == 0
-    assert row["difference_decision_count"] == row["difference_only_decision_count"] == 4
-    summary = json_object(published[0]["summary"], "RLOO round summary")
-    assert summary["valid_runs"] == 0 and summary["nonzero_advantage_fraction"] is None
-
     ineligible_dir = tmp_path / "ineligible"
     ineligible_dir.mkdir()
-    model_path, training_path, _ = _write_configs(ineligible_dir, _base_fields(differenceGradCap=0.0))
+    model_path, training_path, _ = _write_configs(ineligible_dir, _base_fields())
     ineligible_experiment = ineligible_dir / "experiment"
-    _install_stub_collector(monkeypatch, checkpoints=ineligible_experiment / "checkpoints", qualified_groups=set(), expected_successor=False)
+    _install_stub_collector(monkeypatch, checkpoints=ineligible_experiment / "checkpoints", qualified_groups=set())
     ineligible_events: list[JSONValue] = []
-    with pytest.raises(ValueError, match="No eligible RLOO group or usable successor targets"):
+    with pytest.raises(ValueError, match="No eligible RLOO group"):
         asyncio.run(train_online(model_path, training_path, ineligible_experiment, emit=ineligible_events.append))
 
     ineligible_journal = _assert_journal_matches(ineligible_experiment, ineligible_events)
@@ -561,7 +501,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     async def snapshot_initial(_round_index: int, group_index: int, _plan: GroupPlan) -> None:
         nonlocal initial_weights
         if group_index == 0:
-            initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout.weight"]
+            initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout_between.weight"]
 
     _install_stub_collector(
         monkeypatch, checkpoints=checkpoints, critic_move_id=lambda: move_id, before_group=snapshot_initial,
@@ -580,7 +520,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert updated.metadata.vocabulary["criticMoveCount"] == 2
     assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
     assert initial_weights is not None
-    assert not torch.equal(initial_weights, updated.weights["critic.readout.weight"])
+    assert not torch.equal(initial_weights, updated.weights["critic.readout_between.weight"])
     assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, scene_feed_forward_width(16))
 
     summary = json_object(published["summary"], "RLOO round summary")
@@ -601,7 +541,6 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert resumed["completed_rounds"] == 1
     assert resumed["critic_move_vocabulary_id"] == move_id
     assert resumed["combat_policy_share"] == 0.65
-    assert resumed["difference_grad_cap"] == 0.2
 
     # Changing critic move vocabulary ID without embedded moves for migration must reject resume.
     move_id = "0" * 64
@@ -616,7 +555,7 @@ def test_online_training_preserves_lr_schedule_across_resume(
     from autospire.training.online import train_online
 
     fields = _base_fields(
-        rounds=2, differenceGradCap=0.0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3,
+        rounds=2, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3,
     )
     model_path, training_path, _ = _write_configs(tmp_path, fields)
     experiment = tmp_path / "experiment"
@@ -692,9 +631,9 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
         return train(*args, **kwargs)
 
     def observe_release(batch: online_runtime._OnlineBatch) -> None:
-        assert batch.groups and batch.auxiliary
+        assert batch.groups
         release(batch)
-        assert not batch.groups and not batch.auxiliary
+        assert not batch.groups
         released.append(current_thread())
 
     def observe_event(event: JSONValue) -> None:
@@ -754,7 +693,7 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
 ) -> None:
     from autospire.training.online import train_online
 
-    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(rounds=3, differenceGradCap=0.0))
+    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(rounds=3))
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
     operation_task: asyncio.Task[object] | None = None
@@ -1256,7 +1195,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
         capture_calls += 1
         assert capacity == 4 and opts["summary_only"] and not opts["privileged"]
         assert opts["audit"] is audit
-        assert not opts["need_successor"] and opts["retries"] == 0
+        assert opts["retries"] == 0
         assert [(plan.start.character, plan.start.seed) for plan in plans] == [
             (f"CHARACTER.{target.character.upper()}", seed) for target in targets for seed in seeds
         ]
@@ -1468,7 +1407,7 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
     ])
     exhausted = SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
     result = replace(result, reports=(*result.reports[:2], exhausted), episodes=(*result.episodes[:2], None))
-    groups, _, _, summary, _ = _round_objectives(
+    groups, _, summary, _ = _round_objectives(
         [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None, track_curriculum=False,
     )
     assert [len(group) for group in groups] == [2]
@@ -1491,7 +1430,7 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
         _collection("FOUR", "Silent", 1, [("death", None, "unknown_score"), ("death", None, "unknown_score")]),
     ]
     events: list[JSONValue] = []
-    _, _, _, summary, observations = _round_objectives(
+    _, _, summary, observations = _round_objectives(
         [collection for _, collection in inputs], [plan for plan, _ in inputs], evidence=tmp_path / "groups.json",
         round_index=1, emit=events.append, track_curriculum=True,
     )
@@ -1803,7 +1742,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
     fields.update(
         trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], curriculum=None,
@@ -1844,7 +1783,6 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
         assert summary["credit_diagnostics"]["by_progress"]
         visible = summary["critic_visible"]
         assert visible["stored_rows"] == visible["reused_rows"] == visible["compared_rows"] > 0
-        assert 0 <= summary["difference_grad_effective_ratio"] <= real(fields, "differenceGradCap") + 1e-5
         assert summary["max_behavior_log_probability_error"] <= config.rloo_options.behavior_log_probability_tolerance
         assert set(summary["selection_action_counts"]) == {"select_one", "finish_selection", "cancel"}
         selections += summary["selection_action_counts"]["select_one"]
@@ -1865,7 +1803,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
@@ -1909,7 +1847,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
     fields.update(
         rounds=3,
         trainingSeed=20261220,
@@ -2492,9 +2430,6 @@ def test_online_training_adaptive_lr_entropy_cooldown_and_resume(
     started, = _events_of_type(events, "rloo_started")
     assert isinstance(started["adaptive_lr"], dict)
     assert started["pure_victory"] is False
-    assert started["scene_action_heads"] is False
-    assert started["critic_act_boss_heads"] == 4
-    assert started["critic_domain_readouts"] is False
 
     r2_meta = read_checkpoint_metadata(experiment / "checkpoints", 2)
     assert r2_meta.adaptive_lr_state is not None
@@ -2616,36 +2551,6 @@ def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_stat
         ))
 
 
-def test_online_training_rejects_invalid_model_and_option_combos_before_collector_starts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.config import RLOOError
-    from autospire.training.online import train_configured_online
-
-    collector_started = False
-
-    class _ForbidCollector:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            nonlocal collector_started
-            collector_started = True
-            raise AssertionError("RecipeCollector must not start on invalid static configuration")
-
-    monkeypatch.setattr(recipe_collection, "RecipeCollector", _ForbidCollector)
-
-    # 1. Three-head V2 model rejected before collector startup.
-    v2_model = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=3))
-    cfg = TrainingConfig.from_json(_base_fields(rounds=1, differenceGradCap=0.2))
-    with pytest.raises(RLOOError, match="4-head V3 critic"):
-        asyncio.run(train_configured_online(v2_model, cfg, tmp_path / "v2-rejected", emit=lambda _: None))
-    assert not collector_started
-
-    # 2. Successor-free 4-head model with differenceGradCap > 0 rejected before collector startup.
-    no_succ_model = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1, act_boss_heads=4))
-    with pytest.raises(RLOOError, match="SuccessorHead"):
-        asyncio.run(train_configured_online(no_succ_model, cfg, tmp_path / "nosucc-rejected", emit=lambda _: None))
-    assert not collector_started
-
-
 def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_lambda_applies_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2714,12 +2619,11 @@ def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_
             checkpointArchiveEveryRounds=0,
             criticLambda=None,
             combatLambda=None,
-            differenceGradCap=0.0,
             evaluation=(
                 {"everyRounds": 1, "seeds": ["E1"]} if mode == "eval_drain" else None
             ),
         )
-        model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1, act_boss_heads=4))
+        model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1))
         ev1: list[JSONValue] = []
         asyncio.run(train_configured_online(model_cfg, TrainingConfig.from_json(base), exp, emit=ev1.append))
         commits = _events_of_type(ev1, "rloo_round_committed")
@@ -2754,10 +2658,10 @@ def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_
     install_step_collector(exp_explicit)
     explicit_cfg = TrainingConfig.from_json(_base_fields(
         rounds=1, groupsPerRound=1, groupSize=2,
-        criticLambda=0.8, combatLambda=0.75, differenceGradCap=0.0,
+        criticLambda=0.8, combatLambda=0.75,
     ))
     ev_exp: list[JSONValue] = []
-    model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1, act_boss_heads=4))
+    model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1))
     asyncio.run(train_configured_online(model_cfg, explicit_cfg, exp_explicit, emit=ev_exp.append))
     r1_summary = json_object(_events_of_type(ev_exp, "rloo_round_committed")[0]["summary"], "summary")
     assert r1_summary["effective_critic_lambda"] == pytest.approx(0.8)
@@ -2783,7 +2687,7 @@ def test_online_training_adaptive_lr_summary_records_actual_applied_scale_across
     from autospire.training.online import train_configured_online
 
     exp = tmp_path / "lr-scale-timing"
-    _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints")
+    _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints", qualified_groups={0})
 
     real_train = online.train_rloo
     observed_optimizer_lrs: list[float] = []

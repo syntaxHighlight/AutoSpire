@@ -36,11 +36,11 @@ from autospire.training.rloo_update import _clip_gradients, _gradient_norm
 _LARGE_BUDGET = 128 << 20
 
 
-def _tiny_model(seed: int = 17, *, act_boss_heads: int = 4) -> RecipePolicy:
+def _tiny_model(seed: int = 17) -> RecipePolicy:
     torch.manual_seed(seed)
     return RecipePolicy(
         8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
-        critic=CriticConfig(layers=1, act_boss_heads=act_boss_heads),
+        critic=CriticConfig(layers=1),
     )
 
 
@@ -61,11 +61,11 @@ def _make_group(
     )))
     prepared = model.prepare_decision(frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    step_templates = tuple(_self_step(frame, i, pairs=((0, 0),), prepared=prepared) for i in (0, 1))
+    step_templates = tuple(_self_step(frame, i, prepared=prepared) for i in (0, 1))
 
     with torch.no_grad():
         requests = tuple(
-            (tuple(step_templates[a] for a in ep_actions), tuple(range(len(ep_actions))), (True,) * len(ep_actions), False)
+            (tuple(step_templates[a] for a in ep_actions), tuple(range(len(ep_actions))), (True,) * len(ep_actions))
             for ep_actions in actions
         )
         all_logps = model.training_batch_losses(requests).log_probs.cpu().tolist()
@@ -105,9 +105,6 @@ def test_rloo_options_defaults_and_validation() -> None:
     assert defaults.critic_lambda == 0.985
     assert defaults.combat_lambda == 0.985
     assert defaults.combat_policy_share == 0.65
-    assert defaults.difference_grad_cap == 0.2
-    assert defaults.difference_min_cold_start_rounds == 128
-    assert defaults.difference_anneal_rounds == 256
     assert defaults.ppo_epochs == 1
     assert defaults.max_grad_norm == 1.2
 
@@ -133,11 +130,10 @@ def test_explained_variance_threshold_matches_credit_diagnostics() -> None:
 
 def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     payload = RLOOMetrics(
-        1.5, 0.5, 0.2, 1e-6, 1, 0, 4, 4, 2, 0, True,
+        1.5, 0.5, 1e-6, 1, 0, 4, 4, True,
         device_batch_count=1, multi_episode_batch_count=1, max_episode_batch_width=2,
         estimated_peak_active_bytes=1024,
         critic_value_loss=0.8, critic_explained_variance=0.5, critic_decisions=4,
-        effective_difference_grad_cap=0.2,
         approx_kl=0.01, clip_fraction=0.1, optimizer_steps_performed=2,
     ).to_json()
     assert payload["did_update"] is True
@@ -145,7 +141,7 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     assert payload["policy_objective_decision_count"] == 4
     assert payload["policy_active_decision_fraction"] == 1.0
     assert payload["tied_groups"] == 0
-    assert payload["effective_difference_grad_cap"] == 0.2
+    assert "effective_difference_grad_cap" not in payload
     assert "effective_difference_weight" not in payload
     assert "history_adjoint_cohort_count" not in payload
     assert payload["approx_kl"] == 0.01
@@ -154,11 +150,11 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     assert "didUpdate" not in payload and "approxKL" not in payload
 
 
-def test_joint_rloo_update_trains_actor_critic_and_successor_with_balanced_phases() -> None:
+def test_joint_rloo_update_trains_actor_and_critic_with_balanced_phases() -> None:
     model = _tiny_model()
     optimizer = _tiny_optimizer(model)
     group = _make_group(model, (0.8, 0.2), actions=((0, 1), (1, 0)), in_combat=(True, False))
-    options = RLOOOptions(difference_grad_cap=0.2, combat_entropy_weight=0.01, between_combat_entropy_weight=0.01)
+    options = RLOOOptions(combat_entropy_weight=0.01, between_combat_entropy_weight=0.01)
 
     metrics = train_rloo(
         model, optimizer, (group,), options=options,
@@ -171,7 +167,6 @@ def test_joint_rloo_update_trains_actor_critic_and_successor_with_balanced_phase
     assert metrics.critic_decisions == 4
     assert metrics.critic_combat_decisions == 2 and metrics.critic_between_combat_decisions == 2
     assert metrics.policy_decision_count == 4 and metrics.policy_objective_decision_count == 4
-    assert metrics.difference_decision_count == 4
     assert metrics.actor_gradient_norm is not None and metrics.actor_gradient_norm > 0
     assert metrics.critic_gradient_norm is not None and metrics.critic_gradient_norm > 0
     assert metrics.combat_entropy is not None and metrics.between_combat_entropy is not None
@@ -205,18 +200,6 @@ def test_tied_group_still_trains_critic_and_gae_combat_credit() -> None:
         arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.7], dtype=np.float64),
         terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95, progress_betas=(1.0, 1.0, 1.0, 1.0),
     ).tolist() == pytest.approx((0.0, -0.2))
-
-
-def test_train_rloo_rejects_three_head_v2_critic_model() -> None:
-    model_v2 = _tiny_model(seed=19, act_boss_heads=3)
-    optimizer = _tiny_optimizer(model_v2)
-    group = _make_group(model_v2, (0.8, 0.2))
-    with pytest.raises(RLOOError, match="4-head V3 critic"):
-        train_rloo(
-            model_v2, optimizer, (group,), options=RLOOOptions(),
-            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
-        )
-    assert optimizer.step_count == 0
 
 
 def test_rloo_audit_rejects_behavior_logp_mismatch_before_publication() -> None:
@@ -439,15 +422,15 @@ def test_critic_mc_ev_is_in_act_and_invariant_to_bootstrap_lambda() -> None:
         optimizer = _tiny_optimizer(model, lr=0.005)
         prep_a = model.prepare_decision(frame_a)
         prep_b = model.prepare_decision(frame_b)
-        step_a = _self_step(frame_a, 0, pairs=((0, 0),), prepared=prep_a)
-        step_b = _self_step(frame_b, 1, pairs=((0, 0),), prepared=prep_b)
+        step_a = _self_step(frame_a, 0, prepared=prep_a)
+        step_b = _self_step(frame_b, 1, prepared=prep_b)
         acts = (0, 0, 1, 1, 2, 2)
         credit = tuple(CriticCreditStep(0.1 * i, in_combat=False, battle=0, act=a) for i, a in enumerate(acts))
         steps_a = (step_a,) * 6
         steps_b = (step_b,) * 6
         with torch.no_grad():
-            logps_a = tuple(model.training_batch_losses(((steps_a, tuple(range(6)), (True,) * 6, False),)).log_probs.cpu().tolist())
-            logps_b = tuple(model.training_batch_losses(((steps_b, tuple(range(6)), (True,) * 6, False),)).log_probs.cpu().tolist())
+            logps_a = tuple(model.training_batch_losses(((steps_a, tuple(range(6)), (True,) * 6),)).log_probs.cpu().tolist())
+            logps_b = tuple(model.training_batch_losses(((steps_b, tuple(range(6)), (True,) * 6),)).log_probs.cpu().tolist())
         specs = (
             (1.0, (True, True, True), steps_a, logps_a, private_a),
             (0.6, (True, True, False), steps_b, logps_b, private_b),
@@ -545,7 +528,7 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     frame = _decode(_rows(1, 2), routes)
     prepared = model.prepare_decision(frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
+    step_choice = _self_step(frame, 0, prepared=prepared)
     credit_steps = (
         CriticCreditStep(0.02, False, battle=0, act=0, act_floor_fraction=0.1),
         CriticCreditStep(0.10, True, battle=1, act=0, act_floor_fraction=0.3),
@@ -554,13 +537,13 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     )
     steps = (step_choice,) * 4
     with torch.no_grad():
-        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
+        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4),)).log_probs.cpu().tolist())
     group = (
         Rollout(steps, 0.9, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, True, True)),
         Rollout(steps, 0.2, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, False, False)),
     )
     options = RLOOOptions(progress_betas=(1.0, 0.75, 0.5, 0.25), critic_lambda=0.8, combat_lambda=0.9)
-    episodes, _, _ = rloo._prepare((group,), (), options, debug_validation=False)
+    episodes, _, _ = rloo._prepare((group,), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=memory_active() + _LARGE_BUDGET, optimizer_peak_bytes=0,
     )
@@ -615,53 +598,6 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     assert torch.equal(torch.from_numpy(mat_nc), torch.from_numpy(mat_full[[3, 0, 2]]))
 
 
-def test_train_rloo_disables_difference_when_precomputed_had_difference_enabled() -> None:
-    """Lag-1 precomputed work planned with difference enabled must not leak successor grads when cap anneals to 0."""
-    model = _tiny_model(seed=911)
-    routes = RecipeRoutes((
-        RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
-    ))
-    frame = _decode(_rows(1, 2), routes)
-    prepared = model.prepare_decision(frame)
-    private = CriticInputs(frame.revision, None, None, None, None, None)
-    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
-    credit_steps = (
-        CriticCreditStep(0.02, False, battle=0, act=0, act_floor_fraction=0.1),
-        CriticCreditStep(0.10, True, battle=1, act=0, act_floor_fraction=0.3),
-        CriticCreditStep(0.30, False, battle=1, act=1, act_floor_fraction=0.5),
-        CriticCreditStep(0.60, True, battle=2, act=2, act_floor_fraction=0.8),
-    )
-    steps = (step_choice,) * 4
-    with torch.no_grad():
-        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
-    group = (
-        Rollout(steps, 0.9, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, True, True)),
-        Rollout(steps, 0.2, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, False, False)),
-    )
-    opts_enabled = RLOOOptions(difference_grad_cap=0.2)
-    opts_disabled = RLOOOptions(difference_grad_cap=0.0)
-    precomputed = rloo.prepare_round_work(
-        model, (group,), (), opts_enabled, debug_validation=False, memory=model.training_memory(0, 0),
-    )
-    assert any(any(ep.covered) for ep in precomputed[0])
-
-    successor_before = {
-        name: param.detach().clone()
-        for name, param in model.named_parameters()
-        if name.startswith("successor_head.")
-    }
-    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01))
-    metrics = train_rloo(
-        model, optimizer, (group,), options=opts_disabled,
-        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET, precomputed=precomputed,
-    )
-    assert metrics.difference_loss == 0.0
-    assert metrics.difference_decision_count == 0
-    for name, before in successor_before.items():
-        after = dict(model.named_parameters())[name].detach()
-        assert torch.equal(after, before), f"successor parameter {name} updated despite difference_grad_cap=0.0"
-
-
 def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() -> None:
     from autospire.training.adaptive_schedules import AdaptiveScheduleState
     from autospire.training.critic_credit import milestone_value_weights
@@ -673,7 +609,7 @@ def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() 
     frame = _decode(_rows(1, 2), routes)
     prepared = model.prepare_decision(frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
+    step_choice = _self_step(frame, 0, prepared=prepared)
     credit_steps = (
         CriticCreditStep(0.05, False, battle=0, act=0, act_floor_fraction=0.2),
         CriticCreditStep(0.20, True, battle=1, act=1, act_floor_fraction=0.5),
@@ -682,7 +618,7 @@ def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() 
     )
     steps = (step_choice,) * 4
     with torch.no_grad():
-        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
+        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4),)).log_probs.cpu().tolist())
 
     # Group 1: A9 single-boss episodes (q4 must stay masked out and zero-grad).
     w_a9 = milestone_value_weights(pure_victory=False, dual_boss=False)
@@ -714,7 +650,7 @@ def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() 
     )
 
     options = RLOOOptions(critic_lambda=None, combat_lambda=None)
-    episodes, _, _ = rloo._prepare((group_a9, group_a10), (), options, debug_validation=False)
+    episodes, _, _ = rloo._prepare((group_a9, group_a10), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0),
         budget_bytes=memory_active() + _LARGE_BUDGET, optimizer_peak_bytes=0,
@@ -845,7 +781,7 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     collection = RecipeGroupResult(manifest={}, reports=reports, episodes=(ep0, ep1), scores=(0.5, 0.4))
 
     group_events: list[object] = []
-    groups, _, _, summary, _ = _round_objectives(
+    groups, _, summary, _ = _round_objectives(
         [collection], [plan_a10], evidence=tmp_path / "g0.json", round_index=1,
         emit=group_events.append, track_curriculum=False,
     )
@@ -865,7 +801,7 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     assert groups[0][0].critic_lambda is None and groups[0][0].combat_lambda is None
 
     # pure_victory=True gives 0.0 reward for clearing only Act 3 Boss 1.
-    groups_pure, _, _, _, _ = _round_objectives(
+    groups_pure, _, _, _ = _round_objectives(
         [collection], [plan_a10], evidence=tmp_path / "g2.json", round_index=3,
         emit=lambda _: None, track_curriculum=False, pure_victory=True,
     )
@@ -900,12 +836,10 @@ def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_ro
         16, 16,
         operations=OPERATIONS, roles=ROLES,
         heads=2, schedule="AB",
-        critic=CriticConfig(layers=2, readout_layers=1, act_boss_heads=4, domain_readouts=True),
+        critic=CriticConfig(layers=2, readout_layers=1),
         character_experts=CharacterExpertsConfig(layers="AB", shared_width=8, expert_width=8, characters=chars),
         scene_experts=SceneExpertsConfig(layers="AB", expert_width=8, scenes=SCENE_KINDS),
-        scene_action_heads=True,
     )
-    assert model.successor_head is None and model.removed is None
     opt = _tiny_optimizer(model, lr=0.005)
 
     # Only Ironclad + combat & map are present in this round; Silent, card_select, and meta are absent!
@@ -934,18 +868,18 @@ def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_ro
     )
     p_c = model.prepare_decision(d_combat, character="Ironclad")
     p_m = model.prepare_decision(d_map, character="Ironclad")
-    step_c0 = _self_step(d_combat, 0, pairs=((0, 0),), prepared=p_c)
-    step_c1 = _self_step(d_combat, 1, pairs=((0, 0),), prepared=p_c)
-    step_m0 = _self_step(d_map, 0, pairs=((0, 0),), prepared=p_m)
-    step_m1 = _self_step(d_map, 1, pairs=((0, 0),), prepared=p_m)
+    step_c0 = _self_step(d_combat, 0, prepared=p_c)
+    step_c1 = _self_step(d_combat, 1, prepared=p_c)
+    step_m0 = _self_step(d_map, 0, prepared=p_m)
+    step_m1 = _self_step(d_map, 1, prepared=p_m)
     private = CriticInputs("rev", None, None, None, None, None)
 
     with torch.no_grad():
         ep0_steps = (step_c0, step_m0)
         ep1_steps = (step_c1, step_m1)
         lps = model.training_batch_losses((
-            (ep0_steps, (0, 1), (True, True), False),
-            (ep1_steps, (0, 1), (True, True), False),
+            (ep0_steps, (0, 1), (True, True)),
+            (ep1_steps, (0, 1), (True, True)),
         )).log_probs.cpu().tolist()
 
     w_a10 = milestone_value_weights(pure_victory=False, dual_boss=True)
@@ -968,28 +902,19 @@ def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_ro
         ),
     )
 
-    # Attempting to train with difference_grad_cap > 0 on a successor-free model must raise explicitly.
-    with pytest.raises(RLOOError, match="SuccessorHead"):
-        train_rloo(
-            model, opt, (group,),
-            options=RLOOOptions(difference_grad_cap=0.2),
-            training_memory_budget_bytes=_LARGE_BUDGET,
-        )
-
     absent_char_before = model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight.detach().clone()
     absent_scene_before = model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight.detach().clone()
     critic_absent_scene_before = model.critic.transformer.blocks[0].scene_experts["card_select"].feed_forward_in.weight.detach().clone()
 
     metrics = train_rloo(
         model, opt, (group,),
-        options=RLOOOptions(difference_grad_cap=0.0),
+        options=RLOOOptions(),
         training_memory_budget_bytes=_LARGE_BUDGET,
         debug_validation=True,
     )
     assert metrics.did_update
     assert metrics.critic_q4_loss is not None and metrics.critic_q4_loss > 0.0
     assert metrics.critic_q4_ev is not None
-    assert metrics.difference_decision_count == 0
     # Absent character and scene experts remain completely untouched (zero-grad skipped via expert_key_for_parameter).
     torch.testing.assert_close(model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight, absent_char_before)
     torch.testing.assert_close(model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight, absent_scene_before)

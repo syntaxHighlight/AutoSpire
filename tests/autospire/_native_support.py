@@ -7,8 +7,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 if TYPE_CHECKING:
     from autospire.engine.rollout import BorrowedFrame
     from autospire.engine.training_vocabulary import InstalledVocabulary
@@ -58,9 +56,6 @@ def native_frame(
     outcome: int = 0,
     in_combat: int = 0,
     player_hp_fraction: float = -1.0,
-    previous: DecisionRecipes | None = None,
-    pairs: Sequence[tuple[int, int]] | None = None,
-    removed: Sequence[int] | None = None,
 ) -> BorrowedFrame:
     """Build a real Rust PyFrame via `ext.make_test_frame` wrapped in `BorrowedFrame`."""
     from autospire.engine.native import load_native_extension
@@ -115,7 +110,6 @@ def native_frame(
                 kind = 0 if arg.kind == "row" else 1
                 opnds_arg.append((owner, role_ids[arg.role], kind, int(arg.value)))
 
-    prev_raw = previous.native_frame._raw if previous is not None and previous.native_frame is not None else None
     raw = ext.make_test_frame(
         vocab._raw,
         sections=sec_arg,
@@ -131,9 +125,6 @@ def native_frame(
         outcome=outcome,
         in_combat=in_combat,
         player_hp_fraction=player_hp_fraction,
-        previous=prev_raw,
-        pairs=[(int(a), int(b)) for a, b in pairs] if pairs is not None else None,
-        removed=[int(r) for r in removed] if removed is not None else None,
     )
     return BorrowedFrame(raw, ext=ext)
 
@@ -152,9 +143,6 @@ def native_decision(
     outcome: int = 0,
     in_combat: int = 0,
     player_hp_fraction: float = -1.0,
-    previous: DecisionRecipes | None = None,
-    pairs: Sequence[tuple[int, int]] | None = None,
-    removed: Sequence[int] | None = None,
 ) -> DecisionRecipes:
     """Build a Rust-backed `DecisionRecipes` via `ext.make_test_frame`."""
     frame = native_frame(
@@ -169,9 +157,6 @@ def native_decision(
         outcome=outcome,
         in_combat=in_combat,
         player_hp_fraction=player_hp_fraction,
-        previous=previous,
-        pairs=pairs,
-        removed=removed,
     )
     return frame.decision(revision)
 
@@ -184,23 +169,12 @@ def native_step(
     prepared: PreparedRecipeDecision | None = None,
     character: str | None = None,
 ) -> RecipeStep:
-    """Build a Rust-settled `RecipeStep` from two native `DecisionRecipes` (with `after` built with `previous=decision`)."""
-    from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+    """Build a Rust-settled `RecipeStep` from two native `DecisionRecipes`."""
+    from autospire.representation.recipe_steps import RecipeStep
 
-    assert after.native_frame is not None
-    cont = after.native_frame.continuity(decision.revision, after.revision)
-    pairs = cont.pairs
-    if hasattr(pairs, "first"):
-        before_rows = pairs.first  # type: ignore[union-attr]
-        target_rows = pairs.second  # type: ignore[union-attr]
-    else:
-        before_rows = np.asarray([a for a, _ in pairs], dtype=np.uint32)
-        target_rows = np.asarray([b for _, b in pairs], dtype=np.uint32)
-    targets = RecipeTargets(before_rows, after.entities, target_rows, cont.removed_rows, _from_native=True)
     return RecipeStep(
         decision,
         command_ordinal,
-        targets,
         prepared,
         after=after,
         character=character,

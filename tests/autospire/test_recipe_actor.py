@@ -38,8 +38,6 @@ def _step(
     after: DecisionRecipes,
     ordinal: int = 0,
     *,
-    pairs: tuple[tuple[int, int], ...] = ((0, 0),),
-    removed: tuple[int, ...] = (),
     prepared: object | None = None,
 ) -> RecipeStep:
     from tests.autospire.conftest import native_decision, native_step
@@ -50,9 +48,6 @@ def _step(
         sections=after.sections,
         relations=tuple(after.relations),
         actions=after.routes.actions if after.routes is not None else (),
-        previous=before,
-        pairs=pairs,
-        removed=removed,
     )
     return native_step(before, linked, ordinal, prepared=prepared)  # type: ignore[arg-type]
 
@@ -75,7 +70,7 @@ def _selection() -> DecisionRecipes:
 def test_actor_selection_steps_use_independent_draws_and_visible_rows() -> None:
     from autospire.torch_model.visible_round import VisibleRound
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     first, second = _selection(), _selection()
 
     async def exercise() -> None:
@@ -102,7 +97,7 @@ def test_actor_selection_steps_use_independent_draws_and_visible_rows() -> None:
 
 
 def test_recipe_actor_counts_overlapping_prepare_and_sample_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     opening = _decision("test", 8, "opening", 0)
     current = _decision("test", 8, "current", 1)
     settled = _step(opening, current, 0)
@@ -180,7 +175,7 @@ def test_recipe_actor_counts_overlapping_prepare_and_sample_service(monkeypatch:
 def test_native_eager_host_timing_includes_packing_and_final_pull(
     monkeypatch: pytest.MonkeyPatch, read_logps: bool,
 ) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     frame = _decision("test", 8, "opening", 1).native_frame
     assert frame is not None
     depth = model.noncombat_map_depth
@@ -249,7 +244,7 @@ def test_native_eager_host_timing_includes_packing_and_final_pull(
 
 
 def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     now = 0
     monkeypatch.setattr("autospire.torch_model.recipe_runtime.perf_counter", lambda: now)
     events = []
@@ -351,7 +346,7 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
 
 
 def test_actor_queues_only_one_prepare_job_per_batch(record_workers, monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     decisions = [_decision("test", 8, str(i), i) for i in range(4)]
     workers = []
     prepare = model.prepare_decision
@@ -381,7 +376,7 @@ def test_actor_queues_only_one_prepare_job_per_batch(record_workers, monkeypatch
 
 @pytest.mark.parametrize("wake", ["full", "timeout", "busy_timeout", "drain"])
 def test_actor_prefetches_on_quorum_deadline_or_producer_drain(monkeypatch: pytest.MonkeyPatch, wake: str) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     decision = _decision("test", 8, "first", 1)
     now = 0.0
     monkeypatch.setattr("autospire.torch_model.recipe_runtime.perf_counter", lambda: now)
@@ -462,7 +457,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS, default_actor_bucket
 
     assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS[:4]) == ("4", "8", "16", "24")
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     model.entities.compute_dtype = torch.bfloat16
     model._frozen_cache_valid = True
     graphs = ActorGraphs(model, host_slots=2)
@@ -542,7 +537,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
 
 
 def test_actor_prepares_only_one_batch_ahead_and_drains_cancelled_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     before = _decision("test", 8, "before", 0)
     current = _decision("test", 8, "current", 1)
     step = _step(before, current, 0)
@@ -600,13 +595,13 @@ def test_actor_prepares_only_one_batch_ahead_and_drains_cancelled_work(monkeypat
 
 
 def test_actor_root_preparation_error_fails_only_its_batch() -> None:
-    from dataclasses import replace
-
     from autospire.recipes import RecipeError
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     valid = _decision("test", 8, "valid", 1)
-    invalid = replace(valid, routes=None)
+    invalid = DecisionRecipes(
+        valid.revision, valid.entities, valid._sections, valid.relations, None, native_frame=valid.native_frame,
+    )
 
     async def exercise() -> None:
         async with asyncio.timeout(5), RecipeActor(model, width=2, wait_seconds=0.05, work_limit=128) as actor:
@@ -627,7 +622,7 @@ def test_actor_root_preparation_error_fails_only_its_batch() -> None:
 def test_actor_isolates_batch_failure_and_drains_tail(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     from autospire.torch_model.recipe_runtime import _RootInputs
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     current = _decision("test", 8, "next", 1)
     inputs = _RootInputs(model.prepare_decision(current))
     release = Event()
@@ -687,7 +682,7 @@ def test_owned_graph_cleanup_follows_cancelled_executor_work(monkeypatch: pytest
             order.append("done")
 
         def build():
-            return recipe_policy(8, ModelConfig(16, 2, "A | B"))
+            return recipe_policy(8, ModelConfig(16, 2, "A"))
 
         async with RecipeActor(build, width=1, wait_seconds=0, work_limit=32) as actor:
             clear = actor.model.scene.clear_cuda_graphs
@@ -712,7 +707,7 @@ def test_actor_submits_ready_partial_batch_before_delivery(record_workers, monke
     from autospire.torch_model import sampling_policy as policy
     from autospire.torch_model.recipe_runtime import _RootInputs
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     inputs = [_RootInputs(model.prepare_decision(_decision("test", 8, str(i), i))) for i in range(7)]
     packed_on = []
     original = policy.pack_decision_actions
@@ -804,7 +799,7 @@ async def _submit_native(
 
 
 def test_actor_native_batch_matches_single_runs_with_selection_actions() -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     finite = _decision("test", 8, "start", 0)
     choice = _selection()
     settled = _step(finite, choice, 0)
@@ -832,7 +827,7 @@ def test_actor_native_batch_matches_single_runs_with_selection_actions() -> None
 def test_queued_cancellation_cannot_fill_a_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model.recipe_runtime import _RootInputs
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     inputs = _RootInputs(model.prepare_decision(_decision("test", 8, "first", 1)))
 
     async def exercise() -> None:
@@ -873,7 +868,7 @@ def test_recipe_actor_requests_high_priority_stream(monkeypatch: pytest.MonkeyPa
 
     owner = Mock(wraps=recipe_runtime.DeviceExecutor)
     monkeypatch.setattr(recipe_runtime, "DeviceExecutor", owner)
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
 
     async def exercise() -> None:
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128):
@@ -887,7 +882,7 @@ def test_native_batch_isolates_slot_errors_and_propagates_resource_failures(monk
     from autospire.recipes import RecipeError
     from autospire.rollouts.recipe_collection import PolicyResourceError
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     finite = _decision("test", 8, "start", 0)
 
     async def exercise() -> None:
@@ -927,7 +922,7 @@ def test_idle_actor_releases_last_batch() -> None:
     import gc
     from weakref import ref
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
 
     async def exercise() -> None:
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
@@ -948,7 +943,7 @@ def test_idle_actor_releases_last_batch() -> None:
 def test_native_batch_delivers_one_complete_submission_after_scheduler_split(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.engine import EngineError
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     finite = _decision("test", 8, "start", 0)
     choice = _selection()
 
@@ -991,7 +986,7 @@ def test_native_batch_delivers_one_complete_submission_after_scheduler_split(mon
 def test_busy_actor_prefetches_only_one_timeout_batch(monkeypatch: pytest.MonkeyPatch, wait_seconds: float) -> None:
     from types import SimpleNamespace
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     decision = _decision("test", 8, "first", 1)
 
     async def exercise() -> None:
@@ -1051,7 +1046,7 @@ def test_busy_actor_prefetches_only_one_timeout_batch(monkeypatch: pytest.Monkey
 
 
 def test_recipe_actor_submits_second_replay_before_first_readback_and_drains_before_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     d1 = _decision("test", 8, "d1", 1)
     d2 = _decision("test", 8, "d2", 2)
 
@@ -1111,7 +1106,7 @@ def test_recipe_actor_submits_second_replay_before_first_readback_and_drains_bef
 
 @pytest.mark.parametrize("wait,tail", [(0.004, 0.002), (0.001, 0.001), (0.0, 0.0)])
 def test_high_concurrency_wait_shrinks_only_when_quorum_is_unreachable(wait: float, tail: float) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
 
     async def exercise() -> None:
         async with RecipeActor(model, width=64, concurrency=128, wait_seconds=wait, work_limit=65536) as actor:
@@ -1126,7 +1121,7 @@ def test_high_concurrency_wait_shrinks_only_when_quorum_is_unreachable(wait: flo
 
 
 def test_high_concurrency_coalesces_full_batches_after_width_changes() -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
 
     async def exercise() -> None:
         async with RecipeActor(model, width=32, concurrency=96, wait_seconds=1, work_limit=65536) as actor:
@@ -1150,7 +1145,7 @@ def test_cancelled_packed_batch_does_not_strand_ready_root() -> None:
 
     from autospire.torch_model.recipe_runtime import _Request, _RootInputs
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
 
     async def exercise() -> None:
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=65536) as actor:
@@ -1180,7 +1175,7 @@ def test_prepare_drawn_batch_matches_native_eager_without_rederiving_key() -> No
     assert uniform_from_key(final_key) < 0.5 < uniform_from_key(draw_key(final_key))
 
     torch.manual_seed(0)
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     with torch.no_grad():
         for param in model.parameters():
             param.zero_()
@@ -1218,7 +1213,7 @@ def test_actor_context_starts_without_scheduler_thread_and_native_wait_ignores_p
 ) -> None:
     import threading
 
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     seen_waits: list[int] = []
 
     class _EmptyEngine:
@@ -1245,7 +1240,7 @@ def test_actor_context_starts_without_scheduler_thread_and_native_wait_ignores_p
 def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failure(
     monkeypatch: pytest.MonkeyPatch, failure_mode: str,
 ) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     released: list[int] = []
     finished: list[int] = []
     submitted: list[list[int]] = []
@@ -1348,7 +1343,7 @@ def test_cuda_host_ring_slot_sizing_respects_prepare_workers_and_minimum(monkeyp
 
     async def run_case(prepare_workers: int, concurrency: int | None) -> None:
         monkeypatch.setattr(recipe_runtime, "host_workers", lambda: HostWorkers(2, 2, prepare_workers))
-        model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
         monkeypatch.setattr(model, "_device_override", None, raising=False)
         monkeypatch.setattr(type(model), "device", property(lambda _self: torch.device("cuda")), raising=False)
         # Bypass CUDA DeviceExecutor creation by replacing DeviceExecutor with CPU executor.

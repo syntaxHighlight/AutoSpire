@@ -6,7 +6,6 @@
   "rolloutBatchWorkLimit": 65536,
   "trainingSeed": 20261121,
   "learningRate": 0.0003,
-  "differenceGradCap": 0.2,
   "engine": {
     "fork": "vendor/spire-sim",
     "character": "Ironclad",

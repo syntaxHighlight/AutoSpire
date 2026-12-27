@@ -88,11 +88,11 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
     names = tuple("ABCDEF")
     experts = CharacterExpertsConfig(layers="B", shared_width=16, expert_width=8, characters=names)
     learner = RecipePolicy(
-        16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C",
+        16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB",
         character_experts=experts,
     )
     actor = SamplingPolicy(
-        16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C",
+        16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB",
         character_experts=experts,
     ).eval()
     actor.load_weights(learner.state_dict())
@@ -151,11 +151,11 @@ def test_install_actor_weights_syncs_owner_tag_perm_on_early_exit_paths(early_ex
     dtype = torch.float32 if early_exit == "fp32" else torch.bfloat16
     learner = RecipePolicy(
         16, 16, operations=("play", "end"), roles=("source",),
-        compute_dtype=dtype, heads=2, schedule="AB | C", critic=CriticConfig(layers=2),
+        compute_dtype=dtype, heads=2, schedule="AB", critic=CriticConfig(layers=2),
     )
     actor = SamplingPolicy(
         16, 16, operations=("play", "end"), roles=("source",),
-        compute_dtype=dtype, heads=2, schedule="AB | C",
+        compute_dtype=dtype, heads=2, schedule="AB",
     ).eval()
     actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()

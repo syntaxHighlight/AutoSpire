@@ -15,7 +15,7 @@ def test_preview_resolves_the_network_without_importing_training(
     (config_dir / "autospire.yaml").write_text("model: model<&>.yaml\ntraining: missing-training.yaml\n")
     model = config_dir / "model<&>.yaml"
     model.write_text(
-        "width: 64\nheads: 4\nsceneLayers: ABA | CD\n"
+        "width: 64\nheads: 4\nsceneLayers: ABA\n"
         "precision: bfloat16\n"
         "noncombatMapDepth: 3\n"
         "critic: {readoutLayers: 0}\n"
@@ -54,31 +54,22 @@ def test_preview_resolves_the_network_without_importing_training(
     assert "map_summary" in encoder["map_propagation"]
     assert "run_memory" in encoder["combat_hidden_sections"]
     assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
-        "scene_tokens", "preview_keys", "scene_row_mapping",
+        "scene_tokens", "preview_keys",
     ]
     assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
-    assert "scene_row_mapping" in {port["name"] for port in nodes["Successor entity prediction"]["inputs"]}
+    assert "Action-conditioned successor" not in nodes
+    assert "Successor entity prediction" not in nodes
     assert attributes["Public scene"]["weight_set"] == "scene"
-    assert attributes["Action-conditioned successor"]["weight_set"] == "successor"
     assert attributes["Public scene"]["schedule"] == "ABA"
-    assert attributes["Action-conditioned successor"]["schedule"] == "CD"
     assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert int(attributes["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 4224
     assert attributes["Scene summary slot"]["slots"] == ["summary"]
     assert attributes["Public scene"]["feed_forward_width"] == 160
     assert attributes["Public scene"]["activation"] == "SwiGLU"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
-    assert {port["value"][0] for port in nodes["Action-conditioned successor"]["inputs"]} == {
-        "augmented_scene",
-    }
-    assert {port["value"][0] for port in nodes["Append committed action"]["inputs"]} == {
-        "actor_residual", "committed_action",
-    }
     assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
         "actor_residual", "preview_keys", "legal_action_routes",
     }
     assert nodes["Action route scoring"]["type"]["name"] == "SwiGLU MLP"
-    assert nodes["Successor entity prediction"]["type"]["name"] == "Entity Rows"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
     assert attributes["Privileged value estimation"]["readout"] == "Linear"
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
@@ -86,7 +77,7 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
         "actor_residual", "privileged_columns",
     }
-    critic_outputs = ["act1_boss_logit", "act2_boss_logit", "act3_boss_logit"]
+    critic_outputs = ["act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
     assert [port["name"] for port in module["outputs"]][-len(critic_outputs):] == critic_outputs
     assert attributes["Privileged value estimation"]["layers"] == 4
@@ -97,7 +88,7 @@ def test_preview_resolves_the_network_without_importing_training(
 @pytest.mark.parametrize("move_count", [17, 0])
 def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Path, move_count: int) -> None:
     model = tmp_path / "model.yaml"
-    model.write_text("width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n")
+    model.write_text("width: 16\nheads: 2\nsceneLayers: A\ncritic: {}\n")
     checkpoint = tmp_path / "round-0"
     checkpoint.mkdir()
     manifest = {"vocabulary": {"tableSize": 128, "criticMoveCount": move_count}}
@@ -125,12 +116,11 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
     assert layers["Public entities"]["parameter_share"] == f"{2880 / total:.2%}"
-    assert int(layers["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 0
 
 
 @pytest.mark.parametrize(("view", "expected"), [
     ("sampling", ["action_scores"]),
-    ("training", ["action_scores", "predicted_entity_rows", "act1_boss_logit", "act2_boss_logit", "act3_boss_logit"]),
+    ("training", ["action_scores", "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit"]),
 ])
 def test_preview_exports_requested_view(
     tmp_path: Path, view: str, expected: list[str],
@@ -138,7 +128,7 @@ def test_preview_exports_requested_view(
     model = tmp_path / "model.json"
     config = {
         "width": 16, "heads": 2,
-        "sceneLayers": "A | B", "critic": {"layers": 1},
+        "sceneLayers": "A", "critic": {"layers": 1},
     }
     model.write_text(json.dumps(config))
     output = tmp_path / "graphs/network.json"
@@ -152,7 +142,7 @@ def test_preview_exports_requested_view(
 
 def test_preview_does_not_overwrite_its_model_config(tmp_path: Path) -> None:
     model = tmp_path / "model.yaml"
-    original = "width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n"
+    original = "width: 16\nheads: 2\nsceneLayers: A\ncritic: {}\n"
     model.write_text(original)
 
     assert main(["preview", "--model", str(model), "--output", str(model)]) == 1
@@ -162,7 +152,7 @@ def test_preview_does_not_overwrite_its_model_config(tmp_path: Path) -> None:
 def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path: Path) -> None:
     model = tmp_path / "model.yaml"
     model.write_text(
-        "width: 32\nheads: 4\nsceneLayers: '[A-D] | E'\n"
+        "width: 32\nheads: 4\nsceneLayers: '[A-D]'\n"
         "precision: bfloat16\ncritic: {layers: 1}\n"
         "characterExperts:\n  layers: '[C-D]'\n  sharedWidth: 48\n  expertWidth: 48\n"
         "  characters: [Ironclad, Silent, Defect]\n"
@@ -171,9 +161,9 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert main(["preview", "--model", str(model), "--output", str(output)]) == 0
     graph = json.loads(output.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
-    assert "Known active parameters per character" in metadata
+    assert "Known active parameters" in metadata
     total = int(metadata["Known trainable parameters"].replace(",", ""))
-    active = int(metadata["Known active parameters per character"].replace(",", ""))
+    active = int(metadata["Known active parameters"].replace(",", ""))
     assert total > active > 0
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
              for node in graph["modules"][0]["nodes"]}
@@ -192,7 +182,7 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     cfg = ModelConfig.from_json({
-        "width": 32, "heads": 2, "sceneLayers": "AB | C", "precision": "float32",
+        "width": 32, "heads": 2, "sceneLayers": "AB", "precision": "float32",
         "critic": {"layers": 1, "readoutLayers": 1},
     })
     model = recipe_policy(64, cfg, critic_move_count=16)
@@ -211,7 +201,7 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
         attrs = {a["name"]: a["value"] for a in n["attributes"]}
         reflected_sum += int(attrs["parameter_count"].replace(",", ""))
     assert reflected_sum == expected_total
-    assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead", "SuccessorHead"} <= kinds
+    assert {"EntityRecipeEncoder", "TransformerStack", "ModuleDict", "CriticHead"} <= kinds
 
 
 def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: Path) -> None:
@@ -278,7 +268,6 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(t
         "heads": 4,
         "sceneLayers": "[A-H]",
         "precision": "bfloat16",
-        "sceneActionHeads": True,
         "characterExperts": {
             "layers": "[A-D]",
             "sharedWidth": 256,
@@ -293,8 +282,6 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(t
         "critic": {
             "layers": 2,
             "readoutLayers": 1,
-            "actBossHeads": 4,
-            "domainReadouts": True,
         },
     }
     model_path = tmp_path / "hetero-v3.json"

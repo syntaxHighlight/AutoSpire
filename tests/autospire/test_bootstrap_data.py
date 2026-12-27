@@ -138,8 +138,7 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
             heads=2,
             scene_schedule="A",
             precision="float32",
-            critic=CriticConfig(layers=1, readout_layers=1, act_boss_heads=4, domain_readouts=True),
-            scene_action_heads=True,
+            critic=CriticConfig(layers=1, readout_layers=1),
         )
         from autospire.engine import critic_move_vocabulary
 

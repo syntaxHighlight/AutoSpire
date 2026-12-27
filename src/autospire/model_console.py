@@ -59,7 +59,7 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
     labels = {
         "embedding": "Entity embeddings", "scene_encoding": "Scene encoding",
         "action_slots": "Action slots", "actor_scene": "Actor scene", "action_scoring": "Action scoring",
-        "successor_scene": "Successor-only scene", "critic": "Critic",
+        "critic": "Critic",
     }
     table = Table(box=box.SIMPLE_HEAD, padding=(0, 1))
     table.add_column("Module")

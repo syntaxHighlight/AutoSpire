@@ -119,7 +119,7 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
         roles=("source",),
         compute_dtype=torch.bfloat16,
         heads=2,
-        schedule="AB | C",
+        schedule="AB",
         character_experts=CharacterExpertsConfig(
             layers="B", shared_width=16, expert_width=8, characters=chars,
         ),
@@ -249,7 +249,7 @@ def _check_mixed_graph_replay() -> None:
         roles=ROLES,
         compute_dtype=torch.bfloat16,
         heads=4,
-        schedule="ABC | D",
+        schedule="ABC",
         character_experts=CharacterExpertsConfig(
             layers="BC", shared_width=64, expert_width=32, characters=chars,
         ),
@@ -341,7 +341,7 @@ def _whole_policy(device: str) -> RecipePolicy:
 
     policy = RecipePolicy(
         32, 64, operations=OPERATIONS,
-        roles=ROLES, compute_dtype=torch.bfloat16, heads=4, schedule="AB | C",
+        roles=ROLES, compute_dtype=torch.bfloat16, heads=4, schedule="AB",
         character_experts=CharacterExpertsConfig(
             layers="B", shared_width=64, expert_width=32, characters=("IRONCLAD", "SILENT"),
         ),
@@ -387,7 +387,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     assert second is not None and second.host is not first.host
     torch.testing.assert_close(first.host.inputs, saved)
     columns = saved.split([size for size, _ in first.layout])
-    np.testing.assert_array_equal(columns[-1].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
+    np.testing.assert_array_equal(columns[-2].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
     assert root.plan.output_spans == ((0, 3), (8, 12), (3, 8))
     graphs.release(first)
     third = graphs.prepare(root)
@@ -619,7 +619,6 @@ def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypa
         compute_dtype=torch.bfloat16, heads=2, schedule="AB",
         character_experts=CharacterExpertsConfig(layers="AB", shared_width=16, expert_width=16, characters=chars),
         scene_experts=SceneExpertsConfig(layers="AB", expert_width=16, scenes=SCENE_KINDS),
-        scene_action_heads=True,
     )
     model.enable_frozen_cache()
 
@@ -629,7 +628,7 @@ def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypa
         (256, torch.int32), (2, torch.int32),
         (256, torch.int32), (4, torch.int32),
     )
-    a_layout = static_actions_layout(4, scene_action_heads=True)
+    a_layout = static_actions_layout(4)
     assert len(a_layout) == 5 and a_layout[4] == (4 * 16, torch.int32)
 
     from autospire.recipes import RecipeOperand
@@ -731,10 +730,9 @@ def _check_v3_mixed_scene_graph_replay() -> None:
         32, 64,
         operations=OPERATIONS, roles=ROLES,
         compute_dtype=torch.bfloat16, heads=4, schedule="AB",
-        critic=CriticConfig(layers=1, readout_layers=1, act_boss_heads=4, domain_readouts=True),
+        critic=CriticConfig(layers=1, readout_layers=1),
         character_experts=CharacterExpertsConfig(layers="AB", shared_width=32, expert_width=32, characters=chars),
         scene_experts=SceneExpertsConfig(layers="AB", expert_width=32, scenes=SCENE_KINDS),
-        scene_action_heads=True,
     ).to(device).eval()
     assert policy.scalar_weight.shape == (len(ROLES), 64)
     assert policy.scene_action_heads is not None

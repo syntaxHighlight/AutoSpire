@@ -80,25 +80,9 @@ def render_model_preview(
          else "Known unique parameters in this view. Bind vocabulary sizes for the full count."},
         {"name": "Architecture digest", "value": config.architecture_digest[:16]},
     ]
-    has_conditional_routing = (
-        config.character_experts is not None
-        or config.scene_experts is not None
-        or config.scene_action_heads
-        or (training and config.critic.domain_readouts)
-    )
-    if has_conditional_routing:
-        active_total = sum(summary.active_counts.values())
-        only_char = (
-            config.character_experts is not None
-            and config.scene_experts is None
-            and not config.scene_action_heads
-            and not (training and config.critic.domain_readouts)
-        )
-        if only_char:
-            label = "Active parameters per character" if vocabulary_sizes is not None else "Known active parameters per character"
-        else:
-            label = "Active parameters" if vocabulary_sizes is not None else "Known active parameters"
-        metadata.insert(1, {"name": label, "value": f"{active_total:,}"})
+    active_total = sum(summary.active_counts.values())
+    label = "Active parameters" if vocabulary_sizes is not None else "Known active parameters"
+    metadata.insert(1, {"name": label, "value": f"{active_total:,}"})
     if vocabulary_sizes is not None:
         metadata.append({"name": "Entity vocabulary rows", "value": f"{vocabulary_size:,}"})
         if training:
@@ -114,9 +98,9 @@ def render_model_preview(
     policy_attributes: JSONObject = {
         "readout": "SwiGLU projection + 1-layer Action Transformer (QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + Linear readout",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
-        "scalar_projection": "per-role" if config.scene_action_heads else "shared",
+        "scalar_projection": "per-role",
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
-        **({"scene_action_heads": list(SCENE_KINDS)} if config.scene_action_heads else {}),
+        "scene_action_heads": list(SCENE_KINDS),
         **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
     }
     actor_scene_attributes: JSONObject = dict(scene_attributes)
@@ -142,11 +126,7 @@ def render_model_preview(
             unique_widths[0] if len(unique_widths) == 1 else layer_widths
         )
     schema = default_scene_schema()
-    has_successor = bool(config.successor_scene_layers)
-    encoded_outputs = (
-        ("scene_tokens", "preview_keys", "scene_row_mapping")
-        if (training and has_successor) else ("scene_tokens", "preview_keys")
-    )
+    encoded_outputs = ("scene_tokens", "preview_keys")
     emb_subnodes: list[JSONValue] = [
         _node(
             "Entity EmbeddingBag", "EmbeddingBag", ("public_entity_recipes",), "raw_entity_rows",
@@ -233,30 +213,15 @@ def render_model_preview(
     ]
     if training:
         critic = config.critic
-        if critic.act_boss_heads == 4:
-            critic_outputs: tuple[str, ...] = (
-                "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit",
-            )
-        else:
-            critic_outputs = ("act1_boss_logit", "act2_boss_logit", "act3_boss_logit")
-        if has_successor:
-            inputs.extend(("committed_action", "privileged_columns"))
-            outputs.extend(("predicted_entity_rows", *critic_outputs))
-            nodes.extend((
-                _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
-                      "augmented_scene", tokens="Native operation and typed contextual operands"),
-                _node("Action-conditioned successor", "Thin Successor Transformer", ("augmented_scene",), "conditioned_scene",
-                      weight_set="successor", schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
-                      gradient_balancing="Asymmetric PCGrad + relative gradient norm cap at trunk boundary H",
-                      **scene_attributes, **sizes["successor_scene"]),
-                _node("Successor entity prediction", "Entity Rows", ("conditioned_scene", "scene_row_mapping"),
-                      "predicted_entity_rows", readout="Independent RMSNorm + Linear head against unit-RMS EMA visible targets",
-                      output_width=width),
-            ))
-        else:
-            inputs.append("privileged_columns")
-            outputs.extend(critic_outputs)
-        critic_extra: JSONObject = {}
+        critic_outputs: tuple[str, ...] = (
+            "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit",
+        )
+        inputs.append("privileged_columns")
+        outputs.extend(critic_outputs)
+        critic_extra: JSONObject = {
+            "domain_readouts": ["combat", "between_combat"],
+            "draw_next_turn_embedding": True,
+        }
         if summary.critic_has_character_experts and experts is not None:
             critic_extra.update(
                 character_expert_shared_width=experts.shared_width,
@@ -271,18 +236,14 @@ def render_model_preview(
         if summary.critic_has_character_experts or summary.critic_has_scene_experts:
             critic_extra["shared_feed_forward_width"] = summary.critic_shared_ffn_width
             critic_extra["active_feed_forward_width"] = summary.critic_ffn_width
-        if critic.domain_readouts:
-            critic_extra["domain_readouts"] = ["combat", "between_combat"]
         if summary.critic_per_character_readout:
             critic_extra["per_character_readout"] = True
             critic_extra["readout_out_features"] = summary.critic_readout_out_features
-        if summary.critic_has_draw_next_turn:
-            critic_extra["draw_next_turn_embedding"] = True
         nodes.append(
             _node("Privileged value estimation", "Critic Transformer",
                   ("actor_residual", "privileged_columns"), critic_outputs,
                   weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
-                  heads_output=f"{critic.act_boss_heads} conditional act-boss survival logits",
+                  heads_output="4 conditional act-boss survival logits",
                   readout=_readout((scene_hidden,) * critic.readout_layers),
                   layers=critic.layers, heads=config.heads, feed_forward_width=summary.critic_ffn_width,
                   compute_precision=config.precision, readout_layer_precision="float32",
@@ -304,13 +265,9 @@ _DEFAULT_REFLECT_EDGES: tuple[tuple[str, str, str], ...] = (
     ("entities", "scene_encoder", "entity_tokens"),
     ("scene_encoder", "scene", "scene_tokens"),
     ("root_parameters", "scene", "scene_summary"),
-    ("scene", "action_head", "actor_residual"),
-    ("operation_embeddings", "action_head", "op_emb"),
-    ("role_embeddings", "action_head", "role_emb"),
     ("scene", "scene_action_heads", "actor_residual"),
     ("operation_embeddings", "scene_action_heads", "op_emb"),
     ("role_embeddings", "scene_action_heads", "role_emb"),
-    ("scene", "successor_head", "actor_residual"),
     ("scene", "critic", "actor_residual"),
 )
 

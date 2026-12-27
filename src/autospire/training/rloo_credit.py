@@ -419,9 +419,7 @@ class _PolicyReportCache:
     """Cached per-microbatch policy report metadata on device for multi-epoch PPO reuse."""
 
     num_choices: int
-    covered_count: int
     active_count: int
-    active_covered_count: int
     has_policy_signal: bool
     metadata: torch.Tensor | None
 

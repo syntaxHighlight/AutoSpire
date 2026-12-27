@@ -412,8 +412,6 @@ async def train_configured_online(
                         opening_priority = (
                             behavior.curriculum.frontier_mean_decisions() if curriculum_enabled else opening_length_ema
                         )
-                        # The cap can only anneal down. A lagging Actor may collect one extra round of
-                        # targets, but never drops a target the Learner could enable at commit.
                         plan_options = _round_options(
                             round_index, options, behavior.adaptive_entropy, behavior.adaptive_schedules,
                         )
@@ -425,7 +423,7 @@ async def train_configured_online(
                                 "type": "rloo_rollout_progress", "round": round_index,
                                 "completed_runs": completed, "planned_runs": planned_runs,
                             }),
-                            opening_priority=opening_priority, need_successor=plan_options.difference_enabled,
+                            opening_priority=opening_priority,
                         )
                         if not curriculum_enabled:
                             _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
@@ -454,10 +452,10 @@ async def train_configured_online(
                     events_buffer: list[JSONValue] = []
 
                     def _finalize_and_plan() -> tuple[
-                        list[list[Rollout[RecipeStep]]], list[Sequence[RecipeStep]], list[str], JSONObject,
-                        list[CurriculumObservation], object | None, bool,
+                        list[list[Rollout[RecipeStep]]], list[str], JSONObject,
+                        list[CurriculumObservation], object | None,
                     ]:
-                        groups, auxiliary, sources, summary, observations = _round_objectives(
+                        groups, sources, summary, observations = _round_objectives(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append, track_curriculum=curriculum_enabled,
                             decision_budget=decision_budget,
@@ -466,21 +464,17 @@ async def train_configured_online(
                         )
                         plan_opts = raw.plan_options
                         precomputed: object | None = None
-                        if groups or (plan_opts.difference_enabled and auxiliary):
+                        if groups:
                             precomputed = prepare_round_work(
-                                model, groups, auxiliary, plan_opts,
+                                model, groups, plan_opts,
                                 debug_validation=debug_validation, memory=plan_memory,
                             )
-                        return (
-                            groups, auxiliary, sources, summary, observations,
-                            precomputed, plan_opts.difference_enabled,
-                        )
+                        return groups, sources, summary, observations, precomputed
 
-                    (
-                        groups, auxiliary, sources, summary, observations,
-                        precomputed, planned_difference_enabled,
-                    ) = await asyncio.get_running_loop().run_in_executor(
-                        collector._host_executor, _finalize_and_plan,
+                    groups, sources, summary, observations, precomputed = (
+                        await asyncio.get_running_loop().run_in_executor(
+                            collector._host_executor, _finalize_and_plan,
+                        )
                     )
                     for event in events_buffer:
                         emit(event)
@@ -488,9 +482,8 @@ async def train_configured_online(
                     summary["qualification_seconds"] = ready - raw.ready
                     return _OnlineBatch(
                         raw.behavior.version, raw.attempt, raw.started, ready,
-                        summary, raw.batching, raw.scene_compile, groups, auxiliary, sources,
+                        summary, raw.batching, raw.scene_compile, groups, sources,
                         observations, raw.visible_round, precomputed=precomputed,
-                        planned_difference_enabled=planned_difference_enabled,
                         owner_tag_perm=raw.owner_tag_perm,
                     )
 

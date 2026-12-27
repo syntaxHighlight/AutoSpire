@@ -348,9 +348,7 @@ class ActorGraphs:
         backbone_layout = static_backbone_layout(self.model, bucket.batch, bucket.backbone_cap)
         if backbone_layout is None:
             return None
-        actions_layout = static_actions_layout(
-            bucket.batch, scene_action_heads=self.model.has_scene_action_heads,
-        )
+        actions_layout = static_actions_layout(bucket.batch)
         layout = (
             (bucket.terms, torch.int32),
             (bucket.scene_rows + 1, torch.int32),
@@ -487,7 +485,7 @@ class ActorGraphs:
                     list(host.views),
                     backbone_end,
                 )
-                if ok and (scene_index is not None or model.has_scene_action_heads):
+                if ok:
                     raw_scene_kinds = batch_obj.scene_kinds
                     if scene_index is not None and n_items:
                         cu_seq = host.views[7]
@@ -505,10 +503,9 @@ class ActorGraphs:
                             scene_slices, scene_index, bucket_len=bucket.backbone_cap,
                             out=(host.views[scene_off], host.views[scene_off + 1]),
                         )
-                    if model.has_scene_action_heads:
-                        fill_static_action_scene_kinds(
-                            host.views[backbone_end + 2], raw_scene_kinds, host.views[backbone_end + 4],
-                        )
+                    fill_static_action_scene_kinds(
+                        host.views[backbone_end + 2], raw_scene_kinds, host.views[backbone_end + 4],
+                    )
             except BaseException:
                 self._release_host(host)
                 raise

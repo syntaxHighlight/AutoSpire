@@ -290,7 +290,6 @@ def test_frozen_scene_action_heads_inplace_refresh_and_policy_lifecycle() -> Non
         roles=ROLES,
         compute_dtype=torch.bfloat16,
         heads=2,
-        scene_action_heads=True,
         logit_softcap=30.0,
     )
     assert policy.scene_action_heads is not None
@@ -590,7 +589,6 @@ def test_prepare_native_batch_span_precheck_and_char_scene_sort(monkeypatch: pyt
         scene_experts=SceneExpertsConfig(
             layers="A", scenes=SCENE_KINDS, expert_width=16,
         ),
-        scene_action_heads=True,
     )
     policy.publish_compute_weights("all")
     graphs = ActorGraphs(policy, host_slots=2)

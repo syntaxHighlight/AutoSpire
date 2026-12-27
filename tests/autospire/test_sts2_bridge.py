@@ -162,7 +162,7 @@ def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_dec
     assert next_frame.operation_count == combat_frame.operation_count - 1
 
     # End-to-end real SamplingPolicy scoring on all three frames.
-    model_cfg = ModelConfig.from_json({"width": 32, "heads": 2, "sceneLayers": "[A-B] | C", "precision": "float32"})
+    model_cfg = ModelConfig.from_json({"width": 32, "heads": 2, "sceneLayers": "[A-B]", "precision": "float32"})
     model = sampling_policy(vocab.table_size, model_cfg)
     model.eval()
     for state, frame in ((map_state, map_frame), (combat_state, combat_frame), (next_combat_state, next_frame)):

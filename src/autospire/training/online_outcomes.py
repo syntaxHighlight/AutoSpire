@@ -120,13 +120,8 @@ def _round_options(
     adaptive_entropy: AdaptiveEntropyState | None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> RLOOOptions:
+    del round_index
     schedules = adaptive_schedules if adaptive_schedules is not None else AdaptiveScheduleState.initial()
-    eff_diff_cap = schedules.effective_difference_grad_cap(
-        round_index,
-        base_cap=options.difference_grad_cap,
-        min_cold_start_rounds=options.difference_min_cold_start_rounds,
-        anneal_rounds=options.difference_anneal_rounds,
-    )
     progress_betas = schedules.progress_betas()
     combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
     between_ent = (
@@ -135,15 +130,13 @@ def _round_options(
         else options.between_combat_entropy_weight
     )
     if (
-        eff_diff_cap == options.difference_grad_cap
-        and progress_betas == options.progress_betas
+        progress_betas == options.progress_betas
         and combat_ent == options.combat_entropy_weight
         and between_ent == options.between_combat_entropy_weight
     ):
         return options
     return replace(
         options,
-        difference_grad_cap=eff_diff_cap,
         progress_betas=progress_betas,
         combat_entropy_weight=combat_ent,
         between_combat_entropy_weight=between_ent,
@@ -158,18 +151,16 @@ def _round_objectives(
     pure_victory: bool = False,
 ) -> tuple[
     list[list[Rollout[RecipeStep]]],
-    list[Sequence[RecipeStep]],
     list[str],
     JSONObject,
     list[CurriculumObservation],
 ]:
     groups: list[list[Rollout[RecipeStep]]] = []
-    auxiliary: list[Sequence[RecipeStep]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
     for plan, collection in zip(plans, collections, strict=True):
         group = _group_objectives(
-            plan, collection, outcomes, auxiliary, sources,
+            plan, collection, outcomes, sources,
             decision_budget=decision_budget,
             efficiency_penalty=efficiency_penalty,
             pure_victory=pure_victory,
@@ -183,12 +174,12 @@ def _round_objectives(
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
-    return groups, auxiliary, sources, summary, observations
+    return groups, sources, summary, observations
 
 
 def _group_objectives(
     plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
-    auxiliary: list[Sequence[RecipeStep]], sources: list[str] | None = None,
+    sources: list[str] | None = None,
     *,
     decision_budget: int = 1500,
     efficiency_penalty: float = 0.0,
@@ -205,8 +196,6 @@ def _group_objectives(
     value_weights = milestone_value_weights(pure_victory=pure_victory, dual_boss=dual_boss)
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if report.failure_code is not None or report.score is None:
-            if episode is not None:
-                auxiliary.append(episode.steps)
             continue
         assert episode is not None and episode.progress is not None
         victory = bool(episode.outcome.victory_score)
@@ -241,8 +230,6 @@ def _group_objectives(
             ))
             if sources is not None:
                 sources.append(episode.run_id)
-        else:
-            auxiliary.append(episode.steps)
     mean_dec = group_decisions / len(scores) if scores else None
     outcomes.append(_GroupOutcome(
         plan.start, len(collection.reports), eligible, scores, native_progress_scores,
@@ -459,13 +446,9 @@ def _committed_state(
     )
     next_adaptive_schedules = state.adaptive_schedules.update(
         round_index,
-        diff_grad_cos=metrics.difference_grad_cos,
-        diff_grad_conflict=metrics.difference_grad_conflict_fraction,
         critic_ev=metrics.critic_explained_variance,
         progress_betas=_extract_progress_betas(metrics.credit_diagnostics),
         step_scale_observations=step_scale_observations,
-        min_cold_start_rounds=options.difference_min_cold_start_rounds,
-        conflict_threshold=options.difference_conflict_threshold,
     )
     return replace(
         state,

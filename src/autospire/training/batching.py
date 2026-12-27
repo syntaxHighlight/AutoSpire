@@ -34,8 +34,7 @@ def joint_feature_columns(columns: Column) -> tuple[Column, ...]:
     """Keep the sweep and the observed batch totals in the same order as their priors."""
     return (
         columns[WORK_COLUMN.scene_rows],
-        columns[WORK_COLUMN.successor_rows],
-        columns[WORK_COLUMN.scene_pairs] + columns[WORK_COLUMN.successor_pairs],
+        columns[WORK_COLUMN.scene_pairs],
         columns[WORK_COLUMN.root_score_bytes],
         *critic_feature_columns(columns),
     )
@@ -117,7 +116,7 @@ class MemoryCalibrator:
     def __init__(
         self, actor_prior: Sequence[float], critic_prior: Sequence[float],
     ) -> None:
-        # Joint batches have a dense, repeatable mix of scene, successor and
+        # Joint batches have a dense, repeatable mix of scene and
         # Critic rows. Let measured peaks displace the cold-start prior faster.
         self.actor = OnlineStageModel(actor_prior, anchor=0.25, min_margin=1.10)
         self.critic = OnlineStageModel(critic_prior)
@@ -175,7 +174,6 @@ class RecipeTrainingMemory:
     scene_layers: int
     scene_hidden: int
     scene_compute_bytes: int
-    successor_layers: int = 0
     critic_layers: int = 0
     critic_feed_forward: int = 0
     triton_attention: bool = False
@@ -191,13 +189,12 @@ class RecipeTrainingMemory:
         residual = self.scene_compute_bytes if self.triton_attention else 4
         return (8 + 2 * residual) * self.width + self.scene_compute_bytes * (6 * self.width + 4 * hidden) + 4 * self.heads
 
-    def actor_prior(self) -> tuple[float, float, float, float]:
+    def actor_prior(self) -> tuple[float, float, float]:
         per_layer = self._layer_bytes(self.scene_hidden)
         w_scene = float(max(1, self.scene_layers) * per_layer + 32 * self.width)
-        w_succ = float(max(1, self.successor_layers) * per_layer + 48 * self.width)
         w_pair = 0.0 if self.triton_attention else float(16 * self.heads * max(1, self.scene_layers))
         # Candidate scoring is already expressed in bytes.
-        return (w_scene, w_succ, w_pair, 1.0)
+        return (w_scene, w_pair, 1.0)
 
     def critic_prior(self) -> tuple[float, float, float]:
         ffn = self.critic_feed_forward or self.scene_hidden

@@ -143,13 +143,14 @@ def _make_readout_branch(
     return norm, blocks, linear
 
 
+ACT_BOSS_HEADS = 4
+
+
 class CriticHead(nn.Module):
     def __init__(
         self, width: int, move_count: int, *, heads: int, layers: int = DEFAULT_CRITIC_LAYERS, feed_forward_width: int,
         definition_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
-        act_boss_heads: int = 3,
-        domain_readouts: bool = False,
         characters: Sequence[str] = (),
         shared_hidden: int | None = None,
         expert_hidden: int | None = None,
@@ -159,13 +160,9 @@ class CriticHead(nn.Module):
         super().__init__()
         if type(layers) is not int or layers < 1:
             raise ValueError("Critic layers must be an integer of at least 1")
-        if type(act_boss_heads) is not int or act_boss_heads not in (3, 4):
-            raise ValueError("Critic act_boss_heads must be 3 or 4")
         definition_width = width if definition_width is None else definition_width
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
-        self._act_boss_heads = act_boss_heads
-        self._domain_readouts = bool(domain_readouts)
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self._query_buf = ComputeBuffer()
         self._character_ids = {name: i for i, name in enumerate(characters)}
@@ -189,11 +186,8 @@ class CriticHead(nn.Module):
         use_scene_experts = bool(scenes) and scene_expert_hidden is not None
         self._scene_names = tuple(scenes)
         self._scene_set = frozenset(self._scene_names)
-        # Keep V2 state_dict keys 100% unchanged when all V3 critic features are off.
-        use_v3_privileged = self._domain_readouts or self._act_boss_heads == 4 or use_scene_experts
-        self.draw_next_turn = nn.Embedding(2, width) if use_v3_privileged else None
-        if self.draw_next_turn is not None:
-            nn.init.normal_(self.draw_next_turn.weight, std=width**-0.5)
+        self.draw_next_turn = nn.Embedding(2, width)
+        nn.init.normal_(self.draw_next_turn.weight, std=width**-0.5)
         self.transformer = TransformerStack(
             width, heads, layers, feed_forward_width,
             expert_layers=tuple(range(layers)) if use_experts else (),
@@ -207,39 +201,21 @@ class CriticHead(nn.Module):
         self._has_character_experts = use_experts
         self._has_scene_experts = use_scene_experts
         self._per_character_readout = bool(characters)
-        out_features = act_boss_heads * len(characters) if self._per_character_readout else act_boss_heads
-        if self._domain_readouts:
-            self.readout_norm: nn.RMSNorm | None = None
-            self.readout_blocks: nn.ModuleList | None = None
-            self.readout: nn.Linear | None = None
-            self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat = _make_readout_branch(
-                width, readout_width, readout_layers, out_features,
-            )
-            self.readout_norm_between, self.readout_blocks_between, self.readout_between = _make_readout_branch(
-                width, readout_width, readout_layers, out_features,
-            )
-        else:
-            self.readout_norm, self.readout_blocks, self.readout = _make_readout_branch(
-                width, readout_width, readout_layers, out_features,
-            )
-            self.readout_norm_combat = None
-            self.readout_blocks_combat = None
-            self.readout_combat = None
-            self.readout_norm_between = None
-            self.readout_blocks_between = None
-            self.readout_between = None
+        out_features = ACT_BOSS_HEADS * len(characters) if self._per_character_readout else ACT_BOSS_HEADS
+        self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat = _make_readout_branch(
+            width, readout_width, readout_layers, out_features,
+        )
+        self.readout_norm_between, self.readout_blocks_between, self.readout_between = _make_readout_branch(
+            width, readout_width, readout_layers, out_features,
+        )
 
     @property
     def act_boss_heads(self) -> int:
-        return self._act_boss_heads
+        return ACT_BOSS_HEADS
 
     @property
     def has_scene_experts(self) -> bool:
         return self._has_scene_experts
-
-    @property
-    def has_domain_readouts(self) -> bool:
-        return self._domain_readouts
 
     @property
     def projections(self) -> tuple[FrozenLinear, ...]:
@@ -325,17 +301,17 @@ class CriticHead(nn.Module):
             assert characters is not None and len(characters) == n_decisions
             character_ids = [self._character_ids[name] for name in characters]
 
+        resolved_scene_kinds = (0,) * n_decisions if scene_kinds is None else scene_kinds
+        if len(resolved_scene_kinds) != n_decisions:
+            raise ValueError(f"Critic requires {n_decisions} scene_kinds")
         scene_names: list[str] | None = None
-        if self._has_scene_experts or self._domain_readouts:
-            if scene_kinds is None or len(scene_kinds) != n_decisions:
-                raise ValueError(f"Critic requires {n_decisions} scene_kinds for scene experts / domain readouts")
-            if self._has_scene_experts:
-                scene_names = []
-                for kind in scene_kinds:
-                    name = SCENE_KINDS[int(kind)]
-                    if name not in self._scene_set:
-                        raise ValueError(f"Unknown scene for critic scene experts: {name}")
-                    scene_names.append(name)
+        if self._has_scene_experts:
+            scene_names = []
+            for kind in resolved_scene_kinds:
+                name = SCENE_KINDS[int(kind)]
+                if name not in self._scene_set:
+                    raise ValueError(f"Unknown scene for critic scene experts: {name}")
+                scene_names.append(name)
 
         # Group decisions by character (and scene when scene experts are active) so MoE tiles stay contiguous.
         ordered_starts = packed.starts
@@ -396,17 +372,13 @@ class CriticHead(nn.Module):
 
         combat_rows: Sequence[int] = ()
         between_rows: Sequence[int] = ()
-        all_combat = False
-        none_combat = False
-        if self._domain_readouts:
-            assert scene_kinds is not None
-            combat_list = [i for i, k in enumerate(scene_kinds) if int(k) == 0]
-            between_list = [i for i, k in enumerate(scene_kinds) if int(k) != 0]
-            all_combat = len(between_list) == 0
-            none_combat = len(combat_list) == 0
-            if not all_combat and not none_combat:
-                combat_rows = combat_list
-                between_rows = between_list
+        combat_list = [i for i, k in enumerate(resolved_scene_kinds) if int(k) == 0]
+        between_list = [i for i, k in enumerate(resolved_scene_kinds) if int(k) != 0]
+        all_combat = len(between_list) == 0
+        none_combat = len(combat_list) == 0
+        if not all_combat and not none_combat:
+            combat_rows = combat_list
+            between_rows = between_list
 
         integers = (
             gather, query_rows, packed.private_kinds, character_ids, inv_order_col, combat_rows, between_rows,
@@ -457,7 +429,7 @@ class CriticHead(nn.Module):
                     cards + self._project(self.upgrade_projection, levels)
                     + self.draw_position(draw_pos)
                 )
-                if packed.draw_next_turn is not None and self.draw_next_turn is not None:
+                if packed.draw_next_turn is not None:
                     draw_rec = draw_rec + self.draw_next_turn(draw_next_turn_idx)
                 records.append(draw_rec)
             if packed.encounter_ids is not None:
@@ -542,8 +514,8 @@ class CriticHead(nn.Module):
             return logits
         n = logits.shape[0]
         if n == 0:
-            return logits.new_empty((0, self._act_boss_heads))
-        per_char = logits.view(n, len(self._character_ids), self._act_boss_heads)
+            return logits.new_empty((0, ACT_BOSS_HEADS))
+        per_char = logits.view(n, len(self._character_ids), ACT_BOSS_HEADS)
         return per_char[torch.arange(n, device=logits.device), character_ids]
 
     def forward_prepared(
@@ -560,15 +532,9 @@ class CriticHead(nn.Module):
             packed_hidden_map_anchors=packed_hidden_map_anchors,
             definition_grad_scale=definition_grad_scale,
         )
-        if not self._domain_readouts:
-            assert self.readout is not None
-            return self._apply_readout_branch(
-                context, self.readout_norm, self.readout_blocks, self.readout, batch.character_ids, token_dtype,
-            )
-        assert self.readout_combat is not None and self.readout_between is not None
         n = context.shape[0]
         if n == 0:
-            return context.new_empty((0, self._act_boss_heads), dtype=torch.float32)
+            return context.new_empty((0, ACT_BOSS_HEADS), dtype=torch.float32)
         if batch.all_combat:
             return self._apply_readout_branch(
                 context, self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat,
@@ -592,7 +558,7 @@ class CriticHead(nn.Module):
             self.readout_norm_between, self.readout_blocks_between, self.readout_between,
             between_chars, token_dtype,
         )
-        out = context.new_zeros((n, self._act_boss_heads), dtype=torch.float32)
+        out = context.new_zeros((n, ACT_BOSS_HEADS), dtype=torch.float32)
         return out.index_copy(0, batch.combat_rows, combat_logits).index_copy(0, batch.between_rows, between_logits)
 
 
@@ -638,7 +604,7 @@ def plan_critic_batch(
     scene_kinds: Sequence[int] | None = None,
 ) -> _CriticPlan:
     anchors = plan_critic_anchors(decisions, inputs, spans, entity_offset=entity_offset)
-    if scene_kinds is None and (critic.has_scene_experts or critic.has_domain_readouts):
+    if scene_kinds is None:
         scene_kinds = tuple(item.scene_kind for item in decisions)
     layout = critic.plan_batch(
         anchors.visible_starts, inputs, characters=characters, scene_kinds=scene_kinds,

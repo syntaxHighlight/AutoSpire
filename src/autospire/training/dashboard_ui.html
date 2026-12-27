@@ -1168,7 +1168,6 @@ html, body {
 .model-node.cat-scene { --node-accent: var(--c-run-0); }
 .model-node.cat-action { --node-accent: var(--c-char-silent); }
 .model-node.cat-critic { --node-accent: var(--c-char-necrobinder); }
-.model-node.cat-successor { --node-accent: var(--c-char-regent); }
 .model-node-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; background: var(--border-subtle); }
 .model-node-bar-fill { height: 100%; background: var(--node-accent); opacity: 0.92; }
 .model-node:hover { border-color: var(--node-accent); background: var(--node-bg-hover); }
@@ -2469,7 +2468,7 @@ function renderKpiStrip() {
       },
       ...(hasModelScale
         ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }]
-        : [{ label: 'Critic EV', val: fmtVal(k.critic_ev, 'num3'), sub: k.difference_loss != null ? `后继损失 ${fmtVal(k.difference_loss, 'num4')}` : '—' }]),
+        : [{ label: 'Critic EV', val: fmtVal(k.critic_ev, 'num3'), sub: '—' }]),
       { label: '训练平均楼层', val: fmtVal(k.mean_floors, 'num1'), sub: floorSubParts.join(' · ') },
       { label: '一幕 / 二幕首领胜率', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
       { label: '评估平均楼层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近 R${esc(evalRound)}` : '暂无评估' },
@@ -3992,7 +3991,6 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
   const nodeCategory = (kind) => {
     const k = String(kind || '').toLowerCase();
     if (k.includes('critic')) return 'cat-critic';
-    if (k.includes('successor') || k.includes('entity rows')) return 'cat-successor';
     if (k.includes('swiglu') || k.includes('action')) return 'cat-action';
     if (k.includes('embed') || k.includes('encoder') || k.includes('token') || k.includes('film') || k.includes('binding') || k.includes('cross-attention') || k.includes('readout') || k.includes('rmsnorm') || k.includes('linear')) return 'cat-embed';
     return 'cat-scene';

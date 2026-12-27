@@ -33,7 +33,7 @@ from autospire.training.checkpoint import (
 )
 from tests.autospire._support_fields import base_training_fields as _base_training_fields
 
-MODEL: JSONObject = ModelConfig(16, 2, "A | B").to_json()
+MODEL: JSONObject = ModelConfig(16, 2, "A").to_json()
 OPTIMIZER: JSONObject = {"learningRate": 0.01, "weightDecay": 0.01}
 VOCABULARY: JSONObject = {
     "recipeVocabularyID": "vocab-fp-1",
@@ -412,15 +412,9 @@ def test_latest_ignores_abandoned_stages(tmp_path: Path) -> None:
     ("wrong_step", True, "optimizer.step"),
     ("missing_muon", False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.momentum_buffer"),
     ("missing_adamw", True, "adamw.scene_summary"),
-    ("missing_ema", False, "scene_encoder_ema"),
-    ("incomplete_ema", True, "scene_encoder_ema.entities.embedding.weight"),
-    ("extra_ema", False, "scene_encoder_ema.unexpected"),
-    ("ema_dtype", True, "scene_encoder_ema.entities.embedding.weight"),
-    ("ema_shape", False, "scene_encoder_ema.entities.embedding.weight"),
     ("weight_dtype", True, "entities.embedding.weight"),
     ("weight_shape", False, "entities.embedding.weight"),
     (float("nan"), False, "entities.embedding.weight"),
-    (float("-inf"), True, "scene_encoder_ema.entities.embedding.weight"),
     (float("inf"), False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.momentum_buffer"),
     (float("nan"), True, "adamw.scene_summary.exp_avg"),
     (float("inf"), False, "adamw.scene_summary.exp_avg_sq"),
@@ -440,7 +434,7 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
     experiment = tmp_path / "experiment"
     directory = experiment / "checkpoints"
     _install_stub_collector(monkeypatch, checkpoints=directory, critic_move_id=lambda: "moves")
-    model = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4))
+    model = ModelConfig(16, 2, "A", critic=CriticConfig(layers=1))
     training = TrainingConfig.from_json(
         _base_training_fields(rounds=1, groupsPerRound=2, groupSize=2, rolloutConcurrency=1, evaluation=None),
     )
@@ -464,19 +458,16 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
     for parameter in policy.parameters():
         parameter.grad = torch.ones_like(parameter)
     optimizer.step()
-    policy.advance_scene_ema(0.9)
     state = _training_optimizer_state(policy, optimizer)
     if not isinstance(damage, str):
         tensors = weights if key in weights else state
         tensors[key].view(-1)[-1] = damage
-    elif damage in ("missing_step", "missing_muon", "incomplete_ema"):
+    elif damage in ("missing_step", "missing_muon"):
         del state[key]
     elif damage == "wrong_step":
         state[key].zero_()
-    elif damage in ("missing_adamw", "missing_ema"):
+    elif damage == "missing_adamw":
         state = {name: value for name, value in state.items() if not name.startswith(f"{key}.")}
-    elif damage == "extra_ema":
-        state[key] = torch.zeros(1)
     else:
         tensors = weights if damage.startswith("weight") else state
         tensors[key] = tensors[key].half() if damage.endswith("dtype") else tensors[key].flatten()
@@ -492,12 +483,11 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
             model, training, experiment, emit=lambda _: None, restored=latest if restored else None,
         ))
     torch.testing.assert_close(target.state_dict(), before, rtol=0, atol=0)
-    assert target.successor_head._teacher is None
     assert load_checkpoint(directory, 0).optimizer_state["optimizer.step"].item() == 0
 
 
 @pytest.mark.parametrize("updates", [0, 1])
-def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Path, updates: int) -> None:
+def test_training_checkpoint_resumes_expert_updates_exactly(tmp_path: Path, updates: int) -> None:
     import torch
 
     from autospire.config import CharacterExpertsConfig
@@ -507,7 +497,7 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 
     config = ModelConfig(
-        16, 2, "AB | C",
+        16, 2, "AB",
         character_experts=CharacterExpertsConfig("AB", 8, 8, ("Silent", "Ironclad")),
     )
     settings = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
@@ -518,18 +508,14 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
             if ".character_experts." not in name or f".character_experts.{character}." in name:
                 parameter.grad = torch.ones_like(parameter)
         optimizer.step()
-        model.advance_scene_ema(0.75)
 
     policy = recipe_policy(8, config, device="cpu")
     optimizer = make_optimizer(policy, settings)
-    policy.scene_ema_parameters()
     if updates:
         update(policy, optimizer, "Silent")
     state = _training_optimizer_state(policy, optimizer)
     assert state["optimizer.active_experts"].tolist() == [False, bool(updates), False, bool(updates)]
     assert state["optimizer.expert_steps"].tolist() == [0, updates, 0, updates]
-    if updates:
-        assert not torch.equal(state["scene_encoder_ema.entities.embedding.weight"], policy.entities.embedding.weight)
     save_checkpoint(
         tmp_path, updates, model_configuration=config.to_json(), vocabulary={"tableSize": 8},
         optimizer_configuration=settings, weights=policy.state_dict(), optimizer_state=state, optimizer_updates=updates,
@@ -548,7 +534,7 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     )
 
 
-def test_task033_checkpoint_resumes_after_asymmetric_auxiliary_character_update(tmp_path: Path) -> None:
+def test_task033_checkpoint_resumes_after_asymmetric_character_update(tmp_path: Path) -> None:
     import torch
 
     from autospire.config import CharacterExpertsConfig
@@ -558,7 +544,7 @@ def test_task033_checkpoint_resumes_after_asymmetric_auxiliary_character_update(
     from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter, make_optimizer
 
     config = ModelConfig(
-        16, 2, "AB | C",
+        16, 2, "AB",
         critic=CriticConfig(layers=1),
         character_experts=CharacterExpertsConfig("AB", 8, 8, ("Ironclad", "Silent")),
     )
@@ -576,15 +562,12 @@ def test_task033_checkpoint_resumes_after_asymmetric_auxiliary_character_update(
             if key is None or key in active_experts:
                 parameter.grad = torch.full_like(parameter, grad_scale)
         optimizer.step()
-        model.advance_scene_ema(0.75)
 
     torch.manual_seed(17)
     policy = recipe_policy(8, config, critic_move_count=2, device="cpu")
     optimizer = make_optimizer(policy, settings)
-    policy.scene_ema_parameters()
 
-    # Round 1: Ironclad receives qualified actor+critic update; Silent only participates in auxiliary successor update
-    # (actor expert receives gradients, critic expert receives none).
+    # Round 1: Ironclad receives qualified actor+critic update; Silent receives actor-only update.
     round1_active = {
         ("actor", "character_experts", "Ironclad"),
         ("critic", "character_experts", "Ironclad"),
@@ -756,7 +739,7 @@ def test_muon_qkv_checkpoint_restores_fp32_masters_without_training_copies(tmp_p
     from autospire.training.optimizing import make_optimizer
 
     def policy() -> RecipePolicy:
-        return RecipePolicy(8, 16, operations=("end",), roles=(), heads=2, schedule="A | B", compute_dtype=torch.bfloat16)
+        return RecipePolicy(8, 16, operations=("end",), roles=(), heads=2, schedule="A", compute_dtype=torch.bfloat16)
 
     model = policy()
     config = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
@@ -809,12 +792,10 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
         for parameter in model.parameters():
             parameter.grad = torch.ones_like(parameter)
         optimizer.step()
-        model.advance_scene_ema(0.75)
 
     update()
     expected_weights = {name: value.clone() for name, value in model.state_dict().items()}
     expected_state = optimizer.state_tensors()
-    expected_state.update({f"scene_encoder_ema.{name}": value for name, value in model.scene_ema_parameters().items()})
 
     entered = threading.Event()
     release = threading.Event()
@@ -1073,12 +1054,10 @@ def test_prune_preserves_corrupt_reclaims_incomplete_newer_and_surfaces_dir_io_e
             prune_checkpoints(republished)
 
 
-def test_checkpoint_persists_evaluated_openings_and_ignores_legacy_act_clear_rates(tmp_path: Path) -> None:
+def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
     import torch
 
-    from autospire.training.checkpoint import parse_checkpoint_metadata
-
-    model_cfg = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4)).to_json()
+    model_cfg = ModelConfig(16, 2, "A", critic=CriticConfig(layers=1)).to_json()
     opt_cfg = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
     saved = save_checkpoint(
         tmp_path,
@@ -1093,10 +1072,12 @@ def test_checkpoint_persists_evaluated_openings_and_ignores_legacy_act_clear_rat
         evaluated_round=2,
         evaluated_openings=(("Ironclad", 0), ("Silent", 3)),
     )
+    assert saved.format == "autospire-checkpoint-v6"
     assert saved.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     reread = read_checkpoint_metadata(tmp_path, 2)
     assert reread.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     raw = json.loads((saved.directory / "checkpoint.json").read_text(encoding="utf-8"))
+    assert raw["format"] == "autospire-checkpoint-v6"
     assert "actClearRates" not in raw
     assert raw["evaluated_openings"] == [
         {"character": "Ironclad", "ascension": 0},
@@ -1115,11 +1096,6 @@ def test_checkpoint_persists_evaluated_openings_and_ignores_legacy_act_clear_rat
     )
     assert updated.evaluated_openings == (("Ironclad", 6),)
     assert read_checkpoint_metadata(tmp_path, 2).evaluated_openings == (("Ironclad", 6),)
-
-    # Read-only V2 teacher manifest with legacy actClearRates parses without error.
-    legacy_raw = {**raw, "actClearRates": {"window": 128, "history": {"Ironclad:0": [[True, False, False]]}}}
-    parsed = parse_checkpoint_metadata(saved.directory, 2, legacy_raw)
-    assert parsed.completed_rounds == 2
 
     # Invalid evaluated_openings when evaluated_round == 0 is rejected.
     with pytest.raises(CheckpointError, match="nonzero evaluated round"):

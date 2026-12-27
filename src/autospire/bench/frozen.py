@@ -307,7 +307,7 @@ async def measure_frozen(
                 plans, vocab, actor, capacity=lanes, timeout=options.timeout,
                 budget=config.engine.decision_budget, privileged=False, audit=False,
                 executor=collector._host_executor, on_finished=None, retries=0,
-                on_attempt=on_attempt, summary_only=True, need_successor=False,
+                on_attempt=on_attempt, summary_only=True,
             )
             ended = perf_counter()
             wall = ended - started

@@ -13,7 +13,7 @@ from autospire.config import ModelConfig
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.torch_model.scene_encoder import _scene_bucket
 from autospire.torch_model.static_actions import prepare_actions_direct, static_actions_layout
@@ -30,7 +30,7 @@ def _out(layout: tuple[tuple[int, torch.dtype], ...]) -> tuple[np.ndarray, ...]:
 
 def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
-    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout(
         vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
         privileged=False, max_steps=10, timeout_ms=5000,
@@ -65,20 +65,12 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
                 for c in (edges.fold[0] if edges.fold is not None else None, edges.tag_rows)
             )
             before = current
-            before_frame = before.native_frame
-            assert before_frame is not None
             run.submit([root], [(0, -0.5)])
             root, = run.take(1, 5000)
             current = root.decision()
-            fused = root.take_settled(before_frame, current.entities, model.noncombat_map_depth)
-            assert current.native_frame is not None
-            proof = current.native_frame.continuity(before.revision, current.revision)
-            targets = RecipeTargets(
-                tuple(i for i, _ in proof.pairs), current.entities, tuple(j for _, j in proof.pairs),
-                proof.removed_rows, _from_native=True,
-            )
+            fused = root.take_settled(model.noncombat_map_depth)
             steps.append(RecipeStep(
-                before, 0, targets, item, after=current, _fused=fused,
+                before, 0, item, after=current, _fused=fused,
             ))
             layout = fused[0] if fused is not None else None
     finally:
@@ -108,7 +100,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
 
 def test_resident_actor_splits_travel_burst_to_fit_static_map_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
-    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout(
         vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
         privileged=False, max_steps=3, timeout_ms=5000,
@@ -161,7 +153,7 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
     from autospire.torch_model.static_actions import default_action_bucket
 
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
-    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout.new_batched(
         vocab,
         [
@@ -288,7 +280,7 @@ def test_pack_static_into_secondary_sorts_by_character_and_scene_kind() -> None:
     from autospire.torch_model.static_actions import default_action_bucket
 
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
-    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout.new_batched(
         vocab,
         [
@@ -410,7 +402,7 @@ def test_evaluate_checkpoint_rejects_missing_character_expert_override(tmp_path:
     store_dir.mkdir()
     shutil.copy(Path(__file__).resolve().parent / "fixtures" / "rloo.json", store_dir / "training.json")
     model_cfg = ModelConfig(
-        16, 2, "A | B",
+        16, 2, "A",
         character_experts=CharacterExpertsConfig(
             layers="A",
             shared_width=8,

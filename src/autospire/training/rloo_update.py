@@ -17,15 +17,14 @@ from autospire.training import rloo_credit
 from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter
 from autospire.training.rloo_credit import _PolicyReportCache, _RoundCredit
 from autospire.training.rloo_math import (
-    AuxiliaryEpisode,
+    PolicyScales as _PolicyScales,
+)
+from autospire.training.rloo_math import (
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
     RLOOOptions,
     TrainingBatchLosses,
-)
-from autospire.training.rloo_math import (
-    PolicyScales as _PolicyScales,
 )
 from autospire.training.rloo_plan import (
     ActorBatch as _ActorBatch,
@@ -42,9 +41,7 @@ type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 class _Reports:
     policy: list[torch.Tensor] = field(default_factory=list)
     critic: list[torch.Tensor] = field(default_factory=list)
-    pcgrad: list[torch.Tensor] = field(default_factory=list)
     policy_objective_decisions: int = 0
-    policy_and_difference: int = 0
 
 
 def _build_policy_report_cache(
@@ -56,16 +53,9 @@ def _build_policy_report_cache(
     include_behavior: bool,
 ) -> _PolicyReportCache:
     columns: list[tuple[float, ...]] = []
-    choice_coverage: list[bool] = []
-    covered_count = 0
     has_policy_signal = False
     for block in blocks:
         episode = block.episode
-        for pos in block.positions:
-            if episode.covered[pos]:
-                covered_count += 1
-        if isinstance(episode, AuxiliaryEpisode):
-            continue
         if episode.policy_signal:
             has_policy_signal = True
         credit = episode.critic.credit if episode.critic is not None else None
@@ -79,28 +69,26 @@ def _build_policy_report_cache(
             advantage = episode.advantage if adv is None else adv[pos]
             if not episode.policy_signal:
                 scale = entropy_scale = 0.0
-            choice_coverage.append(episode.covered[pos])
             columns.append((
                 float(combat), advantage, scale, entropy_scale,
                 *((episode.behavior_logs[pos],) if include_behavior else ()),
             ))
     if not columns:
-        return _PolicyReportCache(0, covered_count, 0, 0, has_policy_signal, None)
+        return _PolicyReportCache(0, 0, has_policy_signal, None)
     host = np.asarray(columns, dtype=np.float32).T
     # Long lambda traces can underflow after normalization. Count actual FP32
     # coefficients before transfer, including choices with only an entropy term.
     with np.errstate(under="ignore"):
         active = (host[1] * host[2] != 0) | (host[3] != 0)
     active_count = int(np.count_nonzero(active))
-    active_covered_count = int(np.count_nonzero(active & choice_coverage))
     metadata = to_device(host, device)
     return _PolicyReportCache(
-        len(columns), covered_count, active_count, active_covered_count, has_policy_signal, metadata,
+        len(columns), active_count, has_policy_signal, metadata,
     )
 
 
 def _batch_report(
-    blocks: tuple[_Block, ...], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
+    blocks: tuple[_Block, ...], losses: _ModelLosses, options: RLOOOptions,
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
     credit: _RoundCredit | None = None, batch_index: int | None = None,
@@ -126,13 +114,12 @@ def _batch_report(
             assert credit is not None and batch_index is not None
             credit.policy_report_cache[batch_index] = cached
 
-    current, differences, ent = losses.log_probs.float(), losses.differences.float(), losses.entropies.float()
+    current, ent = losses.log_probs.float(), losses.entropies.float()
     if debug_validation and (
         current.shape != (cached.num_choices,)
         or ent.shape != current.shape
-        or differences.shape != (cached.covered_count,)
     ):
-        raise RLOOError("RLOO model results must correspond to requested choices and covered decisions")
+        raise RLOOError("RLOO model results must correspond to requested choices")
 
     zero = torch.zeros((), dtype=torch.float32, device=device)
     policy_loss = zero
@@ -141,14 +128,8 @@ def _batch_report(
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
     approx_kl_sum = clipped_count = ppo_choice_count = zero
     errors = None
-    difference_loss = (
-        differences.sum() * difference_scale
-        if options.difference_enabled and differences.numel()
-        else zero
-    )
     if cached.metadata is not None:
         reports.policy_objective_decisions += cached.active_count
-        reports.policy_and_difference += cached.active_covered_count
         metadata = cached.metadata
         combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
@@ -190,9 +171,9 @@ def _batch_report(
             errors = (current.detach() - metadata[4]).abs()
             errors = torch.where(torch.isfinite(errors), errors, float("inf"))
 
-    total = policy_loss + difference_loss if options.difference_enabled else policy_loss
+    total = policy_loss
     return total, torch.stack((
-        total.detach(), policy_loss.detach(), difference_loss.detach(),
+        total.detach(), policy_loss.detach(),
         combat_ent_sum, between_ent_sum, combat_prob_sum, between_prob_sum,
         combat_choice_count, between_choice_count,
         approx_kl_sum, clipped_count, ppo_choice_count,
@@ -201,7 +182,7 @@ def _batch_report(
 
 
 def _differentiate_device_batch(
-    batch: _ActorBatch, difference_scale: float, options: RLOOOptions, model: RecipePolicy,
+    batch: _ActorBatch, options: RLOOOptions, model: RecipePolicy,
     *,
     head_scales: Sequence[tuple[float, float]],
     credit: _RoundCredit,
@@ -216,11 +197,10 @@ def _differentiate_device_batch(
         losses = model.training_batch_losses(
             batch.requests, critic_inputs=batch.private,
             critic_trunk_grad_scale=options.critic_trunk_grad_scale,
-            pcgrad_cap=options.difference_grad_cap if options.difference_enabled else None,
-            pcgrad_stats_sink=reports.pcgrad, prepared=prepared_batch,
+            prepared=prepared_batch,
         )
         total, values, audit_errors = _batch_report(
-            blocks, losses, difference_scale, options,
+            blocks, losses, options,
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
             off_policy=off_policy,
             advantages_by_episode=advantages_by_episode, policy_scales=policy_scales, device=device,
@@ -230,7 +210,7 @@ def _differentiate_device_batch(
         if batch.private is not None:
             logits = losses.critic_logits
             if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] != 4:
-                raise RLOOError("Invalid joint Critic logits shape (expected 4-head V3 critic)")
+                raise RLOOError("Invalid joint Critic logits shape (expected 4-head critic)")
             value_loss, stats = rloo_credit._critic_value_report(
                 blocks, logits, head_scales, credit,
                 batch_index=batch_index,
@@ -244,8 +224,6 @@ def _differentiate_device_batch(
         remaining = iter(cast(list[float], audit_errors.cpu().tolist()))
         for block in blocks:
             episode = block.episode
-            if isinstance(episode, AuxiliaryEpisode):
-                continue
             worst, position = max(
                 ((next(remaining), pos) for pos in block.positions if episode.choices[pos]),
                 key=lambda pair: pair[0], default=(0.0, -1),
@@ -448,7 +426,6 @@ def commit_gradient_step(
     *,
     max_grad_norm: float | None,
     critic_max_grad_norm: float | None,
-    include_successor: bool,
     debug_validation: bool = False,
 ) -> GradientStepStats:
     """Group actor/critic grads, zero-fill missing non-expert params, clip, step, and publish."""
@@ -460,11 +437,7 @@ def commit_gradient_step(
         all_params.append(param)
         if param.grad is not None:
             (critic if name.startswith("critic.") else actor).append(param.grad)
-        elif (
-            param.requires_grad
-            and expert_key_for_parameter(name) is None
-            and (include_successor or not (name.startswith("successor_head.") or name == "removed"))
-        ):
+        elif param.requires_grad and expert_key_for_parameter(name) is None:
             missing.append(param)
     (actor_norm, actor_scale), (critic_norm, critic_scale) = _clip_gradient_groups(
         ((actor, max_grad_norm), (critic, critic_max_grad_norm)), debug_validation,
@@ -491,7 +464,6 @@ def _validate_and_publish(
         optimizer,
         max_grad_norm=options.max_grad_norm,
         critic_max_grad_norm=options.critic_max_grad_norm,
-        include_successor=options.difference_enabled,
         debug_validation=debug_validation,
     )
     return replace(

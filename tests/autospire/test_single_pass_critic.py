@@ -25,8 +25,8 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
 
     torch.manual_seed(174)
     model = RecipePolicy(
-        16, 32, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2,
-        critic=CriticConfig(layers=3, act_boss_heads=4),
+        16, 32, operations=OPERATIONS, roles=ROLES, schedule="AB", heads=2,
+        critic=CriticConfig(layers=3),
     ).to(default_device())
     frame = _decode(_rows(1, 2), RecipeRoutes((
         RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
@@ -35,15 +35,12 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
     credit = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, True, 1), CriticCreditStep(0.2, True, 1))
     group = tuple(
         rloo.Rollout(
-            tuple(_self_step(frame, i, pairs=((0, 0),)) for i in actions),
+            tuple(_self_step(frame, i) for i in actions),
             reward, (-0.7,) * 3, critic_inputs=(private,) * 3, critic_credit=credit,
         ) for reward, actions in ((0.9, (0, 1, 1)), (0.4, (0, 0, 1)))
     )
 
-    teacher = {name: weight.clone() for name, weight in model.scene_ema_parameters().items()}
-
     def run(scale: float):
-        model.load_scene_ema_parameters(teacher)
         # Zero learning rate keeps the same weights across trials. Capture all gradients before step.
         optimizer = make_optimizer(model, OptimizerConfig(learning_rate=1e-12, weight_decay=0.0))
         gradients = {}
@@ -65,16 +62,14 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
         assert [call.args[0].packed_visible.requires_grad for call in forward.call_args_list] == [False, True]
         assert [call.args[0].tokens.requires_grad for call in trunk.call_args_list] == [False, True]
         assert metrics.critic_device_batch_count == metrics.device_batch_count == 1
-        assert metrics.critic_decisions == metrics.difference_decision_count == 6
+        assert metrics.critic_decisions == 6
         return metrics, gradients
 
     zero, baseline = run(0)
     half, gradients = run(0.5)
     full, reference = run(1)
     assert zero.loss == half.loss == full.loss
-    assert half.difference_grad_effective_ratio == pytest.approx(full.difference_grad_effective_ratio)
-    assert half.difference_grad_effective_ratio <= 0.200001
-    assert gradients["critic.readout.weight"].count_nonzero()
+    assert gradients["critic.readout_between.weight"].count_nonzero()
     assert not torch.equal(baseline["scene_summary"], reference["scene_summary"])
     for name, grad in gradients.items():
         if name.startswith("critic."):
@@ -85,8 +80,8 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
 def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> None:
     torch.manual_seed(498)
     model = RecipePolicy(
-        8, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2,
-        critic=CriticConfig(layers=1, act_boss_heads=4),
+        8, 16, operations=OPERATIONS, roles=ROLES, schedule="AB", heads=2,
+        critic=CriticConfig(layers=1),
         character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
     )
     frame = _decode(_rows(1, 2), RecipeRoutes((
@@ -95,7 +90,7 @@ def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> No
     private = CriticInputs(frame.revision, None, None, None, None, None)
     groups = []
     for index, (length, character) in enumerate(((4, "Silent"), (2, "Ironclad"), (4, "Ironclad"), (2, "Silent"))):
-        step = _self_step(frame, index % 2, pairs=((0, 0),), character=character)
+        step = _self_step(frame, index % 2, character=character)
         groups.append((rloo.Rollout(
             (step,) * length, 0.1 * (index + 1), (-0.7,) * length, critic_inputs=(private,) * length,
             critic_credit=(CriticCreditStep(0, True, 1),) * length,
@@ -118,7 +113,7 @@ def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> No
             patch.object(model, "prepare_training_batch", wraps=model.prepare_training_batch) as actors,
         ):
             result = rloo.train_rloo(model, optimizer, groups, options=options, training_memory_budget_bytes=budget)
-        assert result.difference_decision_count == result.critic_decisions == 12
+        assert result.critic_decisions == 12
         assert actors.call_count == result.device_batch_count
         return result, gradients, actors.call_args_list
 
@@ -152,7 +147,7 @@ def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> 
         steps, 0.7, (0., 0.), private, (CriticCreditStep(0., False), CriticCreditStep(0.1, True, 1)),
     ),) * 2,)
     options = rloo.RLOOOptions()
-    episodes, *_ = rloo._prepare(groups, (), options, debug_validation=False)
+    episodes, *_ = rloo._prepare(groups, options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
     )
@@ -177,7 +172,7 @@ def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> 
 def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:
     torch.manual_seed(497)
     model = RecipePolicy(
-        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1, act_boss_heads=4),
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1),
     )
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.0005))
     frame = _decode(_rows(1, 2), RecipeRoutes((
@@ -185,7 +180,7 @@ def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:
     )))
     prepared = model.prepare_decision(frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    steps = tuple(_self_step(frame, i, pairs=((0, 0),), prepared=prepared) for i in (0, 1))
+    steps = tuple(_self_step(frame, i, prepared=prepared) for i in (0, 1))
 
     @torch.no_grad()
     def sample(action: int, score: float) -> rloo.Rollout[RecipeStep]:
@@ -210,7 +205,7 @@ def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:
 def test_training_batch_keeps_actor_and_critic_rows_and_gradients_in_order() -> None:
     torch.manual_seed(184)
     model = RecipePolicy(
-        16, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2, critic=CriticConfig(layers=3),
+        16, 16, operations=OPERATIONS, roles=ROLES, schedule="AB", heads=2, critic=CriticConfig(layers=3),
     )
     frames = [
         _decode(_rows(*range(length)), RecipeRoutes((
@@ -219,7 +214,7 @@ def test_training_batch_keeps_actor_and_critic_rows_and_gradients_in_order() -> 
         for length in (3, 1, 4, 2, 5, 3)
     ]
     steps = tuple(
-        _self_step(frame, i % 2, pairs=((0, 0),))
+        _self_step(frame, i % 2)
         for i, frame in enumerate(frames)
     )
     inputs = tuple(CriticInputs(frame.revision, None, None, None, None, None) for frame in frames)
@@ -227,22 +222,22 @@ def test_training_batch_keeps_actor_and_critic_rows_and_gradients_in_order() -> 
 
     def run_batched():
         actor = model.training_batch_losses(
-            ((steps, tuple(range(6)), (True,) * 6, False),), critic_inputs=inputs,
+            ((steps, tuple(range(6)), (True,) * 6),), critic_inputs=inputs,
         )
         logits = actor.critic_logits
         assert logits is not None
         loss = (actor.log_probs + logits[:, 0]) @ weights
-        grads = torch.autograd.grad(loss, (model.scene_summary, model.critic.query, model.critic.readout.weight))
+        grads = torch.autograd.grad(loss, (model.scene_summary, model.critic.query, model.critic.readout_between.weight))
         return logits, actor.log_probs, actor.entropies, grads
 
     def run_single_items():
         logits_parts, lp_parts, ent_parts = [], [], []
         grad_sums = [
             torch.zeros_like(p)
-            for p in (model.scene_summary, model.critic.query, model.critic.readout.weight)
+            for p in (model.scene_summary, model.critic.query, model.critic.readout_between.weight)
         ]
         for i in range(6):
-            actor = model.training_batch_losses(((steps, (i,), (True,), False),), critic_inputs=(inputs[i],))
+            actor = model.training_batch_losses(((steps, (i,), (True,)),), critic_inputs=(inputs[i],))
             logits = actor.critic_logits
             assert logits is not None
             logits_parts.append(logits)
@@ -250,7 +245,7 @@ def test_training_batch_keeps_actor_and_critic_rows_and_gradients_in_order() -> 
             ent_parts.append(actor.entropies)
             loss = (actor.log_probs + logits[:, 0]) * weights[i]
             grads = torch.autograd.grad(
-                loss.sum(), (model.scene_summary, model.critic.query, model.critic.readout.weight),
+                loss.sum(), (model.scene_summary, model.critic.query, model.critic.readout_between.weight),
             )
             for acc, grad in zip(grad_sums, grads, strict=True):
                 acc.add_(grad)

@@ -1,7 +1,7 @@
 ---
 id: task-058
 title: 清除 V2 历史兼容、后继预测全链路与在线蒸馏代码
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-056, task-057]
@@ -32,7 +32,13 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] `successor.py`、`distill.py` 与旧 V2 YAML 配置已彻底删除，全仓无残留 `SuccessorHead` / `PCGrad` / `difference_enabled` / `act_boss_heads == 3` / `scene_action_heads == False` 等死分支。
-- [ ] `config.py` 与 `checkpoint.py` 仅维护 `autospire-checkpoint-v6` 单一现行契约，拒绝旧检查点不走静默适配。
-- [ ] `native_frame.py` 与 `native_steps.py` 对齐 `task-057` 精简列布局与 `materialize_steps` 返回值，非审计模式不调用 `PyTrajectory::logps`、`sections_raw()` 按需惰性读取。
-- [ ] 受影响单元测试已同步清理/更新（移除已删特性测试，保留现行主线覆盖），公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+- [x] `successor.py`、`distill.py` 与旧 V2 YAML 配置已彻底删除，全仓无残留 `SuccessorHead` / `PCGrad` / `difference_enabled` / `act_boss_heads == 3` / `scene_action_heads == False` 等死分支。
+- [x] `config.py` 与 `checkpoint.py` 仅维护 `autospire-checkpoint-v6` 单一现行契约，拒绝旧检查点不走静默适配。
+- [x] `native_frame.py` 与 `native_steps.py` 对齐 `task-057` 精简列布局与 `materialize_steps` 返回值，非审计模式不调用 `PyTrajectory::logps`、`sections_raw()` 按需惰性读取。
+- [x] 受影响单元测试已同步清理/更新（移除已删特性测试，保留现行主线覆盖），公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+
+## 验证证据
+
+- `uv run --project . --locked ruff check`：All checks passed!
+- `uv run --project . --locked ty check`：All checks passed!
+- `uv run --project . --locked python -m pytest -q tests/autospire tests/kernels`：1,276 passed, 312 skipped, 1 deselected（0 failed）。

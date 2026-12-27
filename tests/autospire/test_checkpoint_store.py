@@ -317,7 +317,7 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
             weights={"weight": torch.tensor([float(completed_rounds)])},
             optimizer_state={
                 "step": torch.tensor(completed_rounds, dtype=torch.int64),
-                "scene_encoder_ema.weight": torch.tensor([0.5]),
+                "adamw.weight.exp_avg": torch.tensor([0.5]),
             },
             optimizer_updates=completed_rounds, curriculum_state=curriculum,
             online_policy_id=f"sess:{completed_rounds}",
@@ -348,7 +348,7 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
     assert restored.weights["weight"].tolist() == [1.0]
     assert restored.metadata.completed_rounds == restored.metadata.optimizer_updates == 1
     assert restored.optimizer_state["step"].item() == 1
-    assert restored.optimizer_state["scene_encoder_ema.weight"].tolist() == [0.5]
+    assert restored.optimizer_state["adamw.weight.exp_avg"].tolist() == [0.5]
     assert restored.metadata.curriculum_state == curriculum
 
     assert json.loads((recovered / "training.json").read_bytes()) == _TRAINING
@@ -790,7 +790,7 @@ def test_archive_upload_failure_keeps_local_copy_protected_and_reports_on_final(
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
     fake = _InMemoryS3()
-    model_cfg = ModelConfig(16, 2, "A | B")
+    model_cfg = ModelConfig(16, 2, "A")
     training_fields: JSONObject = {
         "rounds": 576, "groupsPerRound": 1, "groupSize": 4, "rolloutConcurrency": 2,
         "rolloutBatchWorkLimit": 65536, "trainingSeed": 20261121, "learningRate": 0.0003,
@@ -908,7 +908,7 @@ def test_real_s3_backend_archive_upload_failure_and_unexpected_mirror_error_pres
     assert location is not None
     backend = S3Backend(location, client=client)
 
-    model_cfg = ModelConfig(16, 2, "A | B")
+    model_cfg = ModelConfig(16, 2, "A")
     training_fields: JSONObject = {
         "rounds": 576, "groupsPerRound": 1, "groupSize": 4, "rolloutConcurrency": 2,
         "rolloutBatchWorkLimit": 65536, "trainingSeed": 20261121, "learningRate": 0.0003,

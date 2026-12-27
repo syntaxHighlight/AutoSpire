@@ -174,12 +174,12 @@ def test_cold_pile_pooling_produces_fixed_slots_and_gradients() -> None:
 def test_default_noncombat_map_depth_is_five() -> None:
     from pathlib import Path
 
-    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, read_config
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, ModelConfig, read_config
 
     assert DEFAULT_NONCOMBAT_MAP_DEPTH == 5
     models_dir = Path(__file__).resolve().parents[2] / "configs" / "models"
-    for name in ("scene-l12-d384-v2.yaml", "scene-l12-d512-v2.yaml"):
-        assert read_config(models_dir / name)["noncombatMapDepth"] == 5
+    cfg = ModelConfig.from_json(read_config(models_dir / "scene-l8-d256-v3.yaml"))
+    assert cfg.noncombat_map_depth == 5
 
 
 def test_cold_pool_ctx_zero_init_parity_and_gradient() -> None:

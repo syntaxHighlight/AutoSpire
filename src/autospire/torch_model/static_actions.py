@@ -33,18 +33,16 @@ def _sampling_width(batch: int) -> int:
 
 
 def static_actions_layout(
-    batch: int, *, spec: StaticActionBucketSpec | None = None, scene_action_heads: bool = False,
+    batch: int, *, spec: StaticActionBucketSpec | None = None,
 ) -> tuple[tuple[int, torch.dtype], ...]:
     bucket = default_action_bucket(batch) if spec is None else spec
-    base: tuple[tuple[int, torch.dtype], ...] = (
+    return (
         (bucket.action_cap * 4, torch.int32),
         (bucket.operand_cap * 3, torch.int32),
         (bucket.batch + 1, torch.int32),
         (bucket.batch, torch.float32),
+        (bucket.action_cap, torch.int32),
     )
-    if scene_action_heads:
-        return (*base, (bucket.action_cap, torch.int32))
-    return base
 
 
 def fill_static_action_scene_kinds(
@@ -114,17 +112,11 @@ def sample_actions(
         context, keys, model.operation_embeddings.weight, model.role_embeddings.weight,
         model.scalar_weight, model.position_weight, pairs, arguments,
     )
-    if model.scene_action_heads is not None:
-        action_scene_kinds = columns[4]
-        scores = score_static_scene_heads(
-            model.scene_action_heads, inputs, starts, action_scene_kinds,
-            max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
-            frozen_heads=model._frozen_scene_action_heads,
-        )
-    else:
-        assert model.action_head is not None
-        scores = model.action_head.score_static(
-            inputs, starts, max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
-        )
+    action_scene_kinds = columns[4]
+    scores = score_static_scene_heads(
+        model.scene_action_heads, inputs, starts, action_scene_kinds,
+        max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
+        frozen_heads=model._frozen_scene_action_heads,
+    )
     ordinals, selected = static_log_softmax_sample(scores, draws, starts)
     return torch.stack((ordinals.float(), selected))

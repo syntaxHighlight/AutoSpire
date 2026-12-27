@@ -155,7 +155,7 @@ def test_root_pairs_zero_rows_skips_kernel_launch(
     vec = torch.zeros((width,), dtype=torch.float32)
     empty_pairs = torch.empty((0,), dtype=torch.int32)
     empty_args = torch.empty((0,), dtype=torch.int32)
-    out = actor.root_pairs(context, keys, table, table, vec, vec, empty_pairs, empty_args)
+    out = actor.root_pairs(context, keys, table, table, table, vec, empty_pairs, empty_args)
     assert out.shape == (0, 2 * width)
     assert out.dtype == torch.float32
 

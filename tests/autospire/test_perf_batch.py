@@ -18,7 +18,7 @@ def _frame() -> DecisionRecipes:
 
 def test_prepared_roots_charge_only_actor_inputs_against_the_work_limit() -> None:
     async def exercise() -> None:
-        model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
         actions = (RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))
         frame = native_decision("battle", [[1], [2], [3]], sections=(("combat", 1), ("deck", 2)), actions=actions)
         async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=30, work_limit=4) as actor:
@@ -34,7 +34,7 @@ def test_prepared_roots_charge_only_actor_inputs_against_the_work_limit() -> Non
 
 def test_actor_coalesces_larger_roots_and_drains_remaining_producers(monkeypatch: pytest.MonkeyPatch) -> None:
     async def exercise() -> None:
-        model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
         frame = _frame()
         async with asyncio.timeout(5), RecipeActor(model, width=64, wait_seconds=30, work_limit=65536) as actor:
             actor.set_producers(128)
@@ -88,7 +88,7 @@ def test_parallel_host_packing_keeps_only_two_device_replays_in_flight(monkeypat
             return [(0, -0.5, item) for item in items]
 
     async def exercise() -> None:
-        model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+        model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
         frame = _frame()
         async with asyncio.timeout(5), RecipeActor(model, width=1, wait_seconds=0, work_limit=128, concurrency=3) as actor:
             monkeypatch.setattr(actor, "graphs", Graphs())

@@ -74,12 +74,11 @@ __all__ = [
     "uniform_from_key",
 ]
 
-_TRAINING_ONLY_PREFIXES = ("critic.", "successor_head.", "scene_encoder_ema.")
-_TRAINING_ONLY_KEYS = frozenset({"removed"})
+_TRAINING_ONLY_PREFIXES = ("critic.",)
 
 
 def _is_training_only_weight_key(name: str) -> bool:
-    return name in _TRAINING_ONLY_KEYS or name.startswith(_TRAINING_ONLY_PREFIXES)
+    return name.startswith(_TRAINING_ONLY_PREFIXES)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -156,10 +155,9 @@ class SamplingPolicy(nn.Module):
         roles: Sequence[str],
         compute_dtype: torch.dtype | str = torch.float32,
         heads: int = 1,
-        schedule: str = "A | B",
+        schedule: str = "A",
         character_experts: CharacterExpertsConfig | None = None,
         scene_experts: SceneExpertsConfig | None = None,
-        scene_action_heads: bool = False,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
@@ -180,29 +178,18 @@ class SamplingPolicy(nn.Module):
         self.scene_encoder = SceneEncoder(width, heads=heads)
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
-        self._scene_action_heads_enabled = bool(scene_action_heads)
-        # V3 couples each scalar operand value to its role direction via a 2D [num_roles, width] table;
-        # V2 keeps the legacy 1D [width] parameter so frozen V2 teachers load verbatim.
-        scalar_shape: tuple[int, ...] = (len(roles), width) if self._scene_action_heads_enabled else (width,)
-        self.scalar_weight = nn.Parameter(torch.randn(scalar_shape) * width**-0.5)
+        self.scalar_weight = nn.Parameter(torch.randn((len(roles), width)) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
-        # Interactive action head(s) over contextualized scene rows.
-        if self._scene_action_heads_enabled:
-            self.action_head: ActionHead | None = None
-            self.scene_action_heads: Mapping[str, ActionHead] | None = cast(
-                Mapping[str, ActionHead],
-                nn.ModuleDict({name: ActionHead(width, heads, logit_softcap=logit_softcap) for name in SCENE_KINDS}),
-            )
-        else:
-            self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
-            self.scene_action_heads = None
+        self.scene_action_heads: Mapping[str, ActionHead] = cast(
+            Mapping[str, ActionHead],
+            nn.ModuleDict({name: ActionHead(width, heads, logit_softcap=logit_softcap) for name in SCENE_KINDS}),
+        )
 
-        actor, successor = parse_scene_schedule(schedule)
+        actor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
         scene_hidden = scene_feed_forward_width(width)
         self._scene_feed_forward_width = scene_hidden
-        self._successor_schedule = successor
         self._character_experts = character_experts
         if character_experts is not None:
             if not set(character_experts.layers) <= set(actor_symbols):
@@ -269,22 +256,8 @@ class SamplingPolicy(nn.Module):
     def has_scene_experts(self) -> bool:
         return self._scene_experts is not None
 
-    @property
-    def has_scene_action_heads(self) -> bool:
-        return self._scene_action_heads_enabled
-
     def _iter_action_heads(self) -> tuple[ActionHead, ...]:
-        if self.scene_action_heads is not None:
-            return tuple(self.scene_action_heads.values())
-        assert self.action_head is not None
-        return (self.action_head,)
-
-    @property
-    def _action_head_target(self) -> ActionHead | Mapping[str, ActionHead]:
-        if self.scene_action_heads is not None:
-            return self.scene_action_heads
-        assert self.action_head is not None
-        return self.action_head
+        return tuple(self.scene_action_heads.values())
 
     def resolve_character(self, character: str | None) -> str:
         if character is None:
@@ -310,7 +283,7 @@ class SamplingPolicy(nn.Module):
     def active_parameter_count(self) -> int:
         char_marker = f".character_experts.{self._character_names[0]}." if self.has_character_experts else None
         scene_marker = f".scene_experts.{self._scene_names[0]}." if self.has_scene_experts else None
-        action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}." if self.has_scene_action_heads else None
+        action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}."
         total = 0
         seen: set[int] = set()
         for name, param in self.named_parameters():
@@ -323,8 +296,7 @@ class SamplingPolicy(nn.Module):
             if scene_marker is not None and ".scene_experts." in name and scene_marker not in name:
                 continue
             if (
-                action_head_prefix is not None
-                and name.startswith("scene_action_heads.")
+                name.startswith("scene_action_heads.")
                 and not name.startswith(action_head_prefix)
             ):
                 continue
@@ -398,8 +370,6 @@ class SamplingPolicy(nn.Module):
                 layer.clear_compute_weights(release=release)
 
     def _publish_frozen_scene_action_heads(self) -> None:
-        if self.scene_action_heads is None:
-            return
         dtype = self.entities.compute_dtype
         device = self.device
         existing = self._frozen_scene_action_heads
@@ -420,8 +390,7 @@ class SamplingPolicy(nn.Module):
             self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
             for head in self._iter_action_heads():
                 self._publish_frozen_linears(head, self.entities.compute_dtype)
-            if self.scene_action_heads is not None:
-                self._publish_frozen_scene_action_heads()
+            self._publish_frozen_scene_action_heads()
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
@@ -545,7 +514,7 @@ class SamplingPolicy(nn.Module):
                 raw_scene_layouts=tuple(layouts),
                 raw_action_items=tuple(items),
             )
-        action_scene_kinds = tuple(item.scene_kind for item in items) if self.has_scene_action_heads else None
+        action_scene_kinds = tuple(item.scene_kind for item in items)
         actions = pack_decision_actions(
             items, tuple(pairwise(scene.starts)), plan.output_spans,
             entity_offset=self._entity_offset, scene_kinds=action_scene_kinds,
@@ -679,7 +648,7 @@ class SamplingPolicy(nn.Module):
         )
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
         return score_decisions_with_heads(
-            self._action_head_target,
+            self.scene_action_heads,
             prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
             entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
             operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,

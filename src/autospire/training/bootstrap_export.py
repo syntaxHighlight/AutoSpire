@@ -27,19 +27,28 @@ from autospire.bootstrap_data import (
     write_bootstrap_manifest,
     write_bootstrap_shard,
 )
-from autospire.config import EngineConfig, normalize_character_name
+from autospire.config import EngineConfig, ModelConfig, normalize_character_name
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import EffectiveStart, EngineOptions
+from autospire.engine import EffectiveStart, EngineOptions, critic_move_vocabulary
+from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.host_workers import host_workers
+from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts import native_round, recipe_collection
 from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupSlot, SinglePlan
 from autospire.storage import S3Backend
-from autospire.torch_model.recipe_runtime import DeviceExecutor
+from autospire.torch_model.action_head import score_packed_with_heads
+from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
+from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training._support import _configure_memory
-from autospire.training.checkpoint import CheckpointMetadata
-from autospire.training.distill import FrozenTeacher, TeacherRolloutActor
+from autospire.training.checkpoint import (
+    CheckpointMetadata,
+    load_checkpoint_weights,
+    remap_checkpoint_vocabulary,
+    verify_checkpoint_compatibility,
+    verify_checkpoint_tensors,
+)
 
 _ALL_CHARACTERS: tuple[str, ...] = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 
@@ -82,14 +91,100 @@ def _build_export_plans(
     return plans
 
 
+def _load_teacher_policy(
+    teacher_metadata: CheckpointMetadata,
+    *,
+    vocabulary: RecipeVocabulary,
+    device: torch.device,
+) -> RecipePolicy:
+    verify_checkpoint_compatibility(teacher_metadata)
+    model_config = ModelConfig.from_json(teacher_metadata.model_configuration)
+    move_id, critic_move_count = critic_move_vocabulary(vocabulary)
+    model = recipe_policy(
+        vocabulary.table_size,
+        model_config,
+        critic_move_count=critic_move_count,
+        device=device,
+        numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
+    )
+    weights = load_checkpoint_weights(teacher_metadata)
+    old_vocab = teacher_metadata.vocabulary
+    if (
+        old_vocab.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
+        or old_vocab.get("tableSize") != vocabulary.table_size
+        or old_vocab.get("criticMoveVocabularyID") != move_id
+        or old_vocab.get("criticMoveCount") != critic_move_count
+    ):
+        weights, _, _ = remap_checkpoint_vocabulary(
+            weights,
+            None,
+            old_vocabulary=old_vocab,
+            new_symbols=vocabulary_symbols(vocabulary.message),
+            new_moves=vocabulary.message.moves,
+            new_move_id=move_id,
+            expected_weights=model.state_dict(),
+        )
+    verify_checkpoint_tensors(weights, model.state_dict())
+    model.load_weights(weights)
+    model.eval()
+    return model
+
+
+@torch.no_grad()
+def _score_prepared_batch(
+    model: RecipePolicy,
+    batch: PreparedTrainingBatch,
+) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor]:
+    device = model.device
+    assert (
+        batch.scene is not None
+        and batch.plan is not None
+        and batch.entities is not None
+        and batch.actions is not None
+        and batch.critic is not None
+        and batch.policy_scene_kinds is not None
+    )
+    uploaded = (
+        batch.uploaded
+        if batch.uploaded is not None
+        else (None if batch.transfer is None else batch.transfer.bind(device))
+    )
+    entities = model.entities.encode_prepared(batch.entities, uploaded)
+    encoded_entities, cold_tokens, _ = model.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
+    pack = model._gather_scene(
+        batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention,
+        pad=False, scene_slices=batch.scene_slices,
+    )
+    packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
+    scores = score_packed_with_heads(
+        model.scene_action_heads,
+        batch.actions,
+        device=device,
+        compute_dtype=model.entities.compute_dtype,
+        final_norm=model.scene.final_norm,
+        operation_embeddings=model.operation_embeddings,
+        role_embeddings=model.role_embeddings,
+        scalar_weight=model.scalar_weight,
+        position_weight=model.position_weight,
+        packed_keys=encoded_entities,
+        packed_output=packed_output,
+        compute_entropy=False,
+        uploaded=uploaded,
+        scene_kinds=batch.policy_scene_kinds,
+    )
+    critic_inputs = model._bind_critic_inputs(batch.critic, scores.context, pre_normalized=True)
+    critic_logits = model._critic_from_prepared(critic_inputs)
+    return scores.log_probs, batch.actions.root_starts, torch.sigmoid(critic_logits.float())
+
+
 def _score_episodes_to_shard(
-    teacher: FrozenTeacher,
+    model: RecipePolicy,
     episodes: Sequence[tuple[SinglePlan, RecipeEpisode]],
     *,
     score_batch_size: int,
     executor: ThreadPoolExecutor,
 ) -> tuple[BootstrapShard, int]:
-    """Run frozen teacher forward over collected episodes and pack one BootstrapShard."""
+    """Run frozen model forward over collected episodes and pack one BootstrapShard."""
     seeds: list[str] = []
     characters: list[str] = []
     ascensions: list[int] = []
@@ -137,47 +232,35 @@ def _score_episodes_to_shard(
     q_probs_f16 = np.full((n_steps, 4), np.nan, dtype=np.float16)
     logp_chunks: list[np.ndarray] = []
 
+    def _prepare_slice(s0: int, s1: int) -> PreparedTrainingBatch:
+        sub_steps = all_steps[s0:s1]
+        count = s1 - s0
+        request = (sub_steps, tuple(range(count)), (True,) * count)
+        return model.prepare_training_batch((request,), critic_inputs=all_critic[s0:s1])
+
     ranges = [(s, min(n_steps, s + score_batch_size)) for s in range(0, n_steps, score_batch_size)]
     prefetch_depth = 2
     pending = []
     next_idx = 0
     for _ in range(min(prefetch_depth, len(ranges))):
         s0, s1 = ranges[next_idx]
-        pending.append((
-            s0,
-            s1,
-            executor.submit(
-                teacher.prepare_batch,
-                all_steps[s0:s1],
-                (True,) * (s1 - s0),
-                all_critic[s0:s1],
-            ),
-        ))
+        pending.append((s0, s1, executor.submit(_prepare_slice, s0, s1)))
         next_idx += 1
 
-    teacher_heads = teacher.teacher.critic.act_boss_heads
+    teacher_heads = model.critic.act_boss_heads
     while pending:
         s0, s1, fut = pending.pop(0)
         if next_idx < len(ranges):
             n0, n1 = ranges[next_idx]
-            pending.append((
-                n0,
-                n1,
-                executor.submit(
-                    teacher.prepare_batch,
-                    all_steps[n0:n1],
-                    (True,) * (n1 - n0),
-                    all_critic[n0:n1],
-                ),
-            ))
+            pending.append((n0, n1, executor.submit(_prepare_slice, n0, n1)))
             next_idx += 1
         prepared = fut.result()
-        lp, root_starts, q_t = teacher.score_prepared(prepared)
-        if q_t is None or q_t.shape != (s1 - s0, teacher_heads):
-            raise BootstrapError(f"Unexpected teacher q_probs shape {None if q_t is None else tuple(q_t.shape)}")
+        lp, root_starts, q_t = _score_prepared_batch(model, prepared)
+        if q_t.shape != (s1 - s0, teacher_heads):
+            raise BootstrapError(f"Unexpected teacher q_probs shape {tuple(q_t.shape)}")
         counts = np.diff(np.asarray(root_starts, dtype=np.int64))
         if counts.shape != (s1 - s0,) or bool(np.any(counts <= 0)) or bool(np.any(counts > 65535)):
-            raise BootstrapError("Invalid action_counts returned by frozen teacher")
+            raise BootstrapError("Invalid action_counts returned by frozen model")
         action_counts[s0:s1] = counts.astype(np.uint16)
         lp_np = lp.detach().to(torch.float32).cpu().numpy()
         if not bool(np.isfinite(lp_np).all()):
@@ -269,93 +352,81 @@ async def export_bootstrap_dataset(
 
     async with recipe_collection.RecipeCollector(engine_options, concurrency=min(concurrency, len(all_plans))) as collector:
         vocabulary = recipe_collection.recipe_vocabulary(await collector.load_catalog())
-        teacher = FrozenTeacher.from_checkpoint(
-            teacher_metadata,
-            student_vocabulary=vocabulary,
-            device=device,
-        )
-        teacher_heads = teacher.teacher.critic.act_boss_heads
-        if teacher_heads == 3 and any(a >= 10 for a in resolved_ascs):
-            raise BootstrapError("Cannot export A10 episodes from a 3-head teacher (q3/q4 mismatch)")
+        model = _load_teacher_policy(teacher_metadata, vocabulary=vocabulary, device=device)
+        teacher_heads = model.critic.act_boss_heads
         num_shards = math.ceil(len(all_plans) / shard_size)
-        with (
-            DeviceExecutor(name="autospire-bsexp-actor", device=device) as actor_exec,
-            ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-bsexp") as pool,
-        ):
-            actor = TeacherRolloutActor(
-                teacher,
-                executor=actor_exec,
+        with ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-bsexp") as pool:
+            async with RecipeActor(
+                model,
                 width=min(batch_width, concurrency),
                 wait_seconds=0.002,
                 work_limit=131072,
+                concurrency=min(concurrency, len(all_plans)),
                 min_batch=min(48, batch_width, concurrency),
                 greedy=greedy,
-                host_executor=pool,
-            )
-            for shard_idx in range(num_shards):
-                chunk_plans = all_plans[shard_idx * shard_size:(shard_idx + 1) * shard_size]
-                completed, _ = await native_round.capture(
-                    chunk_plans,
-                    vocabulary,
-                    actor,  # ty: ignore[invalid-argument-type] -- TeacherRolloutActor satisfies drive_native_rollout protocol
-                    capacity=min(concurrency, len(chunk_plans)),
-                    timeout=timeout_seconds,
-                    budget=decision_budget,
-                    privileged=True,
-                    audit=False,
-                    executor=pool,
-                    on_finished=None,
-                    retries=1,
-                    diagnostic=False,
-                    summary_only=False,
-                    need_successor=False,
-                )
-                plan_by_run_id = {p.slots[0].run_id: p for p in chunk_plans}
-                collected: list[tuple[SinglePlan, RecipeEpisode]] = []
-                for run_id, (attempt, err) in completed.items():
-                    if err is None and attempt.run is not None and attempt.run.outcome.result in ("victory", "defeat"):
-                        collected.append((plan_by_run_id[run_id], attempt.run))
-                    else:
-                        skipped_episodes += 1
-                # Keep deterministic order matching chunk_plans.
-                collected_map = {p.slots[0].run_id: (p, ep) for p, ep in collected}
-                ordered = [collected_map[p.slots[0].run_id] for p in chunk_plans if p.slots[0].run_id in collected_map]
-
-                shard, shard_victories = _score_episodes_to_shard(
-                    teacher,
-                    ordered,
-                    score_batch_size=score_batch_size,
-                    executor=pool,
-                )
-                if verify_first_shard and shard_idx == 0:
-                    replay_bootstrap_shard(
-                        shard,
+            ) as actor:
+                for shard_idx in range(num_shards):
+                    chunk_plans = all_plans[shard_idx * shard_size:(shard_idx + 1) * shard_size]
+                    completed, _ = await native_round.capture(
+                        chunk_plans,
                         vocabulary,
-                        scene_depth=teacher.teacher.noncombat_map_depth,
-                        privileged=False,
-                        record_steps=False,
-                        timeout_seconds=timeout_seconds,
-                        max_steps=decision_budget,
+                        actor,
+                        capacity=min(concurrency, len(chunk_plans)),
+                        timeout=timeout_seconds,
+                        budget=decision_budget,
+                        privileged=True,
+                        audit=False,
+                        executor=pool,
+                        on_finished=None,
+                        retries=1,
+                        diagnostic=False,
+                        summary_only=False,
                     )
-                shard_path = output_dir / f"shard-{shard_idx:04d}.npz"
-                meta = write_bootstrap_shard(shard_path, shard)
-                if s3_store is not None and s3_prefix is not None:
-                    s3_store.upload_file(shard_path, f"{s3_prefix}/{meta.file}")
-                shard_metas.append(meta)
-                total_episodes += meta.episodes
-                total_decisions += meta.decisions
-                total_victories += shard_victories
-                if progress_cb is not None:
-                    progress_cb({
-                        "shard": shard_idx + 1,
-                        "total_shards": num_shards,
-                        "episodes": meta.episodes,
-                        "decisions": meta.decisions,
-                        "victories": shard_victories,
-                        "bytes": meta.bytes,
-                        "total_episodes": total_episodes,
-                        "total_decisions": total_decisions,
-                    })
+                    plan_by_run_id = {p.slots[0].run_id: p for p in chunk_plans}
+                    collected: list[tuple[SinglePlan, RecipeEpisode]] = []
+                    for run_id, (attempt, err) in completed.items():
+                        if err is None and attempt.run is not None and attempt.run.outcome.result in ("victory", "defeat"):
+                            collected.append((plan_by_run_id[run_id], attempt.run))
+                        else:
+                            skipped_episodes += 1
+                    # Keep deterministic order matching chunk_plans.
+                    collected_map = {p.slots[0].run_id: (p, ep) for p, ep in collected}
+                    ordered = [collected_map[p.slots[0].run_id] for p in chunk_plans if p.slots[0].run_id in collected_map]
+
+                    shard, shard_victories = await actor.run(
+                        lambda ordered=ordered: _score_episodes_to_shard(
+                            model, ordered, score_batch_size=score_batch_size, executor=pool,
+                        ),
+                    )
+                    if verify_first_shard and shard_idx == 0:
+                        replay_bootstrap_shard(
+                            shard,
+                            vocabulary,
+                            scene_depth=model.noncombat_map_depth,
+                            privileged=False,
+                            record_steps=False,
+                            timeout_seconds=timeout_seconds,
+                            max_steps=decision_budget,
+                        )
+                    shard_path = output_dir / f"shard-{shard_idx:04d}.npz"
+                    meta = write_bootstrap_shard(shard_path, shard)
+                    if s3_store is not None and s3_prefix is not None:
+                        s3_store.upload_file(shard_path, f"{s3_prefix}/{meta.file}")
+                    shard_metas.append(meta)
+                    total_episodes += meta.episodes
+                    total_decisions += meta.decisions
+                    total_victories += shard_victories
+                    if progress_cb is not None:
+                        progress_cb({
+                            "shard": shard_idx + 1,
+                            "total_shards": num_shards,
+                            "episodes": meta.episodes,
+                            "decisions": meta.decisions,
+                            "victories": shard_victories,
+                            "bytes": meta.bytes,
+                            "total_episodes": total_episodes,
+                            "total_decisions": total_decisions,
+                        })
 
     manifest = BootstrapManifest(
         format=BOOTSTRAP_FORMAT,

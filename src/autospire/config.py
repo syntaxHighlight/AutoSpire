@@ -23,8 +23,6 @@ DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
 DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
 DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
 DEFAULT_EFFICIENCY_PENALTY = 0.0
-DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
-DEFAULT_SCENE_ENCODER_EMA_DECAY = 0.98
 DEFAULT_ADVANTAGE_NORM_FLOOR = 0.02
 DEFAULT_PPO_CLIP_EPS = 0.2
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
@@ -75,22 +73,11 @@ def scene_feed_forward_width(width: int) -> int:
     return tile * round(8 * width / (3 * tile))
 
 
-def parse_scene_schedule(schedule: str) -> tuple[str, str]:
+def parse_scene_schedule(schedule: str) -> str:
     expanded = _expand_layer_letters(schedule, field_name="sceneLayers")
-    if "|" not in expanded:
-        if not fullmatch(r"[A-Z]+", expanded):
-            raise ValueError(
-                "sceneLayers must contain uppercase layer letters or ranges such as [A-H] or [A-H] | I"
-            )
-        return expanded, ""
-    actor, _, successor = expanded.partition("|")
-    if not fullmatch(r"[A-Z]+", actor) or not fullmatch(r"[A-Z]+", successor):
-        raise ValueError(
-            "sceneLayers must contain uppercase layer letters or ranges such as [A-D] on both sides of one '|'"
-        )
-    if set(actor) & set(successor):
-        raise ValueError("sceneLayers successor layers after '|' must be disjoint from actor layers")
-    return actor, successor
+    if not fullmatch(r"[A-Z]+", expanded):
+        raise ValueError("sceneLayers must contain uppercase layer letters or ranges such as [A-H]")
+    return expanded
 
 
 def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum: int = 1) -> int:
@@ -342,18 +329,12 @@ def _encode_dataclass(instance: Any) -> JSONObject:
 class CriticConfig:
     layers: int = _codec_field("int", default=DEFAULT_CRITIC_LAYERS, minimum=1)
     readout_layers: int = _codec_field("int", default=1, minimum=0, omit_default=True)
-    act_boss_heads: int = _codec_field("int", default=3, minimum=3, omit_default=True)
-    domain_readouts: bool = _codec_field("bool", default=False, omit_default=True)
 
     def __post_init__(self) -> None:
         if type(self.layers) is not int or self.layers < 1:
             raise ValueError("critic.layers must be an integer of at least 1")
         if type(self.readout_layers) is not int or self.readout_layers < 0:
             raise ValueError("critic.readoutLayers must be an integer of at least 0")
-        if type(self.act_boss_heads) is not int or self.act_boss_heads not in (3, 4):
-            raise ValueError("critic.actBossHeads must be 3 or 4")
-        if not isinstance(self.domain_readouts, bool):
-            raise ValueError("critic.domainReadouts must be a boolean")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -495,13 +476,12 @@ class ModelConfig:
     scene_experts: SceneExpertsConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=SceneExpertsConfig,
     )
-    scene_action_heads: bool = _codec_field("bool", default=False, omit_default=True)
     noncombat_map_depth: int = _codec_field("int", default=DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
     logit_softcap: float | None = _codec_field("real", default=None, optional=True)
 
     def __post_init__(self) -> None:
-        actor, successor = parse_scene_schedule(self.scene_schedule)
-        object.__setattr__(self, "scene_schedule", f"{actor} | {successor}" if successor else actor)
+        actor = parse_scene_schedule(self.scene_schedule)
+        object.__setattr__(self, "scene_schedule", actor)
         if self.width % self.heads or self.width * 6 > 2**31 - 1:
             raise ValueError("Invalid model width or number of attention heads")
         if self.precision not in ("float32", "bfloat16"):
@@ -509,11 +489,9 @@ class ModelConfig:
         if self.precision == "bfloat16" and self.width // self.heads not in range(8, 65, 8):
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
         if self.character_experts is not None and not set(self.character_experts.layers) <= set(actor):
-            raise ValueError("characterExperts.layers must be a subset of actor sceneLayers before '|'")
+            raise ValueError("characterExperts.layers must be a subset of sceneLayers")
         if self.scene_experts is not None and not set(self.scene_experts.layers) <= set(actor):
-            raise ValueError("sceneExperts.layers must be a subset of actor sceneLayers before '|'")
-        if not isinstance(self.scene_action_heads, bool):
-            raise ValueError("sceneActionHeads must be a boolean")
+            raise ValueError("sceneExperts.layers must be a subset of sceneLayers")
         if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0 or self.noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must be a nonnegative int32")
         if self.logit_softcap is not None and (
@@ -523,19 +501,11 @@ class ModelConfig:
 
     @property
     def scene_layers(self) -> int:
-        return len(self.actor_scene_layers)
+        return len(self.scene_schedule)
 
     @property
     def actor_scene_layers(self) -> str:
-        return self.scene_schedule.partition(" | ")[0]
-
-    @property
-    def successor_scene_layers(self) -> str:
-        return self.scene_schedule.partition(" | ")[2]
-
-    @property
-    def has_successor_head(self) -> bool:
-        return bool(self.successor_scene_layers)
+        return self.scene_schedule
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
@@ -812,7 +782,6 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "adaptiveLr", "pureVictory",
     "combatPolicyShare", "adaptiveEntropy",
     "criticLambda", "combatLambda", "combatTerminalMix",
-    "differenceGradCap", "differenceMinColdStartRounds", "differenceAnnealRounds",
     "ppoEpochs", "targetKl",
     "engine", "evaluation",
 })
@@ -1074,9 +1043,6 @@ class RLOOOptions:
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
     critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
-    difference_grad_cap: float = 0.2
-    difference_min_cold_start_rounds: int | None = 128
-    difference_anneal_rounds: int = 256
     adaptive_entropy: AdaptiveEntropyConfig | None = None
     adaptive_lr: AdaptiveLrConfig | None = None
     pure_victory: bool = False
@@ -1086,15 +1052,11 @@ class RLOOOptions:
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
-    scene_encoder_ema_decay: float = DEFAULT_SCENE_ENCODER_EMA_DECAY
-    difference_conflict_threshold: float = DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD
     advantage_norm_floor: float | None = DEFAULT_ADVANTAGE_NORM_FLOOR
     ppo_clip_eps: float = DEFAULT_PPO_CLIP_EPS
     efficiency_penalty: float = DEFAULT_EFFICIENCY_PENALTY
 
     def __post_init__(self) -> None:
-        if not 0 <= self.scene_encoder_ema_decay < 1:
-            raise RLOOError("Scene encoder EMA decay must be in [0, 1)")
         if any(not isfinite(value) or not 0 <= value <= _FLOAT32_MAX for value in (
             self.behavior_log_probability_tolerance,
             self.combat_entropy_weight, self.between_combat_entropy_weight,
@@ -1108,16 +1070,6 @@ class RLOOOptions:
             or not 0 <= self.critic_lambda <= 1
         ):
             raise RLOOError("criticLambda must be in [0, 1]")
-        if not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX:
-            raise RLOOError("differenceGradCap must be finite and nonnegative")
-        if self.difference_min_cold_start_rounds is not None and (
-            type(self.difference_min_cold_start_rounds) is not int or self.difference_min_cold_start_rounds < 0
-        ):
-            raise RLOOError("differenceMinColdStartRounds must be a nonnegative integer")
-        if type(self.difference_anneal_rounds) is not int or self.difference_anneal_rounds < 1:
-            raise RLOOError("differenceAnnealRounds must be an integer >= 1")
-        if not isfinite(self.difference_conflict_threshold) or not 0.0 <= self.difference_conflict_threshold <= 1.0:
-            raise RLOOError("differenceConflictThreshold must be in [0, 1]")
         if len(self.progress_betas) != 4 or any(
             not isfinite(b) or not 0.0 <= b <= 1.0 for b in self.progress_betas
         ):
@@ -1152,10 +1104,6 @@ class RLOOOptions:
             raise RLOOError("efficiencyPenalty must be in [0, 0.2]")
 
     @property
-    def difference_enabled(self) -> bool:
-        return self.difference_grad_cap > 0
-
-    @property
     def entropy_enabled(self) -> bool:
         return self.combat_entropy_weight > 0 or self.between_combat_entropy_weight > 0
 
@@ -1180,12 +1128,6 @@ class RLOOOptions:
             combat_lambda = None
         else:
             combat_lambda = real(fields, "combatLambda")
-        if "differenceMinColdStartRounds" not in fields:
-            min_cold_start: int | None = 128
-        elif fields["differenceMinColdStartRounds"] is None:
-            min_cold_start = None
-        else:
-            min_cold_start = integer(fields, "differenceMinColdStartRounds", minimum=0)
         return cls(
             critic_lambda=critic_lambda,
             combat_lambda=combat_lambda,
@@ -1194,9 +1136,6 @@ class RLOOOptions:
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
             critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
-            difference_grad_cap=real(fields, "differenceGradCap", 0.2),
-            difference_min_cold_start_rounds=min_cold_start,
-            difference_anneal_rounds=integer(fields, "differenceAnnealRounds", 256, minimum=1),
             adaptive_entropy=adaptive_entropy,
             adaptive_lr=adaptive_lr,
             pure_victory=flag(fields, "pureVictory", False),
@@ -1312,20 +1251,10 @@ class TrainingConfig:
 
 def validate_rl_training_config(model_config: ModelConfig, configuration: TrainingConfig) -> None:
     """Validate static compatibility between model architecture and RL training options before collector startup."""
-    if model_config.critic.act_boss_heads != 4:
-        raise RLOOError(
-            "RL training requires a 4-head V3 critic (critic.actBossHeads=4); "
-            "3-head V2 models only support read-only inference or frozen distillation teacher "
-            "via 'autospire distill --teacher'"
-        )
     if model_config.scene_experts is not None and set(model_config.scene_experts.scenes) != _KNOWN_SCENES:
         missing = ", ".join(s for s in DEFAULT_SCENE_EXPERT_SCENES if s not in model_config.scene_experts.scenes)
         raise RLOOError(
             f"sceneExperts.scenes must cover all 4 scenes {DEFAULT_SCENE_EXPERT_SCENES}; missing: {missing}"
-        )
-    if not model_config.has_successor_head and configuration.rloo_options.difference_enabled:
-        raise RLOOError(
-            "Cannot train with differenceGradCap > 0 on a model without a SuccessorHead (set differenceGradCap: 0)"
         )
     if model_config.character_experts is not None:
         expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}

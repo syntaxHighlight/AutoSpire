@@ -60,14 +60,13 @@ def _v3_model(seed: int = 31, *, schedule: str = "AB") -> RecipePolicy:
         roles=ROLES,
         heads=2,
         schedule=schedule,
-        critic=CriticConfig(layers=1, act_boss_heads=4, domain_readouts=True),
+        critic=CriticConfig(layers=1),
         character_experts=CharacterExpertsConfig(
             layers="AB", shared_width=16, expert_width=8, characters=("ironclad", "silent"),
         ),
         scene_experts=SceneExpertsConfig(
             layers="AB", expert_width=8, scenes=SCENE_KINDS,
         ),
-        scene_action_heads=True,
     )
 
 
@@ -84,7 +83,7 @@ def _make_v3_group(
     )
     prepared = model.prepare_decision(frame, character="ironclad")
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    step_templates = tuple(_self_step(frame, i, pairs=((0, 0),), prepared=prepared) for i in (0, 1))
+    step_templates = tuple(_self_step(frame, i, prepared=prepared) for i in (0, 1))
 
     with torch.no_grad():
         requests = tuple(
@@ -92,7 +91,6 @@ def _make_v3_group(
                 tuple(step_templates[a] for a in ep_actions),
                 tuple(range(len(ep_actions))),
                 (True,) * len(ep_actions),
-                False,
             )
             for ep_actions in actions
         )
@@ -223,7 +221,7 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
 
     options = RLOOOptions(
         ppo_epochs=2, ppo_clip_eps=0.2, target_kl=None,
-        difference_grad_cap=0.0, behavior_log_probability_tolerance=1e-5,
+        behavior_log_probability_tolerance=1e-5,
     )
 
     counts = {
@@ -357,9 +355,9 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
         sections=(("context", 1), ("combat", 1), ("enemies", 2)),
     )
     prepared_dec = model.prepare_decision(frame, character="ironclad")
-    step = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared_dec)
+    step = _self_step(frame, 0, prepared=prepared_dec)
     private = (CriticInputs(frame.revision, _draw((2, 5), (0, 1)), _encounters(6), None, None, None),)
-    requests = (((step,), (0,), (True,), False),)
+    requests = (((step,), (0,), (True,)),)
 
     batch = model.prepare_training_batch(requests, critic_inputs=private)
     assert batch.scene is not None and batch.plan is not None and batch.entities is not None
@@ -442,7 +440,7 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
         sections=(("context", 1), ("combat", 1), ("enemies", 2)),
     )
     prepared_dec = model.prepare_decision(frame, character="ironclad")
-    step = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared_dec)
+    step = _self_step(frame, 0, prepared=prepared_dec)
     private = (CriticInputs(frame.revision, _draw((2, 5), (0, 1)), _encounters(6), None, None, None),)
     target = torch.tensor([[1.0, 0.5, 0.25, 0.0]])
 
@@ -461,7 +459,7 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
             patch("autospire.torch_model.action_head.policy_norm", side_effect=counting_norm),
             patch("autospire.torch_model.critic.policy_norm", side_effect=counting_norm),
         ):
-            req = (((step,), (0,), (include_policy,), False),)
+            req = (((step,), (0,), (include_policy,)),)
             losses = model.training_batch_losses(
                 req, critic_inputs=private if include_critic else None, critic_trunk_grad_scale=scale,
             )
@@ -485,7 +483,7 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
 
     for scale in (1.0, 0.5, 0.0):
         joint, joint_norm_calls = run_grads(True, True, scale)
-        # Joint V3 forward deduplicates scene.final_norm to a single call!
+        # Joint forward deduplicates scene.final_norm to a single call!
         assert joint_norm_calls == 1
         for key, c_ref in critic_only.items():
             if key.startswith("critic."):
@@ -494,46 +492,11 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
                 a_ref = actor_only.get(key, torch.zeros_like(c_ref))
                 torch.testing.assert_close(joint[key], a_ref + c_ref * scale, rtol=1e-5, atol=1e-7, msg=key)
 
-    # When successor + pcgrad_cap is active (_PCGradSplit), critic must NOT reuse policy's normalized output.
-    model_succ = RecipePolicy(
-        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB | C",
-        critic=CriticConfig(layers=1, act_boss_heads=4),
-    )
-    frame_s = _decode(
-        _rows(0, 1, 2, 3),
-        RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
-    )
-    step_s = _self_step(frame_s, 0, pairs=((0, 0),))
-    priv_s = (CriticInputs(frame_s.revision, None, None, None, None, None),)
-    req_s = (((step_s,), (0,), (True,), True),)
-    norm_calls_pcgrad = 0
-    real_norm = layers_mod.policy_norm
-
-    def spy_pcgrad_norm(layer: torch.nn.RMSNorm, inputs: torch.Tensor) -> torch.Tensor:
-        nonlocal norm_calls_pcgrad
-        if layer is model_succ.scene.final_norm:
-            norm_calls_pcgrad += 1
-        return real_norm(layer, inputs)
-
-    with (
-        patch("autospire.torch_model.action_head.policy_norm", side_effect=spy_pcgrad_norm),
-        patch("autospire.torch_model.critic.policy_norm", side_effect=spy_pcgrad_norm),
-    ):
-        stats: list[torch.Tensor] = []
-        losses_s = model_succ.training_batch_losses(
-            req_s, critic_inputs=priv_s, critic_trunk_grad_scale=0.5, pcgrad_cap=0.2, pcgrad_stats_sink=stats,
-        )
-        assert losses_s.critic_logits is not None
-        loss_s = -losses_s.log_probs.sum() + losses_s.differences.sum() + losses_s.critic_logits.sum()
-        loss_s.backward()
-    assert norm_calls_pcgrad == 2
-    assert len(stats) == 1
-
 
 def test_critic_hidden_dtype_path_skips_redundant_cast() -> None:
     model = RecipePolicy(
         8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
-        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1, act_boss_heads=4), critic_move_count=3,
+        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1), critic_move_count=3,
     )
     frame = _decode(
         _rows(0, 1, 2, 3, 4, 5),
@@ -568,7 +531,7 @@ def test_critic_hidden_dtype_path_skips_redundant_cast() -> None:
 def test_cuda_critic_hidden_entities_stay_bf16_without_fp32_roundtrip() -> None:
     model = RecipePolicy(
         8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
-        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1, act_boss_heads=4), critic_move_count=3,
+        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1), critic_move_count=3,
     ).cuda()
     frame = _decode(
         _rows(0, 1, 2, 3, 4, 5),
@@ -651,7 +614,7 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
     for p in model.parameters():
         p.grad = torch.full_like(p, 0.5)
     stats = commit_gradient_step(
-        model, opt, max_grad_norm=1.0, critic_max_grad_norm=1.0, include_successor=False, debug_validation=False,
+        model, opt, max_grad_norm=1.0, critic_max_grad_norm=1.0, debug_validation=False,
     )
     assert stats.actor_gradient_norm is not None and stats.actor_gradient_clip_scale is not None
     assert stats.critic_gradient_norm is not None and stats.critic_gradient_clip_scale is not None

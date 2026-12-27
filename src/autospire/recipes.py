@@ -13,8 +13,6 @@ if TYPE_CHECKING:
     from autospire.engine.rollout import BorrowedFrame
     from autospire.engine.training_vocabulary import InstalledVocabulary
 
-    from .representation.recipe_steps import ObservedSectionRows
-
 
 class RecipeError(ValueError):
     """A recipe frame violates its native or identity contract."""
@@ -114,24 +112,41 @@ class RecipeAction:
 
 
 @dataclass(frozen=True, slots=True)
-class RecipeContinuity:
-    from_revision: str
-    to_revision: str
-    pairs: Sequence[tuple[int, int]]
-    removed_rows: tuple[int, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class RecipeRoutes:
     actions: Sequence[RecipeAction]
 
 
-@dataclass(frozen=True, slots=True, eq=False)
 class DecisionRecipes:
-    revision: str
-    entities: RecipeRowGroup
-    sections: tuple[tuple[str, int], ...]
-    relations: Sequence[RecipeRelation]
-    routes: RecipeRoutes | None = None
-    native_observed: tuple[str, ObservedSectionRows] | None = None
-    native_frame: BorrowedFrame | None = field(default=None, repr=False, compare=False)
+    __slots__ = ("_sections", "entities", "native_frame", "relations", "revision", "routes")
+
+    def __init__(
+        self,
+        revision: str,
+        entities: RecipeRowGroup,
+        sections: tuple[tuple[str, int], ...] | None,
+        relations: Sequence[RecipeRelation],
+        routes: RecipeRoutes | None = None,
+        *,
+        native_frame: BorrowedFrame | None = None,
+    ) -> None:
+        self.revision = revision
+        self.entities = entities
+        self._sections = sections
+        self.relations = relations
+        self.routes = routes
+        self.native_frame = native_frame
+
+    @property
+    def sections(self) -> tuple[tuple[str, int], ...]:
+        sections = self._sections
+        if sections is None:
+            frame = self.native_frame
+            sections = () if frame is None else frame._sections()
+            self._sections = sections
+        return sections
+
+    def __repr__(self) -> str:
+        return (
+            f"DecisionRecipes(revision={self.revision!r}, entities={self.entities!r}, "
+            f"sections={self.sections!r}, relations={self.relations!r}, routes={self.routes!r})"
+        )

@@ -24,21 +24,17 @@ from autospire.recipes import (
     RecipeRows,
 )
 from autospire.representation.recipe_steps import PreparedRecipeDecision
-from autospire.representation.scene_layout import SceneEncoding, scene_layout
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.layers import TransformerLayer
-from autospire.torch_model.recipe_embedding import split_packed_rows
 from autospire.torch_model.recipe_policy import (
     RecipePolicy as _RealRecipePolicy,
 )
 from autospire.torch_model.recipe_policy import (
     RecipePolicyDecision,
-    RecipeTargets,
 )
 from autospire.torch_model.recipe_policy import (
     RecipeStep as _RealRecipeStep,
 )
-from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.optimizing import make_optimizer
 
 
@@ -60,7 +56,6 @@ def RecipePolicy(  # noqa: N802
 def RecipeStep(  # noqa: N802
     decision: DecisionRecipes,
     command_ordinal: int,
-    targets: RecipeTargets,
     prepared: PreparedRecipeDecision | None = None,
     *,
     after: DecisionRecipes,
@@ -68,20 +63,12 @@ def RecipeStep(  # noqa: N802
 ) -> _RealRecipeStep:
     from tests.autospire._native_support import native_decision, native_step
 
-    pairs = tuple(zip(
-        (int(x) for x in targets.before_rows),
-        (int(x) for x in targets.target_rows),
-        strict=True,
-    ))
     linked = native_decision(
         after.revision,
         after.entities,
         sections=after.sections,
         relations=tuple(after.relations),
         actions=after.routes.actions if after.routes is not None else (),
-        previous=decision,
-        pairs=pairs,
-        removed=targets.removed_rows,
     )
     return native_step(decision, linked, command_ordinal, prepared=prepared, character=character)
 
@@ -171,39 +158,10 @@ def _sample_roots(
 
 def _training_losses(
     model: RecipePolicy, steps: Sequence[RecipeStep], *, positions: Sequence[int],
-    include_policy: Sequence[bool], include_difference: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    losses = model.training_batch_losses(((steps, tuple(positions), tuple(include_policy), include_difference),))
-    return losses.log_probs, losses.differences, losses.entropies
-
-
-def _encode_entities(model: RecipePolicy, rows: RecipeRowGroup) -> torch.Tensor:
-    return model.entities.encode_prepared(model.entities.prepare_batch((rows,)))
-
-
-def _encode_scene_tokens(
-    model: RecipePolicy, layouts: Sequence[SceneEncoding], entities: torch.Tensor,
-) -> list[torch.Tensor]:
-    raw, starts = model.scene_encoder.encode_prepared(model.scene_encoder.prepare(layouts), entities)
-    tokens: list[torch.Tensor] = []
-    for i, layout in enumerate(layouts):
-        segment = raw[starts[i]:starts[i + 1]]
-        tokens.append(
-            segment if layout.output_rows is None
-            else segment[torch.tensor(layout.output_rows, dtype=torch.long, device=raw.device)]
-        )
-    return tokens
-
-
-def _successor_targets(model: RecipePolicy, steps: Sequence[RecipeStep]) -> list[torch.Tensor]:
-    from autospire.torch_model.successor import prepare_teacher_targets
-
-    teacher = prepare_teacher_targets(steps, scene_encoder=model.scene_encoder, device=model.device)
-    targets = model.successor_head.targets_from_prepared(
-        teacher, entities=model.entities, scene_encoder=model.scene_encoder,
-        removed=model.removed, device=model.device,
-    )
-    return split_packed_rows(targets, teacher.bounds)
+    include_policy: Sequence[bool],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    losses = model.training_batch_losses(((steps, tuple(positions), tuple(include_policy)),))
+    return losses.log_probs, losses.entropies
 
 
 def test_policy_factory_and_decode_reject_unknown_schema_symbols() -> None:
@@ -271,7 +229,7 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresses(precision: str) -> None:
+def test_combat_policy_uses_compact_rows_and_keeps_action_addresses(precision: str) -> None:
     model = RecipePolicy(8, 8, compute_dtype=precision)
     routes = RecipeRoutes((
         RecipeAction("play_card", 0, (RecipeOperand("source", "row", 5),)),
@@ -283,8 +241,7 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
                   for source, target in ((2, 11), (5, 12), (2, 13), (6, 13)))
     frame = _decode(entities, routes, *edges, sections=sections)
     item = model.prepare_decision(frame)
-    target = RecipeTargets((13,), frame.entities, (13,))
-    step = RecipeStep(frame, 0, target, prepared=item, after=frame)
+    step = RecipeStep(frame, 0, prepared=item, after=frame)
     state = _decide(model, item)
     # Combat hides deck(2,3,4) (5 stays as operand) and folded single-parent parameters(11,12).
     # In draw_pile(7,8,9), operands 8 & 9 keep hot addresses while unreferenced 7 is pooled into 4 cold slots.
@@ -296,12 +253,11 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
     assert item.scene.cold_slot_count == 4
     assert state.context_tokens.shape == (13, 8)
     assert tuple(state.command_ordinals) == (0, 1, 2)
-    work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
-    assert (work.scene_rows, work.successor_rows, work.public_rows) == (13, 15, 13)
-    probability, difference, entropy, *_ = model.training_batch_losses([((step,), (0,), (True,), True)])
-    assert probability[0] is not None and probability[0].item() == pytest.approx(_action_logp(model, state, 0).item())
-    assert entropy[0] is not None and entropy[0].item() >= 0.0
-    assert difference[0] is not None and bool(torch.isfinite(difference[0]).item()) and difference[0].item() > 0.0
+    work, = model.training_memory_work((step,), include_policy=(True,))
+    assert (work.scene_rows, work.public_rows) == (13, 13)
+    losses = model.training_batch_losses([((step,), (0,), (True,))])
+    assert losses.log_probs[0].item() == pytest.approx(_action_logp(model, state, 0).item())
+    assert losses.entropies[0].item() >= 0.0
 
     outside_combat = _decode(entities, routes, *edges, sections=(("other", 2), *sections[2:]))
     outside = _decide(model, outside_combat)
@@ -313,9 +269,9 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_rows(precision: str) -> None:
+def test_recipe_policy_trains_entity_roles_and_relations(precision: str) -> None:
     torch.manual_seed(42)
-    model = RecipePolicy(8, 4, compute_dtype=precision, schedule="AB | C")
+    model = RecipePolicy(8, 8, compute_dtype=precision, schedule="AB")
     route = RecipeAction("use_potion", 0, (
         RecipeOperand("source", "row", 0),
         RecipeOperand("target", "row", 1),
@@ -342,41 +298,21 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
         assert not torch.allclose(state.entity_keys[row], without_power.entity_keys[row])
     for control in (without_intent, without_power):
         assert not torch.allclose(state.root_log_probs, control.root_log_probs)
-    after_frame = _decode(_rows(6, 7), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
-    targets = RecipeTargets((1,), after_frame.entities, (0,))
-    step = RecipeStep(frame, 0, targets, after=after_frame)
-    reversed_step = RecipeStep(frame, 1, targets, after=after_frame)
-
-    def loss() -> torch.Tensor:
-        _, [difference], *_ = model.training_batch_losses([((step,), (0,), (False,), True)])
-        assert difference is not None
-        return difference
-
-    actual_loss, detached = _value_and_grads(model, loss)
-    _, [reversed_loss], *_ = model.training_batch_losses([((reversed_step,), (0,), (False,), True)])
-    assert bool(torch.isfinite(actual_loss).item()) and actual_loss.item() > 0.0
-    assert reversed_loss is not None and bool(torch.isfinite(reversed_loss).item())
-    assert actual_loss.item() != pytest.approx(reversed_loss.item(), abs=1e-5)
-    detached_entities = _np(detached["entities.embedding.weight"])
-    assert np.any(detached_entities[:4], axis=1).all()
-    np.testing.assert_array_equal(detached_entities[6:], 0)
-    assert torch.linalg.vector_norm(detached["scene_summary"]).item() > 0
-    assert torch.linalg.vector_norm(detached["successor_head.out.weight"]).item() > 0
-    for block_idx in range(len(model.scene.blocks)):
-        assert torch.linalg.vector_norm(detached[f"scene.blocks.{block_idx}.feed_forward_in.weight"]).item() > 0
 
     _, policy_grad = _value_and_grads(model, lambda: -_action_logp(model, _decide(model, frame), 0))
     for table in ("operation_embeddings", "role_embeddings"):
         assert np.any(_np(policy_grad[f"{table}.weight"])), table
-    for gradients in (detached, policy_grad):
-        for name in ("fold_projection.weight", "fold_kind_scale.weight", "fold_kind_bias.weight",
-                     "relation_position", "owner_tag_weight"):
-            grad = gradients[f"scene_encoder.{name}"]
-            assert torch.isfinite(grad).all() and grad.any(), name
+    for name in ("fold_projection.weight", "fold_kind_scale.weight", "fold_kind_bias.weight",
+                 "relation_position", "owner_tag_weight"):
+        grad = policy_grad[f"scene_encoder.{name}"]
+        assert torch.isfinite(grad).all() and grad.any(), name
     assert np.any(_np(policy_grad["scene_encoder.output_norm.weight"]))
     assert np.any(_np(policy_grad["scalar_weight"]))
     assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
-    assert torch.linalg.vector_norm(policy_grad["action_head.scorer_in.weight"]).item() > 0
+    assert any(
+        torch.linalg.vector_norm(policy_grad[f"scene_action_heads.{k}.scorer_in.weight"]).item() > 0
+        for k in model.scene_action_heads
+    )
 
 
 @pytest.mark.parametrize("precision", ["bfloat16", "float32"])
@@ -389,7 +325,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
 
     torch.manual_seed(62)
     config = ModelConfig.from_json({
-        "width": 16, "heads": 2, "sceneLayers": "AB | C",
+        "width": 16, "heads": 2, "sceneLayers": "AB",
         "precision": precision,
         "critic": {"layers": 2, "readoutLayers": 2},
     })
@@ -410,37 +346,33 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
         RecipeAction("play_card", 1, (RecipeOperand("source", "row", 2),)),
     )))
     after_frame = _decode(_rows(5, 6, 7), RecipeRoutes((RecipeAction("leave_room", 0, ()),)))
-    targets = RecipeTargets((0,), after_frame.entities, (1,), (2,))
     prepared = model.prepare_decision(frame)
     initial = _decide(model, prepared)
     samples = _sample_roots(model, [initial] * 16, range(16))
     first = next(sample for sample in samples if sample.command_ordinal == 1)
-    first_step = RecipeStep(frame, first.command_ordinal, targets, prepared, after=after_frame)
+    first_step = RecipeStep(frame, first.command_ordinal, prepared, after=after_frame)
     second, = _sample_roots(model, (initial,), (42,))
-    steps = (first_step, RecipeStep(frame, second.command_ordinal, targets, prepared, after=after_frame))
+    steps = (first_step, RecipeStep(frame, second.command_ordinal, prepared, after=after_frame))
 
-    scores, successor, _ = _training_losses(model, steps, positions=(0, 1), include_policy=(True, True),
-                                            include_difference=True)
-    assert [value.item() for value in scores if value is not None] == pytest.approx(
+    scores, _ = _training_losses(model, steps, positions=(0, 1), include_policy=(True, True))
+    assert [value.item() for value in scores] == pytest.approx(
         [first.logp.item(), second.logp.item()], abs=1e-4,
     )
-    assert successor[0] is not None and bool(torch.isfinite(successor[0]).item()) and successor[0].item() > 0.0
-    assert successor[1] is not None and bool(torch.isfinite(successor[1]).item()) and successor[1].item() > 0.0
 
     private = CriticInputs(frame.revision, CriticDrawOrder(np.array([3], dtype=np.uint32),
                            np.array([0], dtype=np.uint32)), np.array([4], dtype=np.uint32), None, None, None)
 
     def loss() -> torch.Tensor:
         records = model.training_batch_losses(
-            ((steps, (0, 1), (True, True), True),), critic_inputs=(private, private),
+            ((steps, (0, 1), (True, True)),), critic_inputs=(private, private),
         )
         assert records.critic_logits is not None
-        return records.critic_logits.sum() + records.log_probs.sum() + records.differences.sum()
+        return records.critic_logits.sum() + records.log_probs.sum()
 
     value, flattened = _value_and_grads(model, loss)
     assert bool(torch.isfinite(value).item())
     for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "scene_summary",
-                 "scene.blocks.1.feed_forward_in.weight", "critic.readout.weight"):
+                 "scene.blocks.1.feed_forward_in.weight", "critic.readout_between.weight"):
         assert bool(torch.any(flattened[name] != 0).item()), name
 
 
@@ -500,16 +432,14 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
 
     reversed_state = _decide(model, frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations[::-1]))
     np.testing.assert_allclose(state.root_log_probs.tolist(), reversed_state.root_log_probs.tolist()[::-1], atol=1e-6)
-    requests = [((RecipeStep(original, i, RecipeTargets((), original.entities, ()), after=original),),
-                 (0,), (True,), False)
+    requests = [((RecipeStep(original, i, after=original),), (0,), (True,))
                 for i in range(len(destinations))]
     scores = model.training_batch_losses(requests).log_probs
     np.testing.assert_allclose(scores.tolist(), state.root_log_probs.tolist(), atol=1e-6)
 
     def objective() -> torch.Tensor:
-        [score], *_ = model.training_batch_losses(requests[:1])
-        assert score is not None
-        return -score
+        losses = model.training_batch_losses(requests[:1])
+        return -losses.log_probs[0]
 
     loss, grads = _value_and_grads(model, objective)
     assert bool(torch.isfinite(loss).item())
@@ -553,100 +483,11 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
                        changed_detail.entity_keys[encoding.input_position(6)])
     assert not torch.equal(first.context_tokens, changed_preview.context_tokens)
     assert not torch.allclose(first.root_log_probs, changed_preview.root_log_probs)
-    target_rows = RecipeTargets((5, 6), first.prepared.decision.entities, (5, 6))
-    left_step = RecipeStep(first.prepared.decision, 0, target_rows, first.prepared, after=first.prepared.decision)
-    right_step = RecipeStep(changed_preview.prepared.decision, 0, target_rows, changed_preview.prepared,
-                            after=first.prepared.decision)
-    _, [left_diff], *_ = model.training_batch_losses([((left_step,), (0,), (False,), True)])
-    _, [right_diff], *_ = model.training_batch_losses([((right_step,), (0,), (False,), True)])
-    assert left_diff is not None and right_diff is not None
-    assert left_diff.item() != right_diff.item()
 
 
-@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_side(precision: str) -> None:
-    from autospire.representation.planning import PlanningCounts
-    from autospire.torch_model.recipe_policy import _unit_rms_norm
-
-    torch.manual_seed(563)
-    model = RecipePolicy(8, 8, compute_dtype=precision)
-    legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
-    before = _decode(_rows(0, 1, 2, 3, 4), legal,
-                     sections=(("other", 1), ("combat", 1), ("enemies", 1), ("deck", 1), ("draw_pile", 1)))
-    after = _decode(_rows(0, 1, 2, 4, 5, 7), legal, RecipeRelation(2, 3, "intent", None),
-                    sections=(("other", 1), ("combat", 1), ("enemies", 1), ("intents", 1),
-                              ("deck", 1), ("draw_pile", 1)))
-    # Include hidden deck row (3 -> 4) in targets: v8 filters it cleanly without asserting.
-    target = RecipeTargets((1, 2, 3), after.entities, (1, 2, 4))
-    step = RecipeStep(before, 0, target, after=after)
-    assert tuple(step.visible_before_rows.tolist()) == (1, 2)
-    assert tuple(step.visible_target_rows.tolist()) == (1, 2)
-    model.scene_ema_parameters()
-    original = _successor_targets(model, (step,))[0]
-    assert original.shape == (2, 8)
-    rms = torch.sqrt(torch.mean(original * original, dim=-1))
-    np.testing.assert_allclose(_np(rms), np.ones(original.shape[0]), atol=1e-5)
-    work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(True,))
-    # 3 hot rows (0,1,2) + 4 cold slots for draw_pile(4) + 1 summary = 8 scene rows; +1 action token = 9 successor rows.
-    assert (work.scene_rows, work.successor_rows, work.root_score_bytes) == (8, 9, 0)
-    assert PlanningCounts.columns((step.planning,)).successor_readout_rows.item() == 2
-    assert step.target_recipes is not None and step.target_recipes.row_count == 3
-    assert step.target_encoding is not None and step.target_encoding.input_rows is not None
-    assert tuple(step.target_encoding.input_rows.tolist()) == (1, 2, 3)
-    native = scene_layout(after)
-    dense = SceneEncoding(native.row_count, None, native.retained, native.folds, native.owner_tags)
-    full, = _encode_scene_tokens(model, (dense,), _encode_entities(model, after.entities))
-    positions = tuple(native.row_position(row) for row in step.visible_target_rows)
-    expected_targets = _unit_rms_norm(full[torch.tensor(positions, dtype=torch.long, device=full.device)].float())
-    assert torch.allclose(original, expected_targets, atol=1e-6)
-
-    def objective() -> torch.Tensor:
-        _, losses, *_ = model.training_batch_losses([((step,), (0,), (False,), True)])
-        assert losses[0] is not None
-        return losses[0]
-
-    loss, gradients = _value_and_grads(model, objective)
-    assert bool(torch.isfinite(loss).item())
-    weights = gradients["entities.embedding.weight"]
-    # Before scene uses tokens {0, 1, 2, 4} (deck row 3 is hidden); target rows {5, 7} are detached.
-    assert bool(torch.any(weights[2] != 0).item())
-    assert bool(torch.all(weights[5:] == 0).item())
-    assert not any("_scene_teacher" in name for name, _ in model.named_parameters())
-    snapshot = model.scene_ema_parameters()
-    with torch.no_grad():
-        model.entities.embedding.weight.add_(0.25)
-    assert torch.equal(original, _successor_targets(model, (step,))[0])
-    model.advance_scene_ema(0.5)
-    expected = snapshot["entities.embedding.weight"] + 0.125
-    np.testing.assert_allclose(model.scene_ema_parameters()["entities.embedding.weight"].tolist(),
-                               expected.tolist(), atol=1e-6)
-    assert not torch.allclose(original, _successor_targets(model, (step,))[0])
-    model.load_scene_ema_parameters(snapshot)
-    assert torch.equal(original, _successor_targets(model, (step,))[0])
-
-
-def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs() -> None:
-    from autospire.torch_model.recipe_policy import _unit_rms_norm
-
-    model = RecipePolicy(8, 8)
-    legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
-    before = _decode(_rows(1, 2), legal)
-    after = _decode(_rows(1, 2, 3, 4), legal, RecipeRelation(0, 1, "intent", None),
-                    RecipeRelation(2, 3, "intent", None))
-    target = RecipeTargets((0, 1), after.entities, (0, 0))
-    step = RecipeStep(before, 0, target, after=after)
-    assert step.target_encoding is not None and step.target_encoding.input_rows is not None
-    assert tuple(step.target_encoding.input_rows.tolist()) == (0, 1)
-    assert step.target_encoding.message_count == 1
-    target_values, = _successor_targets(model, (step,))
-    full, = _encode_scene_tokens(model, (scene_layout(after).actor_encoding(),), _encode_entities(model, after.entities))
-    expected = _unit_rms_norm(full[0].expand(2, 8).float())
-    assert torch.allclose(target_values, expected, atol=1e-6)
-
-
-def test_single_step_selections_use_the_action_head_history_and_successor() -> None:
+def test_single_step_selections_use_the_action_head_and_history() -> None:
     torch.manual_seed(123)
-    model = RecipePolicy(8, 16, schedule="AB | C")
+    model = RecipePolicy(8, 16, schedule="AB")
     routes = RecipeRoutes((
         *(RecipeAction("select_one", ordinal, (RecipeOperand("target", "row", ordinal),)) for ordinal in (0, 1)),
         RecipeAction("finish_selection", 2, ()),
@@ -656,24 +497,20 @@ def test_single_step_selections_use_the_action_head_history_and_successor() -> N
     after_frame = _decode(_rows(4, 5, 6), routes)
     prepared = model.prepare_decision(frame)
     state = _decide(model, prepared)
-    targets = RecipeTargets((0, 2), after_frame.entities, (0, 2))
-    steps = [RecipeStep(frame, ordinal, targets, prepared, after=after_frame) for ordinal in state.command_ordinals]
+    steps = [RecipeStep(frame, ordinal, prepared, after=after_frame) for ordinal in state.command_ordinals]
     assert len(steps) == 4
-    requests = [((step,), (0,), (True,), True) for step in steps]
+    requests = [((step,), (0,), (True,)) for step in steps]
     losses = model.training_batch_losses(requests)
     torch.testing.assert_close(losses.log_probs, state.root_log_probs)
     entropy = -torch.sum(state.root_log_probs.exp() * state.root_log_probs)
     torch.testing.assert_close(losses.entropies, entropy.expand(4))
-    assert torch.isfinite(losses.differences).all() and (losses.differences > 0).all()
-    for i, j in ((0, 1), (2, 3)):
-        assert losses.differences[i].item() != pytest.approx(losses.differences[j].item(), abs=1e-6)
     with pytest.raises(RecipeError):
-        model.training_batch_losses((((RecipeStep(frame, 4, targets, prepared, after=after_frame),), (0,), (True,), False),))
+        model.training_batch_losses((((RecipeStep(frame, 4, prepared, after=after_frame),), (0,), (True,)),))
 
 
 def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -> None:
     torch.manual_seed(43)
-    model = RecipePolicy(8, 352, compute_dtype="bfloat16", heads=11, schedule="ABCD | E")
+    model = RecipePolicy(8, 352, compute_dtype="bfloat16", heads=11, schedule="ABCD")
     frames = []
     routes = RecipeRoutes(tuple(
         RecipeAction("play_card", i, (
@@ -716,27 +553,25 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
     torch.manual_seed(236)
-    model = RecipePolicy(8, 8, critic=CriticConfig(layers=1, act_boss_heads=4))
+    model = RecipePolicy(8, 8, critic=CriticConfig(layers=1))
     actions = [RecipeAction("end_turn", 0, ())]
     if choice:
         actions.append(RecipeAction("play_card", 1, ()))
     routes = RecipeRoutes(tuple(actions))
     frame = _decode(_rows(1, 2, 3), routes)
-    targets = RecipeTargets((0,), frame.entities, (1,), (2,)) if choice else RecipeTargets((), frame.entities, ())
-    step = RecipeStep(frame, 0, targets, after=frame)
+    step = RecipeStep(frame, 0, after=frame)
     steps = (step, step) if choice else (step,)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     behavior = (-1.0,) * len(steps)
     if audit_tie:
-        scores, _, _ = _training_losses(model, steps, positions=tuple(range(len(steps))),
-                                        include_policy=(True,) * len(steps), include_difference=False)
-        behavior = tuple(score.item() for score in scores if score is not None)
+        scores, _ = _training_losses(model, steps, positions=tuple(range(len(steps))),
+                                     include_policy=(True,) * len(steps))
+        behavior = tuple(score.item() for score in scores)
     episodes = tuple(Rollout(
         steps, reward, behavior, critic_inputs=(private,) * len(steps),
         critic_credit=(CriticCreditStep(0.0, in_combat, int(in_combat)),) * len(steps),
     ) for reward in ((0.7, 0.7) if audit_tie else (0.7, 0.3)))
-    options = RLOOOptions(difference_grad_cap=0.0 if audit_tie else 0.2,
-                          max_grad_norm=0.00001, critic_max_grad_norm=0.04)
+    options = RLOOOptions(max_grad_norm=0.00001, critic_max_grad_norm=0.04)
 
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01, weight_decay=0.1))
     # Seed momentum on every parameter without altering model weights so omitted branches still receive an update.
@@ -764,19 +599,16 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
     if audit_tie:
         assert metrics.policy_objective_decision_count == 0
         assert metrics.max_behavior_log_probability_error is not None
-    # Non-expert parameters (excluding annealed-off successor params when difference is disabled) update.
+    # Non-expert parameters update via seeded momentum + gradient.
     for name, param in model.named_parameters():
         if param.requires_grad and param.numel() > 0:
-            if not options.difference_enabled and (name.startswith("successor_head.") or name == "removed"):
-                assert torch.equal(before[name], param), name
-            else:
-                assert not torch.equal(before[name], param), name
+            assert not torch.equal(before[name], param), name
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_joint_recipe_gradients_match_single_steps(precision: str) -> None:
     torch.manual_seed(42)
-    model = RecipePolicy(8, 16, compute_dtype=precision, heads=2, schedule="AB | C")
+    model = RecipePolicy(8, 16, compute_dtype=precision, heads=2, schedule="AB")
     source = RecipeOperand("source", "row", 1)
     routes = RecipeRoutes((
         RecipeAction("end_turn", 0, ()),
@@ -795,39 +627,29 @@ def test_joint_recipe_gradients_match_single_steps(precision: str) -> None:
     forced = _decode(_rows(5), RecipeRoutes((RecipeAction("use_potion", 0, ()),)))
     prepared = [model.prepare_decision(frame) for frame in (*frames, pending, forced)]
     steps = (
-        RecipeStep(frames[0], 1, RecipeTargets((0,), frames[0].entities, (1,)), prepared[0], after=frames[0]),
-        RecipeStep(frames[1], 1, RecipeTargets((0,), frames[1].entities, (1,)), prepared[1], after=frames[1]),
-        RecipeStep(frames[0], 0, RecipeTargets((0,), frames[0].entities, (1,)), prepared[0], after=frames[0]),
-        RecipeStep(pending, 1, RecipeTargets((0,), pending.entities, (1,)), prepared[2], after=pending),
-        RecipeStep(forced, 0, RecipeTargets((0,), forced.entities, (0,)), prepared[3], after=forced),
+        RecipeStep(frames[0], 1, prepared[0], after=frames[0]),
+        RecipeStep(frames[1], 1, prepared[1], after=frames[1]),
+        RecipeStep(frames[0], 0, prepared[0], after=frames[0]),
+        RecipeStep(pending, 1, prepared[2], after=pending),
+        RecipeStep(forced, 0, prepared[3], after=forced),
     )
     positions = tuple(range(len(steps)))
-    # The first pass and the action-conditioned tail have independently padded capacities.
-    work = model.training_memory_work(steps, include_policy=(True,) * len(steps),
-                                      include_difference=(True,) * len(steps))
-    assert [(item.scene_rows, item.successor_rows) for item in work] == [
-        (12, 18), (13, 19), (12, 13), (3, 4), (2, 3),
-    ]
-    def terms(*, batched: bool) -> list[tuple[torch.Tensor | None, torch.Tensor | None]]:
+    work = model.training_memory_work(steps, include_policy=(True,) * len(steps))
+    assert [item.scene_rows for item in work] == [12, 13, 12, 3, 2]
+
+    def terms(*, batched: bool) -> list[torch.Tensor]:
         if batched:
-            policy, difference, *_ = model.training_batch_losses(
-                ((steps, positions, (True,) * len(steps), True),),
-            )
-            return list(zip(policy, difference, strict=True))
+            losses = model.training_batch_losses(((steps, positions, (True,) * len(steps)),))
+            return list(losses.log_probs)
         result = []
         for position in positions:
-            policy, difference, *_ = model.training_batch_losses(
-                ((steps, (position,), (True,), True),),
-            )
-            result.append((policy[0], difference[0]))
+            losses = model.training_batch_losses(((steps, (position,), (True,)),))
+            result.append(losses.log_probs[0])
         return result
 
     def evaluate(*, batched: bool) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
         model.zero_grad(set_to_none=True)
-        components = []
-        for probability, difference in terms(batched=batched):
-            assert probability is not None and difference is not None
-            components.extend((-probability, difference))
+        components = [-probability for probability in terms(batched=batched)]
         values = torch.stack(components)
         weights = torch.linspace(0.2, 1.0, len(components), device=values.device)
         total = torch.sum(values * weights)
@@ -846,8 +668,6 @@ def test_joint_recipe_gradients_match_single_steps(precision: str) -> None:
     for name, left in actual_grads.items():
         reference = _np(expected_grads[name])
         if precision == "bfloat16" and reference.size:
-            # A batched projection rounds its full cotangent once. Separate passes
-            # round before summing, so cancellation inherits the scale of the tensor.
             tolerance = 2e-3 + np.max(np.abs(reference)) * 2**-8
             np.testing.assert_allclose(_np(left), reference, atol=tolerance, rtol=0.015, err_msg=name)
             assert np.linalg.norm(_np(left) - reference) <= 0.015 * np.linalg.norm(reference) + 1e-5, name
@@ -862,7 +682,7 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
     from kernels.torch_scene_attention import PackedSceneAttention
 
     torch.manual_seed(57)
-    model = RecipePolicy(8, 16, operations=("end_turn",), roles=(), heads=2, schedule="ABA | C", compute_dtype=dtype)
+    model = RecipePolicy(8, 16, operations=("end_turn",), roles=(), heads=2, schedule="ABA", compute_dtype=dtype)
     lengths = (9, 3, 16)
     tokens = torch.randn((len(lengths), 16, 16), dtype=dtype)
     valid = torch.arange(tokens.shape[1])[None, :] < torch.tensor(lengths)[:, None]
@@ -927,7 +747,7 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
 
 def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights() -> None:
     torch.manual_seed(123)
-    model = RecipePolicy(16, 16, compute_dtype=torch.bfloat16, heads=2, schedule="AB | C")
+    model = RecipePolicy(16, 16, compute_dtype=torch.bfloat16, heads=2, schedule="AB")
     frame = _decode(_rows(1, 2, 3, 4), RecipeRoutes((
         RecipeAction("end_turn", 0, ()),
         RecipeAction("play_card", 1, (
@@ -960,73 +780,13 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     assert bool(grads["scene_encoder.fold_projection.weight"].any())
 
 
-@pytest.mark.parametrize("schedule", ["AB | C", "AB | CD"])
-def test_independent_successor_block_isolates_final_norm_from_difference_loss(schedule: str) -> None:
-    torch.manual_seed(811)
-    model = RecipePolicy(8, 16, heads=2, schedule=schedule)
-    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
-        RecipeAction("end_turn", 0, ()),
-        RecipeAction("use_potion", 1, (RecipeOperand("source", "row", 0),)),
-    )))
-    after_frame = _decode(_rows(4, 5, 6), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
-    step = RecipeStep(frame, 1, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
-
-    def diff_only() -> torch.Tensor:
-        _, [difference], *_ = model.training_batch_losses([((step,), (0,), (False,), True)])
-        assert difference is not None
-        return difference
-
-    loss, grads = _value_and_grads(model, diff_only)
-    assert bool(torch.isfinite(loss).item())
-    # scene.final_norm belongs exclusively to policy heads; difference loss must never touch it.
-    assert bool(torch.all(grads["scene.final_norm.weight"] == 0).item())
-    for index in range(len(model.successor_head.blocks)):
-        query_grad = grads[f"successor_head.blocks.{index}.self_attention.qkv_proj.weight"].chunk(3)[0]
-        assert bool(torch.any(query_grad != 0).item())
-    assert bool(torch.any(grads["successor_head.norm.weight"] != 0).item())
-    assert bool(torch.any(grads["successor_head.out.weight"] != 0).item())
-    # Shared trunk blocks A and B still receive gradients through the successor input path.
-    assert bool(torch.any(grads["scene.blocks.0.feed_forward_in.weight"] != 0).item())
-    assert bool(torch.any(grads["scene.blocks.1.feed_forward_in.weight"] != 0).item())
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA row gather required")
-def test_repeated_cuda_rows_preserve_pcgrad_and_embedding_gradients() -> None:
-    from autospire.torch_model.layers import select_rows
-    from autospire.torch_model.recipe_policy import _embedding_rows, _PCGradSplit
-
-    base = torch.arange(32, device="cuda", dtype=torch.float32).reshape(8, 4).requires_grad_()
-    table = nn.Embedding(3, 4, device="cuda")
-    rows = torch.tensor([2, 1, 2, 6, 5, 6], dtype=torch.int32, device="cuda")
-    roles = torch.tensor([0, 1, 0, 2, 2, 2], dtype=torch.long, device="cuda")
-    policy = torch.tensor([1., 2., 3., 4.], device="cuda")
-    auxiliary = torch.tensor([-3., -4., -1., 2.], device="cuda")
-
-    def evaluate(use_cuda_gather: bool) -> tuple[torch.Tensor, ...]:
-        stats: list[torch.Tensor] = []
-        split = _PCGradSplit.apply(base, 0.2, stats)
-        assert isinstance(split, tuple)
-        left, right, _ = split
-        if use_cuda_gather:
-            values = select_rows(left, rows) + _embedding_rows(table, roles)
-            targets = select_rows(right, rows)
-        else:
-            values = left[rows] + table(roles)
-            targets = right[rows]
-        loss = (values * policy + targets * auxiliary).sum()
-        gradients = torch.autograd.grad(loss, (base, table.weight))
-        return loss, *gradients, torch.stack(stats)
-
-    torch.testing.assert_close(evaluate(True), evaluate(False))
-
-
 def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> None:
     torch.manual_seed(20261218)
-    model = RecipePolicy(8, 16, heads=2, schedule="AB | C")
+    model = RecipePolicy(8, 16, heads=2, schedule="AB")
     frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
-    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
+    step = RecipeStep(frame, 0, after=frame)
     assert not step.has_choice
-    requests = (((step,), (0,), (False,), False),)
+    requests = (((step,), (0,), (False,)),)
     inputs = (CriticInputs(frame.revision, None, None, None, None, None),)
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
@@ -1035,11 +795,11 @@ def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> Non
 
     def objective(critic_trunk_grad_scale: float | None = None) -> torch.Tensor:
         losses = forward() if critic_trunk_grad_scale is None else forward(critic_trunk_grad_scale=critic_trunk_grad_scale)
-        assert not len(losses.log_probs) and not len(losses.differences)
+        assert not len(losses.log_probs)
         assert losses.critic_logits is not None
         torch.testing.assert_close(losses.critic_logits, frozen)
         return torch.nn.functional.binary_cross_entropy_with_logits(
-            losses.critic_logits.float(), torch.tensor([[0.2, 0.3, 0.4]]),
+            losses.critic_logits.float(), torch.tensor([[0.2, 0.3, 0.4, 0.5]]),
         ).sum()
 
     _, full = _value_and_grads(model, lambda: objective(critic_trunk_grad_scale=1.0))
@@ -1050,190 +810,18 @@ def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> Non
         assert full[name].count_nonzero(), name
         torch.testing.assert_close(half[name], full[name] * 0.5, atol=1e-10, rtol=1e-5)
         assert disabled[name].count_nonzero() == 0, name
-    assert full["critic.readout.weight"].count_nonzero()
+    assert full["critic.readout_between.weight"].count_nonzero()
     for name, gradient in full.items():
         if name.startswith("critic."):
             torch.testing.assert_close(half[name], gradient)
             torch.testing.assert_close(disabled[name], gradient)
 
 
-def test_joint_pcgrad_excludes_critic_from_projection_and_reports_scaled_gradient() -> None:
-    from autospire.torch_model.recipe_policy import _PCGradSplit, _ScaleGrad
-
-    base = torch.tensor([[2., 3.]], requires_grad=True)
-    stats: list[torch.Tensor] = []
-    policy, successor, critic = _PCGradSplit.apply(base, 0.2, stats)
-    scaled = _ScaleGrad.apply(critic, 0.5)
-    assert scaled.data_ptr() == base.data_ptr()
-    torch.autograd.backward(
-        (policy, successor, scaled),
-        (torch.tensor([[5., 0.]]), torch.tensor([[-8., 8.]]), torch.tensor([[-10., 20.]])),
-    )
-    # PCGrad removes the conflicting x component and caps y at 1. The scaled
-    # Critic gradient (-5, 10) then cancels policy x, without changing the cap.
-    torch.testing.assert_close(base.grad, torch.tensor([[0., 11.]]))
-    assert stats[0][1] == 1 and stats[0][3].item() == pytest.approx(0.2)
-
-    # A forced decision in its own batch still receives Critic supervision.
-    base.grad = None
-    _, successor, critic = _PCGradSplit.apply(base, 0.2, stats)
-    (successor.sum() + _ScaleGrad.apply(critic, 0.5).sum()).backward()
-    torch.testing.assert_close(base.grad, torch.full_like(base, 0.5))
-
-
-@pytest.mark.parametrize("scale", [1e-8, 1e-7, 1., 1e3])
-def test_pcgrad_projection_and_telemetry_are_scale_invariant_for_active_groups(scale: float) -> None:
-    from autospire.torch_model.recipe_policy import _PCGradSplit
-
-    policy = torch.tensor([[3., 4.], [5., 0.], [10., 0.], [0., 0.], [3., 4.]]) * scale
-    successor = torch.tensor([[-3., -4.], [-3., 4.], [1.5, 0.], [3., 4.], [0., 0.]]) * scale
-    grads: list[torch.Tensor] = []
-    reports: list[torch.Tensor] = []
-    for pol, succ in zip(policy, successor, strict=True):
-        base = torch.zeros_like(pol, requires_grad=True)
-        branches = _PCGradSplit.apply(base, 0.2, reports)
-        torch.autograd.backward(branches[:2], (pol, succ))
-        assert base.grad is not None
-        grads.append(base.grad)
-
-    # The antiparallel component vanishes. The oblique vector keeps only y, capped at 1.
-    # The aligned vector is already below the cap. Compare in units of the input scale.
-    expected = torch.tensor([[3., 4.], [5., 1.], [11.5, 0.], [0., 0.], [3., 4.]])
-    torch.testing.assert_close(torch.stack(grads) / scale, expected, rtol=1e-6, atol=1e-6)
-    torch.testing.assert_close(torch.stack(reports), torch.tensor([
-        [-1., 1., 1., 0., 1.], [-0.6, 1., 1., 0.2, 1.], [1., 0., 0.15, 0.15, 1.],
-        [0.] * 5, [0.] * 5,
-    ]), rtol=1e-6, atol=1e-6)
-
-
-def test_pcgrad_distinguishes_roundoff_from_orthogonal_signal_at_unequal_scales() -> None:
-    from autospire.torch_model.recipe_policy import _PCGradSplit
-
-    policy = torch.zeros(7, 256)
-    policy[:, 0] = torch.tensor([3e-7, 1e-7, 3e-7, 3e-7, 3e-7, 1.5e-8, 1.5e-8])
-    policy[4, 1] = 4e-7
-    successor = torch.zeros_like(policy)
-    successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1.5000006, -1e-8, 1e-8])
-    successor[2:4, 1] = torch.tensor([3e-8, 1.5e-6])
-    successor[4, 1] = -1.9999996
-    grads: list[torch.Tensor] = []
-    reports: list[torch.Tensor] = []
-    for pol, succ in zip(policy, successor, strict=True):
-        base = torch.zeros_like(pol, requires_grad=True)
-        branches = _PCGradSplit.apply(base, 0.2, reports)
-        torch.autograd.backward(branches[:2], (pol, succ))
-        assert base.grad is not None
-        grads.append(base.grad)
-
-    # Resolve even a y component below one ULP of x. The reporting threshold
-    # does not permit a weak opposing gradient to push against the policy.
-    expected = policy.clone()
-    expected[2:4, 1] = torch.tensor([3e-8, 6e-8])
-    # For the oblique policy, keep both components of the capped (-4, 3) direction.
-    expected[4, :2] += torch.tensor([-8e-8, 6e-8])
-    expected[6, 0] *= 1.2
-    torch.testing.assert_close(torch.stack(grads), expected, rtol=1e-6, atol=0.)
-    stats = torch.stack(reports)
-    torch.testing.assert_close(stats[:5, 3], torch.tensor([0., 0., 0.1, 0.2, 0.2]), rtol=1e-6, atol=0.)
-    torch.testing.assert_close(stats[5:], torch.zeros(2, 5))
-
-
-def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemetry() -> None:
-
-    from autospire.config import CriticConfig
-    from autospire.torch_model.recipe_policy import _PCGradSplit
-    from autospire.training._support import memory_active
-    from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
-
-    # Direct mathematical verification of Asymmetric PCGrad + Relative Gradient Norm Cap.
-    base = torch.tensor([[1.0, 2.0, 3.0, 4.0]], requires_grad=True)
-    g_pol = torch.tensor([[3.0, 4.0, 0.0, 0.0]])  # ||g_pol|| = 5.0
-    # Conflicting g_aux with large magnitude (dot = -15 - 16 = -31 < 0, ||g_aux|| >> 5).
-    g_aux = torch.tensor([[-5.0, -4.0, 6.0, 8.0]])
-    stats_sink: list[torch.Tensor] = []
-    split = _PCGradSplit.apply(base, 0.2, stats_sink)
-    assert isinstance(split, tuple)
-    (torch.sum(split[0] * g_pol) + torch.sum(split[1] * g_aux)).backward()
-    assert base.grad is not None
-    g_base = base.grad.detach()
-    g_eff = g_base - g_pol
-    # 1. Conflict removed: dot(g_eff, g_pol) >= 0.
-    assert torch.sum(g_eff * g_pol).item() >= -1e-5
-    # 2. Norm capped: ||g_eff|| <= cap * ||g_pol||.
-    pol_norm = torch.linalg.vector_norm(g_pol).item()
-    eff_norm = torch.linalg.vector_norm(g_eff).item()
-    assert eff_norm == pytest.approx(0.2 * pol_norm, rel=1e-4)
-    # 3. Telemetry recorded: [cos, conflict, raw_ratio, eff_ratio, count].
-    assert len(stats_sink) == 1
-    s_vals = _np(stats_sink[0])
-    assert s_vals[0] < 0.0  # negative raw cosine
-    assert s_vals[1] == pytest.approx(1.0)  # conflict occurred
-    assert s_vals[2] > 2.0  # raw ratio > 2
-    assert s_vals[3] == pytest.approx(0.2, rel=1e-4)  # effective ratio capped
-    assert s_vals[4] == pytest.approx(1.0)  # active batch count
-
-    # When g_pol == 0, trunk receives zero push from g_aux.
-    base_zero = torch.tensor([[1.0, 2.0, 3.0, 4.0]], requires_grad=True)
-    zero_sink: list[torch.Tensor] = []
-    split_zero = _PCGradSplit.apply(base_zero, 0.2, zero_sink)
-    assert isinstance(split_zero, tuple)
-    torch.sum(split_zero[1] * g_aux).backward()
-    assert base_zero.grad is not None
-    assert bool(torch.all(base_zero.grad == 0).item())
-    assert len(zero_sink) == 1 and _np(zero_sink[0])[4] == pytest.approx(0.0)
-
-    # End-to-end RLOO update populates PCGrad telemetry and respects difference_grad_cap=0.
-    torch.manual_seed(812)
-    model = RecipePolicy(8, 16, heads=2, schedule="AB | C", critic=CriticConfig(act_boss_heads=4))
-    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
-        RecipeAction("end_turn", 0, ()),
-        RecipeAction("use_potion", 1, ()),
-    )))
-    after_frame = _decode(_rows(4, 5, 6), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
-    step0 = RecipeStep(frame, 0, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
-    step1 = RecipeStep(frame, 1, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
-    state = _decide(model, frame)
-    lp0, lp1 = state.root_log_probs[0].item(), state.root_log_probs[1].item()
-    private = CriticInputs(frame.revision, None, None, None, None, None)
-    credit = (CriticCreditStep(0.0, False, 0),)
-    group = (
-        Rollout((step0,), 1.0, (lp0,), critic_inputs=(private,), critic_credit=credit),
-        Rollout((step1,), 0.0, (lp1,), critic_inputs=(private,), critic_credit=credit),
-    )
-    budget = memory_active() + (128 << 20)
-
-    metrics = train_rloo(
-        model, make_optimizer(model, OptimizerConfig(learning_rate=0.01)), (group,),
-        options=RLOOOptions(difference_grad_cap=0.2),
-        training_memory_budget_bytes=budget,
-    )
-    assert metrics.did_update and metrics.difference_decision_count == 2
-    assert metrics.difference_grad_cos is not None
-    assert metrics.difference_grad_conflict_fraction is not None
-    assert metrics.difference_grad_raw_ratio is not None
-    assert metrics.difference_grad_effective_ratio is not None
-    assert metrics.difference_grad_effective_ratio <= 0.2001
-
-    # difference_grad_cap=0 disables successor pass and skips EMA advance.
-    ema_before = model.scene_ema_parameters()
-    disabled = train_rloo(
-        model, make_optimizer(model, OptimizerConfig(learning_rate=0.01)), (group,),
-        options=RLOOOptions(difference_grad_cap=0.0),
-        training_memory_budget_bytes=budget,
-    )
-    assert disabled.did_update and disabled.difference_decision_count == 0
-    assert disabled.difference_loss == 0.0
-    assert disabled.difference_grad_cos is None
-    ema_after = model.scene_ema_parameters()
-    for key in ema_before:
-        assert torch.equal(ema_before[key], ema_after[key]), key
-
-
 def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
     import autospire.torch_model.sampling_policy as sp
 
     torch.manual_seed(909)
-    model = RecipePolicy(8, 16, heads=2, schedule="A | B")
+    model = RecipePolicy(8, 16, heads=2, schedule="A")
     frames = [
         _decode(_rows(0, 1), RecipeRoutes((
             RecipeAction("end_turn", 0, ()),
@@ -1348,17 +936,17 @@ def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.Monke
         for size in (1, 2, 3)
     ]
     steps = [
-        RecipeStep(frame, i, RecipeTargets((), frame.entities, ()), after=frame, character=characters[i])
+        RecipeStep(frame, i, after=frame, character=characters[i])
         for i, frame in enumerate(frames)
     ]
     order = (2, 0, 1)
     states = model.decisions(tuple(model.prepare_decision(frames[i], character=characters[i]) for i in order))
     expected_lp = torch.stack([state.root_log_probs[i] for i, state in zip(order, states, strict=True)])
     expected_entropy = torch.stack([-(s.root_log_probs.exp() * s.root_log_probs).sum() for s in states])
-    parameters = (model.action_head.scorer_out.weight, model.scene_summary)
+    parameters = (model.scene_action_heads["meta"].scorer_out.weight, model.scene_summary)
     expected_grads = torch.autograd.grad((expected_lp + expected_entropy).sum(), parameters)
 
-    requests = [(steps, order, (True, True, True), False)]
+    requests = [(steps, order, (True, True, True))]
     if not use_slab:
         monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
     prepared = model.prepare_training_batch(requests)
@@ -1382,7 +970,8 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
     # Inflate action scorer output weights to produce large raw logits that test softcap saturation.
     with torch.no_grad():
         for model in (uncapped, capped):
-            model.action_head.scorer_out.weight.mul_(40.0)
+            for head in model.scene_action_heads.values():
+                head.scorer_out.weight.mul_(40.0)
 
     frame = _decode(
         _rows(0, 1, 2),
@@ -1402,9 +991,9 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
     ordinal_arr, sampled_lp = capped.sample_roots_arrays((capped_state,), (key,))
     ordinal = int(ordinal_arr[0].item())
     expected_lp = sampled_lp[0].item()
-    step = RecipeStep(frame, ordinal, RecipeTargets((), frame.entities, ()), after=frame)
-    [train_lp], _, [train_ent], *_ = capped.training_batch_losses([((step,), (0,), (True,), False)])
-    assert train_lp is not None and train_ent is not None
+    step = RecipeStep(frame, ordinal, after=frame)
+    losses = capped.training_batch_losses([((step,), (0,), (True,))])
+    train_lp, train_ent = losses.log_probs[0], losses.entropies[0]
     assert float(train_lp.item()) == pytest.approx(expected_lp, abs=1e-5)
     root_lp = capped_state.root_log_probs
     expected_ent = float(-torch.sum(torch.exp(root_lp) * root_lp).item())
@@ -1419,7 +1008,7 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     torch.manual_seed(4242)
     experts = CharacterExpertsConfig(layers="[C-D]", shared_width=16, expert_width=16)
     model = RecipePolicy(
-        16, 32, heads=4, schedule="[A-D] | E",
+        16, 32, heads=4, schedule="[A-D]",
         compute_dtype=precision, character_experts=experts,
     )
     muon_names = muon_parameter_names(model)
@@ -1490,10 +1079,9 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     tol = 1e-5 if precision == "float32" else 2e-3
     for i, (frame, item, online_state) in enumerate(zip(frames, prepared, mixed_states, strict=True)):
         step = RecipeStep(
-            frame, 0, RecipeTargets((0,), frame.entities, (0,)), item, after=frame, character=batch_chars[i],
+            frame, 0, item, after=frame, character=batch_chars[i],
         )
-        [train_lp], *_ = model.training_batch_losses([((step,), (0,), (True,), False)])
-        assert train_lp is not None
+        train_lp = model.training_batch_losses([((step,), (0,), (True,))]).log_probs[0]
         assert float(train_lp.item()) == pytest.approx(float(online_state.root_log_probs[0].item()), abs=tol)
 
 
@@ -1511,8 +1099,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         layers="[C-D]", shared_width=16, expert_width=16, characters=("Ironclad", "Silent", "Defect"),
     )
     model = RecipePolicy(
-        16, 32, heads=4, schedule="[A-D] | E",
-        compute_dtype="bfloat16", character_experts=experts, critic=CriticConfig(act_boss_heads=4),
+        16, 32, heads=4, schedule="[A-D]",
+        compute_dtype="bfloat16", character_experts=experts, critic=CriticConfig(),
     )
     # Give all experts non-zero initial weights so weight decay would visibly shrink any untouched expert!
     with torch.no_grad():
@@ -1544,7 +1132,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
             prep = model.prepare_decision(frame, character=character)
             state, = model.decisions((prep,))
             step = RecipeStep(
-                frame, idx % 2, RecipeTargets((0,), frame.entities, (0,)), prep,
+                frame, idx % 2, prep,
                 after=frame, character=character,
             )
             rollouts.append(Rollout(
@@ -1619,7 +1207,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     before_r3 = {char: snapshot_expert(char) for char in ("Ironclad", "Silent", "Defect")}
     metrics3 = train_rloo(
         model, optimizer, [make_group("CHARACTER.IRONCLAD", (0.5, 0.5))],
-        options=RLOOOptions(difference_grad_cap=0.0, behavior_log_probability_tolerance=5e-3),
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics3.did_update
@@ -1780,52 +1368,46 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
 
     torch.manual_seed(314)
     model = RecipePolicy(8, 8)
-    model.advance_scene_ema(0.5)
     routes = RecipeRoutes((
         RecipeAction("end_turn", 0, ()),
         RecipeAction("play_card", 1, (RecipeOperand("source", "row", 0),)),
     ))
     frame = _decode(_rows(1, 2, 3), routes)
-    targets = RecipeTargets((0, 1), frame.entities, (1, 2), (2,))
     forced = _decode(_rows(4, 5), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
     steps = (
-        RecipeStep(frame, 1, targets, after=frame),
-        RecipeStep(forced, 0, RecipeTargets((), forced.entities, ()), after=forced),
-        RecipeStep(forced, 0, RecipeTargets((0,), forced.entities, (1,)), after=forced),
-        RecipeStep(frame, 0, targets, after=frame),
+        RecipeStep(frame, 1, after=frame),
+        RecipeStep(forced, 0, after=forced),
+        RecipeStep(forced, 0, after=forced),
+        RecipeStep(frame, 0, after=frame),
     )
-    requests = ((steps, (0, 1, 2, 3), tuple(step.has_choice for step in steps), True),)
+    requests = ((steps, (0, 1, 2, 3), tuple(step.has_choice for step in steps)),)
     private = (CriticInputs(frame.revision, None, None, None, None, None),) * len(steps)
     with torch.no_grad():
         frozen = model.training_critic_values(requests, critic_inputs=private)
         actor = model.training_batch_losses(requests)
         assert len(actor.log_probs) == len(actor.entropies) == 2
-        assert len(actor.differences) == 3
 
     def run_once(*, use_prepared: bool) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
         model.zero_grad(set_to_none=True)
-        stats_sink: list[torch.Tensor] = []
         prepared = model.prepare_training_batch(requests, critic_inputs=private) if use_prepared else None
         with patch.object(model.scene, "packed", wraps=model.scene.packed) as forward:
             losses = model.training_batch_losses(
-                requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink, prepared=prepared,
+                requests, prepared=prepared,
                 critic_inputs=private,
             )
             assert forward.call_count == 1
-        log_probs, differences, entropies, logits, *_ = losses
+        log_probs, entropies, logits = losses.log_probs, losses.entropies, losses.critic_logits
         assert logits is not None
         torch.testing.assert_close(logits, frozen)
         torch.testing.assert_close(log_probs, actor.log_probs)
-        torch.testing.assert_close(differences, actor.differences)
         torch.testing.assert_close(entropies, actor.entropies)
-        total = log_probs.sum() + differences.sum() + entropies.sum() + logits.square().mean()
+        total = log_probs.sum() + entropies.sum() + logits.square().mean()
         total.backward()
         grads = {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
         outputs = (
             log_probs.detach().clone(),
-            differences.detach().clone(),
             entropies.detach().clone(),
-            torch.stack(stats_sink).detach().clone(), logits.detach(),
+            logits.detach(),
         )
         return outputs, grads
 
@@ -1867,11 +1449,11 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
     assert not torch.allclose(s_base.context_tokens, s_alt.context_tokens, atol=1e-5)
 
     # Critic logits must also respond to preview changes and receive non-zero gradients.
-    step_base = RecipeStep(base, 0, RecipeTargets((), base.entities, ()), after=base)
-    step_alt = RecipeStep(altered, 0, RecipeTargets((), altered.entities, ()), after=altered)
+    step_base = RecipeStep(base, 0, after=base)
+    step_alt = RecipeStep(altered, 0, after=altered)
     ci = CriticInputs("r", None, None, None, None, None)
-    losses_base = model.training_batch_losses([((step_base,), (0,), (True,), False)], critic_inputs=(ci,))
-    losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,), False)], critic_inputs=(ci,))
+    losses_base = model.training_batch_losses([((step_base,), (0,), (True,))], critic_inputs=(ci,))
+    losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,))], critic_inputs=(ci,))
     assert losses_base.critic_logits is not None and losses_alt.critic_logits is not None
     assert not torch.allclose(losses_base.critic_logits, losses_alt.critic_logits, atol=1e-5)
 
@@ -2002,10 +1584,10 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
             return choice[0], choice[1]
 
     action_index, online_logp = asyncio.run(run())
-    step = _self_step(frame, action_index, pairs=((0, 0),), prepared=learner.prepare_decision(frame))
+    step = _self_step(frame, action_index, prepared=learner.prepare_decision(frame))
     with torch.no_grad():
         offline_logp = float(learner.training_batch_losses(
-            (((step,), (0,), (True,), False),),
+            (((step,), (0,), (True,)),),
         ).log_probs[0].item())
     assert online_logp == pytest.approx(offline_logp, abs=1e-6)
 
@@ -2017,27 +1599,22 @@ def test_sampling_policy_excludes_training_modules_and_strictly_loads_checkpoint
     torch.manual_seed(202612)
     experts = CharacterExpertsConfig(layers="B", shared_width=8, expert_width=8, characters=("Ironclad", "Silent"))
     full = RecipePolicy(
-        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB | C",
+        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB",
         critic=CriticConfig(layers=2), critic_move_count=5, character_experts=experts,
     )
     actor = SamplingPolicy(
-        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB | C",
+        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB",
         character_experts=experts,
     )
 
-    forbidden_prefixes = ("critic.", "successor_head.", "scene_encoder_ema.")
     actor_keys = set(actor.state_dict())
     assert actor_keys
-    assert not any(k.startswith(forbidden_prefixes) or k == "removed" for k in actor_keys)
+    assert not any(k.startswith("critic.") for k in actor_keys)
     assert not hasattr(actor, "critic")
-    assert not hasattr(actor, "successor_head")
-    assert not hasattr(actor, "removed")
     assert actor.active_parameter_count() < full.active_parameter_count()
 
-    # Load full training checkpoint state_dict (plus EMA keys) into SamplingPolicy.
+    # Load full training checkpoint state_dict into SamplingPolicy.
     checkpoint_weights = dict(full.state_dict())
-    for k, v in full.scene_ema_parameters().items():
-        checkpoint_weights[f"scene_encoder_ema.{k}"] = v
     actor.load_weights(checkpoint_weights)
     assert set(actor.state_dict()) == actor_keys
 
@@ -2053,8 +1630,6 @@ def test_sampling_policy_excludes_training_modules_and_strictly_loads_checkpoint
     # Unknown or typo keys must be strictly rejected.
     with pytest.raises(RuntimeError, match="Unexpected key"):
         actor.load_weights({**checkpoint_weights, "unknown_typo.weight": torch.zeros(1)})
-    with pytest.raises(RuntimeError, match="Unexpected key"):
-        actor.load_weights({**checkpoint_weights, "removed_extra": torch.zeros(1)})
 
     # Missing inference keys must be strictly rejected.
     missing = {k: v for k, v in checkpoint_weights.items() if k != "scene_summary"}

@@ -18,7 +18,7 @@ def _policy() -> RecipePolicy:
     from autospire.representation.scene_schema import OPERATIONS, ROLES
 
     return RecipePolicy(
-        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C",
+        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB",
         heads=2, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
     )
 
@@ -28,7 +28,7 @@ def _step() -> RecipeStep:
 
     actions = (RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))
     before = native_decision("r0", [[1], [2]], actions=actions)
-    after = native_decision("r1", [[1], [2]], actions=actions, previous=before, pairs=((0, 1),))
+    after = native_decision("r1", [[1], [2]], actions=actions)
     return native_step(before, after, 0)
 
 
@@ -38,8 +38,6 @@ class _WeightCasts(TorchDispatchMode):
     def __init__(self, policy: RecipePolicy | TransformerStack) -> None:
         super().__init__()
         self.sources = {p.data_ptr() for p in policy.parameters()}
-        if isinstance(policy, RecipePolicy) and policy.successor_head._teacher is not None:
-            self.sources.update(p.data_ptr() for p in policy.successor_head._teacher.entities.parameters())
         self.concatenated: list[torch.Tensor] = []
         self.casts: list[torch.Size] = []
 
@@ -60,22 +58,15 @@ class _WeightCasts(TorchDispatchMode):
 def _forwards(policy: RecipePolicy, step: RecipeStep) -> tuple[torch.Tensor, ...]:
     decision = policy.decisions((policy.prepare_decision(step.decision),))[0]
     logits = policy.training_critic_values(
-        (((step,), (0,), (False,), False),),
+        (((step,), (0,), (False,)),),
         critic_inputs=(CriticInputs(step.decision.revision, None, None, None, None, None),),
     )
-    from autospire.torch_model.successor import prepare_teacher_targets
-
-    targets = policy.successor_head.targets_from_prepared(
-        prepare_teacher_targets((step,), scene_encoder=policy.scene_encoder, device=policy.device),
-        entities=policy.entities, scene_encoder=policy.scene_encoder, removed=policy.removed, device=policy.device,
-    )
-    return decision.root_log_probs, logits, decision.context_tokens, targets
+    return decision.root_log_probs, logits, decision.context_tokens
 
 
 def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
     policy, step = _policy(), _step()
     keys = set(policy.state_dict())
-    policy.scene_ema_parameters()
     with torch.no_grad(), _WeightCasts(policy) as eager:
         reference = _forwards(policy, step)
     assert (32, 16) in eager.casts and (48, 16) in eager.casts
@@ -129,39 +120,6 @@ def test_migration_rebuilds_active_cache_on_destination() -> None:
     assert projection is not None and projection.device == policy.device
 
 
-def test_ema_refreshes_and_restores_embedding_in_place() -> None:
-    from autospire.torch_model.successor import prepare_teacher_targets
-
-    policy, step = _policy(), _step()
-    snapshot = policy.scene_ema_parameters()
-    teacher = policy.successor_head._teacher
-    assert teacher is not None
-    cache = teacher.entities._embedding_buf.tensor
-    assert cache is not None
-    prepared = prepare_teacher_targets((step,), scene_encoder=policy.scene_encoder, device=policy.device)
-    before = policy.successor_head.targets_from_prepared(
-        prepared, entities=policy.entities, scene_encoder=policy.scene_encoder,
-        removed=policy.removed, device=policy.device,
-    )
-    with torch.no_grad():
-        policy.entities.embedding.weight.add_(1)
-    policy.advance_scene_ema(0.5)
-    assert teacher.entities._embedding_buf.tensor is cache
-    torch.testing.assert_close(cache, (snapshot["entities.embedding.weight"] + 0.5).bfloat16())
-    after = policy.successor_head.targets_from_prepared(
-        prepared, entities=policy.entities, scene_encoder=policy.scene_encoder,
-        removed=policy.removed, device=policy.device,
-    )
-    assert not torch.equal(before, after)
-    policy.load_scene_ema_parameters(snapshot)
-    assert teacher.entities._embedding_buf.tensor is cache
-    restored = policy.successor_head.targets_from_prepared(
-        prepared, entities=policy.entities, scene_encoder=policy.scene_encoder,
-        removed=policy.removed, device=policy.device,
-    )
-    torch.testing.assert_close(restored, before)
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
@@ -172,11 +130,10 @@ def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pyte
     from autospire.representation.scene_schema import OPERATIONS, ROLES
 
     policy = RecipePolicy(
-        32, 64, operations=OPERATIONS, roles=ROLES, schedule="AB | C",
+        32, 64, operations=OPERATIONS, roles=ROLES, schedule="AB",
         heads=4, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
     ).cuda().eval()
     step = _step()
-    policy.scene_ema_parameters()
 
     async def exercise() -> None:
         async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128, concurrency=1) as actor:
@@ -297,7 +254,7 @@ def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_expe
 
     experts = CharacterExpertsConfig("AB", 8, 8, ("Ironclad", "Silent")) if use_experts else None
     policy = RecipePolicy(
-        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C",
+        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB",
         heads=2, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
         character_experts=experts,
     )

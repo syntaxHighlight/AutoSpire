@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
@@ -15,7 +15,6 @@ from autospire.recipes import (
     BorrowedRecipeRows,
     DecisionRecipes,
     RecipeAction,
-    RecipeContinuity,
     RecipeError,
     RecipeOperand,
     RecipeRelation,
@@ -66,38 +65,6 @@ class _Edges(Sequence[RecipeRelation]):
             RELATIONS[int(self.kind[index])],
             None if pos < 0 else pos,
         )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Sequence) or isinstance(other, (str, bytes)):
-            return NotImplemented
-        return tuple(self) == tuple(other)
-
-    def __hash__(self) -> int:
-        return hash(tuple(self))
-
-
-class NativePairs(Sequence[tuple[int, int]]):
-    """Expose diagnostic index pairs lazily. Training reads only the compiled columns."""
-
-    __slots__ = ("first", "second")
-
-    def __init__(self, first: np.ndarray, second: np.ndarray) -> None:
-        self.first, self.second = first, second
-
-    def __len__(self) -> int:
-        return self.first.size
-
-    def __iter__(self) -> Iterator[tuple[int, int]]:
-        return zip(self.first.tolist(), self.second.tolist(), strict=True)
-
-    @overload
-    def __getitem__(self, index: int) -> tuple[int, int]: ...
-    @overload
-    def __getitem__(self, index: slice) -> tuple[tuple[int, int], ...]: ...
-    def __getitem__(self, index: int | slice) -> tuple[int, int] | tuple[tuple[int, int], ...]:
-        if isinstance(index, slice):
-            return tuple(self[i] for i in range(*index.indices(len(self))))
-        return int(self.first[index]), int(self.second[index])
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Sequence) or isinstance(other, (str, bytes)):
@@ -203,15 +170,8 @@ class BorrowedFrame:
         edges = _Relations(self, int(self._raw.edge_count))
         routes = RecipeRoutes(_Actions(self, int(self._raw.operation_count)))
         return DecisionRecipes(
-            revision, rows, self._sections(), edges, routes, native_observed=None, native_frame=self,
+            revision, rows, None, edges, routes, native_frame=self,
         )
-
-    def continuity(self, previous: str, revision: str) -> RecipeContinuity:
-        col9 = self.column(9)
-        removed = tuple(col9.tolist()) if col9.size else ()
-        column = self.column(8)
-        pairs = NativePairs(column[::2], column[1::2]) if column.size else ()
-        return RecipeContinuity(previous, revision, pairs, removed)
 
     def critic(self, revision: str) -> CriticInputs:
         if not self._raw.has_critic:

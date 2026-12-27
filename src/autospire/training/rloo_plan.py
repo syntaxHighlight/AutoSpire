@@ -19,8 +19,6 @@ from autospire.training.batching import (
     joint_feature_columns,
 )
 from autospire.training.rloo_math import (
-    AuxiliaryEpisode,
-    PlannedEpisode,
     PreparedEpisode,
     RLOOError,
     TrainingLossRequest,
@@ -29,37 +27,24 @@ from autospire.training.rloo_math import (
 
 @dataclass(frozen=True, slots=True)
 class Block:
-    episode: PlannedEpisode[RecipeStep]
+    episode: PreparedEpisode[RecipeStep]
     positions: tuple[int, ...]
 
     @property
     def has_actor_signal(self) -> bool:
-        if isinstance(self.episode, AuxiliaryEpisode):
-            return any(self.episode.covered[position] for position in self.positions)
         return any(
-            self.episode.covered[position] or (self.episode.policy_signal and self.episode.choices[position])
+            self.episode.policy_signal and self.episode.choices[position]
             for position in self.positions
         )
 
     @property
     def has_signal(self) -> bool:
-        return (
-            (isinstance(self.episode, PreparedEpisode) and self.episode.critic is not None)
-            or self.has_actor_signal
-        )
+        return self.episode.critic is not None or self.has_actor_signal
 
     @property
     def request(self) -> TrainingLossRequest[RecipeStep]:
-        if isinstance(self.episode, AuxiliaryEpisode):
-            choices = (False,) * len(self.positions)
-        else:
-            choices = tuple(self.episode.choices[position] for position in self.positions)
-        return (
-            self.episode.steps,
-            self.positions,
-            choices,
-            any(self.episode.covered[position] for position in self.positions),
-        )
+        choices = tuple(self.episode.choices[position] for position in self.positions)
+        return (self.episode.steps, self.positions, choices)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +106,7 @@ class RoundWork:
 def private_inputs(blocks: Sequence[Block]) -> tuple[CriticInputs, ...]:
     out: list[CriticInputs] = []
     for block in blocks:
-        if isinstance(block.episode, AuxiliaryEpisode) or (data := block.episode.critic) is None:
+        if (data := block.episode.critic) is None:
             continue
         if len(block.positions) == len(block.episode.steps):
             out.extend(data.inputs)
@@ -132,19 +117,14 @@ def private_inputs(blocks: Sequence[Block]) -> tuple[CriticInputs, ...]:
 
 
 def round_work(
-    model: RecipePolicy, episodes: Sequence[PlannedEpisode[RecipeStep]], memory: RecipeTrainingMemory,
+    model: RecipePolicy, episodes: Sequence[PreparedEpisode[RecipeStep]], memory: RecipeTrainingMemory,
 ) -> RoundWork:
     blocks = []
     for episode in episodes:
-        if isinstance(episode, AuxiliaryEpisode):
-            positions = tuple(i for i, covered in enumerate(episode.covered) if covered)
-        elif episode.critic is not None:
+        if episode.critic is not None:
             positions = tuple(range(len(episode.steps)))
         else:
-            positions = tuple(
-                i for i, (choice, covered) in enumerate(zip(episode.choices, episode.covered, strict=True))
-                if choice or covered
-            )
+            positions = tuple(i for i, choice in enumerate(episode.choices) if choice)
         if positions:
             blocks.append(Block(episode, positions))
     blocks.sort(key=lambda block: block.episode.index)
@@ -154,19 +134,15 @@ def round_work(
     runs = [block.episode for block in blocks]
     count = sum(len(e.steps) for e in runs)
     choices = np.fromiter(
-        chain.from_iterable(
-            (False,) * len(e.steps) if isinstance(e, AuxiliaryEpisode) else e.choices
-            for e in runs
-        ),
+        chain.from_iterable(e.choices for e in runs),
         dtype=np.bool_,
         count=count,
     )
-    covered = np.fromiter(chain.from_iterable(e.covered for e in runs), dtype=np.bool_, count=count)
     records = [step.planning for e in runs for step in e.steps]
-    shapes = model.training_memory_columns(records, choices, covered)
+    shapes = model.training_memory_columns(records, choices)
     private = []
     for episode in runs:
-        if isinstance(episode, AuxiliaryEpisode) or episode.critic is None:
+        if episode.critic is None:
             continue
         for step, item in zip(episode.steps, episode.critic.inputs, strict=True):
             native = step.scene._native
@@ -174,10 +150,10 @@ def round_work(
             private.append(item.planning(hidden_map_count=native._raw.critic_hidden_map_count))
     if private:
         targets = np.repeat(
-            [isinstance(e, PreparedEpisode) and e.critic is not None for e in runs],
+            [e.critic is not None for e in runs],
             [len(e.steps) for e in runs],
         )
-        forced = targets & ~(choices | covered)
+        forced = targets & ~choices
         add_critic_columns(shapes, private, targets, forced)
 
     work = []
@@ -195,7 +171,7 @@ def _actor_groups(work: Sequence[RecipeEpisodeWork]) -> list[Column]:
     for item in work:
         episode = item.block.episode
         chosen = np.asarray(item.block.positions, dtype=np.int64)
-        private = isinstance(episode, PreparedEpisode) and episode.critic is not None
+        private = episode.critic is not None
         groups.setdefault(private, []).append(chosen + item.start)
     return [np.concatenate(parts) for parts in groups.values()]
 
@@ -230,7 +206,7 @@ def _critic_features(shapes: Column) -> tuple[float, float, float]:
 
 
 def plan_recipe_update(
-    model: RecipePolicy, episodes: Sequence[PlannedEpisode[RecipeStep]], *, memory: RecipeTrainingMemory,
+    model: RecipePolicy, episodes: Sequence[PreparedEpisode[RecipeStep]], *, memory: RecipeTrainingMemory,
     budget_bytes: int, optimizer_peak_bytes: int, visible_bytes: int = 0,
     precomputed_work: RoundWork | None = None,
 ) -> RecipeMemoryPlan:

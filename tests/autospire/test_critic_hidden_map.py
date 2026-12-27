@@ -44,10 +44,10 @@ def _check_plan(model: RecipePolicy, steps: tuple[RecipeStep, ...]) -> tuple[Cri
         inputs.append(frame.critic(step.decision.revision))
     private = tuple(inputs)
     episode = PreparedEpisode(
-        0, steps, tuple(step.has_choice for step in steps), (False,) * len(steps),
+        0, steps, tuple(step.has_choice for step in steps),
         (0.0,) * len(steps), 1.0, True,
         CriticEpisodeData(
-            private, (), (False, False, False), milestone_value_weights(), 0.0, 0.0,
+            private, (), (False, False, False, False), milestone_value_weights(), 0.0, 0.0,
         ),
     )
     shapes = round_work(model, [episode], model.training_memory(0, 0)).shapes
@@ -67,7 +67,7 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     )
     steps = _opening(installed_vocab, "batch009-1212-fixed", 5)
     private = _check_plan(model, steps)
-    requests = ((steps, tuple(range(5)), (True,) * 5, False),)
+    requests = ((steps, tuple(range(5)), (True,) * 5),)
     prepared = model.prepare_training_batch(requests, critic_inputs=private)
     assert prepared.critic is not None
     assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 78, 81, 81]
@@ -90,7 +90,7 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     )
     with torch.no_grad():
         reference = torch.cat([model._critic_from_prepared(p) for p in expected])
-    mixed_requests = ((interleaved, tuple(range(5)), (True,) * 5, False),)
+    mixed_requests = ((interleaved, tuple(range(5)), (True,) * 5),)
     with model.frozen_weights():
         frozen = model.training_critic_values(mixed_requests, critic_inputs=mixed)
     joint = model.training_batch_losses(mixed_requests, critic_inputs=mixed)
@@ -116,10 +116,10 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
             ),
             critic=((4, 1, 2), (4, 0, 1)),
         )
-        return native_step(before, native_decision("end", previous=before, outcome=1))
+        return native_step(before, native_decision("end", outcome=1))
 
     empty = native_decision(entities=((1,),), sections=(("player", 1),), actions=(RecipeAction("end_turn", 0, ()),))
-    steps = (combat(5), native_step(empty, native_decision("end", previous=empty, outcome=1)), combat(6))
+    steps = (combat(5), native_step(empty, native_decision("end", outcome=1)), combat(6))
     private = _check_plan(model, steps)
     packed = model._prepare_critic_inputs(steps, private)
     assert packed.batch.packed.availability[:, -1].tolist() == [1, 0, 1]
@@ -128,7 +128,7 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
     assert packed.room_hidden is not None and packed.hidden_map_nodes is not None
     torch.testing.assert_close(packed.room_hidden[0], packed.room_hidden[1])
     assert not torch.equal(packed.hidden_map_nodes[0], packed.hidden_map_nodes[1])
-    requests = ((steps, (0, 1, 2), (True, False, True), False),)
+    requests = ((steps, (0, 1, 2), (True, False, True)),)
     losses = model.training_batch_losses(requests, critic_inputs=private)
     torch.testing.assert_close(losses.log_probs[0], losses.log_probs[1])
     assert losses.critic_logits is not None
@@ -161,14 +161,14 @@ def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: Instal
     )
     frame = BorrowedFrame(raw)
     decision = frame.decision("pruned")
-    after = native_decision("end", previous=decision, outcome=1)
+    after = native_decision("end", outcome=1)
     step = native_step(decision, after)
     model = RecipePolicy(
         installed_vocab.table_size, 16, operations=OPERATIONS, roles=ROLES, heads=2,
         critic=CriticConfig(layers=1), critic_move_count=len(installed_vocab.moves),
     )
     private = _check_plan(model, (step,))
-    prepared = model.prepare_training_batch((((step,), (0,), (True,), False),), critic_inputs=private)
+    prepared = model.prepare_training_batch((((step,), (0,), (True,)),), critic_inputs=private)
     assert prepared.critic is not None
     assert prepared.critic.anchors.hidden_map_counts.tolist() == [2]
     assert prepared.critic.anchors.hidden_map_local_rows is not None

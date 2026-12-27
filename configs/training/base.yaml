@@ -24,8 +24,6 @@ adaptiveEntropy:
   combatTarget: 0.42
   betweenCombatTarget: 0.35
 
-differenceGradCap: 0.2
-
 engine:
   fork: vendor/spire-sim
   character: Ironclad
