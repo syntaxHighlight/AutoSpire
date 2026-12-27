@@ -867,3 +867,129 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     assert next_sched.effective_critic_lambda_for("Silent", 10) != pytest.approx(
         sched.effective_critic_lambda_for("Silent", 10)
     )
+
+
+def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_roundtrip(tmp_path) -> None:
+    from autospire.config import CharacterExpertsConfig, SceneExpertsConfig
+    from autospire.representation.scene_schema import SCENE_KINDS
+    from autospire.training._support import _optimizer, _training_optimizer_state
+    from autospire.training.critic_credit import milestone_value_weights
+    from tests.autospire.conftest import native_decision
+
+    torch.manual_seed(123)
+    chars = ("Ironclad", "Silent")
+    model = RecipePolicy(
+        16, 16,
+        operations=OPERATIONS, roles=ROLES,
+        heads=2, schedule="AB",
+        critic=CriticConfig(layers=2, readout_layers=1, act_boss_heads=4, domain_readouts=True),
+        character_experts=CharacterExpertsConfig(layers="AB", shared_width=8, expert_width=8, characters=chars),
+        scene_experts=SceneExpertsConfig(layers="AB", expert_width=8, scenes=SCENE_KINDS),
+        scene_action_heads=True,
+    )
+    assert model.successor_head is None and model.removed is None
+    opt = _tiny_optimizer(model, lr=0.005)
+
+    # Only Ironclad + combat & map are present in this round; Silent, card_select, and meta are absent!
+    from autospire.recipes import RecipeOperand
+
+    d_combat = native_decision(
+        "c0", [[1], [2]],
+        actions=(RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, ())),
+        sections=(("combat", 1), ("hand", 1)),
+    )
+    d_map = native_decision(
+        "m0", [[3], [4]],
+        actions=(
+            RecipeAction("travel", 0, (
+                RecipeOperand("map_node", "row", 0),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 0),
+            )),
+            RecipeAction("travel", 1, (
+                RecipeOperand("map_node", "row", 1),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 1),
+            )),
+        ),
+        sections=(("map_nodes", 2),),
+    )
+    p_c = model.prepare_decision(d_combat, character="Ironclad")
+    p_m = model.prepare_decision(d_map, character="Ironclad")
+    step_c0 = _self_step(d_combat, 0, pairs=((0, 0),), prepared=p_c)
+    step_c1 = _self_step(d_combat, 1, pairs=((0, 0),), prepared=p_c)
+    step_m0 = _self_step(d_map, 0, pairs=((0, 0),), prepared=p_m)
+    step_m1 = _self_step(d_map, 1, pairs=((0, 0),), prepared=p_m)
+    private = CriticInputs("rev", None, None, None, None, None)
+
+    with torch.no_grad():
+        ep0_steps = (step_c0, step_m0)
+        ep1_steps = (step_c1, step_m1)
+        lps = model.training_batch_losses((
+            (ep0_steps, (0, 1), (True, True), False),
+            (ep1_steps, (0, 1), (True, True), False),
+        )).log_probs.cpu().tolist()
+
+    w_a10 = milestone_value_weights(pure_victory=False, dual_boss=True)
+    credit = (
+        CriticCreditStep(0.65, True, battle=1, act=2),
+        CriticCreditStep(0.90, False, battle=1, act=2),
+    )
+    group = (
+        Rollout(
+            ep0_steps, 1.0, tuple(lps[:2]),
+            critic_inputs=(private, private), critic_credit=credit,
+            boss_cleared=(True, True, True, True), value_weights=w_a10,
+            character="Ironclad", ascension=10,
+        ),
+        Rollout(
+            ep1_steps, 0.5, tuple(lps[2:]),
+            critic_inputs=(private, private), critic_credit=credit,
+            boss_cleared=(True, True, True, False), value_weights=w_a10,
+            character="Ironclad", ascension=10,
+        ),
+    )
+
+    # Attempting to train with difference_grad_cap > 0 on a successor-free model must raise explicitly.
+    with pytest.raises(RLOOError, match="SuccessorHead"):
+        train_rloo(
+            model, opt, (group,),
+            options=RLOOOptions(difference_grad_cap=0.2),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+        )
+
+    absent_char_before = model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight.detach().clone()
+    absent_scene_before = model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight.detach().clone()
+    critic_absent_scene_before = model.critic.transformer.blocks[0].scene_experts["card_select"].feed_forward_in.weight.detach().clone()
+
+    metrics = train_rloo(
+        model, opt, (group,),
+        options=RLOOOptions(difference_grad_cap=0.0),
+        training_memory_budget_bytes=_LARGE_BUDGET,
+        debug_validation=True,
+    )
+    assert metrics.did_update
+    assert metrics.critic_q4_loss is not None and metrics.critic_q4_loss > 0.0
+    assert metrics.critic_q4_ev is not None
+    assert metrics.difference_decision_count == 0
+    # Absent character and scene experts remain completely untouched (zero-grad skipped via expert_key_for_parameter).
+    torch.testing.assert_close(model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight, absent_char_before)
+    torch.testing.assert_close(model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight, absent_scene_before)
+    torch.testing.assert_close(
+        model.critic.transformer.blocks[0].scene_experts["card_select"].feed_forward_in.weight,
+        critic_absent_scene_before,
+    )
+    assert opt.expert_steps[("actor", "character_experts", "Ironclad")] == 1
+    assert opt.expert_steps[("actor", "character_experts", "Silent")] == 0
+    assert opt.expert_steps[("actor", "scene_experts", "combat")] == 1
+    assert opt.expert_steps[("actor", "scene_experts", "map")] == 1
+    assert opt.expert_steps[("actor", "scene_experts", "card_select")] == 0
+    assert opt.expert_steps[("actor", "scene_experts", "meta")] == 0
+    assert opt.expert_steps[("critic", "scene_experts", "combat")] == 1
+    assert opt.expert_steps[("critic", "scene_experts", "meta")] == 0
+
+    # Durable checkpoint optimizer state round-trip (zero scene_encoder_ema.* entries, exact expert steps restored).
+    saved_opt = _training_optimizer_state(model, opt)
+    assert not any(k.startswith("scene_encoder_ema.") for k in saved_opt)
+    restored_opt = _optimizer(model, OptimizerConfig(learning_rate=0.005).to_json(), saved_opt, expected_updates=1)
+    assert restored_opt.expert_steps == opt.expert_steps

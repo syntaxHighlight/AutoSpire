@@ -7,7 +7,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
 import torch
 from torch import nn
@@ -16,6 +16,7 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     ModelConfig,
+    SceneExpertsConfig,
     normalize_character_name,
     parse_scene_schedule,
     scene_feed_forward_width,
@@ -34,7 +35,7 @@ from autospire.representation.packing import (
 )
 from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
-from autospire.representation.scene_schema import validate_symbols
+from autospire.representation.scene_schema import SCENE_KINDS, validate_symbols
 from kernels.actor import use_actor_kernels, use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
@@ -48,6 +49,7 @@ from .action_head import (
     draw_key,
     encode_action_routes,
     sample_roots_arrays,
+    score_decisions_with_heads,
     uniform_from_key,
 )
 from .frozen_weights import FrozenLinear
@@ -115,6 +117,30 @@ class _ScenePack:
     output_spans: tuple[tuple[int, int], ...]
     character_slices: tuple[tuple[str, int, int], ...]
     attention: PackedSceneAttention | None
+    scene_slices: tuple[tuple[str, int, int], ...] = ()
+
+
+def _rle_scene_slices(
+    output_spans: Sequence[tuple[int, int]],
+    scenes: Sequence[str],
+) -> tuple[tuple[str, int, int], ...]:
+    """Order packed scene spans by start offset and merge adjacent runs sharing a scene."""
+    if not output_spans:
+        return ()
+    ordered = sorted(
+        ((start, stop, scene) for (start, stop), scene in zip(output_spans, scenes, strict=True)),
+        key=lambda item: item[0],
+    )
+    slices: list[tuple[str, int, int]] = []
+    cur_start, cur_stop, cur_scene = ordered[0]
+    for start, stop, scene in ordered[1:]:
+        if scene == cur_scene and start == cur_stop:
+            cur_stop = stop
+        else:
+            slices.append((cur_scene, cur_start, cur_stop))
+            cur_start, cur_stop, cur_scene = start, stop, scene
+    slices.append((cur_scene, cur_start, cur_stop))
+    return tuple(slices)
 
 
 class SamplingPolicy(nn.Module):
@@ -131,6 +157,8 @@ class SamplingPolicy(nn.Module):
         heads: int = 1,
         schedule: str = "A | B",
         character_experts: CharacterExpertsConfig | None = None,
+        scene_experts: SceneExpertsConfig | None = None,
+        scene_action_heads: bool = False,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
@@ -154,8 +182,17 @@ class SamplingPolicy(nn.Module):
         self.scalar_weight = nn.Parameter(torch.randn(width) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
-        # Interactive action head over contextualized scene rows.
-        self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
+        # Interactive action head(s) over contextualized scene rows.
+        self._scene_action_heads_enabled = bool(scene_action_heads)
+        if self._scene_action_heads_enabled:
+            self.action_head: ActionHead | None = None
+            self.scene_action_heads: Mapping[str, ActionHead] | None = cast(
+                Mapping[str, ActionHead],
+                nn.ModuleDict({name: ActionHead(width, heads, logit_softcap=logit_softcap) for name in SCENE_KINDS}),
+            )
+        else:
+            self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
+            self.scene_action_heads = None
 
         actor, successor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -176,12 +213,27 @@ class SamplingPolicy(nn.Module):
             self._character_by_normalized = {}
             self._expert_block_indices = frozenset()
 
+        self._scene_experts = scene_experts
+        if scene_experts is not None:
+            if not set(scene_experts.layers) <= set(actor_symbols):
+                raise RecipeError("sceneExperts.layers must be a subset of actor scene layers")
+            self._scene_names = scene_experts.scenes
+            self._scene_name_set = frozenset(self._scene_names)
+            self._scene_expert_block_indices = frozenset(actor_symbols[symbol] for symbol in scene_experts.layers)
+        else:
+            self._scene_names = ()
+            self._scene_name_set = frozenset()
+            self._scene_expert_block_indices = frozenset()
+
         self.scene = TransformerStack(
             width, heads, len(actor_symbols), scene_hidden,
             expert_layers=tuple(sorted(self._expert_block_indices)),
             shared_hidden=character_experts.shared_width if character_experts is not None else None,
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
             characters=self._character_names,
+            scene_expert_layers=tuple(sorted(self._scene_expert_block_indices)),
+            scene_expert_hidden=scene_experts.expert_width if scene_experts is not None else None,
+            scenes=self._scene_names,
         )
 
         self._actor_order = tuple(actor_symbols[symbol] for symbol in actor)
@@ -208,6 +260,27 @@ class SamplingPolicy(nn.Module):
     def has_character_experts(self) -> bool:
         return self._character_experts is not None
 
+    @property
+    def has_scene_experts(self) -> bool:
+        return self._scene_experts is not None
+
+    @property
+    def has_scene_action_heads(self) -> bool:
+        return self._scene_action_heads_enabled
+
+    def _iter_action_heads(self) -> tuple[ActionHead, ...]:
+        if self.scene_action_heads is not None:
+            return tuple(self.scene_action_heads.values())
+        assert self.action_head is not None
+        return (self.action_head,)
+
+    @property
+    def _action_head_target(self) -> ActionHead | Mapping[str, ActionHead]:
+        if self.scene_action_heads is not None:
+            return self.scene_action_heads
+        assert self.action_head is not None
+        return self.action_head
+
     def resolve_character(self, character: str | None) -> str:
         if character is None:
             raise RecipeError("Character expert policy requires a character identity")
@@ -218,14 +291,46 @@ class SamplingPolicy(nn.Module):
             raise RecipeError(f"Unknown character for character experts: {character}")
         return canonical
 
+    def resolve_scene(self, scene_kind: int | str) -> str:
+        if isinstance(scene_kind, int):
+            if not 0 <= scene_kind < len(SCENE_KINDS):
+                raise RecipeError(f"Invalid scene_kind index: {scene_kind}")
+            name = SCENE_KINDS[scene_kind]
+        else:
+            name = scene_kind
+        if name not in self._scene_name_set:
+            raise RecipeError(f"Unknown scene for scene experts: {name}")
+        return name
+
     def active_parameter_count(self) -> int:
-        if not self.has_character_experts:
-            return sum(param.numel() for param in self.parameters())
-        active_marker = f".character_experts.{self._character_names[0]}."
-        return sum(
-            param.numel() for name, param in self.named_parameters()
-            if ".character_experts." not in name or active_marker in name
-        )
+        char_marker = f".character_experts.{self._character_names[0]}." if self.has_character_experts else None
+        scene_marker = f".scene_experts.{self._scene_names[0]}." if self.has_scene_experts else None
+        action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}." if self.has_scene_action_heads else None
+        total = 0
+        seen: set[int] = set()
+        for name, param in self.named_parameters():
+            pid = id(param)
+            if pid in seen:
+                continue
+            seen.add(pid)
+            if char_marker is not None and ".character_experts." in name and char_marker not in name:
+                continue
+            if scene_marker is not None and ".scene_experts." in name and scene_marker not in name:
+                continue
+            if (
+                action_head_prefix is not None
+                and name.startswith("scene_action_heads.")
+                and not name.startswith(action_head_prefix)
+            ):
+                continue
+            if (
+                name.startswith("critic.readout_norm_between.")
+                or name.startswith("critic.readout_blocks_between.")
+                or name.startswith("critic.readout_between.")
+            ):
+                continue
+            total += param.numel()
+        return total
 
     @staticmethod
     def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[bool | None, ...]:
@@ -261,7 +366,8 @@ class SamplingPolicy(nn.Module):
                 if not prev_entities_active:
                     self.entities.clear_compute_weights(release=False)
                 self._clear_frozen_linears(self.scene_encoder, release=False)
-                self._clear_frozen_linears(self.action_head, release=False)
+                for head in self._iter_action_heads():
+                    self._clear_frozen_linears(head, release=False)
                 self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
 
     def enable_frozen_cache(self) -> None:
@@ -288,7 +394,8 @@ class SamplingPolicy(nn.Module):
         self.entities.publish_compute_weights()
         if self.device.type == "cuda":
             self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
-            self._publish_frozen_linears(self.action_head, self.entities.compute_dtype)
+            for head in self._iter_action_heads():
+                self._publish_frozen_linears(head, self.entities.compute_dtype)
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
@@ -319,7 +426,8 @@ class SamplingPolicy(nn.Module):
         self._frozen_cache_valid = False
         self.entities.clear_compute_weights(release=release)
         self._clear_frozen_linears(self.scene_encoder, release=release)
-        self._clear_frozen_linears(self.action_head, release=release)
+        for head in self._iter_action_heads():
+            self._clear_frozen_linears(head, release=release)
         for block in self.scene.blocks:
             block.clear_compute_weights(release=release)
         if release:
@@ -467,12 +575,19 @@ class SamplingPolicy(nn.Module):
             assert entities is not None
         encoded_entities, cold_tokens, key_starts = self.scene_encoder.encode_scene_prepared(scene, entities, uploaded)
         attention = None if root is None else root.attention
-        pack = self._gather_scene(plan, encoded_entities, cold_tokens, uploaded, attention, pad=True)
+        scene_slices = (
+            _rle_scene_slices(plan.output_spans, [self.resolve_scene(item.scene_kind) for item in prepared])
+            if self.has_scene_experts else ()
+        )
+        pack = self._gather_scene(
+            plan, encoded_entities, cold_tokens, uploaded, attention, pad=True, scene_slices=scene_slices,
+        )
         return pack, encoded_entities, key_starts
 
     def _gather_scene(
         self, plan: PackedScenePlan, entities: torch.Tensor, cold_tokens: torch.Tensor,
         uploaded: DeviceColumns | None, attention: PackedSceneAttention | None, *, pad: bool,
+        scene_slices: tuple[tuple[str, int, int], ...] = (),
     ) -> _ScenePack:
         gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
         if cold_tokens.shape[0]:
@@ -484,7 +599,7 @@ class SamplingPolicy(nn.Module):
         # attention write out and dqkv without first zeroing the entire buffer.
         if pad:
             tokens = pad_tokens(tokens, plan.capacity)
-        return _ScenePack(tokens, plan.starts, plan.output_spans, plan.character_slices, attention)
+        return _ScenePack(tokens, plan.starts, plan.output_spans, plan.character_slices, attention, scene_slices)
 
     def _scene_forward_packed(
         self, pack: _ScenePack, *, count: int, online: bool,
@@ -498,6 +613,12 @@ class SamplingPolicy(nn.Module):
             else None
         )
         character_slices = pack.character_slices if self.has_character_experts else None
+        scene = (
+            pack.scene_slices[0][0]
+            if self.has_scene_experts and len(pack.scene_slices) == 1
+            else None
+        )
+        scene_slices = pack.scene_slices if self.has_scene_experts else None
         layout = pack.attention or PackedSceneAttention.for_layout(
             pack.starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
         )
@@ -507,6 +628,8 @@ class SamplingPolicy(nn.Module):
             layer_order=self._actor_order,
             character=character,
             character_slices=character_slices,
+            scene=scene,
+            scene_slices=scene_slices,
         )
         return output[:pack.starts[-1]]
 
@@ -520,7 +643,8 @@ class SamplingPolicy(nn.Module):
             prepared, self._encoded_entities(prepared, root), root,
         )
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
-        return self.action_head.score_decisions(
+        return score_decisions_with_heads(
+            self._action_head_target,
             prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
             entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
             operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,

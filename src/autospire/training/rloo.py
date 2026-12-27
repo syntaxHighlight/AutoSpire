@@ -24,9 +24,10 @@ from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
     _empty_round_stats,
-    _ev_from_moments,
     _frozen_credit,
     _RoundCredit,
+    critic_report_stat_width,
+    unpack_critic_report_stats,
 )
 from autospire.training.rloo_math import (
     PlannedEpisode as _PlannedEpisode,
@@ -137,7 +138,11 @@ def _compute_update(
             assert visible_round is not None
             visible_round.release()
 
-        round_stats = credit.round_stats if credit.round_stats is not None else _empty_round_stats()
+        round_stats = (
+            credit.round_stats
+            if credit.round_stats is not None
+            else _empty_round_stats(model.critic.act_boss_heads)
+        )
         combat_count = round_stats.combat_count
         between_count = round_stats.between_count
         critic_decisions = round_stats.critic_decisions
@@ -203,11 +208,8 @@ def _compute_update(
     combat_choice_sum = between_choice_sum = 0.0
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = 0.0
     approx_kl_sum = clipped_sum = ppo_choice_sum = 0.0
-    q1_loss = q2_loss = q3_loss = 0.0
-    combat_bce_sum = between_bce_sum = 0.0
-    combat_v_sq = combat_v_res = between_v_sq = between_v_res = 0.0
-    q1_sq = q1_res = q2_sq = q2_res = q3_sq = q3_res = 0.0
-    q1_mc_sq = q1_mc_res = q2_mc_sq = q2_mc_res = q3_mc_sq = q3_mc_res = 0.0
+    critic_stat_width = critic_report_stat_width(round_stats.num_heads)
+    critic_flat: Sequence[float] = (0.0,) * critic_stat_width
     diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
 
     # Fuse policy, critic, and pcgrad GPU metric reductions into a single D2H transfer.
@@ -240,14 +242,8 @@ def _compute_update(
             combat_norm_count = row[14]
             between_norm_count = row[15]
         if reports.critic:
-            (
-                q1_loss, q2_loss, q3_loss,
-                combat_bce_sum, between_bce_sum,
-                combat_v_sq, combat_v_res, between_v_sq, between_v_res,
-                q1_sq, q1_res, q2_sq, q2_res, q3_sq, q3_res,
-                q1_mc_sq, q1_mc_res, q2_mc_sq, q2_mc_res, q3_mc_sq, q3_mc_res,
-            ) = flat[offset:offset + 21]
-            offset += 21
+            critic_flat = flat[offset:offset + critic_stat_width]
+            offset += critic_stat_width
         if reports.pcgrad:
             pcgrad_summed = flat[offset:offset + 5]
             active_batches = pcgrad_summed[4]
@@ -257,51 +253,49 @@ def _compute_update(
                 diff_grad_raw = pcgrad_summed[2] / active_batches
                 diff_grad_eff = pcgrad_summed[3] / active_batches
 
-    value_loss = q1_loss + q2_loss + q3_loss
-    explained_variance = _ev_from_moments(
-        round_stats.all_y_centered_sq, critic_decisions, combat_v_sq + between_v_sq, combat_v_res + between_v_res,
-    )
+    critic_summary = unpack_critic_report_stats(critic_flat, round_stats)
+    value_loss = critic_summary.value_loss
     objective_value = checked_objective(options, policy_loss, difference_loss, value_loss)
 
     has_grads = has_signal_grad and any(p.grad is not None for p in model.parameters())
-    q_counts = round_stats.q_counts
-    q_csq = round_stats.q_centered_sq
-    q_mc_counts = round_stats.q_mc_counts
-    q_mc_csq = round_stats.q_mc_centered_sq
     return RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
         reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
         has_grads, len(batches), multi_episode_batches, max_width,
         estimated_peak_active_bytes=memory_plan.peak_bytes,
         critic_value_loss=value_loss if critic_decisions else None,
-        critic_explained_variance=explained_variance,
+        critic_explained_variance=critic_summary.explained_variance,
         critic_decisions=critic_decisions,
-        critic_combat_value_loss=combat_bce_sum / combat_count if combat_count else None,
-        critic_combat_explained_variance=_ev_from_moments(
-            round_stats.combat_y_centered_sq, combat_count, combat_v_sq, combat_v_res,
-        ),
+        critic_combat_value_loss=critic_summary.combat_value_loss,
+        critic_combat_explained_variance=critic_summary.combat_explained_variance,
         critic_combat_decisions=combat_count,
-        critic_between_combat_value_loss=between_bce_sum / between_count if between_count else None,
-        critic_between_combat_explained_variance=_ev_from_moments(
-            round_stats.between_y_centered_sq, between_count, between_v_sq, between_v_res,
-        ),
+        critic_between_combat_value_loss=critic_summary.between_value_loss,
+        critic_between_combat_explained_variance=critic_summary.between_explained_variance,
         critic_between_combat_decisions=between_count,
-        critic_q1_loss=q1_loss if q_counts[0] else None,
-        critic_q2_loss=q2_loss if q_counts[1] else None,
-        critic_q3_loss=q3_loss if q_counts[2] else None,
-        critic_q1_ev=_ev_from_moments(q_csq[0], q_counts[0], q1_sq, q1_res),
-        critic_q2_ev=_ev_from_moments(q_csq[1], q_counts[1], q2_sq, q2_res),
-        critic_q3_ev=_ev_from_moments(q_csq[2], q_counts[2], q3_sq, q3_res),
-        critic_q1_mc_ev=_ev_from_moments(q_mc_csq[0], q_mc_counts[0], q1_mc_sq, q1_mc_res),
-        critic_q2_mc_ev=_ev_from_moments(q_mc_csq[1], q_mc_counts[1], q2_mc_sq, q2_mc_res),
-        critic_q3_mc_ev=_ev_from_moments(q_mc_csq[2], q_mc_counts[2], q3_mc_sq, q3_mc_res),
+        critic_q1_loss=critic_summary.q1_loss,
+        critic_q2_loss=critic_summary.q2_loss,
+        critic_q3_loss=critic_summary.q3_loss,
+        critic_q4_loss=critic_summary.q4_loss,
+        critic_q1_ev=critic_summary.q1_ev,
+        critic_q2_ev=critic_summary.q2_ev,
+        critic_q3_ev=critic_summary.q3_ev,
+        critic_q4_ev=critic_summary.q4_ev,
+        critic_q1_mc_ev=critic_summary.q1_mc_ev,
+        critic_q2_mc_ev=critic_summary.q2_mc_ev,
+        critic_q3_mc_ev=critic_summary.q3_mc_ev,
+        critic_q4_mc_ev=critic_summary.q4_mc_ev,
         critic_device_batch_count=len(reports.critic),
         difference_grad_cos=diff_grad_cos,
         difference_grad_conflict_fraction=diff_grad_conflict,
         difference_grad_raw_ratio=diff_grad_raw,
         difference_grad_effective_ratio=diff_grad_eff,
         effective_difference_grad_cap=options.difference_grad_cap,
-        effective_critic_lambda=options.critic_lambda,
+        effective_critic_lambda=(
+            round_stats.effective_critic_lambda
+            if round_stats.effective_critic_lambda is not None
+            else options.critic_lambda
+        ),
+        effective_combat_lambda=round_stats.effective_combat_lambda,
         between_causal_beta=round_stats.between_causal_beta,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
@@ -349,6 +343,10 @@ def train_rloo(
     """Accumulate one batch and publish up to ppo_epochs optimizer steps."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
+    if model.successor_head is None and options.difference_enabled:
+        raise RLOOError(
+            "Cannot train with differenceGradCap > 0 on a model without a SuccessorHead (set differenceGradCap: 0)"
+        )
     if precomputed is not None:
         pre_episodes, pre_tied, pre_policy, pre_work = precomputed
         has_pre_diff = any(any(ep.covered) for ep in pre_episodes)
@@ -432,7 +430,7 @@ def train_rloo(
             if not has_grads:
                 break
             steps_performed += 1
-            if options.difference_enabled:
+            if options.difference_enabled and model.successor_head is not None:
                 model.advance_scene_ema(options.scene_encoder_ema_decay)
     finally:
         if cached_credit is not None:

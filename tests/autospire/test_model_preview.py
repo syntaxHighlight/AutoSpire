@@ -212,3 +212,44 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
         reflected_sum += int(attrs["parameter_count"].replace(",", ""))
     assert reflected_sum == expected_total
     assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead", "SuccessorHead"} <= kinds
+
+
+def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: Path) -> None:
+    from autospire.config import ModelConfig, read_config
+    from autospire.representation.preview import reflect_model_graph
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    v3_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l8-d256-v3.yaml"
+    out_train = tmp_path / "v3-train.json"
+    out_sample = tmp_path / "v3-sample.json"
+    assert main(["preview", "--model", str(v3_yaml), "--view", "training", "--output", str(out_train)]) == 0
+    assert main(["preview", "--model", str(v3_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
+
+    graph = json.loads(out_train.read_text(encoding="utf-8"))
+    metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
+    assert "Known active parameters" in metadata
+    total = int(metadata["Known trainable parameters"].replace(",", ""))
+    active = int(metadata["Known active parameters"].replace(",", ""))
+    assert total > active > 0
+    module, = graph["modules"]
+    assert [port["name"] for port in module["outputs"]] == [
+        "action_scores", "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit",
+    ]
+    nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]} for node in module["nodes"]}
+    assert "Action-conditioned successor" not in nodes
+    assert "Successor entity prediction" not in nodes
+    assert nodes["Public scene"]["scene_experts"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Action route scoring"]["scene_action_heads"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Privileged value estimation"]["domain_readouts"] == ["combat", "between_combat"]
+    assert nodes["Privileged value estimation"]["heads_output"] == "4 conditional act-boss survival logits"
+
+    cfg = ModelConfig.from_json(read_config(v3_yaml))
+    import torch
+
+    with torch.device("meta"):
+        model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
+    doc = json.loads(reflect_model_graph(model, "v3-test"))
+    reflected_kinds = {n["type"]["name"] for n in doc["modules"][0]["nodes"]}
+    assert "SuccessorHead" not in reflected_kinds
+    assert "ModuleDict" in reflected_kinds
+    assert "CriticHead" in reflected_kinds

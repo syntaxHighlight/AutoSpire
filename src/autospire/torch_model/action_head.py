@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, pairwise
 
@@ -16,6 +16,7 @@ from autospire.engine import packing as native_slab
 from autospire.engine.packing import IndexColumn
 from autospire.representation.packing import PackedActionBatch, pack_decision_actions
 from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
+from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.actor import root_cdf, use_actor_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
@@ -325,6 +326,24 @@ class ActionHead(nn.Module):
             self.scorer_out.weight.mul_(0.1)
             self.scorer_out.bias.zero_()
 
+    def score_raw(
+        self, action_vecs: torch.Tensor, summaries: torch.Tensor,
+        *, root_starts: Sequence[int] | NDArray[np.int64], compute_dtype: torch.dtype,
+        cu_seqlens: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        action_vecs = policy_norm(self.action_norm, action_vecs)
+        pair = torch.cat((action_vecs, summaries), dim=-1)
+        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
+        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
+        hidden = _swiglu(projected)
+        hidden = self.cross_attn(
+            hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
+        )
+        raw_scores = F.linear(
+            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
+        ).squeeze(-1)
+        return _apply_logit_softcap(raw_scores, self.logit_softcap)
+
     def score_static(
         self, inputs: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
     ) -> torch.Tensor:
@@ -353,31 +372,13 @@ class ActionHead(nn.Module):
         compute_entropy: bool = False, packed_actions: PackedActionBatch | None = None,
         uploaded: DeviceColumns | None = None,
     ) -> tuple[RecipePolicyDecision, ...]:
-        if not items:
-            return ()
-        if packed_actions is None:
-            packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)
-            slab = native_slab.pack(device, (
-                packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts, packed_actions.routes.packed,
-            ))
-            if slab is not None:
-                uploaded = slab.transfer.bind(device)
-        scores = self.score_packed(
-            packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
-            operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
+        return score_decisions_with_heads(
+            self, items, device=device, compute_dtype=compute_dtype, entity_offset=entity_offset,
+            final_norm=final_norm, operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
             scalar_weight=scalar_weight, position_weight=position_weight,
-            packed_keys=packed_keys, packed_output=packed_output, compute_entropy=compute_entropy, uploaded=uploaded,
-        )
-        root_starts = packed_actions.root_starts
-        return tuple(
-            RecipePolicyDecision(
-                scores.log_probs, root_starts[i], root_starts[i + 1], item,
-                scores.context, out_start, out_stop, packed_keys, key_start, key_stop,
-                scores.entropies, i,
-            )
-            for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
-                zip(items, output_spans, key_spans, strict=True),
-            )
+            packed_keys=packed_keys, key_spans=key_spans,
+            packed_output=packed_output, output_spans=output_spans,
+            compute_entropy=compute_entropy, packed_actions=packed_actions, uploaded=uploaded,
         )
 
     def score_packed(
@@ -388,43 +389,193 @@ class ActionHead(nn.Module):
         compute_entropy: bool, uploaded: DeviceColumns | None,
     ) -> PackedActionScores:
         """Score complete segments in request order, independently of the scene packing order."""
-        count = len(packed_actions.root_starts) - 1
-        context_packed = policy_norm(final_norm, packed_output.float())
-        if uploaded is not None:
-            output_starts_t, owners = uploaded[packed_actions.output_starts], uploaded[packed_actions.root_owners]
-        else:
-            output_starts_t, owners = pack_indices_to_device(
-                (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
-            )
-        summaries = select_rows(context_packed, output_starts_t)
-        action_vecs = encode_action_routes(
-            packed_actions.routes, device=device, width=self.width,
+        return score_packed_with_heads(
+            self, packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
             operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
             scalar_weight=scalar_weight, position_weight=position_weight,
-            row_source=context_packed, preview_source=packed_keys, uploaded=uploaded,
+            packed_keys=packed_keys, packed_output=packed_output,
+            compute_entropy=compute_entropy, uploaded=uploaded,
         )
-        action_vecs = policy_norm(self.action_norm, action_vecs)
-        pair = torch.cat((action_vecs, select_rows(summaries, owners)), dim=-1)
-        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
-        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
-        hidden = _swiglu(projected)
-        cu_actions = None if uploaded is None else uploaded[packed_actions.root_starts].to(torch.int32)
-        hidden = self.cross_attn(
-            hidden, root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,
+
+
+def _finalize_packed_scores(
+    scores: torch.Tensor,
+    owners: torch.Tensor,
+    count: int,
+    context_packed: torch.Tensor,
+    cu_actions: torch.Tensor | None,
+    *,
+    device: torch.device,
+    compute_entropy: bool,
+) -> PackedActionScores:
+    packed_log_probs = _root_segment_log_softmax(scores, owners, count)
+    packed_entropies: torch.Tensor | None = None
+    if compute_entropy:
+        root_probs = torch.exp(packed_log_probs)
+        zero = torch.zeros((), dtype=torch.float32, device=device)
+        neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
+        packed_entropies = torch.zeros((count,), dtype=torch.float32, device=device)
+        packed_entropies.index_add_(0, owners, neg_p_lp)
+    return PackedActionScores(packed_log_probs, context_packed, packed_entropies, cu_actions)
+
+
+def score_packed_with_heads(
+    heads: ActionHead | Mapping[str, ActionHead],
+    packed_actions: PackedActionBatch,
+    *,
+    device: torch.device,
+    compute_dtype: torch.dtype,
+    final_norm: nn.RMSNorm,
+    operation_embeddings: nn.Embedding,
+    role_embeddings: nn.Embedding,
+    scalar_weight: torch.Tensor,
+    position_weight: torch.Tensor,
+    packed_keys: torch.Tensor,
+    packed_output: torch.Tensor,
+    compute_entropy: bool,
+    uploaded: DeviceColumns | None,
+    scene_kinds: Sequence[int] | None = None,
+) -> PackedActionScores:
+    """Score complete segments in request order using either one shared head or 4 scene-routed heads."""
+    count = len(packed_actions.root_starts) - 1
+    context_packed = policy_norm(final_norm, packed_output.float())
+    if uploaded is not None:
+        output_starts_t, owners = uploaded[packed_actions.output_starts], uploaded[packed_actions.root_owners]
+    else:
+        output_starts_t, owners = pack_indices_to_device(
+            (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
         )
-        raw_scores = F.linear(
-            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
-        ).squeeze(-1)
-        scores = _apply_logit_softcap(raw_scores, self.logit_softcap)
-        packed_log_probs = _root_segment_log_softmax(scores, owners, count)
-        packed_entropies: torch.Tensor | None = None
-        if compute_entropy:
-            root_probs = torch.exp(packed_log_probs)
-            zero = torch.zeros((), dtype=torch.float32, device=device)
-            neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
-            packed_entropies = torch.zeros((count,), dtype=torch.float32, device=device)
-            packed_entropies.index_add_(0, owners, neg_p_lp)
-        return PackedActionScores(packed_log_probs, context_packed, packed_entropies, cu_actions)
+    width = context_packed.shape[-1]
+    summaries = select_rows(context_packed, output_starts_t)
+    action_vecs = encode_action_routes(
+        packed_actions.routes, device=device, width=width,
+        operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
+        scalar_weight=scalar_weight, position_weight=position_weight,
+        row_source=context_packed, preview_source=packed_keys, uploaded=uploaded,
+    )
+    action_summaries = select_rows(summaries, owners)
+    cu_actions = None if uploaded is None else uploaded[packed_actions.root_starts].to(torch.int32)
+
+    if isinstance(heads, ActionHead):
+        scores = heads.score_raw(
+            action_vecs, action_summaries,
+            root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,
+        )
+    else:
+        if scene_kinds is None or len(scene_kinds) != count:
+            raise ValueError(f"Scene-routed ActionHeads require {count} scene_kinds")
+        total_actions = action_vecs.shape[0]
+        if total_actions == 0:
+            scores = action_vecs.new_empty((0,), dtype=torch.float32)
+        else:
+            by_kind: dict[int, list[int]] = {}
+            for dec_idx, kind in enumerate(scene_kinds):
+                by_kind.setdefault(int(kind), []).append(dec_idx)
+            if len(by_kind) == 1:
+                only_kind = next(iter(by_kind))
+                head = heads[SCENE_KINDS[only_kind]]
+                scores = head.score_raw(
+                    action_vecs, action_summaries,
+                    root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,
+                )
+            else:
+                root_starts = packed_actions.root_starts
+                scores = action_vecs.new_zeros((total_actions,), dtype=torch.float32)
+                for kind, dec_indices in by_kind.items():
+                    head = heads[SCENE_KINDS[kind]]
+                    act_indices: list[int] = []
+                    sub_starts: list[int] = [0]
+                    for dec_idx in dec_indices:
+                        s0, s1 = root_starts[dec_idx], root_starts[dec_idx + 1]
+                        act_indices.extend(range(s0, s1))
+                        sub_starts.append(len(act_indices))
+                    if not act_indices:
+                        continue
+                    act_idx_t = to_device(np.asarray(act_indices, dtype=np.int64), device, dtype=torch.long)
+                    sub_cu = (
+                        to_device(np.asarray(sub_starts, dtype=np.int32), device, dtype=torch.int32)
+                        if cu_actions is not None else None
+                    )
+                    sub_scores = head.score_raw(
+                        select_rows(action_vecs, act_idx_t),
+                        select_rows(action_summaries, act_idx_t),
+                        root_starts=sub_starts, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
+                    )
+                    scores = scores.index_copy(0, act_idx_t, sub_scores)
+    return _finalize_packed_scores(
+        scores, owners, count, context_packed, cu_actions,
+        device=device, compute_entropy=compute_entropy,
+    )
+
+
+def score_decisions_with_heads(
+    heads: ActionHead | Mapping[str, ActionHead],
+    items: Sequence[PreparedRecipeDecision],
+    *,
+    device: torch.device,
+    compute_dtype: torch.dtype,
+    entity_offset: int,
+    final_norm: nn.RMSNorm,
+    operation_embeddings: nn.Embedding,
+    role_embeddings: nn.Embedding,
+    scalar_weight: torch.Tensor,
+    position_weight: torch.Tensor,
+    packed_keys: torch.Tensor,
+    key_spans: Sequence[tuple[int, int]],
+    packed_output: torch.Tensor,
+    output_spans: Sequence[tuple[int, int]],
+    compute_entropy: bool = False,
+    packed_actions: PackedActionBatch | None = None,
+    uploaded: DeviceColumns | None = None,
+) -> tuple[RecipePolicyDecision, ...]:
+    if not items:
+        return ()
+    if packed_actions is None:
+        packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)
+        slab = native_slab.pack(device, (
+            packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts, packed_actions.routes.packed,
+        ))
+        if slab is not None:
+            uploaded = slab.transfer.bind(device)
+    scene_kinds = None if isinstance(heads, ActionHead) else tuple(item.scene_kind for item in items)
+    scores = score_packed_with_heads(
+        heads, packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
+        operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
+        scalar_weight=scalar_weight, position_weight=position_weight,
+        packed_keys=packed_keys, packed_output=packed_output,
+        compute_entropy=compute_entropy, uploaded=uploaded, scene_kinds=scene_kinds,
+    )
+    root_starts = packed_actions.root_starts
+    return tuple(
+        RecipePolicyDecision(
+            scores.log_probs, root_starts[i], root_starts[i + 1], item,
+            scores.context, out_start, out_stop, packed_keys, key_start, key_stop,
+            scores.entropies, i,
+        )
+        for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
+            zip(items, output_spans, key_spans, strict=True),
+        )
+    )
+
+
+def score_static_scene_heads(
+    heads: Mapping[str, ActionHead],
+    inputs: torch.Tensor,
+    starts: torch.Tensor,
+    action_scene_kinds: torch.Tensor,
+    *,
+    max_choices: int,
+    compute_dtype: torch.dtype,
+) -> torch.Tensor:
+    """CUDA-Graph-safe static dispatch across the 4 scene ActionHeads."""
+    per_scene = torch.stack(
+        [
+            heads[name].score_static(inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype)
+            for name in SCENE_KINDS
+        ],
+        dim=0,
+    )
+    return per_scene.gather(0, action_scene_kinds.long().unsqueeze(0)).squeeze(0)
 
 
 def sample_roots_arrays(

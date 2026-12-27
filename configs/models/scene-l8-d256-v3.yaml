@@ -1,0 +1,23 @@
+# 六角色共用场景 Transformer V3 架构（精悍高吞吐版 L8·D256·H4 + 三路加性 MoE + 4套 ActionHead + 双域4头 Critic）
+width: 256              # 公共场景的特征宽度
+heads: 4                # 场景注意力头数（每头宽度 64，匹配 Triton SceneAttention BLOCK_D=64）
+sceneLayers: "[A-H]"    # 8 层独立策略主干，关闭后继预测头（零额外开销）
+precision: bfloat16     # 统一两层混合精度：FP32 状态/Loss/Head + BF16 激活与计算
+characterExperts:       # 全 8 层 Actor + 3 层 Critic FFN：256 共享 + 384 角色专家
+  layers: "[A-H]"
+  sharedWidth: 256
+  expertWidth: 384
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+sceneExperts:           # 全 8 层 Actor + 3 层 Critic FFN 叠加 256 场景专家（活跃宽 256+384+256=896）
+  layers: "[A-H]"
+  expertWidth: 256
+  scenes: [combat, card_select, map, meta]
+sceneActionHeads: true  # 4 套同构 ActionHead（combat / card_select / map / meta）按场景独立打分
+noncombatMapDepth: 5    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
+logitSoftcap: 24.0      # 动作打分软截断 C*tanh(z/C)
+
+critic:
+  layers: 3
+  readoutLayers: 1
+  actBossHeads: 4
+  domainReadouts: true

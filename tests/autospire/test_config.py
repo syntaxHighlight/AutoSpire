@@ -314,13 +314,65 @@ def test_scene_schedule_expands_ranges(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("schedule", [
-    2, "A", " | B", "A |", "A | B | C", "Ab | C", "A, B | C",
+    2, "", " | B", "A |", "A | B | C", "Ab | C", "A, B | C",
     "[D-A] | B", "[A-D | B", "[A-d] | B", "[AB] | B", "A-D | B",
     "A | A", "AB | B", "[A-D] | D",
 ])
 def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
     with pytest.raises(ValueError, match="sceneLayers"):
         ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": schedule})
+
+
+def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> None:
+    v3_fields = read_config(_CONFIGS / "models/scene-l8-d256-v3.yaml")
+    v3 = ModelConfig.from_json(v3_fields)
+    assert (v3.width, v3.heads) == (256, 4)
+    assert v3.actor_scene_layers == "ABCDEFGH"
+    assert v3.successor_scene_layers == ""
+    assert not v3.has_successor_head
+    assert v3.scene_schedule == "ABCDEFGH"
+    assert v3.scene_action_heads is True
+    assert v3.character_experts is not None
+    assert (v3.character_experts.shared_width, v3.character_experts.expert_width) == (256, 384)
+    assert v3.scene_experts is not None
+    assert v3.scene_experts.layers == "ABCDEFGH"
+    assert v3.scene_experts.expert_width == 256
+    assert v3.scene_experts.scenes == ("combat", "card_select", "map", "meta")
+    assert v3.critic.layers == 3
+    assert v3.critic.readout_layers == 1
+    assert v3.critic.act_boss_heads == 4
+    assert v3.critic.domain_readouts is True
+    assert ModelConfig.from_json(v3.to_json()) == v3
+
+    # V2 configs omit V3 defaults in to_json() to keep V2 manifests & digests intact.
+    v2 = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v2.yaml"))
+    v2_json = v2.to_json()
+    assert "sceneExperts" not in v2_json
+    assert "sceneActionHeads" not in v2_json
+    assert "actBossHeads" not in v2_json["critic"]  # type: ignore[operator]
+    assert "domainReadouts" not in v2_json["critic"]  # type: ignore[operator]
+
+    # Validation checks for sceneExperts, sceneActionHeads, actBossHeads, domainReadouts.
+    base = {**_MODEL_FIELDS, "sceneLayers": "[A-D]"}
+    for bad, error in (
+        ({"layers": "E", "expertWidth": 32}, "subset of actor"),
+        ({"layers": "CC", "expertWidth": 32}, "distinct uppercase"),
+        ({"layers": "A", "expertWidth": 0}, "expertWidth"),
+        ({"layers": "A", "expertWidth": 32, "scenes": []}, "nonempty"),
+        ({"layers": "A", "expertWidth": 32, "scenes": ["combat", "combat"]}, "distinct"),
+        ({"layers": "A", "expertWidth": 32, "scenes": ["bogus"]}, "known scene"),
+        ({"layers": "A", "expertWidth": 32, "extra": 1}, "Unknown sceneExperts"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            ModelConfig.from_json({**base, "sceneExperts": bad})
+    with pytest.raises(ValueError, match="actBossHeads"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 5}})
+    with pytest.raises(ValueError, match="actBossHeads"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 2}})
+    with pytest.raises(ValueError, match="domainReadouts"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "domainReadouts": "yes"}})
+    with pytest.raises(ValueError, match="sceneActionHeads"):
+        ModelConfig.from_json({**base, "sceneActionHeads": 1})
 
 
 def test_training_defaults_to_moonlight_muon() -> None:
@@ -482,6 +534,7 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
 
 def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     expected_models = [
+        "scene-l8-d256-v3.yaml",
         "scene-l8-d384-v2.yaml",
         "scene-l12-d384-v2.yaml",
         "scene-l12-d512-v2.yaml",

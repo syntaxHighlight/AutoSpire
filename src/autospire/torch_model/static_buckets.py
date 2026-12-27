@@ -55,7 +55,7 @@ class StaticActorBucketSpec:
 
 def default_action_bucket(batch: int) -> StaticActionBucketSpec:
     action_cap = batch * 16
-    operand_cap = batch * 48
+    operand_cap = batch * 64
     return StaticActionBucketSpec(
         batch=batch,
         action_cap=action_cap,

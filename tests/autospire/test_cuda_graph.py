@@ -581,3 +581,117 @@ def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
         assert [ordinal for ordinal, _, _ in result] == indices.tolist()
         torch.testing.assert_close(torch.tensor([p for _, p, _ in result]), logps.cpu(), atol=0.005, rtol=0)
         assert model.scene.cuda_graph_stats()["captures"] == 1
+
+
+def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.config import SceneExpertsConfig
+    from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
+    from autospire.torch_model import actor_graph as ag
+    from autospire.torch_model.action_head import score_static_scene_heads
+    from autospire.torch_model.static_actions import fill_static_action_scene_kinds, static_actions_layout
+    from autospire.torch_model.static_buckets import default_action_bucket
+    from tests.autospire.conftest import native_decision
+
+    assert default_action_bucket(8).operand_cap == 8 * 64
+
+    def cpu_host(layout, batch):
+        words = sum(n for n, _ in layout)
+        inputs = torch.empty(words, dtype=torch.int32, device="cpu")
+        results = torch.empty((2, batch), dtype=torch.float32, device="cpu")
+        raw = inputs.numpy()
+        views, offset = [], 0
+        for length, dtype in layout:
+            part = raw[offset:offset + length]
+            views.append(part.view(np.float32) if dtype == torch.float32 else part)
+            offset += length
+        return ag._Host(inputs, results, None, tuple(views))  # type: ignore[arg-type]
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setattr(ag._Host, "allocate", staticmethod(cpu_host))
+
+    torch.manual_seed(202)
+    chars = ("Ironclad", "Silent")
+    model = RecipePolicy(
+        32, 32,
+        operations=OPERATIONS, roles=ROLES,
+        compute_dtype=torch.bfloat16, heads=2, schedule="AB",
+        character_experts=CharacterExpertsConfig(layers="AB", shared_width=16, expert_width=16, characters=chars),
+        scene_experts=SceneExpertsConfig(layers="AB", expert_width=16, scenes=SCENE_KINDS),
+        scene_action_heads=True,
+    )
+    model.enable_frozen_cache()
+
+    b_layout = ag.static_backbone_layout(model, batch=4, capacity=256)
+    assert b_layout == (
+        (5, torch.int32),
+        (256, torch.int32), (2, torch.int32),
+        (256, torch.int32), (4, torch.int32),
+    )
+    a_layout = static_actions_layout(4, scene_action_heads=True)
+    assert len(a_layout) == 5 and a_layout[4] == (4 * 16, torch.int32)
+
+    from autospire.recipes import RecipeOperand
+
+    d_combat = native_decision(
+        "c0", [[1], [2]],
+        actions=(RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, ())),
+        sections=(("combat", 1), ("hand", 1)),
+    )
+    d_map = native_decision(
+        "m0", [[3], [4], [5]],
+        actions=(
+            RecipeAction("travel", 0, (
+                RecipeOperand("map_node", "row", 0),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 0),
+            )),
+            RecipeAction("travel", 1, (
+                RecipeOperand("map_node", "row", 1),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 1),
+            )),
+            RecipeAction("travel", 2, (
+                RecipeOperand("map_node", "row", 2),
+                RecipeOperand("row", "scalar", 1),
+                RecipeOperand("col", "scalar", 2),
+            )),
+        ),
+        sections=(("map_nodes", 3),),
+    )
+    items = [
+        model.prepare_decision(d_combat, character="Ironclad"),
+        model.prepare_decision(d_map, character="Silent"),
+    ]
+    graphs = ag.ActorGraphs(model, host_slots=2)
+    root = model.prepare_root_batch(items, [11, 22], resident=True)
+    static_root = graphs.prepare(root)
+    assert static_root is not None
+    # Verify per-action scene_kind column matches (combat: 2 actions, map: 3 actions).
+    act_scene_kinds = static_root.host.views[static_root.backbone_end + 4]
+    assert act_scene_kinds[:5].tolist() == [0, 0, 2, 2, 2]
+    graphs.release(static_root)
+
+    # Verify score_static_scene_heads matches individual ActionHead.score_raw across mixed scenes.
+    assert model.scene_action_heads is not None
+    with torch.no_grad():
+        for head in model.scene_action_heads.values():
+            head.scorer_out.weight.normal_(std=0.25)
+            head.cross_attn.out.weight.normal_(std=0.1)
+            head.cross_attn.ffn_out.weight.normal_(std=0.1)
+    inputs = torch.randn(5, 64, dtype=torch.float32)
+    starts = torch.tensor([0, 2, 5, 5, 5], dtype=torch.int32)
+    sk_np = np.zeros(5, dtype=np.int32)
+    fill_static_action_scene_kinds(starts.numpy(), [0, 2], sk_np)
+    static_scores = score_static_scene_heads(
+        model.scene_action_heads, inputs, starts, torch.from_numpy(sk_np),
+        max_choices=4, compute_dtype=torch.float32,
+    )
+    act_vecs, summaries = inputs.split(32, dim=-1)
+    ref_combat = model.scene_action_heads["combat"].score_raw(
+        act_vecs[:2], summaries[:2], root_starts=(0, 2), compute_dtype=torch.float32,
+    )
+    ref_map = model.scene_action_heads["map"].score_raw(
+        act_vecs[2:5], summaries[2:5], root_starts=(0, 3), compute_dtype=torch.float32,
+    )
+    torch.testing.assert_close(static_scores[:2], ref_combat, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(static_scores[2:5], ref_map, atol=1e-5, rtol=1e-5)

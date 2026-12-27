@@ -296,6 +296,26 @@ class FrozenFFN:
         return triton_grouped_linear(hidden, self.outputs.mT, groups, experts)
 
 
+@dataclass(frozen=True, slots=True)
+class FrozenSceneFFN:
+    """One contiguous [scene, output, input] table per projection for the additive scene-expert branch."""
+
+    scene_index: dict[str, int]
+    inputs: torch.Tensor
+    outputs: torch.Tensor
+
+    def for_scene(self, name: str) -> tuple[torch.Tensor, torch.Tensor]:
+        i = self.scene_index[name]
+        return self.inputs[i], self.outputs[i]
+
+    def grouped(self, inputs: torch.Tensor, routing: _GraphExperts) -> torch.Tensor:
+        from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_swiglu
+
+        groups, experts = routing.group_ids, routing.expert_ids
+        hidden = triton_grouped_linear_swiglu(inputs, self.inputs.mT, groups, experts)
+        return triton_grouped_linear(hidden, self.outputs.mT, groups, experts)
+
+
 type _Tensors = tuple[torch.Tensor, ...]
 
 
@@ -348,10 +368,24 @@ def _mixed_character_ffn(
     if padding:
         sizes.append(padding)
     chunks = inputs.split(sizes)
-    outputs = [apply(name, chunks[i]) for i, (name, _, _) in enumerate(slices)]
+    by_name: dict[str, list[int]] = {}
+    for i, (name, _, _) in enumerate(slices):
+        by_name.setdefault(name, []).append(i)
+    outputs: list[torch.Tensor | None] = [None] * len(slices)
+    for name, idxs in by_name.items():
+        if len(idxs) == 1:
+            idx = idxs[0]
+            outputs[idx] = apply(name, chunks[idx])
+        else:
+            merged = torch.cat([chunks[i] for i in idxs], dim=0)
+            merged_out = apply(name, merged)
+            part_sizes = [sizes[i] for i in idxs]
+            for idx, part in zip(idxs, merged_out.split(part_sizes), strict=True):
+                outputs[idx] = part
+    final = [cast(torch.Tensor, out) for out in outputs]
     if padding:
-        outputs.append(torch.zeros_like(chunks[-1]))
-    return torch.cat(outputs)
+        final.append(torch.zeros_like(chunks[-1]))
+    return torch.cat(final)
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,6 +396,8 @@ class LayerComputeWeights:
     attention: _Projection
     ffns: dict[str | None, _Projection]
     frozen_ffn: FrozenFFN | None = None
+    scene_ffns: dict[str, _Projection] | None = None
+    frozen_scene_ffn: FrozenSceneFFN | None = None
 
 
 def refresh_training_weights(model: nn.Module) -> None:
@@ -381,6 +417,7 @@ class TransformerLayer(nn.Module):
     def __init__(
         self, width: int, heads: int, hidden: int, *,
         expert_hidden: int | None = None, characters: Sequence[str] = (),
+        scene_expert_hidden: int | None = None, scenes: Sequence[str] = (),
     ) -> None:
         super().__init__()
         self.self_norm = nn.RMSNorm(width, eps=1e-5)
@@ -390,10 +427,16 @@ class TransformerLayer(nn.Module):
         self.feed_forward_out = FrozenLinear(hidden, width, bias=False)
         self.compute_weights: LayerComputeWeights | None = None
         self._frozen_ffn: FrozenFFN | None = None
+        self._frozen_scene_ffn: FrozenSceneFFN | None = None
         self._expert_hidden = expert_hidden
+        self._scene_expert_hidden = scene_expert_hidden
         if expert_hidden is not None:
             self.character_experts = cast(Mapping[str, CharacterExpertFFN], nn.ModuleDict({
                 name: CharacterExpertFFN(width, expert_hidden) for name in characters
+            }))
+        if scene_expert_hidden is not None:
+            self.scene_experts = cast(Mapping[str, CharacterExpertFFN], nn.ModuleDict({
+                name: CharacterExpertFFN(width, scene_expert_hidden) for name in scenes
             }))
 
     @property
@@ -401,8 +444,12 @@ class TransformerLayer(nn.Module):
         return self._expert_hidden is not None
 
     @property
+    def has_scene_experts(self) -> bool:
+        return self._scene_expert_hidden is not None
+
+    @property
     def active_feed_forward_width(self) -> int:
-        return int(self.feed_forward_out.weight.shape[1]) + (self._expert_hidden or 0)
+        return int(self.feed_forward_out.weight.shape[1]) + (self._expert_hidden or 0) + (self._scene_expert_hidden or 0)
 
     def _direct_parameters(self) -> tuple[torch.Tensor, ...]:
         params: list[torch.Tensor] = [
@@ -417,6 +464,12 @@ class TransformerLayer(nn.Module):
         ]
         if self.has_character_experts:
             for expert in self.character_experts.values():
+                params.extend((
+                    expert.feed_forward_in.weight,
+                    expert.feed_forward_out.weight,
+                ))
+        if self.has_scene_experts:
+            for expert in self.scene_experts.values():
                 params.extend((
                     expert.feed_forward_in.weight,
                     expert.feed_forward_out.weight,
@@ -444,7 +497,7 @@ class TransformerLayer(nn.Module):
                 size = len(char_index)
                 weight = self.feed_forward_in.weight
                 width = weight.shape[1]
-                hidden = self.active_feed_forward_width
+                hidden = int(self.feed_forward_out.weight.shape[1]) + (self._expert_hidden or 0)
                 out = FrozenFFN(
                     char_index,
                     weight.new_empty((size, 2 * hidden, width), dtype=dtype),
@@ -456,6 +509,26 @@ class TransformerLayer(nn.Module):
                 dst_wi, dst_wo = out.for_character(name)
                 dst_wi.copy_(wi)
                 dst_wo.copy_(wo)
+            return out
+
+    def refresh_frozen_scene_ffn(self, dtype: torch.dtype, out: FrozenSceneFFN | None) -> FrozenSceneFFN:
+        with torch.inference_mode(False), torch.no_grad():
+            assert self._scene_expert_hidden is not None
+            if out is None:
+                scene_index = {name: i for i, name in enumerate(self.scene_experts)}
+                size = len(scene_index)
+                weight = self.feed_forward_in.weight
+                width = weight.shape[1]
+                hidden = self._scene_expert_hidden
+                out = FrozenSceneFFN(
+                    scene_index,
+                    weight.new_empty((size, 2 * hidden, width), dtype=dtype),
+                    weight.new_empty((size, width, hidden), dtype=dtype),
+                )
+            for name, expert in self.scene_experts.items():
+                dst_wi, dst_wo = out.for_scene(name)
+                dst_wi.copy_(expert.feed_forward_in.weight)
+                dst_wo.copy_(expert.feed_forward_out.weight)
             return out
 
     def _managed_projections(self) -> tuple[FrozenLinear, ...]:
@@ -491,6 +564,7 @@ class TransformerLayer(nn.Module):
                     layer.set_compute_active(frozen)
                 self.compute_weights = LayerComputeWeights(
                     versions, dtype, frozen, existing.attention, existing.ffns, existing.frozen_ffn,
+                    existing.scene_ffns, existing.frozen_scene_ffn,
                 )
             return
         with torch.inference_mode(False), torch.no_grad():
@@ -529,7 +603,30 @@ class TransformerLayer(nn.Module):
                     shared,
                     (self.feed_forward_in.frozen_weight, self.feed_forward_out.frozen_weight),
                 )
-            self.compute_weights = LayerComputeWeights(versions, dtype, frozen, attention, ffns, frozen_ffn)
+            scene_ffns: dict[str, _Projection] | None = None
+            frozen_scene_ffn: FrozenSceneFFN | None = None
+            if self.has_scene_experts:
+                prev_scene = (
+                    self._frozen_scene_ffn
+                    if (
+                        self._frozen_scene_ffn is not None
+                        and self._frozen_scene_ffn.inputs.device == device
+                        and self._frozen_scene_ffn.inputs.dtype == dtype
+                    )
+                    else None
+                )
+                frozen_scene_ffn = self.refresh_frozen_scene_ffn(dtype, prev_scene)
+                self._frozen_scene_ffn = frozen_scene_ffn
+                scene_ffns = {}
+                for name, expert in self.scene_experts.items():
+                    wi, wo = frozen_scene_ffn.for_scene(name)
+                    scene_ffns[name] = _Projection(
+                        (expert.feed_forward_in.weight, expert.feed_forward_out.weight),
+                        (wi, wo),
+                    )
+            self.compute_weights = LayerComputeWeights(
+                versions, dtype, frozen, attention, ffns, frozen_ffn, scene_ffns, frozen_scene_ffn,
+            )
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
         self.self_attention.qkv_proj.clear_compute_weights(release=release)
@@ -539,6 +636,7 @@ class TransformerLayer(nn.Module):
         self.compute_weights = None
         if release:
             self._frozen_ffn = None
+            self._frozen_scene_ffn = None
 
     def _attention(
         self, normalized: torch.Tensor, attention: PackedSelfAttention | PackedReadout, weight: torch.Tensor,
@@ -560,6 +658,7 @@ class TransformerLayer(nn.Module):
     def training_residual(
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
         character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
+        scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         weights = self.compute_weights
         assert weights is not None
@@ -569,19 +668,39 @@ class TransformerLayer(nn.Module):
             tokens = select_rows(tokens, attention.rows)
         tokens, inputs = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
         if not self.has_character_experts:
-            return tokens, _training_ffn(inputs, weights.ffns[None].bind())
-        if character_slices is not None and len(character_slices) > 1:
+            ffn_delta = _training_ffn(inputs, weights.ffns[None].bind())
+        elif character_slices is not None and len(character_slices) > 1:
             bound_by_char: dict[str, _Tensors] = {}
             for name, _, _ in character_slices:
                 if name not in bound_by_char:
                     bound_by_char[name] = weights.ffns[name].bind()
-            return tokens, _mixed_character_ffn(
+            ffn_delta = _mixed_character_ffn(
                 inputs, character_slices, lambda name, chunk: _training_ffn(chunk, bound_by_char[name]),
             )
-        active = character if character is not None else (character_slices[0][0] if character_slices else None)
-        if active is None:
-            raise ValueError("Character expert layer requires an active character")
-        return tokens, _training_ffn(inputs, weights.ffns[active].bind())
+        else:
+            active = character if character is not None else (character_slices[0][0] if character_slices else None)
+            if active is None:
+                raise ValueError("Character expert layer requires an active character")
+            ffn_delta = _training_ffn(inputs, weights.ffns[active].bind())
+
+        if self.has_scene_experts:
+            assert weights.scene_ffns is not None
+            if scene_slices is not None and len(scene_slices) > 1:
+                bound_by_scene: dict[str, _Tensors] = {}
+                for name, _, _ in scene_slices:
+                    if name not in bound_by_scene:
+                        bound_by_scene[name] = weights.scene_ffns[name].bind()
+                scene_delta = _mixed_character_ffn(
+                    inputs, scene_slices, lambda name, chunk: _training_ffn(chunk, bound_by_scene[name]),
+                )
+            else:
+                active_scene = scene if scene is not None else (scene_slices[0][0] if scene_slices else None)
+                if active_scene is None:
+                    raise ValueError("Scene expert layer requires an active scene")
+                scene_delta = _training_ffn(inputs, weights.scene_ffns[active_scene].bind())
+            ffn_delta = ffn_delta + scene_delta
+
+        return tokens, ffn_delta
 
     def forward_packed(
         self,
@@ -591,8 +710,12 @@ class TransformerLayer(nn.Module):
         compute_dtype: torch.dtype,
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
+        scene: str | None = None,
+        scene_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_ffn: FrozenFFN | None = None,
+        cached_scene_ffn: FrozenSceneFFN | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
+        grouped_scene_meta: _GraphExperts | None = None,
         fused_norm: bool | None = None,
         output_fp32: bool = False,
     ) -> torch.Tensor:
@@ -608,11 +731,15 @@ class TransformerLayer(nn.Module):
         ):
             tokens, delta = self.training_residual(
                 tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+                scene=scene, scene_slices=scene_slices,
             )
         else:
             tokens, delta = self.projection_residual(
                 tokens, attention, normalized, character=character, character_slices=character_slices,
-                cached_ffn=cached_ffn, grouped_slice_meta=grouped_slice_meta, fused_norm=fused_norm,
+                scene=scene, scene_slices=scene_slices,
+                cached_ffn=cached_ffn, cached_scene_ffn=cached_scene_ffn,
+                grouped_slice_meta=grouped_slice_meta, grouped_scene_meta=grouped_scene_meta,
+                fused_norm=fused_norm,
             )
         return (tokens.float() if output_fp32 else tokens) + delta
 
@@ -621,6 +748,9 @@ class TransformerLayer(nn.Module):
         normalized: torch.Tensor, *, cached_ffn: FrozenFFN | None,
         grouped_slice_meta: _GraphExperts | None, fused_norm: bool,
         character: str | None = None, character_slices: Sequence[tuple[str, int, int]] | None = None,
+        scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
+        cached_scene_ffn: FrozenSceneFFN | None = None,
+        grouped_scene_meta: _GraphExperts | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         qkv_layer = self.self_attention.qkv_proj
         if qkv_layer.frozen and not torch.is_grad_enabled():
@@ -638,23 +768,46 @@ class TransformerLayer(nn.Module):
 
         if not self.has_character_experts:
             projected = policy_linear(self.feed_forward_in, ffn_in_tokens)
-            return tokens, policy_linear(self.feed_forward_out, _swiglu(projected))
-
-        if grouped_slice_meta is not None:
+            ffn_delta = policy_linear(self.feed_forward_out, _swiglu(projected))
+        elif grouped_slice_meta is not None:
             assert cached_ffn is not None
-            return tokens, cached_ffn.grouped(ffn_in_tokens, grouped_slice_meta)
+            ffn_delta = cached_ffn.grouped(ffn_in_tokens, grouped_slice_meta)
+        else:
+            def character_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
+                ffn_in, ffn_out = cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
+                return _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, inputs)))
 
-        def character_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
-            ffn_in, ffn_out = cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
-            return _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, inputs)))
+            if character_slices is not None and len(character_slices) > 1:
+                ffn_delta = _mixed_character_ffn(ffn_in_tokens, character_slices, character_ffn)
+            else:
+                active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
+                if active_character is None:
+                    raise ValueError("Character expert layer requires an active character")
+                ffn_delta = character_ffn(active_character, ffn_in_tokens)
 
-        if character_slices is not None and len(character_slices) > 1:
-            return tokens, _mixed_character_ffn(ffn_in_tokens, character_slices, character_ffn)
+        if self.has_scene_experts:
+            if grouped_scene_meta is not None:
+                assert cached_scene_ffn is not None
+                scene_delta = cached_scene_ffn.grouped(ffn_in_tokens, grouped_scene_meta)
+            else:
+                def scene_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
+                    if cached_scene_ffn is not None:
+                        s_in, s_out = cached_scene_ffn.for_scene(name)
+                    else:
+                        expert = self.scene_experts[name]
+                        s_in, s_out = expert.feed_forward_in.weight, expert.feed_forward_out.weight
+                    return _run_linear(s_out, _swiglu(_run_linear(s_in, inputs)))
 
-        active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
-        if active_character is None:
-            raise ValueError("Character expert layer requires an active character")
-        return tokens, character_ffn(active_character, ffn_in_tokens)
+                if scene_slices is not None and len(scene_slices) > 1:
+                    scene_delta = _mixed_character_ffn(ffn_in_tokens, scene_slices, scene_ffn)
+                else:
+                    active_scene = scene if scene is not None else (scene_slices[0][0] if scene_slices else None)
+                    if active_scene is None:
+                        raise ValueError("Scene expert layer requires an active scene")
+                    scene_delta = scene_ffn(active_scene, ffn_in_tokens)
+            ffn_delta = ffn_delta + scene_delta
+
+        return tokens, ffn_delta
 
 
 class TransformerStack(nn.Module):
@@ -662,17 +815,24 @@ class TransformerStack(nn.Module):
         self, width: int, heads: int, layers: int, hidden: int, *,
         expert_layers: Sequence[int] = (), shared_hidden: int | None = None,
         expert_hidden: int | None = None, characters: Sequence[str] = (),
+        scene_expert_layers: Sequence[int] = (), scene_expert_hidden: int | None = None,
+        scenes: Sequence[str] = (),
     ) -> None:
         super().__init__()
         expert_set = set(expert_layers)
         if expert_set and (shared_hidden is None or expert_hidden is None or not characters):
             raise ValueError("Character expert stack requires shared_hidden, expert_hidden, and characters")
+        scene_expert_set = set(scene_expert_layers)
+        if scene_expert_set and (scene_expert_hidden is None or not scenes):
+            raise ValueError("Scene expert stack requires scene_expert_hidden and scenes")
         self.blocks = module_list(
             TransformerLayer(
                 width, heads,
                 shared_hidden if index in expert_set and shared_hidden is not None else hidden,
                 expert_hidden=expert_hidden if index in expert_set else None,
                 characters=characters if index in expert_set else (),
+                scene_expert_hidden=scene_expert_hidden if index in scene_expert_set else None,
+                scenes=scenes if index in scene_expert_set else (),
             )
             for index in range(layers)
         )
@@ -711,7 +871,11 @@ class TransformerStack(nn.Module):
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         readout_character_slices: Sequence[tuple[str, int, int]] | None = None,
+        scene: str | None = None,
+        scene_slices: Sequence[tuple[str, int, int]] | None = None,
+        readout_scene_slices: Sequence[tuple[str, int, int]] | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
+        grouped_scene_meta: _GraphExperts | None = None,
     ) -> torch.Tensor:
         if not len(tokens):
             return tokens.float()
@@ -724,6 +888,10 @@ class TransformerStack(nn.Module):
         def block_frozen_ffn(block: TransformerLayer) -> FrozenFFN | None:
             cw = block.compute_weights
             return cw.frozen_ffn if (cw is not None and cw.frozen) else None
+
+        def block_frozen_scene_ffn(block: TransformerLayer) -> FrozenSceneFFN | None:
+            cw = block.compute_weights
+            return cw.frozen_scene_ffn if (cw is not None and cw.frozen) else None
 
         if body:
             assert attention is not None
@@ -749,19 +917,38 @@ class TransformerStack(nn.Module):
                 )
                 if char_index is not None:
                     grouped_meta = _prepare_grouped_slices(character_slices, tokens.device, char_index, len(tokens))
+            scene_meta = grouped_scene_meta
+            if (
+                not use_training
+                and scene_meta is None
+                and scene_slices and fused_norm
+                and not grad_enabled and _cuda_grouped_mm_enabled()
+                and len(tokens) <= 4096
+            ):
+                scene_index = next(
+                    (ffn.scene_index for block in self.blocks if (ffn := block_frozen_scene_ffn(block)) is not None),
+                    None,
+                )
+                if scene_index is not None:
+                    scene_meta = _prepare_grouped_slices(scene_slices, tokens.device, scene_index, len(tokens))
             normalized = _projection_norm(first.self_norm, tokens, compute_dtype, fused=fused_norm)
             for pos, index in enumerate(body):
                 block = self.blocks[index]
                 if use_training:
                     tokens, delta = block.training_residual(
                         tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+                        scene=scene, scene_slices=scene_slices,
                     )
                 else:
                     tokens, delta = block.projection_residual(
                         tokens, attention, normalized,
                         character=character, character_slices=character_slices,
+                        scene=scene, scene_slices=scene_slices,
                         cached_ffn=block_frozen_ffn(block),
-                        grouped_slice_meta=grouped_meta, fused_norm=fused_norm,
+                        cached_scene_ffn=block_frozen_scene_ffn(block),
+                        grouped_slice_meta=grouped_meta,
+                        grouped_scene_meta=scene_meta,
+                        fused_norm=fused_norm,
                     )
                 if pos + 1 < len(body):
                     following = self.blocks[body[pos + 1]]
@@ -773,10 +960,14 @@ class TransformerStack(nn.Module):
             block = self.blocks[index]
             r_slices = readout_character_slices if readout_character_slices is not None else character_slices
             r_char = character if character is not None else (r_slices[0][0] if r_slices and len(r_slices) == 1 else None)
+            r_scene_slices = readout_scene_slices if readout_scene_slices is not None else scene_slices
+            r_scene = scene if scene is not None else (r_scene_slices[0][0] if r_scene_slices and len(r_scene_slices) == 1 else None)
             tokens = block.forward_packed(
                 tokens, readout, compute_dtype=compute_dtype if tokens.is_cuda else torch.float32,
                 character=r_char, character_slices=r_slices,
+                scene=r_scene, scene_slices=r_scene_slices,
                 cached_ffn=block_frozen_ffn(block),
+                cached_scene_ffn=block_frozen_scene_ffn(block),
                 output_fp32=True,
             )
         tokens = tokens.float()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 
 from autospire.config import ModelConfig
+from autospire.representation.scene_schema import SCENE_KINDS
 
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding", ("entities.",)),
@@ -19,6 +20,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "scalar_weight",
             "position_weight",
             "action_head.",
+            "scene_action_heads.",
         ),
     ),
     ("successor_scene", ("successor_head.", "removed")),
@@ -106,7 +108,10 @@ def _collect_parameter_counts(
     subcounts = {subgroup: 0 for subgroup, _ in _SUBGROUPS}
     seen_ids: set[int] = set()
     experts = config.character_experts
-    active_marker = f".character_experts.{experts.characters[0]}." if experts is not None else None
+    active_char_marker = f".character_experts.{experts.characters[0]}." if experts is not None else None
+    scene_experts = config.scene_experts
+    active_scene_marker = f".scene_experts.{scene_experts.scenes[0]}." if scene_experts is not None else None
+    active_action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}." if config.scene_action_heads else None
 
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -118,8 +123,23 @@ def _collect_parameter_counts(
         group = _group_for_name(name)
         if not training and group in ("successor_scene", "critic"):
             continue
-        if active_only and active_marker is not None and ".character_experts." in name and active_marker not in name:
-            continue
+        if active_only:
+            if active_char_marker is not None and ".character_experts." in name and active_char_marker not in name:
+                continue
+            if active_scene_marker is not None and ".scene_experts." in name and active_scene_marker not in name:
+                continue
+            if (
+                active_action_head_prefix is not None
+                and name.startswith("scene_action_heads.")
+                and not name.startswith(active_action_head_prefix)
+            ):
+                continue
+            if (
+                name.startswith("critic.readout_norm_between.")
+                or name.startswith("critic.readout_blocks_between.")
+                or name.startswith("critic.readout_between.")
+            ):
+                continue
         numel = int(param.numel())
         counts[group] += numel
         subgroup = _subgroup_for_name(name)

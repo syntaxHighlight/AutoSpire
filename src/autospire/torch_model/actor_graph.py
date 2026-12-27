@@ -13,6 +13,7 @@ import torch
 from numpy.typing import NDArray
 from torch import nn
 
+from autospire.config import normalize_character_name
 from autospire.engine.native import load_native_extension
 from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture
 from kernels.torch_scene_attention import varlen_self_attention
@@ -24,9 +25,14 @@ from .layers import (
     cuda_graph_enabled,
     pack_static_grouped_slices,
 )
-from .sampling_policy import PreparedRootBatch, SamplingPolicy
+from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene, _scene_bucket
-from .static_actions import prepare_actions_direct, sample_actions, static_actions_layout
+from .static_actions import (
+    fill_static_action_scene_kinds,
+    prepare_actions_direct,
+    sample_actions,
+    static_actions_layout,
+)
 from .static_buckets import (
     ACTOR_GRAPH_BUCKETS,
     StaticActorBucketSpec,
@@ -54,26 +60,45 @@ def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:
     return char_index
 
 
+def _frozen_scene_index(model: SamplingPolicy) -> dict[str, int]:
+    scene_index = next(
+        (
+            block.compute_weights.frozen_scene_ffn.scene_index
+            for block in model.scene.blocks
+            if block.compute_weights is not None and block.compute_weights.frozen_scene_ffn is not None
+        ),
+        None,
+    )
+    assert scene_index is not None
+    return scene_index
+
+
 def static_backbone_layout(
     model: SamplingPolicy, batch: int, capacity: int,
 ) -> tuple[tuple[int, torch.dtype], ...] | None:
-    base = ((batch + 1, torch.int32),)
-    if not model.has_character_experts:
-        return base
-    if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
-        return None
-    char_index = _frozen_char_index(model)
-    return (*base, (capacity, torch.int32), (len(char_index), torch.int32))
+    cols: list[tuple[int, torch.dtype]] = [(batch + 1, torch.int32)]
+    if model.has_character_experts:
+        if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
+            return None
+        char_index = _frozen_char_index(model)
+        cols.extend(((capacity, torch.int32), (len(char_index), torch.int32)))
+    if model.has_scene_experts:
+        if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
+            return None
+        scene_index = _frozen_scene_index(model)
+        cols.extend(((capacity, torch.int32), (max(batch, len(scene_index)), torch.int32)))
+    return tuple(cols)
 
 
 def prepare_backbone(
     model: SamplingPolicy, plan: PackedScenePlan, batch: int, capacity: int,
     *, out: tuple[NDArray[np.int32], ...] | None = None,
+    scene_slices: Sequence[tuple[str, int, int]] | None = None,
 ) -> tuple[NDArray[np.int32], ...] | None:
-    """Pack a single cu_seqlens column (and optional expert routing) for varlen_attn."""
+    """Pack cu_seqlens and optional character/scene expert routing for varlen_attn."""
     if len(plan.starts) > batch + 1 or plan.starts[-1] > capacity or not model._frozen_cache_valid:
         return None
-    if model.has_character_experts and not _cuda_grouped_mm_enabled():
+    if (model.has_character_experts or model.has_scene_experts) and not _cuda_grouped_mm_enabled():
         return None
     max_scene_len = max((stop - start for start, stop in pairwise(plan.starts)), default=0)
     if max_scene_len > min(capacity, 256):
@@ -82,21 +107,39 @@ def prepare_backbone(
     n_starts = len(plan.starts)
     cu_seq[:n_starts] = plan.starts
     cu_seq[n_starts:] = plan.starts[-1]
-    if not model.has_character_experts:
-        return (cu_seq,)
-    char_index = _frozen_char_index(model)
-    group_out = None if out is None else (out[1], out[2])
-    groups, experts = pack_static_grouped_slices(
-        plan.character_slices, char_index, bucket_len=capacity, out=group_out,
-    )
-    return cu_seq, groups, experts
+    result: list[NDArray[np.int32]] = [cu_seq]
+    cursor = 1
+    if model.has_character_experts:
+        char_index = _frozen_char_index(model)
+        group_out = None if out is None else (out[cursor], out[cursor + 1])
+        groups, experts = pack_static_grouped_slices(
+            plan.character_slices, char_index, bucket_len=capacity, out=group_out,
+        )
+        result.extend((groups, experts))
+        cursor += 2
+    if model.has_scene_experts:
+        assert scene_slices is not None and len(scene_slices) > 0
+        scene_index = _frozen_scene_index(model)
+        scene_out = None if out is None else (out[cursor], out[cursor + 1])
+        s_groups, s_experts = pack_static_grouped_slices(
+            scene_slices, scene_index, bucket_len=capacity, out=scene_out,
+        )
+        result.extend((s_groups, s_experts))
+    return tuple(result)
 
 
 def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[torch.Tensor, ...]) -> torch.Tensor:
     """Return normalized FP32 context in packed scene order, including tail capacity."""
-    cu_seq, *routing = columns
+    cu_seq = columns[0]
+    cursor = 1
+    char_meta: _GraphExperts | None = None
+    if model.has_character_experts:
+        char_meta = _GraphExperts(columns[cursor], columns[cursor + 1])
+        cursor += 2
+    scene_meta: _GraphExperts | None = None
+    if model.has_scene_experts:
+        scene_meta = _GraphExperts(columns[cursor], columns[cursor + 1])
     max_seqlen = min(len(tokens), 256)
-    grouped_meta = _GraphExperts(*routing) if routing else None
 
     def attention(
         qkv: torch.Tensor,
@@ -112,7 +155,8 @@ def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[tor
     return model.scene.packed(
         tokens, attention, compute_dtype=model.entities.compute_dtype, normalize=True,
         layer_order=model._actor_order,
-        grouped_slice_meta=grouped_meta,
+        grouped_slice_meta=char_meta,
+        grouped_scene_meta=scene_meta,
     )
 
 
@@ -144,6 +188,13 @@ def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPoli
             else:
                 assert dst.compute_weights is not None and dst.compute_weights.frozen_ffn is not None
                 wi, wo = dst.compute_weights.frozen_ffn.for_character(name)
+                targets.extend((wi, wo))
+        if weights.scene_ffns is not None:
+            assert dst.compute_weights is not None and dst.compute_weights.frozen_scene_ffn is not None
+            for name, s_ffn in weights.scene_ffns.items():
+                sources.extend(s_ffn.copies)
+                projected.update(s_ffn.masters)
+                wi, wo = dst.compute_weights.frozen_scene_ffn.for_scene(name)
                 targets.extend((wi, wo))
 
     cache_key = id(learner)
@@ -295,7 +346,9 @@ class ActorGraphs:
         backbone_layout = static_backbone_layout(self.model, bucket.batch, bucket.backbone_cap)
         if backbone_layout is None:
             return None
-        actions_layout = static_actions_layout(bucket.batch)
+        actions_layout = static_actions_layout(
+            bucket.batch, scene_action_heads=self.model.has_scene_action_heads,
+        )
         layout = (
             (bucket.terms, torch.int32),
             (bucket.scene_rows + 1, torch.int32),
@@ -383,9 +436,14 @@ class ActorGraphs:
             if not _cuda_grouped_mm_enabled():
                 return None
             char_index = {
-                k.strip().upper().removeprefix("CHARACTER."): v
+                normalize_character_name(k): v
                 for k, v in _frozen_char_index(model).items()
             }
+        scene_index: dict[str, int] | None = None
+        if model.has_scene_experts:
+            if not _cuda_grouped_mm_enabled():
+                return None
+            scene_index = _frozen_scene_index(model)
         size = int(batch_obj.total_terms)
         total_rows = int(batch_obj.total_rows)
         span = int(batch_obj.scene_span)
@@ -427,6 +485,28 @@ class ActorGraphs:
                     list(host.views),
                     backbone_end,
                 )
+                if ok and (scene_index is not None or model.has_scene_action_heads):
+                    raw_scene_kinds = batch_obj.scene_kinds
+                    if scene_index is not None and n_items:
+                        cu_seq = host.views[7]
+                        if char_index is not None:
+                            chars = batch_obj.characters
+                            cids = [char_index[normalize_character_name(c)] for c in chars]
+                            order = sorted(range(n_items), key=cids.__getitem__)
+                        else:
+                            order = list(range(n_items))
+                        spans_in_order = [(int(cu_seq[p]), int(cu_seq[p + 1])) for p in range(n_items)]
+                        ordered_scenes = [model.resolve_scene(int(raw_scene_kinds[idx])) for idx in order]
+                        scene_slices = _rle_scene_slices(spans_in_order, ordered_scenes)
+                        scene_off = 10 if char_index is not None else 8
+                        pack_static_grouped_slices(
+                            scene_slices, scene_index, bucket_len=bucket.backbone_cap,
+                            out=(host.views[scene_off], host.views[scene_off + 1]),
+                        )
+                    if model.has_scene_action_heads:
+                        fill_static_action_scene_kinds(
+                            host.views[backbone_end + 2], raw_scene_kinds, host.views[backbone_end + 4],
+                        )
             except BaseException:
                 self._release_host(host)
                 raise
@@ -473,7 +553,17 @@ class ActorGraphs:
             if actions is None:
                 self._release_host(host)
                 return _BUCKET_OVERFLOW
-            backbone = prepare_backbone(model, root.plan, bucket.batch, bucket.backbone_cap, out=views[7:backbone_end])
+            scene_slices = (
+                _rle_scene_slices(
+                    root.plan.output_spans,
+                    [model.resolve_scene(item.scene_kind) for item in root.raw_action_items],
+                )
+                if model.has_scene_experts else None
+            )
+            backbone = prepare_backbone(
+                model, root.plan, bucket.batch, bucket.backbone_cap,
+                out=views[7:backbone_end], scene_slices=scene_slices,
+            )
             if backbone is None:
                 self._release_host(host)
                 return _BUCKET_OVERFLOW

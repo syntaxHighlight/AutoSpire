@@ -60,7 +60,7 @@
 
 整体验收条件：
 - [x] (`task-043`) Rust 原生帧与 Python 打包链路稳定产出 4 类 `scene_kind`、候选 `PLAY_CARD` 精确后果、`END_TURN` 承伤预览、局外摘要、本幕裁剪 `hidden_map`、问号房事件 ID、下回合抽牌标记与 A10 4 元 Boss 终局，且 Rust 与 Python 单元测试全通过、不泄露隐藏状态。
-- [ ] (`task-044`) `configs/models/scene-l8-d256-v3.yaml` 构建出 `L8·D256·H4`（活跃参 ~12.5M / 总参 ~36M）、三路加性 MoE、4 套 `ActionHead`、无 `SuccessorHead`、3 层同构 Critic + 双域 4 头 Readout，前反向与静态分桶/CUDA Graph 路径测试通过，且 V2 `L8·D384` 模型配置与权重加载无回归。
+- [x] (`task-044`) `configs/models/scene-l8-d256-v3.yaml` 构建出 `L8·D256·H4`（活跃参 ~12.5M / 总参 ~36M）、三路加性 MoE、4 套 `ActionHead`、无 `SuccessorHead`、3 层同构 Critic + 双域 4 头 Readout，前反向与静态分桶/CUDA Graph 路径测试通过，且 V2 `L8·D384` 模型配置与权重加载无回归。
 - [x] (`task-045`) 4 条件头 A10 奖励与 `state_value` 严格同构（零 `efficiency_penalty`）、支持 `pureVictory` 模式，按 `(character, ascension)` 因果步数自适应计算 $\lambda_{\text{critic}}$ 与 $\lambda_{\text{combat}}$ 且支持显式覆盖。
 - [x] (`task-046`, 关闭 `task-033`) 双环自适应 LR（KL 内环 + 评估平台外环，课程晋升重置）、联动动态熵地板、按 `(branch, group, name)` 精确校验的专家优化器状态与精简配置全部通过单元测试与跨轮检查点恢复测试。
 - [ ] (`task-047`) `autospire distill` 能以 V2 `L8·D384` 检查点为冻结教师对 V3 `L8·D256` 学生完成教师引导 + DAgger 蒸馏（跨词表/跨特征免二次模拟），保存标准检查点；`autospire train --init-from` 能载入该蒸馏检查点权重与课程并以全新优化器执行正常 RL 回合。

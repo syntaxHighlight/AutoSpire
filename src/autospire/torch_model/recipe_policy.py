@@ -17,6 +17,7 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     CriticConfig,
+    SceneExpertsConfig,
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeError
@@ -50,6 +51,7 @@ from .action_head import (
     _embedding_rows,
     _root_segment_log_softmax,
     draw_key,
+    score_packed_with_heads,
     uniform_from_key,
 )
 from .critic import (
@@ -62,7 +64,7 @@ from .critic import (
     plan_critic_batch,
 )
 from .layers import policy_norm, select_rows
-from .sampling_policy import PreparedRootBatch, SamplingPolicy
+from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene
 from .successor import (
     SuccessorHead,
@@ -115,6 +117,8 @@ class PreparedTrainingBatch:
     successor_batch: _PreparedSuccessorBatch | None
     root_indices: NDArray[np.int64] | None
     critic: _CriticPlan | None
+    scene_slices: tuple[tuple[str, int, int], ...] = ()
+    policy_scene_kinds: tuple[int, ...] | None = None
 
 
 class RecipePolicy(SamplingPolicy):
@@ -131,6 +135,8 @@ class RecipePolicy(SamplingPolicy):
         critic: CriticConfig | None = None,
         critic_move_count: int = 0,
         character_experts: CharacterExpertsConfig | None = None,
+        scene_experts: SceneExpertsConfig | None = None,
+        scene_action_heads: bool = False,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
@@ -144,23 +150,29 @@ class RecipePolicy(SamplingPolicy):
             heads=heads,
             schedule=schedule,
             character_experts=character_experts,
+            scene_experts=scene_experts,
+            scene_action_heads=scene_action_heads,
             noncombat_map_depth=noncombat_map_depth,
             logit_softcap=logit_softcap,
             numeric_symbol_ids=numeric_symbol_ids,
         )
         critic_config = CriticConfig() if critic is None else critic
         successor = self._successor_schedule
-        successor_symbols = validate_symbols(tuple(dict.fromkeys(successor)))
         scene_hidden = self._scene_feed_forward_width
 
-        self.successor_head = SuccessorHead(
-            width,
-            heads,
-            len(successor_symbols),
-            scene_hidden,
-            tuple(successor_symbols[symbol] for symbol in successor),
-        )
-        self.removed = nn.Parameter(torch.randn(width) * width**-0.5)
+        if successor:
+            successor_symbols = validate_symbols(tuple(dict.fromkeys(successor)))
+            self.successor_head: SuccessorHead | None = SuccessorHead(
+                width,
+                heads,
+                len(successor_symbols),
+                scene_hidden,
+                tuple(successor_symbols[symbol] for symbol in successor),
+            )
+            self.removed: nn.Parameter | None = nn.Parameter(torch.randn(width) * width**-0.5)
+        else:
+            self.successor_head = None
+            self.removed = None
         self.critic = CriticHead(
             width,
             critic_move_count,
@@ -169,11 +181,19 @@ class RecipePolicy(SamplingPolicy):
             feed_forward_width=scene_hidden,
             compute_dtype=self.entities.compute_dtype,
             readout_layers=critic_config.readout_layers,
+            act_boss_heads=critic_config.act_boss_heads,
+            domain_readouts=critic_config.domain_readouts,
             characters=self._character_names,
             shared_hidden=character_experts.shared_width if character_experts is not None else None,
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
+            scenes=self._scene_names,
+            scene_expert_hidden=scene_experts.expert_width if scene_experts is not None else None,
         )
         self._critic_configuration = critic_config
+
+    @property
+    def has_successor_head(self) -> bool:
+        return self.successor_head is not None
 
     @contextmanager
     def frozen_weights(self, *, critic_only: bool = False) -> Generator[None]:
@@ -237,16 +257,20 @@ class RecipePolicy(SamplingPolicy):
             self.publish_compute_weights("all")
         else:
             self.clear_compute_weights("all", release=False)
-        if self.successor_head._teacher is not None:
+        if self.successor_head is not None and self.successor_head._teacher is not None:
             self.successor_head._teacher.refresh_frozen_weights()
         return self
 
     def scene_ema_sources(self) -> dict[str, torch.Tensor]:
         """Borrow live encoder tensors to check the EMA layout without initializing a teacher."""
+        if self.successor_head is None:
+            return {}
         return _SceneTeacher(self.entities, self.scene_encoder).weight_views()
 
     def scene_ema_views(self) -> dict[str, torch.Tensor]:
         """Borrow the teacher tensors for an immediate copy before the next EMA update."""
+        if self.successor_head is None:
+            return {}
         teacher = self.successor_head.initialize_teacher(self.entities, self.scene_encoder, self.device)
         return teacher.weight_views()
 
@@ -254,12 +278,18 @@ class RecipePolicy(SamplingPolicy):
         return {key: value.clone() for key, value in self.scene_ema_views().items()}
 
     def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None:
+        if self.successor_head is None:
+            if weights:
+                raise RecipeError("Unexpected scene EMA weights for a model without SuccessorHead")
+            return
         self.successor_head.initialize_teacher(self.entities, self.scene_encoder, self.device).load(
             weights, device=self.device,
         )
 
     @torch.no_grad()
     def advance_scene_ema(self, decay: float) -> None:
+        if self.successor_head is None:
+            return
         self.successor_head.advance_ema(self.entities, self.scene_encoder, decay, self.device)
 
     def _training_plan(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> list[_StepMetadata]:
@@ -272,12 +302,15 @@ class RecipePolicy(SamplingPolicy):
     def _critic_plan(
         self, decisions: Sequence[RecipeStep | PreparedRecipeDecision], inputs: Sequence[CriticInputs],
         spans: Sequence[tuple[int, int]], *, entity_offset: int, characters: Sequence[str] | None = None,
+        scene_kinds: Sequence[int] | None = None,
     ) -> _CriticPlan:
         if self.has_character_experts and characters is None:
             characters = tuple(self.resolve_character(item.character) for item in decisions)
+        if scene_kinds is None and (self.critic.has_scene_experts or self.critic.has_domain_readouts):
+            scene_kinds = tuple(item.scene_kind for item in decisions)
         return plan_critic_batch(
             self.critic, decisions, inputs, spans,
-            entity_offset=entity_offset, device=self.device, characters=characters,
+            entity_offset=entity_offset, device=self.device, characters=characters, scene_kinds=scene_kinds,
         )
 
     def _pack_visible_critic(
@@ -357,11 +390,20 @@ class RecipePolicy(SamplingPolicy):
         scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in actor_items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, characters=characters)
+        scene_slices = (
+            _rle_scene_slices(plan.output_spans, [self.resolve_scene(item.scene_kind) for item in actor_items])
+            if self.has_scene_experts else ()
+        )
         attention = self._training_attention(plan)
         critic = None
         if critic_inputs is not None:
+            scene_kinds = (
+                tuple(item.scene_kind for item in actor_items)
+                if (self.critic.has_scene_experts or self.critic.has_domain_readouts) else None
+            )
             critic = self._critic_plan(
-                actor_items, critic_inputs, plan.output_spans, entity_offset=self._entity_offset, characters=characters,
+                actor_items, critic_inputs, plan.output_spans,
+                entity_offset=self._entity_offset, characters=characters, scene_kinds=scene_kinds,
             )
 
         policy_items: list[PreparedRecipeDecision] = []
@@ -376,6 +418,7 @@ class RecipePolicy(SamplingPolicy):
                 policy_ordinals.append(metadata[i][0].command_ordinal)
         actions = None
         root_indices: NDArray[np.int64] | None = None
+        policy_scene_kinds: tuple[int, ...] | None = None
         if policy_items:
             actions = pack_decision_actions(policy_items, policy_key_spans, policy_output_spans, entity_offset=self._entity_offset)
             ordinals = np.asarray(policy_ordinals, dtype=np.int64)
@@ -383,6 +426,8 @@ class RecipePolicy(SamplingPolicy):
             if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
                 raise RecipeError("Recipe command is outside the decision routes")
             root_indices = starts[:-1] + ordinals
+            if self.has_scene_action_heads:
+                policy_scene_kinds = tuple(item.scene_kind for item in policy_items)
         integers = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
@@ -403,6 +448,8 @@ class RecipePolicy(SamplingPolicy):
 
         successor_batch: _PreparedSuccessorBatch | None = None
         if successor:
+            if self.successor_head is None:
+                raise RecipeError("Cannot compute successor losses on a model without a SuccessorHead")
             successor_batch = prepare_successor_batch(
                 plan, actor, successor, prepared_decisions, [row[0] for row in metadata],
                 entity_offset=self._entity_offset, operation_ids=self._operation_ids, role_ids=self._role_ids,
@@ -412,6 +459,7 @@ class RecipePolicy(SamplingPolicy):
 
         return PreparedTrainingBatch(
             actor, scene, plan, entities_batch, attention, actions, transfer, successor_batch, root_indices, critic,
+            scene_slices=scene_slices, policy_scene_kinds=policy_scene_kinds,
         )
 
     def training_batch_losses(
@@ -430,18 +478,23 @@ class RecipePolicy(SamplingPolicy):
 
         # Run the detached teacher before retaining the student forward activations.
         successor = batch.successor_batch
-        targets = (
-            self.successor_head.targets_from_prepared(
+        if successor is not None:
+            if self.successor_head is None or self.removed is None:
+                raise RecipeError("Cannot compute successor losses on a model without a SuccessorHead")
+            targets = self.successor_head.targets_from_prepared(
                 successor.teacher, entities=self.entities, scene_encoder=self.scene_encoder,
                 removed=self.removed, device=device,
             )
-            if successor is not None else empty
-        )
+        else:
+            targets = empty
         assert batch.scene is not None and batch.plan is not None and batch.entities is not None
         uploaded = None if batch.transfer is None else batch.transfer.bind(device)
         entities = self.entities.encode_prepared(batch.entities, uploaded)
         encoded_entities, cold_tokens, _ = self.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
-        pack = self._gather_scene(batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention, pad=False)
+        pack = self._gather_scene(
+            batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention,
+            pad=False, scene_slices=batch.scene_slices,
+        )
         packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
 
         if successor is not None and pcgrad_cap is not None:
@@ -460,11 +513,13 @@ class RecipePolicy(SamplingPolicy):
         choice_counts: torch.Tensor | None = None
         if batch.actions is not None:
             assert batch.root_indices is not None
-            scores = self.action_head.score_packed(
+            scores = score_packed_with_heads(
+                self._action_head_target,
                 batch.actions, device=device, compute_dtype=self.entities.compute_dtype, final_norm=self.scene.final_norm,
                 operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
                 scalar_weight=self.scalar_weight, position_weight=self.position_weight,
                 packed_keys=encoded_entities, packed_output=policy_output, compute_entropy=True, uploaded=uploaded,
+                scene_kinds=batch.policy_scene_kinds,
             )
             if uploaded is not None:
                 indices = uploaded[batch.root_indices]
@@ -478,15 +533,16 @@ class RecipePolicy(SamplingPolicy):
             entropy = scores.entropies
             choice_counts = starts.diff()
 
-        difference_values = (
-            self.successor_head.losses(
+        if successor is not None:
+            assert self.successor_head is not None
+            difference_values = self.successor_head.losses(
                 successor_output, successor, targets,
                 device=device, compute_dtype=self.entities.compute_dtype,
                 operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
                 scalar_weight=self.scalar_weight, position_weight=self.position_weight,
             )
-            if successor is not None else empty
-        )
+        else:
+            difference_values = empty
 
         return TrainingBatchLosses(selected_lp, difference_values, entropy, critic_logits, choice_counts)
 
@@ -496,10 +552,10 @@ class RecipePolicy(SamplingPolicy):
         critic_inputs: Sequence[CriticInputs], visible_round: VisibleRound | None = None,
         compare_visible: bool = False, prepared: object | None = None,
     ) -> torch.Tensor:
-        """Return an [N, 3] matrix of FP32 conditional act-boss logits."""
+        """Return an [N, act_boss_heads] matrix of FP32 conditional act-boss logits."""
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         if not steps:
-            return torch.empty((0, 3), dtype=torch.float32, device=self.device)
+            return torch.empty((0, self.critic.act_boss_heads), dtype=torch.float32, device=self.device)
         assert prepared is None or isinstance(prepared, _CriticPlan)
         inputs = self._prepare_critic_inputs(
             steps, critic_inputs, visible_round=visible_round,
@@ -526,7 +582,7 @@ class RecipePolicy(SamplingPolicy):
         return RecipeTrainingMemory(
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
             heads=heads, scene_layers=len(self._actor_order),
-            successor_layers=len(self.successor_head.order),
+            successor_layers=len(self.successor_head.order) if self.successor_head is not None else 0,
             scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.itemsize,
             critic_layers=critic.layers,
             critic_feed_forward=critic_hidden,

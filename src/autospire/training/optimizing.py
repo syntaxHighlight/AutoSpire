@@ -55,7 +55,11 @@ class OptimizerConfigError(ValueError):
     """The training or checkpoint settings cannot configure the optimizer."""
 
 
-_ADAMW_ONLY_LINEAR_WEIGHTS = frozenset({"critic.readout.weight"})
+_ADAMW_ONLY_LINEAR_WEIGHTS = frozenset({
+    "critic.readout.weight",
+    "critic.readout_combat.weight",
+    "critic.readout_between.weight",
+})
 
 
 def muon_parameter_names(model: nn.Module) -> frozenset[str]:

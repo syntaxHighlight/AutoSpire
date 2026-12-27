@@ -40,7 +40,9 @@ DEFAULT_MUON_NESTEROV = True
 DEFAULT_MUON_NS_STEPS = 5
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
+DEFAULT_SCENE_EXPERT_SCENES = ("combat", "card_select", "map", "meta")
 _PLAYABLE_CHARACTERS = frozenset(DEFAULT_CHARACTER_EXPERT_CHARACTERS)
+_KNOWN_SCENES = frozenset(DEFAULT_SCENE_EXPERT_SCENES)
 
 
 def preset_paths(project_config: Path = PROJECT_CONFIG, **overrides: Path | None) -> dict[str, Path]:
@@ -76,6 +78,12 @@ def scene_feed_forward_width(width: int) -> int:
 
 def parse_scene_schedule(schedule: str) -> tuple[str, str]:
     expanded = _expand_layer_letters(schedule, field_name="sceneLayers")
+    if "|" not in expanded:
+        if not fullmatch(r"[A-Z]+", expanded):
+            raise ValueError(
+                "sceneLayers must contain uppercase layer letters or ranges such as [A-H] or [A-H] | I"
+            )
+        return expanded, ""
     actor, _, successor = expanded.partition("|")
     if not fullmatch(r"[A-Z]+", actor) or not fullmatch(r"[A-Z]+", successor):
         raise ValueError(
@@ -335,10 +343,18 @@ def _encode_dataclass(instance: Any) -> JSONObject:
 class CriticConfig:
     layers: int = _codec_field("int", default=DEFAULT_CRITIC_LAYERS, minimum=1)
     readout_layers: int = _codec_field("int", default=1, minimum=0, omit_default=True)
+    act_boss_heads: int = _codec_field("int", default=3, minimum=3, omit_default=True)
+    domain_readouts: bool = _codec_field("bool", default=False, omit_default=True)
 
     def __post_init__(self) -> None:
         if type(self.layers) is not int or self.layers < 1:
             raise ValueError("critic.layers must be an integer of at least 1")
+        if type(self.readout_layers) is not int or self.readout_layers < 0:
+            raise ValueError("critic.readoutLayers must be an integer of at least 0")
+        if type(self.act_boss_heads) is not int or self.act_boss_heads not in (3, 4):
+            raise ValueError("critic.actBossHeads must be 3 or 4")
+        if not isinstance(self.domain_readouts, bool):
+            raise ValueError("critic.domainReadouts must be a boolean")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -355,6 +371,57 @@ def _decode_expert_characters(raw: JSONObject, key: str) -> tuple[str, ...]:
     if not isinstance(raw_characters, list) or not all(isinstance(item, str) for item in raw_characters):
         raise ValueError("characterExperts.characters must be a list of character names")
     return tuple(cast(list[str], raw_characters))
+
+
+def _decode_expert_scenes(raw: JSONObject, key: str) -> tuple[str, ...]:
+    raw_scenes = raw.get(key)
+    if raw_scenes is None:
+        return DEFAULT_SCENE_EXPERT_SCENES
+    if not isinstance(raw_scenes, list) or not all(isinstance(item, str) for item in raw_scenes):
+        raise ValueError("sceneExperts.scenes must be a list of scene names")
+    return tuple(cast(list[str], raw_scenes))
+
+
+@dataclass(frozen=True, slots=True)
+class SceneExpertsConfig:
+    layers: str = _codec_field("str")
+    expert_width: int = _codec_field("int", minimum=1)
+    scenes: tuple[str, ...] = _codec_field(
+        "custom", default=DEFAULT_SCENE_EXPERT_SCENES,
+        decoder=_decode_expert_scenes, encoder=lambda vals: list(vals),
+    )
+
+    def __post_init__(self) -> None:
+        expanded = _expand_layer_letters(self.layers, field_name="sceneExperts.layers")
+        if not fullmatch(r"[A-Z]+", expanded) or len(set(expanded)) != len(expanded):
+            raise ValueError(
+                "sceneExperts.layers must contain distinct uppercase layer letters or ranges such as [A-H]"
+            )
+        object.__setattr__(self, "layers", expanded)
+        if type(self.expert_width) is not int or self.expert_width < 1:
+            raise ValueError("sceneExperts.expertWidth must be an integer of at least 1")
+        if not self.scenes:
+            raise ValueError("sceneExperts.scenes must be a nonempty list of scene names")
+        seen: set[str] = set()
+        canonical: list[str] = []
+        for scene in self.scenes:
+            if not isinstance(scene, str) or not scene.strip():
+                raise ValueError("sceneExperts.scenes must contain nonempty scene names")
+            trimmed = scene.strip()
+            if trimmed not in _KNOWN_SCENES or trimmed in seen:
+                raise ValueError(
+                    f"sceneExperts.scenes must contain distinct known scene names from {DEFAULT_SCENE_EXPERT_SCENES}"
+                )
+            seen.add(trimmed)
+            canonical.append(trimmed)
+        object.__setattr__(self, "scenes", tuple(canonical))
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> SceneExpertsConfig:
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="sceneExperts")
+
+    def to_json(self) -> JSONObject:
+        return _encode_dataclass(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,12 +487,16 @@ class ModelConfig:
     character_experts: CharacterExpertsConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=CharacterExpertsConfig,
     )
+    scene_experts: SceneExpertsConfig | None = _codec_field(
+        "nested", default=None, optional=True, nested_cls=SceneExpertsConfig,
+    )
+    scene_action_heads: bool = _codec_field("bool", default=False, omit_default=True)
     noncombat_map_depth: int = _codec_field("int", default=DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
     logit_softcap: float | None = _codec_field("real", default=None, optional=True)
 
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
-        object.__setattr__(self, "scene_schedule", f"{actor} | {successor}")
+        object.__setattr__(self, "scene_schedule", f"{actor} | {successor}" if successor else actor)
         if self.width % self.heads or self.width * 6 > 2**31 - 1:
             raise ValueError("Invalid model width or number of attention heads")
         if self.precision not in ("float32", "bfloat16"):
@@ -434,6 +505,10 @@ class ModelConfig:
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
         if self.character_experts is not None and not set(self.character_experts.layers) <= set(actor):
             raise ValueError("characterExperts.layers must be a subset of actor sceneLayers before '|'")
+        if self.scene_experts is not None and not set(self.scene_experts.layers) <= set(actor):
+            raise ValueError("sceneExperts.layers must be a subset of actor sceneLayers before '|'")
+        if not isinstance(self.scene_action_heads, bool):
+            raise ValueError("sceneActionHeads must be a boolean")
         if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0 or self.noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must be a nonnegative int32")
         if self.logit_softcap is not None and (
@@ -452,6 +527,10 @@ class ModelConfig:
     @property
     def successor_scene_layers(self) -> str:
         return self.scene_schedule.partition(" | ")[2]
+
+    @property
+    def has_successor_head(self) -> bool:
+        return bool(self.successor_scene_layers)
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
