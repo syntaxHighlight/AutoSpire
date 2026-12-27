@@ -31,3 +31,4 @@ deciders: [项目维护者]
 
 - 无状态设计使单步采样天然适配固定容量 BF16 CUDA Graph 桶（`4..64`，按需 `128`），显著简化 Lag-1 流水线与显存预算规划。
 - 策略依赖 Rust 发布的完整公开运行态；新增跨房公开机制时须同步纳入原生公开帧与 `SceneSchema`。
+- **与后续 ADR 的演进关系**：[ADR-0004](0004-v3-scene-moe-and-distillation.md) 在本无状态马尔可夫表示与冷池压缩基础上叠加了三路场景 MoE 并将后继头设为默认关闭；[ADR-0005](0005-v4-simplified-architecture.md) 进一步彻底移除后继预测全链（`SuccessorHead` / `PCGrad` / EMA / Rust `Proof`），并将角色与场景 MoE 统一为 `StaticMoEBranch`、动作头收敛为共享条件化 `ActionHead`。

@@ -38,3 +38,4 @@ deciders: [项目维护者]
 
 - 特权列仅在训练与冻结估值阶段由 Rust 提供，推理与实机观战（`autospire play`）中策略完全不依赖特权信息。
 - 评估轮前须排空 Lag-1 流水线，确保留出评估与课程晋升严格对应最新已提交权重。
+- **与后续 ADR 的演进关系**：[ADR-0004](0004-v3-scene-moe-and-distillation.md) 在 Route B 框架基础上将 Critic 升级为 4 头双域、采用平稳里程碑权重与严格因果步数自适应 GAE；[ADR-0005](0005-v4-simplified-architecture.md) 进一步将冻结 Critic 估值前移至采样期异步攒批，彻底消灭双槽 `VisibleRound` 与 Phase A 并消除 `Critic(θ_r) ∘ Policy(θ_{r-1})` 跨版本错位，同时将 Critic 读出合并为单 MLP + 2 路域输出头。
