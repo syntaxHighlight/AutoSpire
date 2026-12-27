@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
-from typing import TYPE_CHECKING, Self
+from typing import Self
+
+import numpy as np
+from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject, JSONValue
-
-if TYPE_CHECKING:
-    from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.critic_credit import (
+    CreditStepArrays,
+    CriticCreditStep,
+    extract_credit_step_arrays,
+)
 
 LAMBDA_MIN = 0.92
 LAMBDA_MAX = 0.995
@@ -135,38 +140,66 @@ class EpisodeStepScaleObservation:
             raise ValueError("battle_steps must be a finite positive number or None")
 
 
+def _count_distinct_battles(combat_battles: NDArray[np.integer]) -> int:
+    n = int(combat_battles.size)
+    if n <= 1:
+        return n
+    diffs = np.diff(combat_battles)
+    if bool((diffs >= 0).all()):
+        return 1 + int(np.count_nonzero(diffs))
+    b_min = int(combat_battles.min())
+    b_max = int(combat_battles.max())
+    if b_min >= 0 and b_max <= 4096:
+        return int(np.count_nonzero(np.bincount(combat_battles)))
+    return int(np.unique(combat_battles).size)
+
+
 def observe_episode_step_scales(
     character: str,
     ascension: int,
-    credit_steps: Sequence[CriticCreditStep],
+    credit_steps: Sequence[CriticCreditStep] | CreditStepArrays,
     *,
     boss_cleared: Sequence[bool] | None = None,
 ) -> EpisodeStepScaleObservation:
     """Extract per-act non-combat step count and per-battle combat step count from one finished episode."""
-    act_counts: Counter[int] = Counter()
-    battle_counts: Counter[int] = Counter()
-    for step in credit_steps:
-        if step.in_combat:
-            battle_counts[step.battle] += 1
-        elif 0 <= step.act <= 2:
-            act_counts[step.act] += 1
+    arr = extract_credit_step_arrays(credit_steps)
+    if arr.in_combat.size == 0:
+        return EpisodeStepScaleObservation(
+            character=character,
+            ascension=ascension,
+            act_macro_steps=None,
+            battle_steps=None,
+        )
 
+    in_combat = arr.in_combat
+    non_combat_acts = arr.act[~in_combat]
     act_macro_steps: float | None = None
-    if act_counts:
-        if boss_cleared is not None:
-            completed = [
-                count
-                for act, count in act_counts.items()
-                if 0 <= act < len(boss_cleared) and bool(boss_cleared[act])
-            ]
-            if completed:
-                act_macro_steps = sum(completed) / len(completed)
+    if non_combat_acts.size:
+        if np.issubdtype(non_combat_acts.dtype, np.unsignedinteger):
+            valid_acts = non_combat_acts[non_combat_acts <= 2]
         else:
-            act_macro_steps = sum(act_counts.values()) / len(act_counts)
+            valid_acts = non_combat_acts[(non_combat_acts >= 0) & (non_combat_acts <= 2)]
+        if valid_acts.size:
+            act_bins = np.bincount(valid_acts, minlength=3)
+            if boss_cleared is not None:
+                completed_total = 0
+                completed_acts = 0
+                for act_idx in range(min(len(boss_cleared), 3)):
+                    cnt = int(act_bins[act_idx])
+                    if cnt > 0 and bool(boss_cleared[act_idx]):
+                        completed_total += cnt
+                        completed_acts += 1
+                if completed_acts:
+                    act_macro_steps = completed_total / completed_acts
+            else:
+                nonzero_acts = int(np.count_nonzero(act_bins[:3]))
+                if nonzero_acts:
+                    act_macro_steps = int(valid_acts.size) / nonzero_acts
 
+    combat_battles = arr.battle[in_combat]
     battle_steps: float | None = None
-    if battle_counts:
-        battle_steps = sum(battle_counts.values()) / len(battle_counts)
+    if combat_battles.size:
+        battle_steps = int(combat_battles.size) / _count_distinct_battles(combat_battles)
 
     return EpisodeStepScaleObservation(
         character=character,
@@ -204,7 +237,7 @@ class AdaptiveScheduleState:
     def observe_episode_step_scales(
         character: str,
         ascension: int,
-        credit_steps: Sequence[CriticCreditStep],
+        credit_steps: Sequence[CriticCreditStep] | CreditStepArrays,
         *,
         boss_cleared: Sequence[bool] | None = None,
     ) -> EpisodeStepScaleObservation:

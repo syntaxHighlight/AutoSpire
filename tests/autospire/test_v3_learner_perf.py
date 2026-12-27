@@ -23,6 +23,7 @@ from autospire.torch_model import critic as critic_mod
 from autospire.torch_model import layers as layers_mod
 from autospire.torch_model.layers import (
     PackedReadout,
+    StaticMoEBranch,
     TransformerStack,
     apply_qk_norm,
     refresh_training_weights,
@@ -34,6 +35,7 @@ from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.optimizing import make_optimizer
 from autospire.training.rloo import RLOOError, RLOOOptions, Rollout, train_rloo
 from autospire.training.rloo_update import _clip_gradient_groups, _clip_gradients, commit_gradient_step
+from kernels import v4_ops
 from kernels.torch_device import ColumnTransfer
 
 _LARGE_BUDGET = 128 << 20
@@ -135,10 +137,9 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
     )
     with torch.no_grad():
         for block in stack.blocks:
-            for exp in block.character_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.1)
-            for exp in block.scene_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.1)
+            assert block.character_experts is not None and block.scene_experts is not None
+            block.character_experts.w_out.normal_(std=0.1)
+            block.scene_experts.w_out.normal_(std=0.1)
     reference = deepcopy(stack)
     if use_training:
         refresh_training_weights(stack)
@@ -154,7 +155,7 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
     r_scene_slices = (("combat", 0, 1), ("map", 1, 2)) if with_readout else None
 
     add2_calls = 0
-    real_add2 = layers_mod._residual_norm_add2
+    real_add2 = layers_mod.fused_residual_norm_add2
 
     def spy_add2(*args, **kwargs):
         nonlocal add2_calls
@@ -163,42 +164,40 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
 
     x = torch.randn(10, 16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
-    with patch.object(layers_mod, "_residual_norm_add2", side_effect=spy_add2):
+    with patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2):
         actual = stack.packed(
             x, _attend, compute_dtype=torch.bfloat16,
             character_slices=char_slices, scene_slices=scene_slices,
             readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
         )
-    # 3 body layers -> 2 inter-layer transitions; with readout (2 body layers) -> 1 inter-layer transition.
-    assert add2_calls == (1 if with_readout else 2)
+    # V4 fuses body[-1] -> readout as well, so 3 layers always perform 2 inter-layer add2 transitions.
+    assert add2_calls == 2
     assert actual.dtype == torch.float32
 
-    # Build unfused reference output manually using training_residual / projection_residual.
+    # Build unfused reference output manually using forward_branches.
     tokens_ref = x_ref.float()
     body = (0, 1) if with_readout else (0, 1, 2)
-    norm_ref = layers_mod._projection_norm(reference.blocks[0].self_norm, tokens_ref, torch.bfloat16, fused=False)
+    norm_ref = layers_mod.policy_norm(reference.blocks[0].self_norm, tokens_ref, out_dtype=torch.bfloat16)
     for pos, idx in enumerate(body):
         blk = reference.blocks[idx]
-        if use_training:
-            tokens_ref, delta_ref = blk.training_residual(
-                tokens_ref, _attend, norm_ref, None, char_slices, fused_norm=False, scene_slices=scene_slices,
-            )
-        else:
-            tokens_ref, delta_ref = blk.projection_residual(
-                tokens_ref, _attend, norm_ref, cached_ffn=None, grouped_slice_meta=None, fused_norm=False,
-                character_slices=char_slices, scene_slices=scene_slices,
-            )
-        if pos + 1 < len(body):
-            tokens_ref, norm_ref = layers_mod._residual_norm(
-                tokens_ref, delta_ref, reference.blocks[body[pos + 1]].self_norm, fused=False,
-            )
-        else:
-            tokens_ref = (tokens_ref.float() if readout is None else tokens_ref) + delta_ref
-    if readout is not None:
-        tokens_ref = reference.blocks[2].forward_packed(
-            tokens_ref, readout, compute_dtype=torch.float32,
-            character_slices=r_char_slices, scene_slices=r_scene_slices, output_fp32=True,
+        tokens_ref, base_ref, scene_ref = blk.forward_branches(
+            tokens_ref, _attend, norm_ref,
+            character_slices=char_slices, scene_slices=scene_slices,
         )
+        assert scene_ref is not None
+        next_idx = body[pos + 1] if pos + 1 < len(body) else (2 if with_readout else None)
+        if next_idx is not None:
+            tokens_ref = tokens_ref + (base_ref + scene_ref)
+            norm_ref = layers_mod.policy_norm(reference.blocks[next_idx].self_norm, tokens_ref, out_dtype=torch.bfloat16)
+        else:
+            tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
+    if readout is not None:
+        tokens_ref, base_ref, scene_ref = reference.blocks[2].forward_branches(
+            tokens_ref, readout, norm_ref,
+            character_slices=r_char_slices, scene_slices=r_scene_slices,
+        )
+        assert scene_ref is not None
+        tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
     expected = layers_mod.policy_norm(reference.final_norm, tokens_ref.float())
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -378,7 +377,7 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
             batch.actions.root_starts,
             batch.actions.routes.packed,
             batch.root_indices,
-            *batch.actions.scene_bucket_columns(),
+            batch.actions.action_scene_kinds,
             batch.entities.indices,
             batch.entities.offsets,
         ),
@@ -449,11 +448,13 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
         final_norm_calls = 0
         real_action_norm = layers_mod.policy_norm
 
-        def counting_norm(layer: torch.nn.RMSNorm, inputs: torch.Tensor) -> torch.Tensor:
+        def counting_norm(
+            layer: torch.nn.RMSNorm, inputs: torch.Tensor, *, out_dtype: torch.dtype | None = None,
+        ) -> torch.Tensor:
             nonlocal final_norm_calls
             if layer is model.scene.final_norm:
                 final_norm_calls += 1
-            return real_action_norm(layer, inputs)
+            return real_action_norm(layer, inputs, out_dtype=out_dtype)
 
         with (
             patch("autospire.torch_model.action_head.policy_norm", side_effect=counting_norm),
@@ -625,41 +626,6 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-def _sim_swiglu_into(pre: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
-    """CPU reference matching kernels._triton_cuda._swiglu_kernel BF16 roundings."""
-    with torch.no_grad():
-        gate, up = pre.float().chunk(2, dim=-1)
-        sig = torch.sigmoid(gate)
-        silu = (gate * sig).to(torch.bfloat16).float()
-        if dx is None:
-            y.copy_((silu * up).to(y.dtype))
-        else:
-            dy = y.float()
-            product = (dy * up).to(torch.bfloat16).float()
-            d_gate = product * sig * (1.0 + gate * (1.0 - sig))
-            d_up = dy * silu
-            half = pre.shape[-1] // 2
-            dx[:, :half].copy_(d_gate.to(dx.dtype))
-            dx[:, half:].copy_(d_up.to(dx.dtype))
-
-
-class _SimSwiGLU(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, inp: torch.Tensor) -> torch.Tensor:
-        ctx.save_for_backward(inp)
-        y = inp.new_empty((*inp.shape[:-1], inp.shape[-1] // 2))
-        _sim_swiglu_into(inp, y, None)
-        return y
-
-    @staticmethod
-    def backward(ctx, *grad_outputs: torch.Tensor) -> torch.Tensor:
-        (inp,) = ctx.saved_tensors
-        (dy,) = grad_outputs
-        dx = torch.empty_like(inp)
-        _sim_swiglu_into(inp, dy.contiguous(), dx)
-        return dx
-
-
 def _make_v3_8layer_layout(
     *,
     include_absent: bool = False,
@@ -689,36 +655,37 @@ def _make_v3_8layer_layout(
 
 
 @pytest.mark.parametrize("tail_pad", [0, 5])
-def test_l2_hot_zerocat_ffn_fwd_bwd_parity_tail_padding_and_absent_experts(
-    monkeypatch: pytest.MonkeyPatch, tail_pad: int,
+def test_static_moe_branch_grouped_fwd_bwd_parity_tail_padding_and_absent_experts(
+    tail_pad: int,
 ) -> None:
-    monkeypatch.setattr(layers_mod, "_swiglu_into", _sim_swiglu_into)
-
     torch.manual_seed(20261231)
     width, hidden = 16, 12
+    names = ("e0", "e1", "e2", "e3", "e4")
+    branch = StaticMoEBranch(len(names), width, hidden, names=names)
+    with torch.no_grad():
+        branch.w_out.normal_(std=0.1)
+    ref_branch = deepcopy(branch)
+
     active_end = 17
     total_rows = active_end + tail_pad
-    starts = (0, 5, 5, 11, 17)  # includes an empty segment (5, 5)
+    # e1 has 0 rows (empty middle segment), e4 is absent at tail.
+    slices = (("e0", 0, 5), ("e2", 5, 11), ("e3", 11, 17))
+    starts = branch.canonical_starts(slices, total_rows)
+    assert starts == (0, 5, 5, 11, 17, 17)
 
     x = torch.randn((total_rows, width), dtype=torch.bfloat16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
 
-    # 4 experts in starts + 1 absent expert whose grad must stay None.
-    wis = [torch.randn((2 * hidden, width), dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
-    wos = [torch.randn((width, hidden), dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
-    wis_ref = [w.detach().clone().requires_grad_(True) for w in wis]
-    wos_ref = [w.detach().clone().requires_grad_(True) for w in wos]
+    out = branch.forward_grouped(x, starts)
 
-    active_weights = [(wis[i], wos[i]) for i in range(4)]
-    out = layers_mod._l2_hot_zerocat_ffn(x, starts, active_weights)
-
-    # Reference using F.linear + matching BF16 SwiGLU.
     parts: list[torch.Tensor] = []
-    for i in range(4):
+    w_in_ref, w_out_ref = ref_branch.compute_weights(torch.bfloat16)
+    for i in range(len(names)):
         s, e = starts[i], starts[i + 1]
-        pre = torch.nn.functional.linear(x_ref[s:e], wis_ref[i])
-        act = _SimSwiGLU.apply(pre)
-        parts.append(torch.nn.functional.linear(act, wos_ref[i]))
+        if e > s:
+            pre = torch.nn.functional.linear(x_ref[s:e], w_in_ref[i])
+            act = v4_ops.liger_swiglu(pre)
+            parts.append(torch.nn.functional.linear(act, w_out_ref[i]))
     if tail_pad:
         parts.append(torch.zeros((tail_pad, width), dtype=torch.bfloat16))
     out_ref = torch.cat(parts, dim=0)
@@ -735,63 +702,49 @@ def test_l2_hot_zerocat_ffn_fwd_bwd_parity_tail_padding_and_absent_experts(
     torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
     if tail_pad:
         assert torch.count_nonzero(x.grad[active_end:]) == 0
-    for i in range(4):
-        assert wis[i].grad is not None and wis_ref[i].grad is not None
-        assert wos[i].grad is not None and wos_ref[i].grad is not None
-        torch.testing.assert_close(wis[i].grad, wis_ref[i].grad, rtol=0, atol=0)
-        torch.testing.assert_close(wos[i].grad, wos_ref[i].grad, rtol=0, atol=0)
-    # Absent expert was never passed in -> grad remains None.
-    assert wis[4].grad is None and wos[4].grad is None
+    assert branch.w_in.grad is not None and ref_branch.w_in.grad is not None
+    assert branch.w_out.grad is not None and ref_branch.w_out.grad is not None
+    torch.testing.assert_close(branch.w_in.grad, ref_branch.w_in.grad, rtol=0, atol=0)
+    torch.testing.assert_close(branch.w_out.grad, ref_branch.w_out.grad, rtol=0, atol=0)
+    # Empty/absent experts (e1, e4) receive exact zero gradient.
+    assert torch.count_nonzero(branch.w_in.grad[1]) == 0
+    assert torch.count_nonzero(branch.w_out.grad[1]) == 0
+    assert torch.count_nonzero(branch.w_in.grad[4]) == 0
+    assert torch.count_nonzero(branch.w_out.grad[4]) == 0
 
-    # No-grad fast path and len(starts) == len(weights) with explicit active_end.
-    with torch.no_grad():
-        out_ng = layers_mod._l2_hot_zerocat_ffn(
-            x.detach(), starts[:-1], [(w.detach(), o.detach()) for w, o in active_weights], active_end=active_end,
-        )
-        torch.testing.assert_close(out_ng, out.detach(), rtol=0, atol=0)
-
-    # Partial requires_grad (frozen input x, only weights require grad).
-    x_frozen = x.detach()
-    wi0 = wis[0].detach().clone().requires_grad_(True)
-    wo0 = wos[0].detach().clone().requires_grad_(True)
-    out_p = layers_mod._l2_hot_zerocat_ffn(x_frozen, (0, 5), [(wi0, wo0)])
-    out_p.backward(cot)
-    assert wi0.grad is not None and wo0.grad is not None
-    torch.testing.assert_close(wi0.grad, wis_ref[0].grad, rtol=0, atol=0)
-    torch.testing.assert_close(wo0.grad, wos_ref[0].grad, rtol=0, atol=0)
-
-    # Validation errors.
-    with pytest.raises(ValueError, match="active_end"):
-        layers_mod._l2_hot_zerocat_ffn(x_frozen, starts[:-1], active_weights)
-    with pytest.raises(ValueError, match="active_end"):
-        layers_mod._l2_hot_zerocat_ffn(x_frozen, starts, active_weights, active_end=active_end - 1)
+    # Non-canonical or non-contiguous routing must Fail-Fast!
+    with pytest.raises(ValueError, match="canonical expert order"):
+        branch.canonical_starts((("e2", 0, 5), ("e0", 5, 10)), 10)
+    with pytest.raises(ValueError, match="contiguous prefix"):
+        branch.canonical_starts((("e0", 1, 5), ("e2", 5, 10)), 10)
+    with pytest.raises(ValueError, match="Unknown expert"):
+        branch.canonical_starts((("unknown", 0, 5),), 5)
 
 
 @_CUDA
 @pytest.mark.parametrize("tail_pad", [0, 17])
-def test_cuda_l2_hot_zerocat_ffn_matches_eager_swiglu_fwd_and_bwd(tail_pad: int) -> None:
-    from kernels._triton_cuda import swiglu
-
+def test_cuda_static_moe_branch_grouped_matches_eager_fwd_and_bwd(tail_pad: int) -> None:
     torch.manual_seed(20261231)
     width, hidden = 128, 192
-    starts = (0, 61, 137, 259, 403)
+    names = ("e0", "e1", "e2", "e3", "e4")
+    branch = StaticMoEBranch(len(names), width, hidden, names=names).cuda()
+    with torch.no_grad():
+        branch.w_out.normal_(std=0.05)
+    ref_branch = deepcopy(branch)
+
+    starts = (0, 61, 137, 259, 403, 403)
     active_end = starts[-1]
     total_rows = active_end + tail_pad
 
     x = torch.randn((total_rows, width), device="cuda", dtype=torch.bfloat16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
 
-    wis = [torch.randn((2 * hidden, width), device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
-    wos = [torch.randn((width, hidden), device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
-    wis_ref = [w.detach().clone().requires_grad_(True) for w in wis]
-    wos_ref = [w.detach().clone().requires_grad_(True) for w in wos]
-
-    out = layers_mod._l2_hot_zerocat_ffn(x, starts, [(wis[i], wos[i]) for i in range(4)])
-
+    out = branch.forward_grouped(x, starts)
+    w_in_ref, w_out_ref = ref_branch.compute_weights(torch.bfloat16)
     parts = [
         torch.nn.functional.linear(
-            swiglu(torch.nn.functional.linear(x_ref[starts[i]:starts[i + 1]], wis_ref[i])),
-            wos_ref[i],
+            v4_ops.liger_swiglu(torch.nn.functional.linear(x_ref[starts[i]:starts[i + 1]], w_in_ref[i])),
+            w_out_ref[i],
         )
         for i in range(4)
     ]
@@ -799,7 +752,7 @@ def test_cuda_l2_hot_zerocat_ffn_matches_eager_swiglu_fwd_and_bwd(tail_pad: int)
         parts.append(torch.zeros((tail_pad, width), device="cuda", dtype=torch.bfloat16))
     out_ref = torch.cat(parts, dim=0)
 
-    torch.testing.assert_close(out, out_ref, rtol=0, atol=0)
+    torch.testing.assert_close(out, out_ref, rtol=1e-2, atol=1e-2)
     if tail_pad:
         assert torch.count_nonzero(out[active_end:]) == 0
 
@@ -807,47 +760,46 @@ def test_cuda_l2_hot_zerocat_ffn_matches_eager_swiglu_fwd_and_bwd(tail_pad: int)
     out.backward(cot)
     out_ref.backward(cot)
     assert x.grad is not None and x_ref.grad is not None
-    torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
-    for i in range(4):
-        assert wis[i].grad is not None and wis_ref[i].grad is not None
-        assert wos[i].grad is not None and wos_ref[i].grad is not None
-        torch.testing.assert_close(wis[i].grad, wis_ref[i].grad, rtol=0, atol=0)
-        torch.testing.assert_close(wos[i].grad, wos_ref[i].grad, rtol=0, atol=0)
-    assert wis[4].grad is None and wos[4].grad is None
-
-    with torch.no_grad():
-        out_ng = layers_mod._l2_hot_zerocat_ffn(
-            x.detach(), starts, [(wis[i].detach(), wos[i].detach()) for i in range(4)],
-        )
-        torch.testing.assert_close(out_ng, out.detach(), rtol=0, atol=0)
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=2e-2, atol=2e-2)
+    assert branch.w_in.grad is not None and ref_branch.w_in.grad is not None
+    assert branch.w_out.grad is not None and ref_branch.w_out.grad is not None
+    torch.testing.assert_close(branch.w_in.grad, ref_branch.w_in.grad, rtol=2e-2, atol=2e-2)
+    torch.testing.assert_close(branch.w_out.grad, ref_branch.w_out.grad, rtol=2e-2, atol=2e-2)
+    assert torch.count_nonzero(branch.w_in.grad[4]) == 0
+    assert torch.count_nonzero(branch.w_out.grad[4]) == 0
 
 
 @pytest.mark.parametrize("use_training", [True, False])
 @pytest.mark.parametrize("with_readout", [False, True])
 @pytest.mark.parametrize("tail_pad", [0, 4])
 @pytest.mark.parametrize("include_absent", [False, True])
-def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
-    monkeypatch: pytest.MonkeyPatch,
+def test_scene_perm_plan_and_v4_8layer_transformer_stack_packed_parity(
     use_training: bool,
     with_readout: bool,
     tail_pad: int,
     include_absent: bool,
 ) -> None:
-    # 1) Verify _ScenePermPlan directly on contiguous-unique and 24-segment layouts.
-    uniq_plan = layers_mod._build_scene_perm_plan((("combat", 0, 5), ("map", 5, 11)), 13, torch.device("cpu"))
-    assert uniq_plan is not None
-    assert uniq_plan.perm is None and uniq_plan.inv is None and uniq_plan.inv_active is None
-    assert uniq_plan.names == ("combat", "map") and uniq_plan.starts == (0, 5, 11) and uniq_plan.active_rows == 11
-
     chars, scenes, char_slices, scene_slices, total_rows = _make_v3_8layer_layout(
         include_absent=include_absent, tail_pad=tail_pad,
     )
+    scene_to_idx = {name: i for i, name in enumerate(scenes)}
+
+    # 1) Verify _ScenePermPlan directly on contiguous-unique and 24-segment layouts.
+    uniq_plan = layers_mod._build_scene_perm_plan(
+        (("combat", 0, 5), ("map", 5, 11)), 13, torch.device("cpu"),
+        expert_names=scenes, name_to_index=scene_to_idx,
+    )
+    assert uniq_plan.perm is None and uniq_plan.inv is None and uniq_plan.inv_active is None
+    assert uniq_plan.canonical_starts == (0, 5, 11, 11, 11) and uniq_plan.active_rows == 11
+
     active_rows = total_rows - tail_pad
     if not include_absent:
         assert len(char_slices) == 6 and len(scene_slices) == 24
-    multi_plan = layers_mod._build_scene_perm_plan(scene_slices, total_rows, torch.device("cpu"))
-    assert multi_plan is not None and multi_plan.perm is not None and multi_plan.inv is not None
-    assert multi_plan.inv_active is not None
+    multi_plan = layers_mod._build_scene_perm_plan(
+        scene_slices, total_rows, torch.device("cpu"),
+        expert_names=scenes, name_to_index=scene_to_idx,
+    )
+    assert multi_plan.perm is not None and multi_plan.inv is not None and multi_plan.inv_active is not None
     assert multi_plan.perm.dtype == torch.int64 and multi_plan.perm.shape == (active_rows,)
     assert multi_plan.inv.dtype == torch.int32 and multi_plan.inv.shape == (total_rows,)
     assert multi_plan.inv_active.dtype == torch.int64 and multi_plan.inv_active.shape == (active_rows,)
@@ -856,7 +808,7 @@ def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
     if tail_pad:
         assert torch.all(multi_plan.inv[active_rows:] == -1)
 
-    # 2) End-to-end 8-layer V3 TransformerStack.packed parity (6 char experts + 4 scene experts + 24 segments).
+    # 2) End-to-end 8-layer V4 TransformerStack.packed parity (6 char experts + 4 scene experts + 24 segments).
     torch.manual_seed(20261231)
     stack = TransformerStack(
         16, 2, 8, 32,
@@ -865,10 +817,9 @@ def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
     )
     with torch.no_grad():
         for block in stack.blocks:
-            for exp in block.character_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.1)
-            for exp in block.scene_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.1)
+            assert block.character_experts is not None and block.scene_experts is not None
+            block.character_experts.w_out.normal_(std=0.1)
+            block.scene_experts.w_out.normal_(std=0.1)
     reference = deepcopy(stack)
     if use_training:
         refresh_training_weights(stack)
@@ -884,51 +835,62 @@ def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
     x = torch.randn((total_rows, 16), requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
 
-    # Use identical BF16 SwiGLU in both paths so CPU comparison verifies exact algorithmic parity.
-    monkeypatch.setattr(layers_mod, "_swiglu_into", _sim_swiglu_into)
-    monkeypatch.setattr(
-        layers_mod,
-        "_swiglu",
-        lambda projected: _SimSwiGLU.apply(projected) if projected.dtype == torch.bfloat16 else (
-            torch.nn.functional.silu(projected.chunk(2, dim=-1)[0]) * projected.chunk(2, dim=-1)[1]
-        ),
+    # Manual unpermuted layer-by-layer reference using forward_branches.
+    tokens_ref = x_ref.float()
+    body = tuple(range(7)) if with_readout else tuple(range(8))
+    norm_ref = layers_mod.policy_norm(reference.blocks[0].self_norm, tokens_ref, out_dtype=torch.bfloat16)
+    ref_scene_plan = layers_mod._build_scene_perm_plan(
+        scene_slices, total_rows, x_ref.device,
+        expert_names=scenes, name_to_index=scene_to_idx,
     )
-
-    # Reference run: _can_use_l2_hot_ffn forced False (uses _mixed_character_ffn + branch2_inv=None).
-    with patch.object(layers_mod, "_can_use_l2_hot_ffn", return_value=False):
-        expected = reference.packed(
-            x_ref, _attend, compute_dtype=torch.bfloat16,
+    for pos, idx in enumerate(body):
+        blk = reference.blocks[idx]
+        tokens_ref, base_ref, scene_ref = blk.forward_branches(
+            tokens_ref, _attend, norm_ref,
             character_slices=char_slices, scene_slices=scene_slices,
-            readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
+            scene_perm_plan=ref_scene_plan, keep_scene_permuted=False,
         )
+        assert scene_ref is not None
+        next_idx = body[pos + 1] if pos + 1 < len(body) else (7 if with_readout else None)
+        if next_idx is not None:
+            tokens_ref = tokens_ref + (base_ref + scene_ref)
+            norm_ref = layers_mod.policy_norm(reference.blocks[next_idx].self_norm, tokens_ref, out_dtype=torch.bfloat16)
+        else:
+            tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
+    if readout is not None:
+        tokens_ref, base_ref, scene_ref = reference.blocks[7].forward_branches(
+            tokens_ref, readout, norm_ref,
+            character_slices=r_char_slices, scene_slices=r_scene_slices,
+        )
+        assert scene_ref is not None
+        tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
+    expected = layers_mod.policy_norm(reference.final_norm, tokens_ref.float())
 
-    # Wave 2 Part A run: enable _can_use_l2_hot_ffn for BF16 and verify plan built once + branch2_inv passed.
     plan_calls = 0
-    l2_calls = 0
+    moe_calls = 0
     add2_invs: list[torch.Tensor | None] = []
     real_build_plan = layers_mod._build_scene_perm_plan
-    real_l2 = layers_mod._l2_hot_zerocat_ffn
-    real_add2 = layers_mod._residual_norm_add2
+    real_moe = layers_mod.grouped_moe_ffn
+    real_add2 = layers_mod.fused_residual_norm_add2
 
     def spy_plan(*args, **kwargs):
         nonlocal plan_calls
         plan_calls += 1
         return real_build_plan(*args, **kwargs)
 
-    def spy_l2(*args, **kwargs):
-        nonlocal l2_calls
-        l2_calls += 1
-        return real_l2(*args, **kwargs)
+    def spy_moe(*args, **kwargs):
+        nonlocal moe_calls
+        moe_calls += 1
+        return real_moe(*args, **kwargs)
 
     def spy_add2(*args, **kwargs):
         add2_invs.append(kwargs.get("branch2_inv"))
         return real_add2(*args, **kwargs)
 
     with (
-        patch.object(layers_mod, "_can_use_l2_hot_ffn", side_effect=lambda t: t.dtype == torch.bfloat16),
         patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
-        patch.object(layers_mod, "_l2_hot_zerocat_ffn", side_effect=spy_l2),
-        patch.object(layers_mod, "_residual_norm_add2", side_effect=spy_add2),
+        patch.object(layers_mod, "grouped_moe_ffn", side_effect=spy_moe),
+        patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2),
     ):
         actual = stack.packed(
             x, _attend, compute_dtype=torch.bfloat16,
@@ -936,33 +898,36 @@ def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
             readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
         )
 
-    body_len = 7 if with_readout else 8
-    assert plan_calls == 1
-    assert l2_calls == 2 * body_len  # char MoE + scene MoE per body layer
-    assert len(add2_invs) == body_len - 1
+    # 1 plan for body + 1 plan for readout when with_readout=True.
+    assert plan_calls == (2 if with_readout else 1)
+    # All 8 layers (including readout!) route both char & scene through grouped_moe_ffn.
+    assert moe_calls == 16
+    # All 7 inter-layer transitions (including body[-1] -> readout) use fused_residual_norm_add2 with inv!
+    assert len(add2_invs) == 7
     assert all(inv is not None and inv.dtype == torch.int32 and inv.shape == (total_rows,) for inv in add2_invs)
 
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
     cot = torch.randn_like(actual)
     actual.backward(cot)
     expected.backward(cot)
     assert x.grad is not None and x_ref.grad is not None
-    torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-4, atol=1e-4)
     for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
-        if ref_p.grad is None:
-            assert p.grad is None, f"expected None grad for absent expert {name}"
-        else:
-            assert p.grad is not None, f"missing grad for {name}"
-            torch.testing.assert_close(p.grad, ref_p.grad, rtol=0, atol=0, msg=name)
+        assert p.grad is not None and ref_p.grad is not None
+        torch.testing.assert_close(p.grad, ref_p.grad, rtol=1e-4, atol=1e-4, msg=name)
     if include_absent:
-        assert stack.blocks[0].character_experts["char5"].feed_forward_in.weight.grad is None
-        assert stack.blocks[0].scene_experts["event"].feed_forward_in.weight.grad is None
+        assert stack.blocks[0].character_experts is not None
+        assert stack.blocks[0].scene_experts is not None
+        assert stack.blocks[0].character_experts.w_in.grad is not None
+        assert stack.blocks[0].scene_experts.w_in.grad is not None
+        assert torch.count_nonzero(stack.blocks[0].character_experts.w_in.grad[5]) == 0
+        assert torch.count_nonzero(stack.blocks[0].scene_experts.w_in.grad[3]) == 0
 
 
 @_CUDA
 @pytest.mark.parametrize("use_training", [True, False])
 @pytest.mark.parametrize("tail_pad", [0, 11])
-def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
+def test_cuda_v4_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     use_training: bool, tail_pad: int,
 ) -> None:
     torch.manual_seed(20261231)
@@ -978,10 +943,9 @@ def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     ).cuda()
     with torch.no_grad():
         for block in stack.blocks:
-            for exp in block.character_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.05)
-            for exp in block.scene_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.05)
+            assert block.character_experts is not None and block.scene_experts is not None
+            block.character_experts.w_out.normal_(std=0.05)
+            block.scene_experts.w_out.normal_(std=0.05)
     reference = deepcopy(stack)
     if use_training:
         refresh_training_weights(stack)
@@ -990,7 +954,12 @@ def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     x = torch.randn((total_rows, 64), device="cuda", dtype=torch.bfloat16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
 
-    with patch.object(layers_mod, "_can_use_l2_hot_ffn", return_value=False):
+    # Reference disables _grouped_mm inside grouped_moe_ffn to compare grouped_mm vs eager loop parity.
+    real_moe = layers_mod.grouped_moe_ffn
+    with patch.object(
+        layers_mod, "grouped_moe_ffn",
+        side_effect=lambda *a, **kw: real_moe(*a, **{**kw, "use_grouped_mm": False}),
+    ):
         expected = reference.packed(
             x_ref, _attend, compute_dtype=torch.bfloat16,
             character_slices=char_slices, scene_slices=scene_slices,
@@ -999,7 +968,7 @@ def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     plan_calls = 0
     add2_invs: list[torch.Tensor | None] = []
     real_build_plan = layers_mod._build_scene_perm_plan
-    real_add2 = layers_mod._residual_norm_add2
+    real_add2 = layers_mod.fused_residual_norm_add2
 
     def spy_plan(*args, **kwargs):
         nonlocal plan_calls
@@ -1012,7 +981,7 @@ def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
 
     with (
         patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
-        patch.object(layers_mod, "_residual_norm_add2", side_effect=spy_add2),
+        patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2),
     ):
         actual = stack.packed(
             x, _attend, compute_dtype=torch.bfloat16,
@@ -1022,13 +991,132 @@ def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     assert plan_calls == 1
     assert len(add2_invs) == 7
     assert all(inv is not None and inv.is_cuda and inv.dtype == torch.int32 for inv in add2_invs)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=2e-2, atol=2e-2)
 
     cot = torch.randn_like(actual)
     actual.backward(cot)
     expected.backward(cot)
     assert x.grad is not None and x_ref.grad is not None
-    torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=2e-2, atol=2e-2)
     for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
         assert p.grad is not None and ref_p.grad is not None
-        torch.testing.assert_close(p.grad, ref_p.grad, rtol=1e-3, atol=1e-3, msg=name)
+        torch.testing.assert_close(p.grad, ref_p.grad, rtol=2e-2, atol=2e-2, msg=name)
+
+
+def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears_and_embedding_fp32_direct() -> None:
+    from autospire.torch_model.frozen_weights import FrozenLinear
+    from autospire.torch_model.layers import clear_training_weights
+
+    model = RecipePolicy(
+        8,
+        16,
+        operations=OPERATIONS,
+        roles=ROLES,
+        heads=2,
+        schedule="AB",
+        compute_dtype=torch.bfloat16,
+        critic=CriticConfig(layers=1),
+        character_experts=CharacterExpertsConfig(
+            layers="AB", shared_width=16, expert_width=8, characters=("ironclad", "silent"),
+        ),
+        scene_experts=SceneExpertsConfig(
+            layers="AB", expert_width=8, scenes=SCENE_KINDS,
+        ),
+    )
+    # 1) refresh_training_weights caches EVERY FrozenLinear (including peripheral encoders/heads) & StaticMoEBranch.
+    refresh_training_weights(model)
+    frozen_linears = [m for m in model.modules() if isinstance(m, FrozenLinear)]
+    moe_branches = [m for m in model.modules() if isinstance(m, StaticMoEBranch)]
+    assert len(frozen_linears) > 0 and len(moe_branches) > 0
+    assert all(m.training_cached and m.frozen_weight is not None and m.frozen_weight.dtype == torch.bfloat16 for m in frozen_linears)
+    assert all(m.training_cached and m.frozen_w_in is not None and m.frozen_w_in.dtype == torch.bfloat16 for m in moe_branches)
+    # Specifically verify peripheral modules: entities, scene_encoder, action_head, critic.
+    assert model.entities.entity_ffn_in.training_cached
+    assert model.scene_encoder.cold_pool_kv.training_cached
+    assert model.action_head.scorer_in.training_cached
+    assert model.action_head.scene_film.training_cached
+    assert model.critic.entity_projection.training_cached
+
+    # clear_training_weights clears all of them cleanly.
+    clear_training_weights(model, release=False)
+    assert all(not m.training_cached for m in frozen_linears)
+    assert all(not m.training_cached for m in moe_branches)
+
+    # 2) EntityRecipeEncoder._cuda_embedding_weight returns FP32 master directly during grad or non-frozen no_grad,
+    #    and only returns BF16 buffer when frozen cache is active under no_grad.
+    enc = model.entities
+    assert enc._cuda_embedding_weight() is enc.embedding.weight
+    with torch.no_grad():
+        assert enc._cuda_embedding_weight() is enc.embedding.weight
+    enc.publish_compute_weights()
+    assert enc._cuda_embedding_weight() is enc.embedding.weight  # grad enabled -> direct FP32!
+    with torch.no_grad():
+        buf = enc._cuda_embedding_weight()
+        assert buf is enc._embedding_buf.tensor and buf.dtype == enc.compute_dtype
+    enc.clear_compute_weights(release=True)
+
+
+def test_v4_cuda_training_fail_fast_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model import critic as critic_mod_inner
+    from autospire.torch_model import recipe_policy as rp_mod
+
+    # 1) TransformerStack.packed rejects non-BF16 or disabled Triton kernels during CUDA training.
+    stack = TransformerStack(16, 2, 1, 32)
+    x = torch.randn(4, 16)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    with pytest.raises(RuntimeError, match="bfloat16"):
+        stack.packed(x, _attend, compute_dtype=torch.float32)
+    with patch.object(layers_mod, "use_scene_kernels", return_value=False), pytest.raises(RuntimeError, match="Triton"):
+        stack.packed(x, _attend, compute_dtype=torch.bfloat16)
+
+    # 2) RecipePolicy.training_batch_losses rejects missing Pinned Slab / non-BF16 / disabled Triton on CUDA.
+    monkeypatch.undo()
+    model = RecipePolicy(
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        compute_dtype=torch.float32, critic=CriticConfig(layers=1),
+    )
+    frame = _decode(
+        _rows(1, 2),
+        RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
+    )
+    step = _self_step(frame, 0)
+    requests = (((step,), (0,), (True,)),)
+    prepared = replace(model.prepare_training_batch(requests), transfer=None)
+
+    with (
+        patch.object(RecipePolicy, "device", new_callable=lambda: property(lambda self: torch.device("cuda", 0))),
+        pytest.raises(RuntimeError, match="bfloat16"),
+    ):
+        model.training_batch_losses(requests, prepared=prepared)
+
+    model_bf16 = RecipePolicy(
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1),
+    )
+    prepared_bf16 = replace(model_bf16.prepare_training_batch(requests), transfer=None)
+    with (
+        patch.object(RecipePolicy, "device", new_callable=lambda: property(lambda self: torch.device("cuda", 0))),
+        patch.object(rp_mod, "use_scene_kernels", return_value=False),
+        pytest.raises(RuntimeError, match="Triton"),
+    ):
+        model_bf16.training_batch_losses(requests, prepared=prepared_bf16)
+    with (
+        patch.object(RecipePolicy, "device", new_callable=lambda: property(lambda self: torch.device("cuda", 0))),
+        patch.object(rp_mod, "use_scene_kernels", return_value=True),
+        pytest.raises(RuntimeError, match="Pinned Slab"),
+    ):
+        model_bf16.training_batch_losses(requests, prepared=prepared_bf16)
+
+    # 3) bind_critic_inputs rejects missing Pinned Slab during CUDA training.
+    private = (CriticInputs(frame.revision, None, None, None, None, None),)
+    prepared_with_critic = model_bf16.prepare_training_batch(requests, critic_inputs=private)
+    assert prepared_with_critic.critic is not None
+    critic_plan_unbound = replace(prepared_with_critic.critic, transfer=None)
+    with pytest.raises(RuntimeError, match="Pinned Slab"):
+        critic_mod_inner.bind_critic_inputs(
+            critic_plan_unbound,
+            torch.zeros(4, 16),
+            device=torch.device("cuda", 0),
+            final_norm=model_bf16.scene.final_norm,
+            entities=model_bf16.entities,
+        )

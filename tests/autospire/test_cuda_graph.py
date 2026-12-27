@@ -126,9 +126,10 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     )
 
     block = policy.scene.blocks[1]
+    assert block.character_experts is not None
     with torch.no_grad():
         block.feed_forward_out.weight.fill_(1.003)
-        block.character_experts[chars[0]].feed_forward_out.weight.fill_(-1.)
+        block.character_experts.w_out[block.character_experts.name_to_index[chars[0]]].fill_(-1.)
 
     # Enable inside inference_mode to ensure frozen tensors are never inference tensors.
     with torch.inference_mode():
@@ -136,35 +137,32 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
 
     qkv_weights = [b.self_attention.qkv_proj.frozen_weight for b in policy.scene.blocks]
     assert all(w is not None for w in qkv_weights)
-    assert block.compute_weights is not None and block.compute_weights.frozen_ffn is not None
+    assert block.character_experts.frozen_w_in is not None and block.character_experts.frozen_w_out is not None
 
     qkv_ptrs = [t.data_ptr() for t in qkv_weights if t is not None]
     op_ptr = policy.operation_embeddings.weight.data_ptr()
 
     def check_ffn() -> tuple[int, ...]:
-        assert block.compute_weights is not None
-        table = block.compute_weights.frozen_ffn
-        assert table is not None
-        stacked = (table.inputs, table.outputs)
+        ce = block.character_experts
+        assert ce is not None and ce.frozen_w_in is not None and ce.frozen_w_out is not None
+        assert block.feed_forward_in.frozen_weight is not None and block.feed_forward_out.frozen_weight is not None
+        stacked = (
+            block.feed_forward_in.frozen_weight,
+            block.feed_forward_out.frozen_weight,
+            ce.frozen_w_in,
+            ce.frozen_w_out,
+        )
         assert all(t.is_contiguous() and not t.is_inference() for t in stacked)
-        assert table.char_index == {name: i for i, name in enumerate(chars)}
-        ptrs = [t.data_ptr() for t in stacked]
-        for i, name in enumerate(chars):
-            wi, wo = table.for_character(name)
-            expected_in, expected_out = block.fused_ffn_parameters(name)
-            for actual, rows, expected in zip((wi, wo), stacked, (expected_in, expected_out), strict=True):
-                assert actual.data_ptr() == rows[i].data_ptr()
-                ptrs.append(actual.data_ptr())
-                torch.testing.assert_close(actual, expected.bfloat16(), atol=0, rtol=0)
-        return tuple(ptrs)
+        assert ce.name_to_index == {name: i for i, name in enumerate(chars)}
+        torch.testing.assert_close(ce.frozen_w_in, ce.w_in.bfloat16(), atol=0, rtol=0)
+        torch.testing.assert_close(ce.frozen_w_out, ce.w_out.bfloat16(), atol=0, rtol=0)
+        return tuple(t.data_ptr() for t in stacked)
 
     ffn_ptrs = check_ffn()
     first_qkv = policy.scene.blocks[0].self_attention.qkv_proj.frozen_weight
     assert first_qkv is not None
     old_qkv_clone = first_qkv.clone()
-    expert_ffn = block.compute_weights.frozen_ffn
-    assert expert_ffn is not None
-    old_stacked_clone = expert_ffn.inputs[0].clone()
+    old_stacked_clone = block.character_experts.frozen_w_in[0].clone()
 
     # Simulate round boundary: disable_frozen_cache -> weight update -> enable_frozen_cache.
     policy.disable_frozen_cache()
@@ -180,7 +178,7 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     assert policy.operation_embeddings.weight.data_ptr() == op_ptr
     assert check_ffn() == ffn_ptrs
     assert cur_qkvs[0] is not None and not torch.equal(old_qkv_clone, cur_qkvs[0])
-    assert not torch.equal(old_stacked_clone, expert_ffn.inputs[0])
+    assert not torch.equal(old_stacked_clone, block.character_experts.frozen_w_in[0])
 
     # Also verify load_weights() refreshes in-place while preserving pointers.
     updated_state = {name: val.detach().clone() * 0.25 for name, val in policy.state_dict().items()}
@@ -388,7 +386,8 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     torch.testing.assert_close(first.host.inputs, saved)
     columns = saved.split([size for size, _ in first.layout])
     np.testing.assert_array_equal(columns[-2].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
-    assert root.plan.output_spans == ((0, 3), (8, 12), (3, 8))
+    # Canonical character order places IRONCLAD (item 1, len 4) before SILENT (items 0 & 2, lens 3 & 5).
+    assert root.plan.output_spans == ((4, 7), (0, 4), (7, 12))
     graphs.release(first)
     third = graphs.prepare(root)
     assert third is not None and third.host is first.host
@@ -585,11 +584,10 @@ def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
         assert model.scene.cuda_graph_stats()["captures"] == 1
 
 
-def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.config import SceneExpertsConfig
     from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
     from autospire.torch_model import actor_graph as ag
-    from autospire.torch_model.action_head import score_static_scene_heads
     from autospire.torch_model.static_actions import fill_static_action_scene_kinds, static_actions_layout
     from autospire.torch_model.static_buckets import default_action_bucket
     from tests.autospire.conftest import native_decision
@@ -667,43 +665,33 @@ def test_v3_static_backbone_action_layout_and_scene_heads_static_parity(monkeypa
     root = model.prepare_root_batch(items, [11, 22], resident=True)
     static_root = graphs.prepare(root)
     assert static_root is not None
-    # Verify per-action scene_kind column matches (combat: 2 actions, map: 3 actions).
+    # Verify per-action scene_kind column matches (combat: 2 actions, map: 3 actions, tail: -1 sentinel).
     act_scene_kinds = static_root.host.views[static_root.backbone_end + 4]
     assert act_scene_kinds[:5].tolist() == [0, 0, 2, 2, 2]
+    assert all(v == -1 for v in act_scene_kinds[5:].tolist())
     graphs.release(static_root)
 
-    # Verify score_static_scene_heads matches individual ActionHead.score_raw across mixed scenes.
-    assert model.scene_action_heads is not None
+    # Verify shared ActionHead.score_static matches ActionHead.score_raw across mixed scenes and -1 padding.
     with torch.no_grad():
-        for head in model.scene_action_heads.values():
-            head.scorer_out.weight.normal_(std=0.25)
-            head.cross_attn.out.weight.normal_(std=0.1)
-            head.cross_attn.ffn_out.weight.normal_(std=0.1)
-    inputs = torch.randn(5, 64, dtype=torch.float32)
+        model.action_head.scorer_out_w.normal_(std=0.25)
+        model.action_head.scene_film.weight.normal_(std=0.1)
+        model.action_head.cross_attn.out.weight.normal_(std=0.1)
+        model.action_head.cross_attn.ffn_out.weight.normal_(std=0.1)
+    inputs = torch.randn(7, 64, dtype=torch.float32)
     starts = torch.tensor([0, 2, 5, 5, 5], dtype=torch.int32)
-    sk_np = np.zeros(5, dtype=np.int32)
+    sk_np = np.zeros(7, dtype=np.int32)
     fill_static_action_scene_kinds(starts.numpy(), [0, 2], sk_np)
-    static_scores = score_static_scene_heads(
-        model.scene_action_heads, inputs, starts, torch.from_numpy(sk_np),
+    assert sk_np.tolist() == [0, 0, 2, 2, 2, -1, -1]
+    static_scores = model.action_head.score_static(
+        inputs, starts, torch.from_numpy(sk_np),
         max_choices=4, compute_dtype=torch.float32,
     )
-    act_vecs, summaries = inputs.split(32, dim=-1)
-    ref_combat = model.scene_action_heads["combat"].score_raw(
-        act_vecs[:2], summaries[:2], root_starts=(0, 2), compute_dtype=torch.float32,
+    act_vecs, summaries = inputs[:5].split(32, dim=-1)
+    ref_mixed = model.action_head.score_raw(
+        act_vecs, summaries, torch.tensor([0, 0, 2, 2, 2], dtype=torch.long),
+        root_starts=(0, 2, 5), compute_dtype=torch.float32,
     )
-    ref_map = model.scene_action_heads["map"].score_raw(
-        act_vecs[2:5], summaries[2:5], root_starts=(0, 3), compute_dtype=torch.float32,
-    )
-    torch.testing.assert_close(static_scores[:2], ref_combat, atol=1e-5, rtol=1e-5)
-    torch.testing.assert_close(static_scores[2:5], ref_map, atol=1e-5, rtol=1e-5)
-
-    # Single-scene fixed_scene static dispatch matches both mixed gather and dynamic score_raw.
-    combat_starts = torch.tensor([0, 2], dtype=torch.int32)
-    combat_fixed = score_static_scene_heads(
-        model.scene_action_heads, inputs[:2], combat_starts, torch.zeros(2, dtype=torch.int32),
-        max_choices=4, compute_dtype=torch.float32, fixed_scene="combat",
-    )
-    torch.testing.assert_close(combat_fixed, ref_combat, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(static_scores[:5], ref_mixed, atol=1e-5, rtol=1e-5)
     assert model.scalar_weight.shape == (len(ROLES), 32)
 
 
@@ -735,15 +723,13 @@ def _check_v3_mixed_scene_graph_replay() -> None:
         scene_experts=SceneExpertsConfig(layers="AB", expert_width=32, scenes=SCENE_KINDS),
     ).to(device).eval()
     assert policy.scalar_weight.shape == (len(ROLES), 64)
-    assert policy.scene_action_heads is not None
     with torch.no_grad():
         for block in policy.scene.blocks:
-            for exp in block.character_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.15)
-            for exp in block.scene_experts.values():
-                exp.feed_forward_out.weight.normal_(std=0.15)
-        for head in policy.scene_action_heads.values():
-            head.scorer_out.weight.normal_(std=0.25)
+            assert block.character_experts is not None and block.scene_experts is not None
+            block.character_experts.w_out.normal_(std=0.15)
+            block.scene_experts.w_out.normal_(std=0.15)
+        policy.action_head.scorer_out_w.normal_(std=0.25)
+        policy.action_head.scene_film.weight.normal_(std=0.1)
     policy.enable_frozen_cache()
 
     d_combat = native_decision(

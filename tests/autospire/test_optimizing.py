@@ -700,3 +700,103 @@ def test_muon_adjust_lr_uses_match_rms_adamw_formula() -> None:
     assert _muon_adjust_lr(0.01, torch.Size((16, 16))) == pytest.approx(0.01 * 0.2 * sqrt(16))
     assert _muon_adjust_lr(0.02, torch.Size((24, 12))) == pytest.approx(0.02 * 0.2 * sqrt(24))
     assert _muon_adjust_lr(0.02, torch.Size((12, 24))) == pytest.approx(0.02 * 0.2 * sqrt(24))
+
+
+def test_v4_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation() -> None:
+    from autospire.torch_model.layers import StaticMoEBranch
+    from autospire.training._support import _optimizer, _training_optimizer_state
+
+    torch.manual_seed(2026)
+    chars = ("ironclad", "silent", "defect")
+    scenes = ("combat", "map")
+
+    class _V4MoEModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Module()
+            self.scene.shared = nn.Linear(8, 8, bias=False)
+            self.scene.character_experts = StaticMoEBranch(len(chars), 8, 6, names=chars)
+            self.scene.scene_experts = StaticMoEBranch(len(scenes), 8, 6, names=scenes)
+
+    model = _V4MoEModel()
+    # Reference 2D per-expert parameters cloned from model's 3D StaticMoEBranch.
+    ref_char_in = [nn.Parameter(model.scene.character_experts.w_in[i].detach().clone()) for i in range(len(chars))]
+    ref_char_out = [nn.Parameter(model.scene.character_experts.w_out[i].detach().clone()) for i in range(len(chars))]
+    absent_in_snap = model.scene.character_experts.w_in[2].detach().clone()
+    absent_out_snap = model.scene.character_experts.w_out[2].detach().clone()
+
+    cfg = _optimizer_settings({
+        "learningRate": 0.02,
+        "weightDecay": 0.05,
+        "learningRateSchedule": "constant",
+        "warmupUpdates": 0,
+    })
+    opt = make_optimizer(model, cfg)
+    ref_opts_in = [
+        torch.optim.Muon([p], lr=0.02, weight_decay=0.05, momentum=0.95, nesterov=True, ns_steps=5, adjust_lr_fn="match_rms_adamw")
+        for p in ref_char_in
+    ]
+    ref_opts_out = [
+        torch.optim.Muon([p], lr=0.02, weight_decay=0.05, momentum=0.95, nesterov=True, ns_steps=5, adjust_lr_fn="match_rms_adamw")
+        for p in ref_char_out
+    ]
+
+    # Step 1: ironclad (0) active with zero-init w_out -> w_in.grad[0] == 0, w_out.grad[0] != 0; combat (0) active.
+    # Step 2: ironclad (0) + silent (1) active; both combat (0) & map (1) active.
+    # Step 3: ironclad (0) active; combat (0) active. Defect (2) is NEVER active!
+    schedule = (
+        ([0], [0], True),
+        ([0, 1], [0, 1], False),
+        ([0], [0], False),
+    )
+    for active_chars, active_scenes, zero_in_grad in schedule:
+        opt.zero_grad()
+        model.scene.shared.weight.grad = torch.randn_like(model.scene.shared.weight)
+        char_in_g = torch.zeros_like(model.scene.character_experts.w_in)
+        char_out_g = torch.zeros_like(model.scene.character_experts.w_out)
+        for ci in active_chars:
+            g_out = torch.randn_like(ref_char_out[ci])
+            char_out_g[ci] = g_out
+            ref_char_out[ci].grad = g_out.clone()
+            ref_opts_out[ci].step()
+            g_in = torch.zeros_like(ref_char_in[ci]) if zero_in_grad else torch.randn_like(ref_char_in[ci])
+            char_in_g[ci] = g_in
+            ref_char_in[ci].grad = g_in.clone()
+            ref_opts_in[ci].step()
+        model.scene.character_experts.w_in.grad = char_in_g
+        model.scene.character_experts.w_out.grad = char_out_g
+
+        scene_in_g = torch.zeros_like(model.scene.scene_experts.w_in)
+        scene_out_g = torch.zeros_like(model.scene.scene_experts.w_out)
+        for si in active_scenes:
+            scene_in_g[si] = torch.randn_like(scene_in_g[si])
+            scene_out_g[si] = torch.randn_like(scene_out_g[si])
+        model.scene.scene_experts.w_in.grad = scene_in_g
+        model.scene.scene_experts.w_out.grad = scene_out_g
+
+        opt.step()
+
+    # 1) Active slices match independent 2D Muon steps; absent slice (defect=2) is 100% untouched!
+    for ci in (0, 1):
+        torch.testing.assert_close(model.scene.character_experts.w_in[ci].detach(), ref_char_in[ci].detach(), atol=2e-3, rtol=1e-2)
+        torch.testing.assert_close(model.scene.character_experts.w_out[ci].detach(), ref_char_out[ci].detach(), atol=2e-3, rtol=1e-2)
+    assert torch.equal(model.scene.character_experts.w_in[2].detach(), absent_in_snap)
+    assert torch.equal(model.scene.character_experts.w_out[2].detach(), absent_out_snap)
+
+    # 2) Active markers & local expert steps are sorted by (branch, group, name):
+    #    (defect=0, ironclad=3, silent=1) + (combat=3, map=1).
+    state = _training_optimizer_state(model, opt)
+    assert state["optimizer.active_experts"].tolist() == [False, True, True, True, True]
+    assert state["optimizer.expert_steps"].tolist() == [0, 3, 1, 3, 1]
+    buf_key = "muon.scene.character_experts.w_in.momentum_buffer"
+    assert torch.count_nonzero(state[buf_key][2]) == 0
+
+    # 3) Clean checkpoint round-trip succeeds.
+    restored = _optimizer(model, cfg, state, expected_updates=3)
+    torch.testing.assert_close(restored.state_tensors(), opt.state_tensors(), rtol=0, atol=0)
+
+    # 4) Corrupt checkpoint with non-zero momentum in inactive slice (defect=2) is rejected!
+    corrupt = {k: v.clone() for k, v in state.items()}
+    corrupt[buf_key][2].fill_(0.25)
+    with pytest.raises(OptimizerConfigError, match="inactive expert"):
+        _optimizer(model, cfg, corrupt, expected_updates=3)

@@ -52,5 +52,4 @@ parent: architecture-and-training-v4
   3. `liger-kernel`（附带纯 Python 包 `packaging==26.4`）：导入、前反向（`RMSNorm 8192×256 = 0.570 ms`、`SwiGLU 8192×384 = 0.370 ms`）及 **CUDA Graph 捕获均正常通过**。
 - **正式离线软标签语料已存档 S3**：
   - 来源：`g4-l8-d384-64x4-4096-20261226`（`round-8192`，6 角色 A0–A9）
-  - 目标：`s3://autospire/bootstrap/v2-r8192-a0a9-2400/`（10 个 sha256 校验分片 + `manifest.json`）
-  - 规模：`2,400` 局（`skipped=0`，胜场 `1,574` / 胜率 `65.6%`），`1,469,011` 步，压缩后总计 **`25.59 MB`**（`17.4 B/step`），首片已通过 Rust 确定性重放验证。
+  - 目标：`s3://autospire/bootstrap/v2-r8192-a0a9-2400/`（10 个分片，`2,400` 局，`1,469,011` 步，`25.59 MB`，胜场 `1,574` / 65.6%）+ 扩展归档 `s3://autospire/bootstrap/v2-r8192-a0a9-9600/`（40 个分片，`9,600` 局，`5,802,170` 步，`101.21 MB`，无重叠种子 `bootstrap-v1-ext`）；**合计 `12,000` 局 / `7,271,181` 步 / `126.80 MB`**。

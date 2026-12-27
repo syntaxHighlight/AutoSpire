@@ -38,6 +38,7 @@ from autospire.representation.recipe_steps import (
 )
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
+from kernels.actor import use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
@@ -48,7 +49,7 @@ from .action_head import (
     _embedding_rows,
     _root_segment_log_softmax,
     draw_key,
-    score_packed_with_heads,
+    score_packed_actions,
     uniform_from_key,
 )
 from .critic import (
@@ -334,7 +335,11 @@ class RecipePolicy(SamplingPolicy):
         scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in actor_items] if self.has_character_experts else None
         scene_names = [self.resolve_scene(item.scene_kind) for item in actor_items] if self.has_scene_experts else None
-        plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
+        plan = plan_scene_gather(
+            layouts, scene.starts, characters=characters, scenes=scene_names,
+            character_order=self._character_order or None,
+            scene_order=self._scene_order or None,
+        )
         scene_slices = (
             _rle_scene_slices(plan.output_spans, scene_names)
             if scene_names is not None else ()
@@ -379,7 +384,7 @@ class RecipePolicy(SamplingPolicy):
             actions.root_starts if actions is not None else None,
             actions.routes.packed if actions is not None else None,
             root_indices,
-            *(actions.scene_bucket_columns() if actions is not None else ()),
+            actions.action_scene_kinds if actions is not None else None,
         )
         slab = pack_slab(
             device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in actor_items],
@@ -404,9 +409,9 @@ class RecipePolicy(SamplingPolicy):
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
         batch = self.prepare_training_batch(requests, critic_inputs=critic_inputs) if prepared is None else prepared
-        empty = torch.empty(0, dtype=torch.float32, device=device)
         actor = batch.actor
         if not actor:
+            empty = torch.empty(0, dtype=torch.float32, device=device)
             return TrainingBatchLosses(empty, empty)
 
         assert batch.scene is not None and batch.plan is not None and batch.entities is not None
@@ -415,6 +420,15 @@ class RecipePolicy(SamplingPolicy):
             if batch.uploaded is not None
             else (None if batch.transfer is None else batch.transfer.bind(device))
         )
+        if device.type == "cuda" and torch.is_grad_enabled():
+            if self.entities.compute_dtype != torch.bfloat16:
+                raise RuntimeError(
+                    f"CUDA training requires bfloat16 compute precision, got {self.entities.compute_dtype}",
+                )
+            if not use_scene_kernels(device):
+                raise RuntimeError("CUDA training requires fused Triton scene kernels")
+            if uploaded is None:
+                raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
         entities = self.entities.encode_prepared(batch.entities, uploaded)
         encoded_entities, cold_tokens, _ = self.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
         pack = self._gather_scene(
@@ -423,13 +437,12 @@ class RecipePolicy(SamplingPolicy):
         )
         packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
 
-        selected_lp = entropy = empty
         choice_counts: torch.Tensor | None = None
         shared_context: torch.Tensor | None = None
         if batch.actions is not None:
             assert batch.root_indices is not None and batch.policy_scene_kinds is not None
-            scores = score_packed_with_heads(
-                self.scene_action_heads,
+            scores = score_packed_actions(
+                self.action_head,
                 batch.actions, device=device, compute_dtype=self.entities.compute_dtype, final_norm=self.scene.final_norm,
                 operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
                 scalar_weight=self.scalar_weight, position_weight=self.position_weight,
@@ -448,6 +461,8 @@ class RecipePolicy(SamplingPolicy):
             assert scores.entropies is not None
             entropy = scores.entropies
             choice_counts = starts.diff()
+        else:
+            selected_lp = entropy = torch.empty(0, dtype=torch.float32, device=device)
 
         critic_logits = None
         if batch.critic is not None:

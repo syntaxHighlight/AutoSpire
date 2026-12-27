@@ -335,115 +335,6 @@ def owner_scatter_add_inplace(
     return out
 
 
-def _norm_tile(width: int) -> tuple[int, int, int]:
-    block = triton.next_power_of_2(width)
-    rows = max(1, min(16, 2048 // block))
-    warps = 2 if block <= 64 else (4 if block <= 1024 else 8)
-    return block, rows, warps
-
-
-@triton.jit
-def _grouped_rms_norm_fwd(
-    X, Weight, RowExperts, Out, Eps, N,
-    D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
-):
-    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
-    col = tl.arange(0, BLOCK)
-    row_mask = row < N
-    col_mask = col < D
-    mask = row_mask[:, None] & col_mask[None, :]
-    idx = row.to(tl.int64)[:, None] * D + col[None, :]
-    x = tl.load(X + idx, mask, 0.0).to(tl.float32)
-    scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
-    exp = tl.load(RowExperts + row, row_mask, 0).to(tl.int64)
-    w = tl.load(Weight + exp[:, None] * D + col[None, :], mask, 0.0).to(tl.float32)
-    tl.store(Out + idx, x * scale[:, None] * w, mask)
-
-
-def grouped_rms_norm_fwd(
-    x: torch.Tensor,
-    weight: torch.Tensor,
-    row_experts: torch.Tensor,
-    eps: float,
-    *,
-    out_dtype: torch.dtype | None = None,
-) -> torch.Tensor:
-    """Per-row-expert RMSNorm in FP32 registers (inference-only, CUDA-Graph-safe)."""
-    shape = x.shape
-    width = shape[-1]
-    x_2d = x.contiguous().reshape(-1, width)
-    n = x_2d.shape[0]
-    target_dtype = x.dtype if out_dtype is None else out_dtype
-    out = x_2d.new_empty((n, width), dtype=target_dtype)
-    if n and width:
-        block, rows, warps = _norm_tile(width)
-        _grouped_rms_norm_fwd[(triton.cdiv(n, rows),)](
-            x_2d, weight.contiguous(), row_experts.contiguous(), out, eps, n,
-            width, block, rows, num_warps=warps,
-        )
-    return out.reshape(shape)
-
-
-@triton.jit
-def _grouped_qk_rms_norm_fwd(
-    QKV, QWeight, KWeight, RowExperts, Out, QEps, KEps, T,
-    H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS_T: tl.constexpr,
-    COPY_V: tl.constexpr,
-):
-    t = tl.program_id(0) * ROWS_T + tl.arange(0, ROWS_T)
-    h = tl.program_id(1).to(tl.int64)
-    col = tl.arange(0, BLOCK)
-    t_mask = t < T
-    col_mask = col < D
-    mask = t_mask[:, None] & col_mask[None, :]
-    q_idx = (t.to(tl.int64) * (3 * H) + h)[:, None] * D + col[None, :]
-    k_idx = q_idx + H * D
-
-    exp = tl.load(RowExperts + t, t_mask, 0).to(tl.int64)
-    w_idx = exp[:, None] * D + col[None, :]
-
-    qw = tl.load(QWeight + w_idx, mask, 0.0).to(tl.float32)
-    q = tl.load(QKV + q_idx, mask, 0.0).to(tl.float32)
-    q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
-    tl.store(Out + q_idx, q * q_scale[:, None] * qw, mask)
-
-    kw = tl.load(KWeight + w_idx, mask, 0.0).to(tl.float32)
-    k = tl.load(QKV + k_idx, mask, 0.0).to(tl.float32)
-    k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
-    tl.store(Out + k_idx, k * k_scale[:, None] * kw, mask)
-
-    if COPY_V:
-        v_idx = q_idx + 2 * H * D
-        v = tl.load(QKV + v_idx, mask, 0.0)
-        tl.store(Out + v_idx, v, mask)
-
-
-def grouped_qk_rms_norm_fwd(
-    qkv: torch.Tensor,
-    q_weight: torch.Tensor,
-    k_weight: torch.Tensor,
-    row_experts: torch.Tensor,
-    q_eps: float,
-    k_eps: float,
-    *,
-    inplace: bool = False,
-) -> torch.Tensor:
-    """Apply per-row-expert RMSNorm to packed Q and K in [T, 3, H, D] while preserving V."""
-    if qkv.ndim != 4 or qkv.shape[1] != 3:
-        raise ValueError(f"grouped_qk_rms_norm_fwd expects [T, 3, H, D], got {tuple(qkv.shape)}")
-    t_dim, _, h_dim, d_dim = qkv.shape
-    qkv_c = qkv.contiguous()
-    out = qkv_c if inplace else torch.empty_like(qkv_c)
-    if t_dim and h_dim and d_dim:
-        block, rows_t, warps = _norm_tile(d_dim)
-        _grouped_qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
-            qkv_c, q_weight.contiguous(), k_weight.contiguous(), row_experts.contiguous(),
-            out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t, not inplace,
-            num_warps=warps,
-        )
-    return out
-
-
 @triton.jit
 def _pad_roots(LogP, Starts, Padded, width, size, BLOCK: tl.constexpr):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -543,13 +434,15 @@ def _root_pairs(
 def root_pairs(
     context: torch.Tensor, keys: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
     scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
+    *, out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Assemble one [action, summary] row per program using 2D [num_roles, width] scalar weights."""
     width = context.shape[1]
     if scalar.ndim != 2 or scalar.shape != roles.shape:
         raise ValueError(f"2D scalar weight shape {tuple(scalar.shape)} must match roles {tuple(roles.shape)}")
     rows = pairs.numel() // 4
-    out = context.new_empty((rows, 2 * width), dtype=torch.float32)
+    target_dtype = torch.float32 if out_dtype is None else out_dtype
+    out = context.new_empty((rows, 2 * width), dtype=target_dtype)
     if rows and width:
         _root_pairs[(rows,)](
             context.contiguous(), keys.contiguous(), operations, roles,

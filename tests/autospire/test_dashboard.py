@@ -36,7 +36,6 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, boss2: int 
             "act2_boss_wins": boss2,
             "mean_progress": 0.4,
             "policy_loss": -0.05,
-            "difference_loss": 0.03,
             "actor_gradient_norm": 1.2,
             "actor_gradient_clip_scale": 1.0,
             "critic_gradient_norm": 2.0,
@@ -1131,8 +1130,9 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert rl_metrics["critic/critic_q4_mc_ev"] == [pytest.approx(0.22), pytest.approx(0.31)]
     assert rl_metrics["critic/effective_critic_lambda"] == [pytest.approx(0.982), pytest.approx(0.985)]
     assert rl_metrics["critic/effective_combat_lambda"] == [pytest.approx(0.974), pytest.approx(0.978)]
-    # Normal RL runs must not pollute round_metrics with empty distill series.
+    # Normal RL runs must not pollute round_metrics with empty distill or bootstrap series.
     assert not any(k.startswith("distill/") for k in rl_metrics)
+    assert not any(k.startswith("bootstrap/") for k in rl_metrics)
 
     # Adjustment diff captures V3 config transitions cleanly.
     assert len(rl_cache.adjustments) == 2
@@ -1165,6 +1165,10 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "critic/critic_q4_ev",
         "critic/critic_q4_mc_ev",
         "critic/effective_combat_lambda",
+        "bootstrap/policy_kl",
+        "bootstrap/combat_policy_kl",
+        "bootstrap/between_combat_policy_kl",
+        "bootstrap/critic_bce",
     ):
         assert required_key in charts_by_key, f"Missing chart for {required_key}"
     for removed_key in ("distill/policy_kl", "distill/critic_bce", "distill/phase", "opt/difference_loss"):
@@ -1309,3 +1313,106 @@ def test_run_cache_requires_explicit_rloo_completed_event_for_completion(tmp_pat
     assert summary_resumed["completed"] is False
     assert summary_resumed["completed_round"] is None
     assert summary_resumed["active"] is True
+
+
+def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache
+
+    events_path = tmp_path / "bs-pretrain" / "events.jsonl"
+    _write_events(events_path, [
+        {
+            "type": "bootstrap_started",
+            "mode": "bootstrap",
+            "epochs": 2,
+            "shards": 4,
+            "episodes": 64,
+            "decisions": 8192,
+            "datasets": ["v2-r8192-a0a9-2400", "v2-r8192-a0a9-9600"],
+            "learning_rate": 0.0003,
+            "combat_policy_share": 0.65,
+            "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-H]", "critic": {"layers": 3}},
+        },
+        {
+            "type": "bootstrap_epoch_committed",
+            "epoch": 1,
+            "round": 1,
+            "optimizer_updates": 4,
+            "committed_policy_decisions": 8192,
+            "committed_policy_decisions_per_second": 4096.0,
+            "commit_interval_seconds": 2.0,
+            "elapsed_seconds": 2.5,
+            "bootstrap_policy_kl": 0.42,
+            "bootstrap_combat_policy_kl": 0.45,
+            "bootstrap_between_combat_policy_kl": 0.36,
+            "bootstrap_critic_bce": 0.51,
+            "learning_rate": 0.0003,
+            "summary": {
+                "bootstrap_policy_kl": 0.42,
+                "bootstrap_combat_policy_kl": 0.45,
+                "bootstrap_between_combat_policy_kl": 0.36,
+                "bootstrap_critic_bce": 0.51,
+                "learning_rate": 0.0003,
+                "actor_gradient_norm": 1.1,
+                "critic_gradient_norm": 0.9,
+                "replay_seconds": 0.8,
+                "update_seconds": 1.2,
+            },
+        },
+        {
+            "type": "bootstrap_epoch_committed",
+            "epoch": 2,
+            "round": 2,
+            "optimizer_updates": 8,
+            "committed_policy_decisions": 8192,
+            "committed_policy_decisions_per_second": 4500.0,
+            "commit_interval_seconds": 1.8,
+            "elapsed_seconds": 4.3,
+            "bootstrap_policy_kl": 0.18,
+            "bootstrap_combat_policy_kl": 0.20,
+            "bootstrap_between_combat_policy_kl": 0.14,
+            "bootstrap_critic_bce": 0.31,
+            "learning_rate": 0.00015,
+            "summary": {
+                "bootstrap_policy_kl": 0.18,
+                "bootstrap_combat_policy_kl": 0.20,
+                "bootstrap_between_combat_policy_kl": 0.14,
+                "bootstrap_critic_bce": 0.31,
+                "learning_rate": 0.00015,
+                "actor_gradient_norm": 0.8,
+                "critic_gradient_norm": 0.6,
+                "replay_seconds": 0.7,
+                "update_seconds": 1.1,
+            },
+        },
+        {
+            "type": "bootstrap_completed",
+            "epoch": 2,
+            "round": 2,
+            "bootstrap_policy_kl": 0.18,
+            "bootstrap_critic_bce": 0.31,
+            "learning_rate": 0.00015,
+        },
+    ])
+
+    cache = RunCache(run_id="bs-pretrain", path=events_path)
+    assert cache.refresh()
+    summary = cache.summary_payload(now=cache.mtime)
+    assert summary["target_rounds"] == 2
+    assert summary["latest_round"] == 2
+    assert summary["completed"] is True
+    assert summary["completed_round"] == 2
+    assert summary["kpi"]["bootstrap_policy_kl"] == pytest.approx(0.18)
+    assert summary["kpi"]["bootstrap_critic_bce"] == pytest.approx(0.31)
+    assert summary["config"]["model_spec"] == "L8·D256·H4"
+    assert summary["config"]["datasets"] == ["v2-r8192-a0a9-2400", "v2-r8192-a0a9-9600"]
+
+    series = cache.series_payload(max_points=None)
+    assert series["round_steps"] == [1, 2]
+    rm = series["round_metrics"]
+    assert rm["bootstrap/policy_kl"] == [pytest.approx(0.42), pytest.approx(0.18)]
+    assert rm["bootstrap/combat_policy_kl"] == [pytest.approx(0.45), pytest.approx(0.20)]
+    assert rm["bootstrap/between_combat_policy_kl"] == [pytest.approx(0.36), pytest.approx(0.14)]
+    assert rm["bootstrap/critic_bce"] == [pytest.approx(0.51), pytest.approx(0.31)]
+    assert rm["opt/learning_rate"] == [pytest.approx(0.0003), pytest.approx(0.00015)]
+    assert rm["sys/replay_seconds"] == [pytest.approx(0.8), pytest.approx(0.7)]
+

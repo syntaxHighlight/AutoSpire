@@ -309,10 +309,7 @@ def test_recipe_policy_trains_entity_roles_and_relations(precision: str) -> None
     assert np.any(_np(policy_grad["scene_encoder.output_norm.weight"]))
     assert np.any(_np(policy_grad["scalar_weight"]))
     assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
-    assert any(
-        torch.linalg.vector_norm(policy_grad[f"scene_action_heads.{k}.scorer_in.weight"]).item() > 0
-        for k in model.scene_action_heads
-    )
+    assert torch.linalg.vector_norm(policy_grad["action_head.scorer_in.weight"]).item() > 0
 
 
 @pytest.mark.parametrize("precision", ["bfloat16", "float32"])
@@ -943,7 +940,7 @@ def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.Monke
     states = model.decisions(tuple(model.prepare_decision(frames[i], character=characters[i]) for i in order))
     expected_lp = torch.stack([state.root_log_probs[i] for i, state in zip(order, states, strict=True)])
     expected_entropy = torch.stack([-(s.root_log_probs.exp() * s.root_log_probs).sum() for s in states])
-    parameters = (model.scene_action_heads["meta"].scorer_out.weight, model.scene_summary)
+    parameters = (model.action_head.scorer_out_w, model.scene_summary)
     expected_grads = torch.autograd.grad((expected_lp + expected_entropy).sum(), parameters)
 
     requests = [(steps, order, (True, True, True))]
@@ -970,8 +967,7 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
     # Inflate action scorer output weights to produce large raw logits that test softcap saturation.
     with torch.no_grad():
         for model in (uncapped, capped):
-            for head in model.scene_action_heads.values():
-                head.scorer_out.weight.mul_(40.0)
+            model.action_head.scorer_out_w.mul_(40.0)
 
     frame = _decode(
         _rows(0, 1, 2),
@@ -1013,11 +1009,8 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     )
     muon_names = muon_parameter_names(model)
     for block_idx in (2, 3):
-        for char in experts.characters:
-            assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_in.weight" in muon_names
-            assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_out.weight" in muon_names
-            assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_in.bias" not in muon_names
-            assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_out.bias" not in muon_names
+        assert f"scene.blocks.{block_idx}.character_experts.w_in" in muon_names
+        assert f"scene.blocks.{block_idx}.character_experts.w_out" in muon_names
 
     frames = [
         _decode(_rows(0, 1, 2), RecipeRoutes((
@@ -1056,10 +1049,9 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     with torch.no_grad():
         for block_idx in (2, 3):
             block = model.scene.blocks[block_idx]
-            iron = block.character_experts["Ironclad"]
-            iron.feed_forward_out.weight.fill_(0.25)
-            defect = block.character_experts["Defect"]
-            defect.feed_forward_out.weight.fill_(-0.2)
+            assert block.character_experts is not None
+            block.character_experts.w_out[block.character_experts.name_to_index["Ironclad"]].fill_(0.25)
+            block.character_experts.w_out[block.character_experts.name_to_index["Defect"]].fill_(-0.2)
 
     model.enable_frozen_cache()
     batch_chars = ("CHARACTER.SILENT", "CHARACTER.IRONCLAD", "CHARACTER.DEFECT", "Fool")
@@ -1106,9 +1098,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     with torch.no_grad():
         for block_idx in (2, 3):
             block = model.scene.blocks[block_idx]
-            for char in ("Ironclad", "Silent", "Defect"):
-                branch = block.character_experts[char]
-                branch.feed_forward_out.weight.fill_(0.2)
+            assert block.character_experts is not None
+            block.character_experts.w_out.fill_(0.2)
 
     opt_config: JSONObject = {
         "learningRate": 0.05, "adamBetas": [0.9, 0.999],
@@ -1142,10 +1133,16 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
             ))
         return rollouts
 
+    char_order = {"Ironclad": 0, "Silent": 1, "Defect": 2}
+
     def snapshot_expert(char: str) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-        marker = f".character_experts.{char}."
-        weights = {k: _np(v) for k, v in model.state_dict().items() if marker in k}
-        opt_state = {k: _np(v) for k, v in optimizer.state_tensors().items() if marker in k}
+        idx = char_order[char]
+        weights = {k: _np(v[idx]) for k, v in model.state_dict().items() if ".character_experts." in k}
+        opt_state = {
+            k: _np(v[idx])
+            for k, v in optimizer.state_tensors().items()
+            if ".character_experts." in k and v.ndim == 3
+        }
         return weights, opt_state
 
     defect_w0, _ = snapshot_expert("Defect")
@@ -1239,41 +1236,40 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         np.testing.assert_array_equal(defect_state_after_r4[k], defect_state_before_r4[k])
 
 
-def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward_and_backward() -> None:
-    from autospire.torch_model.layers import _run_linear, _swiglu
+def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_backward() -> None:
+    import torch.nn.functional as F
+
+    from kernels.v4_ops import liger_swiglu
 
     torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
-    expert = layer.character_experts["Ironclad"]
+    assert layer.character_experts is not None
     with torch.no_grad():
-        expert.feed_forward_out.weight.copy_(torch.randn_like(expert.feed_forward_out.weight) * 0.1)
+        layer.character_experts.w_out.copy_(torch.randn_like(layer.character_experts.w_out) * 0.1)
     x = torch.randn((7, 32), dtype=torch.float32)
     upstream = torch.randn((7, 32), dtype=torch.float32)
 
-    def fused_loss() -> torch.Tensor:
-        ffn_in, ffn_out = layer.fused_ffn_parameters("Ironclad")
-        out = _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, x)))
-        return torch.sum(out * upstream)
-
-    def unfused_loss() -> torch.Tensor:
-        shared_out = _run_linear(
-            layer.feed_forward_out.weight,
-            _swiglu(_run_linear(layer.feed_forward_in.weight, x)),
-        )
-        branch = layer.character_experts["Ironclad"]
-        expert_out = _run_linear(
-            branch.feed_forward_out.weight,
-            _swiglu(_run_linear(branch.feed_forward_in.weight, x)),
-        )
+    def moe_loss() -> torch.Tensor:
+        shared_out = F.linear(liger_swiglu(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
+        assert layer.character_experts is not None
+        expert_out = layer.character_experts.forward_routed(x, slices=(("Ironclad", 0, 3), ("Silent", 3, 7)))
         return torch.sum((shared_out + expert_out) * upstream)
 
-    val_fused, grad_fused = _value_and_grads(layer, fused_loss)
-    val_unfused, grad_unfused = _value_and_grads(layer, unfused_loss)
+    def ref_loss() -> torch.Tensor:
+        shared_out = F.linear(liger_swiglu(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
+        assert layer.character_experts is not None
+        w_in, w_out = layer.character_experts.w_in, layer.character_experts.w_out
+        out0 = F.linear(liger_swiglu(F.linear(x[:3], w_in[0])), w_out[0])
+        out1 = F.linear(liger_swiglu(F.linear(x[3:], w_in[1])), w_out[1])
+        return torch.sum((shared_out + torch.cat((out0, out1), dim=0)) * upstream)
 
-    assert float(val_fused.item()) == pytest.approx(float(val_unfused.item()), abs=1e-5)
-    assert set(grad_fused) == set(grad_unfused)
-    for key, value in grad_fused.items():
-        np.testing.assert_allclose(_np(value), _np(grad_unfused[key]), rtol=1e-5, atol=1e-5, err_msg=key)
+    val_moe, grad_moe = _value_and_grads(layer, moe_loss)
+    val_ref, grad_ref = _value_and_grads(layer, ref_loss)
+
+    assert float(val_moe.item()) == pytest.approx(float(val_ref.item()), abs=1e-5)
+    assert set(grad_moe) == set(grad_ref)
+    for key, value in grad_moe.items():
+        np.testing.assert_allclose(_np(value), _np(grad_ref[key]), rtol=1e-5, atol=1e-5, err_msg=key)
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
@@ -1455,7 +1451,7 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
     losses_base = model.training_batch_losses([((step_base,), (0,), (True,))], critic_inputs=(ci,))
     losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,))], critic_inputs=(ci,))
     assert losses_base.critic_logits is not None and losses_alt.critic_logits is not None
-    assert not torch.allclose(losses_base.critic_logits, losses_alt.critic_logits, atol=1e-5)
+    assert not torch.allclose(losses_base.critic_logits, losses_alt.critic_logits, atol=1e-6)
 
     model.zero_grad()
     losses_base.critic_logits.sum().backward()

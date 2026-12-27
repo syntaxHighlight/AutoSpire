@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from math import fsum, isfinite, sqrt
 from typing import NamedTuple, Protocol
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.config import (
     DEFAULT_ADVANTAGE_NORM_FLOOR,
@@ -20,8 +22,10 @@ from autospire.config import (
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.training.critic_credit import (
+    CreditStepArrays,
     CriticCreditStep,
     ValueWeights,
+    extract_credit_step_arrays,
     milestone_value_weights,
 )
 
@@ -41,6 +45,7 @@ __all__ = [
     "Rollout",
     "TrainingBatchLosses",
     "TrainingLossRequest",
+    "build_policy_advantage_arrays",
     "build_policy_advantages",
     "checked_objective",
     "compute_policy_scales",
@@ -265,6 +270,12 @@ class CriticEpisodeData:
     ascension: int | None = None
     critic_lambda: float | None = None
     combat_lambda: float | None = None
+    step_arrays: CreditStepArrays | None = field(default=None, repr=False, compare=False)
+
+    def credit_arrays(self) -> CreditStepArrays:
+        if self.step_arrays is not None:
+            return self.step_arrays
+        return extract_credit_step_arrays(self.credit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +294,7 @@ class PreparedEpisode[Step: RLOOStep]:
     normalization_choices: tuple[bool, ...] = ()
     character: str | None = None
     ascension: int | None = None
+    normalization_choices_mask: NDArray[np.bool_] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,6 +357,7 @@ def prepare_episodes[Step: RLOOStep](
                     ascension=run.ascension,
                     critic_lambda=run.critic_lambda,
                     combat_lambda=run.combat_lambda,
+                    step_arrays=extract_credit_step_arrays(run.critic_credit),
                 )
             # The frozen Critic can assign combat credit even in a tied group.
             # Without Critic phase data, all choices use the combat scales.
@@ -358,14 +371,27 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, actor_choices,
                 run.behavior_log_probabilities, advantage, policy_signal, critic,
                 normalization_choices=choices, character=run.character, ascension=run.ascension,
+                normalization_choices_mask=np.fromiter(choices, dtype=np.bool_, count=len(choices)),
             ))
     return episodes, tied_groups, policy_decisions
 
 
-def build_policy_advantages[Step: RLOOStep](
-    episodes: Sequence[PreparedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
-) -> dict[int, tuple[float, ...]]:
-    base: dict[int, tuple[float, ...]] = {}
+type AdvantageSequence = Sequence[float] | NDArray[np.floating]
+
+
+def _normalization_mask[Step: RLOOStep](episode: PreparedEpisode[Step]) -> NDArray[np.bool_]:
+    if episode.normalization_choices_mask is not None:
+        return episode.normalization_choices_mask
+    choices = episode.normalization_choices
+    return np.fromiter(choices, dtype=np.bool_, count=len(choices))
+
+
+def _build_policy_advantage_arrays_f64[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]],
+    raw_advantages: Mapping[int, AdvantageSequence],
+    options: RLOOOptions,
+) -> dict[int, NDArray[np.float64]]:
+    base: dict[int, NDArray[np.float64]] = {}
     for episode in episodes:
         if not episode.policy_signal:
             continue
@@ -373,51 +399,117 @@ def build_policy_advantages[Step: RLOOStep](
             advantages = raw_advantages.get(episode.index)
             if advantages is None or len(advantages) != len(episode.steps):
                 raise RLOOError("Expected one policy advantage per settled step")
-            base[episode.index] = advantages
+            base[episode.index] = np.asarray(advantages, dtype=np.float64)
         else:
-            base[episode.index] = (episode.advantage,) * len(episode.steps)
+            base[episode.index] = np.full(len(episode.steps), episode.advantage, dtype=np.float64)
     if options.advantage_norm_floor is None or not base:
         return base
 
     floor = options.advantage_norm_floor
     combat_sq_by_char: dict[str, list[float]] = {}
+    combat_count_by_char: dict[str, int] = {}
     between_sq_by_char: dict[str, list[float]] = {}
+    between_count_by_char: dict[str, int] = {}
+    episode_combat_masks: dict[int, NDArray[np.bool_]] = {}
+
     for episode in episodes:
+        norm_mask = _normalization_mask(episode)
+        if not norm_mask.size or not bool(norm_mask.any()):
+            continue
         char = episode.character or "*"
-        advs = base.get(episode.index)
-        for pos, chosen in enumerate(episode.normalization_choices):
-            if not chosen:
-                continue
-            val_sq = advs[pos] * advs[pos] if advs is not None else 0.0
-            if episode.critic is None or episode.critic.credit[pos].in_combat:
-                combat_sq_by_char.setdefault(char, []).append(val_sq)
-            else:
-                between_sq_by_char.setdefault(char, []).append(val_sq)
+        adv_arr = base.get(episode.index)
+        if episode.critic is None:
+            c_count = int(np.count_nonzero(norm_mask))
+            combat_count_by_char[char] = combat_count_by_char.get(char, 0) + c_count
+            if adv_arr is not None:
+                c_vals = adv_arr[norm_mask]
+                combat_sq_by_char.setdefault(char, []).append(float(np.dot(c_vals, c_vals)))
+            continue
+
+        in_combat = episode.critic.credit_arrays().in_combat
+        episode_combat_masks[episode.index] = in_combat
+        c_mask = norm_mask & in_combat
+        b_mask = norm_mask & (~in_combat)
+        c_count = int(np.count_nonzero(c_mask))
+        b_count = int(np.count_nonzero(b_mask))
+        if c_count:
+            combat_count_by_char[char] = combat_count_by_char.get(char, 0) + c_count
+            if adv_arr is not None:
+                c_vals = adv_arr[c_mask]
+                combat_sq_by_char.setdefault(char, []).append(float(np.dot(c_vals, c_vals)))
+        if b_count:
+            between_count_by_char[char] = between_count_by_char.get(char, 0) + b_count
+            if adv_arr is not None:
+                b_vals = adv_arr[b_mask]
+                between_sq_by_char.setdefault(char, []).append(float(np.dot(b_vals, b_vals)))
+
     combat_scales = {
-        char: max(sqrt(fsum(vals) / len(vals)), floor)
-        for char, vals in combat_sq_by_char.items() if vals
+        char: max(sqrt(fsum(combat_sq_by_char.get(char, ())) / count), floor)
+        for char, count in combat_count_by_char.items()
+        if count
     }
     between_scales = {
-        char: max(sqrt(fsum(vals) / len(vals)), floor)
-        for char, vals in between_sq_by_char.items() if vals
+        char: max(sqrt(fsum(between_sq_by_char.get(char, ())) / count), floor)
+        for char, count in between_count_by_char.items()
+        if count
     }
 
-    scaled: dict[int, tuple[float, ...]] = {}
+    scaled: dict[int, NDArray[np.float64]] = {}
     for episode in episodes:
-        if episode.index not in base:
+        adv_arr = base.get(episode.index)
+        if adv_arr is None:
             continue
         char = episode.character or "*"
         c_scale = combat_scales.get(char, 1.0)
         b_scale = between_scales.get(char, 1.0)
-        advs = base[episode.index]
-        if episode.critic is None:
-            scaled[episode.index] = tuple(val / c_scale for val in advs)
+        if episode.critic is None or c_scale == b_scale:
+            scaled[episode.index] = adv_arr / c_scale
         else:
-            scaled[episode.index] = tuple(
-                val / (c_scale if step.in_combat else b_scale)
-                for val, step in zip(advs, episode.critic.credit, strict=True)
-            )
+            in_combat = episode_combat_masks.get(episode.index)
+            if in_combat is None:
+                in_combat = episode.critic.credit_arrays().in_combat
+            scaled[episode.index] = adv_arr / np.where(in_combat, c_scale, b_scale)
     return scaled
+
+
+def build_policy_advantage_arrays[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]],
+    raw_advantages: Mapping[int, AdvantageSequence],
+    options: RLOOOptions,
+) -> dict[int, NDArray[np.float32]]:
+    """Vectorized per-phase RMS advantage normalization returning zero-boxed FP32 NumPy arrays."""
+    scaled_f64 = _build_policy_advantage_arrays_f64(episodes, raw_advantages, options)
+    return {
+        index: arr.astype(np.float32, copy=False)
+        for index, arr in scaled_f64.items()
+    }
+
+
+def build_policy_advantages[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]],
+    raw_advantages: Mapping[int, AdvantageSequence],
+    options: RLOOOptions,
+) -> dict[int, tuple[float, ...]]:
+    if options.advantage_norm_floor is None:
+        base: dict[int, tuple[float, ...]] = {}
+        for episode in episodes:
+            if not episode.policy_signal:
+                continue
+            if episode.critic is not None:
+                advantages = raw_advantages.get(episode.index)
+                if advantages is None or len(advantages) != len(episode.steps):
+                    raise RLOOError("Expected one policy advantage per settled step")
+                if isinstance(advantages, tuple):
+                    base[episode.index] = advantages
+                elif isinstance(advantages, np.ndarray):
+                    base[episode.index] = tuple(float(v) for v in advantages.tolist())
+                else:
+                    base[episode.index] = tuple(float(v) for v in advantages)
+            else:
+                base[episode.index] = (episode.advantage,) * len(episode.steps)
+        return base
+    scaled_f64 = _build_policy_advantage_arrays_f64(episodes, raw_advantages, options)
+    return {index: tuple(arr.tolist()) for index, arr in scaled_f64.items()}
 
 
 def compute_policy_scales[Step: RLOOStep](
@@ -425,13 +517,19 @@ def compute_policy_scales[Step: RLOOStep](
 ) -> PolicyScales:
     combat_choices = between_choices = 0
     for episode in episodes:
-        for pos, chosen in enumerate(episode.normalization_choices):
-            if not chosen:
-                continue
-            if episode.critic is None or episode.critic.credit[pos].in_combat:
-                combat_choices += 1
-            else:
-                between_choices += 1
+        norm_mask = _normalization_mask(episode)
+        if not norm_mask.size:
+            continue
+        ep_choices = int(np.count_nonzero(norm_mask))
+        if not ep_choices:
+            continue
+        if episode.critic is None:
+            combat_choices += ep_choices
+        else:
+            in_combat = episode.critic.credit_arrays().in_combat
+            ep_combat = int(np.count_nonzero(norm_mask & in_combat))
+            combat_choices += ep_combat
+            between_choices += ep_choices - ep_combat
     total_choices = combat_choices + between_choices
     if combat_choices and between_choices:
         combat_policy = options.combat_policy_share / combat_choices

@@ -1831,7 +1831,8 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     assert {panel["character"] for panel in panels if panel["verified_terminal_runs"] == 1} == set(config.rollout_characters)
     checkpoint = load_checkpoint(experiment / "checkpoints", 2)
     assert checkpoint.metadata.optimizer_updates == 2
-    assert checkpoint.weights["scene.blocks.0.character_experts.Fool.feed_forward_out.weight"].count_nonzero().item() > 0
+    fool_idx = model.character_experts.characters.index("Fool")
+    assert checkpoint.weights["scene.blocks.0.character_experts.w_out"][fool_idx].count_nonzero().item() > 0
     series = RunStore(experiment).get_series(["six"])["six"]
     assert "愚者" in series["train_chars"]["floors"]
     assert series["eval_chars"]["愚者"]["steps"] == [2]

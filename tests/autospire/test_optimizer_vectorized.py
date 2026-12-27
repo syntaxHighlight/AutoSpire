@@ -121,12 +121,14 @@ def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
                 p.uniform_(-0.25, 0.25)
     reference = deepcopy(stack)
     refresh_training_weights(stack)
-    cache = first.compute_weights
-    assert cache is not None
+    qkv_buf = first.self_attention.qkv_proj.frozen_weight
+    assert qkv_buf is not None
+    qkv_ptr = qkv_buf.data_ptr()
     refresh_training_weights(stack)
-    assert first.compute_weights is cache
+    assert first.self_attention.qkv_proj.frozen_weight is qkv_buf
+    assert first.self_attention.qkv_proj.frozen_weight.data_ptr() == qkv_ptr
     assert set(stack.state_dict()) == set(reference.state_dict())
-    assert cache.attention.copies[0].dtype == torch.bfloat16
+    assert qkv_buf.dtype == torch.bfloat16
 
     def attend(
         qkv: torch.Tensor,
@@ -148,17 +150,19 @@ def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
             )
             result.backward(upstream)
         for (name, actual), expected in zip(stack.named_parameters(), reference.parameters(), strict=True):
-            if ".character_experts.C." in name:
-                assert actual.grad is None
+            if ".character_experts." in name:
+                assert actual.grad is not None
+                assert torch.count_nonzero(actual.grad[2]) == 0
             if actual.grad is not None:
                 assert actual.grad.dtype == torch.float32
             torch.testing.assert_close(actual.grad, expected.grad, rtol=1e-6, atol=1e-6, msg=name)
-    assert cache.attention.copies[0].grad_fn is None
+    assert qkv_buf.grad_fn is None
     with torch.no_grad():
         first.self_attention.qkv_proj.weight.add_(0.1)
     refresh_training_weights(stack)
-    assert first.compute_weights is not None and first.compute_weights is not cache
-    torch.testing.assert_close(first.compute_weights.attention.copies[0], first.self_attention.qkv_proj.weight.bfloat16())
+    assert first.self_attention.qkv_proj.frozen_weight is qkv_buf
+    assert first.self_attention.qkv_proj.frozen_weight.data_ptr() == qkv_ptr
+    torch.testing.assert_close(qkv_buf, first.self_attention.qkv_proj.weight.bfloat16())
 
 
 @pytest.mark.parametrize("device", [
@@ -176,7 +180,9 @@ def test_publish_rolls_back_finite_master_overflowing_bf16(device: str) -> None:
 
     layer = Layer(16, 2, 32).to(device)
     layer.refresh_training_weights()
-    old = layer.compute_weights
+    old_ptr = layer.self_attention.qkv_proj.frozen_weight
+    assert old_ptr is not None
+    old_snap = old_ptr.detach().clone()
     param = layer.self_attention.qkv_proj.weight
     before = param.detach().clone()
     optimizer = MoonlightOptimizer(
@@ -186,6 +192,7 @@ def test_publish_rolls_back_finite_master_overflowing_bf16(device: str) -> None:
     param.grad = torch.full_like(param, torch.finfo(torch.float32).max)
     with pytest.raises((FloatingPointError, RLOOError)):
         _publish_update(layer, optimizer, debug_validation=True)
-    assert layer.compute_weights is old
+    assert layer.self_attention.qkv_proj.frozen_weight is old_ptr
+    torch.testing.assert_close(old_ptr, old_snap, atol=0, rtol=0)
     torch.testing.assert_close(param, before, atol=0, rtol=0)
     assert optimizer.step_count == 0

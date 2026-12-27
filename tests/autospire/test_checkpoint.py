@@ -503,9 +503,21 @@ def test_training_checkpoint_resumes_expert_updates_exactly(tmp_path: Path, upda
     settings = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
 
     def update(model: RecipePolicy, optimizer: MoonlightOptimizer, character: str) -> None:
+        from autospire.torch_model.layers import StaticMoEBranch
+
         optimizer.zero_grad()
-        for name, parameter in model.named_parameters():
-            if ".character_experts." not in name or f".character_experts.{character}." in name:
+        moe_params: dict[int, StaticMoEBranch] = {}
+        for mod in model.modules():
+            if isinstance(mod, StaticMoEBranch):
+                moe_params[id(mod.w_in)] = mod
+                moe_params[id(mod.w_out)] = mod
+        for parameter in model.parameters():
+            if id(parameter) in moe_params:
+                branch = moe_params[id(parameter)]
+                grad = torch.zeros_like(parameter)
+                grad[branch.name_to_index[character]] = 1.0
+                parameter.grad = grad
+            else:
                 parameter.grad = torch.ones_like(parameter)
         optimizer.step()
 
@@ -556,8 +568,28 @@ def test_task033_checkpoint_resumes_after_asymmetric_character_update(tmp_path: 
         active_experts: set[tuple[str, str, str]],
         grad_scale: float,
     ) -> None:
+        from autospire.torch_model.layers import StaticMoEBranch
+
         optimizer.zero_grad()
+        moe_meta: dict[int, tuple[str, str, StaticMoEBranch]] = {}
+        for path, mod in model.named_modules():
+            if isinstance(mod, StaticMoEBranch):
+                branch = "critic" if path.startswith("critic.") else "actor"
+                group = path.rsplit(".", 1)[-1]
+                moe_meta[id(mod.w_in)] = (branch, group, mod)
+                moe_meta[id(mod.w_out)] = (branch, group, mod)
         for name, parameter in model.named_parameters():
+            if id(parameter) in moe_meta:
+                branch, group, mod = moe_meta[id(parameter)]
+                grad = torch.zeros_like(parameter)
+                any_set = False
+                for idx, expert_name in enumerate(mod.names):
+                    if (branch, group, expert_name) in active_experts:
+                        grad[idx].fill_(grad_scale)
+                        any_set = True
+                if any_set:
+                    parameter.grad = grad
+                continue
             key = expert_key_for_parameter(name)
             if key is None or key in active_experts:
                 parameter.grad = torch.full_like(parameter, grad_scale)

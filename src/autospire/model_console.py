@@ -29,6 +29,11 @@ def model_panel(
             f"Experts · layers {experts.layers} · shared {experts.shared_width}"
             f" + expert {experts.expert_width} × {len(experts.characters)} chars"
         ))
+    if (scene_ex := model.scene_experts) is not None:
+        lines.append(Text(
+            f"Scene experts · layers {scene_ex.layers} · expert {scene_ex.expert_width}"
+            f" × {len(scene_ex.scenes)} scenes"
+        ))
     lines.append(Text(f"Critic · depth {model.critic.layers}"))
     return Panel(
         Group(*lines, *details),
@@ -54,7 +59,7 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
             config, training=True, vocabulary_size=vocabulary_size,
             critic_move_count=critic_move_count, active_only=True,
         ).values())
-        if config.character_experts is not None else None
+        if (config.character_experts is not None or config.scene_experts is not None) else None
     )
     labels = {
         "embedding": "Entity embeddings", "scene_encoding": "Scene encoding",

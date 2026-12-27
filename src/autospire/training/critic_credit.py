@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from operator import attrgetter
+from threading import Lock
 
 import numpy as np
 import torch
@@ -18,6 +20,9 @@ _GET_IN_COMBAT = attrgetter("in_combat")
 _GET_BATTLE = attrgetter("battle")
 _GET_ACT = attrgetter("act")
 _GET_ACT_FLOOR_FRACTION = attrgetter("act_floor_fraction")
+_CREDIT_STEP_CACHE_MAX = 512
+_CREDIT_STEP_CACHE_LOCK = Lock()
+_CREDIT_STEP_CACHE: OrderedDict[int, tuple[tuple[CriticCreditStep, ...], CreditStepArrays]] = OrderedDict()
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,25 +38,70 @@ class CriticCreditStep:
 
 @dataclass(frozen=True, slots=True)
 class CreditStepArrays:
-    """Columnar NumPy view of an episode's CriticCreditStep sequence."""
+    """Compact columnar NumPy view of an episode's CriticCreditStep sequence."""
 
     score_before: NDArray[np.float64]
     in_combat: NDArray[np.bool_]
-    battle: NDArray[np.int64]
-    act: NDArray[np.int64]
+    battle: NDArray[np.int32]
+    act: NDArray[np.uint8]
     act_floor_fraction: NDArray[np.float64]
 
+    def __len__(self) -> int:
+        return int(self.in_combat.shape[0])
 
-def extract_credit_step_arrays(steps: Sequence[CriticCreditStep]) -> CreditStepArrays:
-    """Extract columnar NumPy arrays from a sequence of CriticCreditStep records."""
+    @property
+    def battle_id(self) -> NDArray[np.int32]:
+        return self.battle
+
+    @property
+    def floor_progress(self) -> NDArray[np.float32]:
+        return self.act_floor_fraction.astype(np.float32, copy=False)
+
+    @classmethod
+    def from_steps(cls, steps: Sequence[CriticCreditStep] | CreditStepArrays) -> CreditStepArrays:
+        return extract_credit_step_arrays(steps)
+
+
+_EMPTY_CREDIT_STEP_ARRAYS = CreditStepArrays(
+    score_before=np.empty(0, dtype=np.float64),
+    in_combat=np.empty(0, dtype=np.bool_),
+    battle=np.empty(0, dtype=np.int32),
+    act=np.empty(0, dtype=np.uint8),
+    act_floor_fraction=np.empty(0, dtype=np.float64),
+)
+
+
+def extract_credit_step_arrays(steps: Sequence[CriticCreditStep] | CreditStepArrays) -> CreditStepArrays:
+    """Extract compact columnar NumPy arrays from CriticCreditStep records, with passthrough and tuple caching."""
+    if isinstance(steps, CreditStepArrays):
+        return steps
     count = len(steps)
-    return CreditStepArrays(
+    if count == 0:
+        return _EMPTY_CREDIT_STEP_ARRAYS
+    cacheable = type(steps) is tuple
+    if cacheable:
+        key = id(steps)
+        with _CREDIT_STEP_CACHE_LOCK:
+            cached = _CREDIT_STEP_CACHE.get(key)
+            if cached is not None and cached[0] is steps:
+                _CREDIT_STEP_CACHE.move_to_end(key)
+                return cached[1]
+    arrays = CreditStepArrays(
         score_before=np.fromiter(map(_GET_SCORE, steps), dtype=np.float64, count=count),
         in_combat=np.fromiter(map(_GET_IN_COMBAT, steps), dtype=np.bool_, count=count),
-        battle=np.fromiter(map(_GET_BATTLE, steps), dtype=np.int64, count=count),
-        act=np.fromiter(map(_GET_ACT, steps), dtype=np.int64, count=count),
+        battle=np.fromiter(map(_GET_BATTLE, steps), dtype=np.int32, count=count),
+        act=np.fromiter(map(_GET_ACT, steps), dtype=np.uint8, count=count),
         act_floor_fraction=np.fromiter(map(_GET_ACT_FLOOR_FRACTION, steps), dtype=np.float64, count=count),
     )
+    if cacheable:
+        assert isinstance(steps, tuple)
+        key = id(steps)
+        with _CREDIT_STEP_CACHE_LOCK:
+            _CREDIT_STEP_CACHE[key] = (steps, arrays)
+            _CREDIT_STEP_CACHE.move_to_end(key)
+            if len(_CREDIT_STEP_CACHE) > _CREDIT_STEP_CACHE_MAX:
+                _CREDIT_STEP_CACHE.popitem(last=False)
+    return arrays
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,22 +310,43 @@ def macro_step_gae_targets_numpy(
         return np.empty((0, 4), dtype=np.float64), np.empty((0, 4), dtype=np.bool_)
 
     is_dual = (len(boss_cleared) == 4) if dual_boss is None else bool(dual_boss)
-    masks = np.empty((count, 4), dtype=np.bool_)
+    masks = np.zeros((count, 4), dtype=np.bool_)
     masks[:, 0] = acts == 0
-    masks[:, 1] = (acts <= 1) & bool(outcomes[0])
-    masks[:, 2] = (acts <= 2) & bool(outcomes[1])
-    masks[:, 3] = bool(outcomes[2]) & is_dual
+    if outcomes[0]:
+        masks[:, 1] = acts <= 1
+    if outcomes[1]:
+        masks[:, 2] = acts <= 2
+    if outcomes[2] and is_dual:
+        masks[:, 3] = True
 
     targets = np.empty((count, 4), dtype=np.float64)
-    not_combat = ~in_combat
+    if critic_lambda == 1.0:
+        for head in range(4):
+            targets[:, head] = float(outcomes[head])
+        return targets, masks
+
+    not_combat_idx = np.flatnonzero(~in_combat)
+    if not_combat_idx.size == 0:
+        for head in range(4):
+            targets[:, head] = float(outcomes[head])
+        return targets, masks
+
+    not_combat_acts = acts[not_combat_idx]
     q = np.asarray(q_frozen, dtype=np.float64)
     one_minus_lambda = 1.0 - critic_lambda
+    in_unit_lambda = 0.0 <= critic_lambda <= 1.0
+    empty_idx = not_combat_idx[:0]
+    head_active_indices = (
+        not_combat_idx[not_combat_acts == 0],
+        not_combat_idx[not_combat_acts <= 1] if outcomes[0] else empty_idx,
+        not_combat_idx[not_combat_acts <= 2] if outcomes[1] else empty_idx,
+        not_combat_idx if (outcomes[2] and is_dual) else empty_idx,
+    )
+    scratch: NDArray[np.float64] | None = None
+
     for head in range(4):
         outcome = float(outcomes[head])
-        if critic_lambda == 1.0:
-            targets[:, head] = outcome
-            continue
-        active_idx = np.flatnonzero(not_combat & masks[:, head])
+        active_idx = head_active_indices[head]
         k = int(active_idx.size)
         if k == 0:
             targets[:, head] = outcome
@@ -284,23 +355,85 @@ def macro_step_gae_targets_numpy(
         vals[k] = outcome
         vals[k - 1] = outcome
         if k > 1:
-            q_col = q[active_idx, head]
-            next_t = outcome
-            for j in range(k - 2, -1, -1):
-                t = one_minus_lambda * float(q_col[j + 1]) + critic_lambda * next_t
-                if t < 0.0:
-                    t = 0.0
-                elif t > 1.0:
-                    t = 1.0
-                vals[j] = t
-                next_t = t
+            q_next = q[active_idx[1:], head]
+            if in_unit_lambda and float(q_next.min()) >= 0.0 and float(q_next.max()) <= 1.0:
+                if critic_lambda == 0.0:
+                    vals[:k - 1] = q_next
+                else:
+                    np.multiply(q_next, one_minus_lambda, out=vals[:k - 1])
+                    v_slice = vals[:k]
+                    if scratch is None or scratch.size < k:
+                        scratch = np.empty(k, dtype=np.float64)
+                    factor = critic_lambda
+                    stride = 1
+                    while stride < k:
+                        m = k - stride
+                        tmp = scratch[:m]
+                        np.multiply(v_slice[stride:], factor, out=tmp)
+                        v_slice[:m] += tmp
+                        factor *= factor
+                        if factor == 0.0:
+                            break
+                        stride <<= 1
+            else:
+                next_t = outcome
+                for j in range(k - 2, -1, -1):
+                    t = one_minus_lambda * float(q_next[j]) + critic_lambda * next_t
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                    vals[j] = t
+                    next_t = t
         repeats = np.empty(k + 1, dtype=np.intp)
         repeats[0] = int(active_idx[0]) + 1
         if k > 1:
-            repeats[1:k] = np.diff(active_idx)
+            repeats[1:k] = active_idx[1:] - active_idx[:-1]
         repeats[k] = count - 1 - int(active_idx[k - 1])
         targets[:, head] = np.repeat(vals, repeats)
     return targets, masks
+
+
+def combat_gae_numpy(
+    in_combat: NDArray[np.bool_],
+    battle: NDArray[np.integer],
+    v_frozen: NDArray[np.floating],
+    *,
+    terminal_y: float,
+    combat_lambda: float = 0.985,
+) -> NDArray[np.float64]:
+    """Vectorized single-battle combat GAE with bounded-allocation doubling scan."""
+    count = int(v_frozen.shape[0])
+    if in_combat.shape != (count,) or battle.shape != (count,):
+        raise ValueError("Expected one frozen Critic value per settled step")
+    if count == 0:
+        return np.empty(0, dtype=np.float64)
+
+    v = np.asarray(v_frozen, dtype=np.float64)
+    combat_adv = np.empty(count, dtype=np.float64)
+    if count > 1:
+        np.subtract(v[1:], v[:-1], out=combat_adv[:-1])
+    combat_adv[-1] = terminal_y - v[-1]
+
+    if combat_lambda > 0.0 and count > 1:
+        cont = in_combat[:-1] & in_combat[1:] & (battle[:-1] == battle[1:])
+        if bool(cont.any()):
+            w = np.zeros(count, dtype=np.float64)
+            w[:-1] = np.where(cont, combat_lambda, 0.0)
+            tmp = np.empty(count, dtype=np.float64)
+            stride = 1
+            while stride < count:
+                m = count - stride
+                w_left = w[:m]
+                tmp_m = tmp[:m]
+                np.multiply(w_left, combat_adv[stride:], out=tmp_m)
+                combat_adv[:m] += tmp_m
+                np.multiply(w_left, w[stride:], out=tmp_m)
+                w[:m] = tmp_m
+                if not bool(tmp_m.any()):
+                    break
+                stride <<= 1
+    return combat_adv
 
 
 def policy_advantages_v2_numpy(
@@ -335,26 +468,9 @@ def policy_advantages_v2_numpy(
     if combat_terminal_mix == 1.0 or not bool(in_combat.any()):
         return between_adv
 
-    next_v = np.empty(count, dtype=np.float64)
-    if count > 1:
-        next_v[:-1] = v[1:]
-    next_v[-1] = terminal_y
-    combat_adv = next_v - v
-
-    if combat_lambda > 0.0 and count > 1:
-        cont = in_combat[:-1] & in_combat[1:] & (battle[:-1] == battle[1:])
-        if bool(cont.any()):
-            w = np.zeros(count, dtype=np.float64)
-            w[:-1] = np.where(cont, combat_lambda, 0.0)
-            stride = 1
-            while stride < count:
-                w_left = w[:-stride]
-                combat_adv[:-stride] = combat_adv[:-stride] + w_left * combat_adv[stride:]
-                w_next = w_left * w[stride:]
-                w[:-stride] = w_next
-                if not bool(w_next.any()):
-                    break
-                stride <<= 1
+    combat_adv = combat_gae_numpy(
+        in_combat, battle, v, terminal_y=terminal_y, combat_lambda=combat_lambda,
+    )
 
     if combat_terminal_mix > 0.0:
         combat_adv = (1.0 - combat_terminal_mix) * combat_adv + combat_terminal_mix * between_adv

@@ -1,14 +1,12 @@
 """Scene projection boundaries for training weights and frozen Actor replay."""
 
 from copy import deepcopy
-from unittest.mock import patch
 
 import pytest
 import torch
 import torch.nn.functional as F
 
 from autospire.config import CharacterExpertsConfig, CriticConfig
-from autospire.torch_model import layers as layers_mod
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.layers import (
     PackedReadout,
@@ -21,6 +19,7 @@ from autospire.torch_model.layers import (
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.sampling_policy import SamplingPolicy
+from kernels.v4_ops import fused_residual_norm, liger_swiglu
 
 
 def _attend(
@@ -49,13 +48,14 @@ def test_packed_training_weights_accumulate_fp32_gradients_across_repeated_layer
         16, 2, 2, 32, expert_layers=(0,), shared_hidden=16, expert_hidden=8, characters=("A", "B"),
     ).to(device)
     with torch.no_grad():
-        stack.blocks[0].character_experts["A"].feed_forward_out.weight.normal_(std=0.1)
+        assert stack.blocks[0].character_experts is not None
+        stack.blocks[0].character_experts.w_out[0].normal_(std=0.1)
     reference = deepcopy(stack)
     refresh_training_weights(stack)
     order = (0, 0, 1)
 
     def read(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        assert q.dtype == k.dtype == v.dtype == (torch.bfloat16 if device == "cuda" else torch.float32)
+        assert q.dtype == k.dtype == v.dtype == torch.bfloat16
         return q + k.mean(0) + v.mean(0)
 
     readout = PackedReadout(torch.tensor([0], device=device), read) if critic else None
@@ -75,10 +75,9 @@ def test_packed_training_weights_accumulate_fp32_gradients_across_repeated_layer
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         torch.testing.assert_close(x.grad, y.grad, rtol=0, atol=0)
         for (name, p), ref in zip(stack.named_parameters(), reference.parameters(), strict=True):
-            if ".character_experts.B." in name:
-                assert p.grad is None
-            else:
-                assert p.grad is not None and p.grad.dtype == torch.float32, name
+            assert p.grad is not None and p.grad.dtype == torch.float32, name
+            if ".character_experts." in name:
+                assert torch.count_nonzero(p.grad[1]) == 0
             torch.testing.assert_close(p.grad, ref.grad, atol=1e-6, rtol=1e-6, msg=name)
 
 
@@ -98,34 +97,37 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
     actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
     qkv_weights = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
-    cw1 = actor.scene.blocks[1].compute_weights
-    assert all(w is not None for w in qkv_weights) and cw1 is not None and cw1.frozen_ffn is not None
-    table = cw1.frozen_ffn
-    pointers = [t.data_ptr() for t in (*[w for w in qkv_weights if w is not None], table.inputs, table.outputs)]
+    actor_ce = actor.scene.blocks[1].character_experts
+    assert all(w is not None for w in qkv_weights) and actor_ce is not None
+    assert actor_ce.frozen_w_in is not None and actor_ce.frozen_w_out is not None
+    pointers = [
+        t.data_ptr()
+        for t in (*[w for w in qkv_weights if w is not None], actor_ce.frozen_w_in, actor_ce.frozen_w_out)
+    ]
     perm_ptr = actor.scene_encoder.owner_tag_perm.data_ptr()
     for p in learner.parameters():
         p.add_(torch.randn_like(p) * 0.03)
     block = learner.scene.blocks[1]
+    assert block.character_experts is not None
     block.feed_forward_out.weight.fill_(1.003)
-    block.character_experts["D"].feed_forward_out.weight.fill_(-1)
+    block.character_experts.w_out[block.character_experts.name_to_index["D"]].fill_(-1)
     learner.scene_encoder.shuffle_owner_tag_perm(torch.Generator(device="cpu").manual_seed(77))
     refresh_training_weights(learner)
     version = actor.scene.blocks[0].self_attention.qkv_proj.weight._version
-    with patch.object(TransformerLayer, "fused_ffn_parameters", side_effect=AssertionError("repacked expert FFN")):
-        install_actor_weights(actor, learner)
+    install_actor_weights(actor, learner)
     assert actor.scene.blocks[0].self_attention.qkv_proj.weight._version == version
     assert actor.scene_encoder.owner_tag_perm.data_ptr() == perm_ptr
     assert torch.equal(actor.scene_encoder.owner_tag_perm, learner.scene_encoder.owner_tag_perm)
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
-    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], table.inputs, table.outputs)]
+    assert pointers == [
+        t.data_ptr()
+        for t in (*[w for w in cur_qkvs if w is not None], actor_ce.frozen_w_in, actor_ce.frozen_w_out)
+    ]
     assert torch.equal(actor.scene_summary, learner.scene_summary)
     assert actor.entities._embedding_buf.tensor is not None
     assert torch.equal(actor.entities._embedding_buf.tensor, learner.entities.embedding.weight.bfloat16())
-    for name in names:
-        actual_wi, actual_wo = table.for_character(name)
-        wi, wo = block.fused_ffn_parameters(name)
-        torch.testing.assert_close(actual_wi, wi.bfloat16(), rtol=0, atol=0)
-        torch.testing.assert_close(actual_wo, wo.bfloat16(), rtol=0, atol=0)
+    torch.testing.assert_close(actor_ce.frozen_w_in, block.character_experts.w_in.bfloat16(), rtol=0, atol=0)
+    torch.testing.assert_close(actor_ce.frozen_w_out, block.character_experts.w_out.bfloat16(), rtol=0, atol=0)
     x = torch.randn(12, 16)
     for name in names:
         actual = actor.scene.packed(
@@ -136,13 +138,16 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
 
     # A new master version without a BF16 publication must never reuse stale weights.
     block.self_attention.qkv_proj.weight.add_(0.5)
-    block.character_experts["D"].feed_forward_out.weight.add_(1)
+    block.character_experts.w_out[block.character_experts.name_to_index["D"]].add_(1)
     install_actor_weights(actor, learner)
     qkv1 = actor.scene.blocks[1].self_attention.qkv_proj.frozen_weight
     assert qkv1 is not None and torch.equal(qkv1, block.self_attention.qkv_proj.weight.bfloat16())
-    assert torch.equal(table.for_character("D")[1], block.fused_ffn_parameters("D")[1].bfloat16())
+    assert torch.equal(actor_ce.frozen_w_out, block.character_experts.w_out.bfloat16())
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
-    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], table.inputs, table.outputs)]
+    assert pointers == [
+        t.data_ptr()
+        for t in (*[w for w in cur_qkvs if w is not None], actor_ce.frozen_w_in, actor_ce.frozen_w_out)
+    ]
 
 
 @pytest.mark.parametrize("early_exit", ["fp32", "unpublished_compute_weights"])
@@ -195,29 +200,34 @@ def test_cuda_grouped_mm_flag(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("total_rows", [16, 20])
-def test_mixed_character_ffn_splits_once_including_padding(dtype: torch.dtype, total_rows: int) -> None:
+def test_static_moe_canonical_slices_zero_absent_grads_and_fail_fast_on_unsorted(
+    dtype: torch.dtype, total_rows: int,
+) -> None:
     layer = TransformerLayer(16, 2, 16, expert_hidden=8, characters=("A", "B", "C", "D"))
+    assert layer.character_experts is not None
+    with torch.no_grad():
+        layer.character_experts.w_out.normal_(std=0.1)
     if dtype == torch.bfloat16:
         refresh_training_weights(layer)
     tokens = torch.randn(total_rows, 16, dtype=dtype, requires_grad=True)
-    slices = (("B", 0, 5), ("A", 5, 11), ("C", 11, 16))
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as trace:
-        output = layer.forward_packed(tokens, _attend, compute_dtype=dtype, character_slices=slices)
-        output.sum().backward()
 
-    splits = [
-        event for event in trace.events()
-        if event.name == "aten::split_with_sizes" and event.input_shapes[0] == list(tokens.shape)
-    ]
-    assert len(splits) == 1
-    assert not any(
-        event.name == "aten::slice_backward" and event.concrete_inputs[1] == list(tokens.shape) for event in trace.events()
-    )
-    assert all(p.grad is None for p in layer.character_experts["D"].parameters())
+    # Non-canonical ordering fails fast instead of silently degrading to _mixed_character_ffn.
+    with pytest.raises(ValueError, match="canonical expert order"):
+        layer.forward_packed(
+            tokens, _attend, compute_dtype=dtype, character_slices=(("B", 0, 5), ("A", 5, 11), ("C", 11, 16)),
+        )
+
+    canonical = (("A", 0, 6), ("B", 6, 11), ("C", 11, 16))
+    output = layer.forward_packed(tokens, _attend, compute_dtype=dtype, character_slices=canonical)
+    output.sum().backward()
+    assert layer.character_experts.w_in.grad is not None and layer.character_experts.w_out.grad is not None
+    assert torch.count_nonzero(layer.character_experts.w_in.grad[3]) == 0
+    assert torch.count_nonzero(layer.character_experts.w_out.grad[3]) == 0
+    assert torch.count_nonzero(layer.character_experts.w_out.grad[0]) > 0
 
 
 @pytest.mark.parametrize("total_rows", [16, 20])
-def test_training_residual_mixed_character_parity(total_rows: int) -> None:
+def test_forward_branches_mixed_character_parity(total_rows: int) -> None:
     torch.manual_seed(701)
     chars = ("A", "B", "C", "D")
     stack = TransformerStack(
@@ -225,11 +235,10 @@ def test_training_residual_mixed_character_parity(total_rows: int) -> None:
     )
     with torch.no_grad():
         for block in stack.blocks:
-            for name in chars:
-                expert = block.character_experts[name]
-                expert.feed_forward_out.weight.normal_(std=0.1)
+            assert block.character_experts is not None
+            block.character_experts.w_out.normal_(std=0.1)
 
-    slices = (("B", 0, 5), ("A", 5, 11), ("C", 11, 16))
+    slices = (("A", 0, 5), ("B", 5, 11), ("C", 11, 16))
 
     layer_actual = deepcopy(stack.blocks[0])
     layer_ref = deepcopy(stack.blocks[0])
@@ -238,22 +247,28 @@ def test_training_residual_mixed_character_parity(total_rows: int) -> None:
 
     tokens = torch.randn(total_rows, 16, dtype=torch.bfloat16, requires_grad=True)
     normalized = torch.randn(total_rows, 16, dtype=torch.bfloat16, requires_grad=True)
-    out_tok, out_delta = layer_actual.training_residual(
-        tokens, _attend, normalized, None, slices, fused_norm=False,
+    out_tok, out_delta, out_scene = layer_actual.forward_branches(
+        tokens, _attend, normalized, character_slices=slices,
     )
+    assert out_scene is None
 
     ref_tokens = tokens.detach().clone().requires_grad_()
     ref_norm = normalized.detach().clone().requires_grad_()
-    ref_weights = layer_ref.compute_weights
-    assert ref_weights is not None
-    ref_qkv, ref_out = ref_weights.attention.bind()
+    ref_qkv = layer_ref.self_attention.qkv_proj.compute_weight(torch.bfloat16)
+    ref_out = layer_ref.self_attention.out_proj.compute_weight(torch.bfloat16)
     ref_attn_delta = F.linear(layer_ref._attention(ref_norm, _attend, ref_qkv), ref_out)
-    ref_tok, ref_in = layers_mod._residual_norm(ref_tokens, ref_attn_delta, layer_ref.feed_forward_norm, fused=False)
+    ref_tok, ref_in = fused_residual_norm(ref_tokens, ref_attn_delta, layer_ref.feed_forward_norm)
+    ref_shared = F.linear(
+        liger_swiglu(F.linear(ref_in, layer_ref.feed_forward_in.compute_weight(torch.bfloat16))),
+        layer_ref.feed_forward_out.compute_weight(torch.bfloat16),
+    )
+    assert layer_ref.character_experts is not None
+    ref_wi, ref_wo = layer_ref.character_experts.compute_weights(torch.bfloat16)
     ref_parts = [
-        layers_mod._training_ffn(ref_in[start:stop], ref_weights.ffns[name].bind())
+        F.linear(liger_swiglu(F.linear(ref_in[start:stop], ref_wi[chars.index(name)])), ref_wo[chars.index(name)])
         for name, start, stop in slices
     ]
-    ref_delta = pad_tokens(torch.cat(ref_parts), len(ref_tok))
+    ref_delta = ref_shared + pad_tokens(torch.cat(ref_parts), len(ref_tok))
 
     torch.testing.assert_close(out_tok, ref_tok, rtol=0, atol=0)
     torch.testing.assert_close(out_delta, ref_delta, rtol=0, atol=0)
@@ -265,8 +280,10 @@ def test_training_residual_mixed_character_parity(total_rows: int) -> None:
     torch.testing.assert_close(tokens.grad, ref_tokens.grad, rtol=0, atol=0)
     torch.testing.assert_close(normalized.grad, ref_norm.grad, rtol=0, atol=0)
     for (name, p), ref_p in zip(layer_actual.named_parameters(), layer_ref.parameters(), strict=True):
-        if name == "self_norm.weight" or name.startswith("character_experts.D."):
+        if name == "self_norm.weight":
             assert p.grad is None and ref_p.grad is None
             continue
         assert p.grad is not None and p.grad.dtype == torch.float32, name
+        if name.startswith("character_experts."):
+            assert torch.count_nonzero(p.grad[3]) == 0
         torch.testing.assert_close(p.grad, ref_p.grad, rtol=0, atol=0, msg=name)

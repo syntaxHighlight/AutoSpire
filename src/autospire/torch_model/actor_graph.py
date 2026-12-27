@@ -13,12 +13,15 @@ import torch
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.config import normalize_character_name
+from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, normalize_character_name
 from autospire.engine.native import load_native_extension
+from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture
 from kernels.torch_scene_attention import varlen_self_attention
 
+from .frozen_weights import FrozenLinear
 from .layers import (
+    StaticMoEBranch,
     _cuda_grouped_mm_enabled,
     _GraphExperts,
     apply_qk_norm,
@@ -50,9 +53,9 @@ if TYPE_CHECKING:
 def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:
     char_index = next(
         (
-            block.compute_weights.frozen_ffn.char_index
+            block.character_experts.name_to_index
             for block in model.scene.blocks
-            if block.compute_weights is not None and block.compute_weights.frozen_ffn is not None
+            if block.character_experts is not None
         ),
         None,
     )
@@ -63,14 +66,26 @@ def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:
 def _frozen_scene_index(model: SamplingPolicy) -> dict[str, int]:
     scene_index = next(
         (
-            block.compute_weights.frozen_scene_ffn.scene_index
+            block.scene_experts.name_to_index
             for block in model.scene.blocks
-            if block.compute_weights is not None and block.compute_weights.frozen_scene_ffn is not None
+            if block.scene_experts is not None
         ),
         None,
     )
     assert scene_index is not None
     return scene_index
+
+
+def _native_char_index_arg(char_index: dict[str, int]) -> list[int] | dict[str, int]:
+    norm_map = {normalize_character_name(k): v for k, v in char_index.items()}
+    canonical = [normalize_character_name(c) for c in DEFAULT_CHARACTER_EXPERT_CHARACTERS]
+    if all(name in norm_map for name in canonical):
+        return [norm_map[name] for name in canonical]
+    return norm_map
+
+
+def _native_scene_index_arg(scene_index: dict[str, int]) -> list[int]:
+    return [scene_index[name] for name in SCENE_KINDS]
 
 
 def static_backbone_layout(
@@ -167,35 +182,32 @@ def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPoli
     targets: list[torch.Tensor] = []
     projected: set[torch.Tensor] = set()
     for src, dst in zip(learner.scene.blocks, actor.scene.blocks, strict=True):
-        weights = src.compute_weights
-        if weights is None or weights.versions != src.projection_versions():
-            # Initial install, restored checkpoint or an unpublished master edit.
-            # No destination has been touched yet.
-            return False
-        qkv = dst.self_attention.qkv_proj.frozen_weight
-        output = dst.self_attention.out_proj.frozen_weight
-        assert qkv is not None and output is not None
-        sources.extend(weights.attention.copies)
-        targets.extend((qkv, output))
-        projected.update(weights.attention.masters)
-        for name, ffn in weights.ffns.items():
-            sources.extend(ffn.copies)
-            projected.update(ffn.masters)
-            if name is None:
-                for layer in (dst.feed_forward_in, dst.feed_forward_out):
-                    assert layer.frozen_weight is not None
-                    targets.append(layer.frozen_weight)
+        for s_mod, d_mod in zip(src._managed_modules(), dst._managed_modules(), strict=True):
+            if isinstance(s_mod, FrozenLinear):
+                assert isinstance(d_mod, FrozenLinear)
+                if not s_mod._weight_buf.is_training_current(s_mod.weight, torch.bfloat16):
+                    return False
+                assert s_mod.frozen_weight is not None and d_mod.frozen_weight is not None
+                sources.append(s_mod.frozen_weight)
+                targets.append(d_mod.frozen_weight)
+                projected.add(s_mod.weight)
             else:
-                assert dst.compute_weights is not None and dst.compute_weights.frozen_ffn is not None
-                wi, wo = dst.compute_weights.frozen_ffn.for_character(name)
-                targets.extend((wi, wo))
-        if weights.scene_ffns is not None:
-            assert dst.compute_weights is not None and dst.compute_weights.frozen_scene_ffn is not None
-            for name, s_ffn in weights.scene_ffns.items():
-                sources.extend(s_ffn.copies)
-                projected.update(s_ffn.masters)
-                wi, wo = dst.compute_weights.frozen_scene_ffn.for_scene(name)
-                targets.extend((wi, wo))
+                assert isinstance(s_mod, StaticMoEBranch) and isinstance(d_mod, StaticMoEBranch)
+                if not (
+                    s_mod._w_in_buf.is_training_current(s_mod.w_in, torch.bfloat16)
+                    and s_mod._w_out_buf.is_training_current(s_mod.w_out, torch.bfloat16)
+                ):
+                    return False
+                assert (
+                    s_mod.frozen_w_in is not None
+                    and s_mod.frozen_w_out is not None
+                    and d_mod.frozen_w_in is not None
+                    and d_mod.frozen_w_out is not None
+                )
+                sources.extend((s_mod.frozen_w_in, s_mod.frozen_w_out))
+                targets.extend((d_mod.frozen_w_in, d_mod.frozen_w_out))
+                projected.add(s_mod.w_in)
+                projected.add(s_mod.w_out)
 
     cache_key = id(learner)
     cached_remaining: tuple[int, list[torch.Tensor], list[torch.Tensor]] | None = getattr(actor, "_remaining_copy_cache", None)
@@ -431,19 +443,16 @@ class ActorGraphs:
                 or model.entities.compute_dtype != torch.bfloat16
                 or not model._frozen_cache_valid):
             return None
-        char_index: dict[str, int] | None = None
+        char_index: list[int] | dict[str, int] | None = None
         if model.has_character_experts:
             if not _cuda_grouped_mm_enabled():
                 return None
-            char_index = {
-                normalize_character_name(k): v
-                for k, v in _frozen_char_index(model).items()
-            }
-        scene_index: dict[str, int] | None = None
+            char_index = _native_char_index_arg(_frozen_char_index(model))
+        scene_index: list[int] | None = None
         if model.has_scene_experts:
             if not _cuda_grouped_mm_enabled():
                 return None
-            scene_index = _frozen_scene_index(model)
+            scene_index = _native_scene_index_arg(_frozen_scene_index(model))
         size = int(batch_obj.total_terms)
         total_rows = int(batch_obj.total_rows)
         span = int(batch_obj.scene_span) + n_items
@@ -484,27 +493,11 @@ class ActorGraphs:
                     greedy,
                     list(host.views),
                     backbone_end,
+                    scene_index,
                 )
                 if ok:
-                    raw_scene_kinds = batch_obj.scene_kinds
-                    if scene_index is not None and n_items:
-                        cu_seq = host.views[7]
-                        if char_index is not None:
-                            chars = batch_obj.characters
-                            cids = [char_index[normalize_character_name(c)] for c in chars]
-                            order = sorted(range(n_items), key=lambda i: (cids[i], int(raw_scene_kinds[i])))
-                        else:
-                            order = list(range(n_items))
-                        spans_in_order = [(int(cu_seq[p]), int(cu_seq[p + 1])) for p in range(n_items)]
-                        ordered_scenes = [model.resolve_scene(int(raw_scene_kinds[idx])) for idx in order]
-                        scene_slices = _rle_scene_slices(spans_in_order, ordered_scenes)
-                        scene_off = 10 if char_index is not None else 8
-                        pack_static_grouped_slices(
-                            scene_slices, scene_index, bucket_len=bucket.backbone_cap,
-                            out=(host.views[scene_off], host.views[scene_off + 1]),
-                        )
                     fill_static_action_scene_kinds(
-                        host.views[backbone_end + 2], raw_scene_kinds, host.views[backbone_end + 4],
+                        host.views[backbone_end + 2], batch_obj.scene_kinds, host.views[backbone_end + 4],
                     )
             except BaseException:
                 self._release_host(host)

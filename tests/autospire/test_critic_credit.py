@@ -5,10 +5,13 @@ import pytest
 import torch
 
 from autospire.rollouts.trajectory import NativeMilestones, act_floor_fractions
+from autospire.training._support import _cpu_snapshot, _snapshot_device_group
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
+    CreditStepArrays,
     CriticCreditStep,
     ValueWeights,
+    combat_gae_numpy,
     conditional_to_marginal_numpy,
     conditional_to_marginal_torch,
     extract_credit_step_arrays,
@@ -18,6 +21,14 @@ from autospire.training.critic_credit import (
     state_value_numpy,
     state_value_torch,
     terminal_return,
+)
+from autospire.training.rloo_math import (
+    CriticEpisodeData,
+    PreparedEpisode,
+    RLOOOptions,
+    build_policy_advantage_arrays,
+    build_policy_advantages,
+    compute_policy_scales,
 )
 
 
@@ -639,3 +650,304 @@ def test_four_head_macro_step_gae_targets_a0_a9_mask_and_a10_strict_conditional(
         # T[5]=0.0, T[4]=0.0, T[3]=0.5*0.8 + 0.5*0.0=0.4,
         # T[2]=0.5*0.7 + 0.5*0.4=0.55, T[1]=0.55, T[0]=0.5*0.6 + 0.5*0.55=0.575.
         assert targets_a10[:, 3].tolist() == pytest.approx([0.575, 0.55, 0.55, 0.4, 0.0, 0.0])
+
+
+def test_credit_step_arrays_compact_dtypes_passthrough_and_caching() -> None:
+    steps = (
+        CriticCreditStep(0.05, False, battle=0, act=0, act_floor_fraction=0.25),
+        CriticCreditStep(0.20, True, battle=3, act=1, act_floor_fraction=0.5),
+        CriticCreditStep(0.85, True, battle=7, act=3, act_floor_fraction=1.0),
+    )
+    arr = extract_credit_step_arrays(steps)
+    assert len(arr) == 3
+    assert arr.in_combat.dtype == np.bool_
+    assert arr.battle.dtype == np.int32
+    assert arr.battle_id is arr.battle
+    assert arr.act.dtype == np.uint8
+    assert arr.score_before.dtype == np.float64
+    assert arr.act_floor_fraction.dtype == np.float64
+    assert arr.floor_progress.dtype == np.float32
+    assert np.allclose(arr.floor_progress, np.array([0.25, 0.5, 1.0], dtype=np.float32))
+
+    # Zero-copy passthrough when already columnar, and tuple identity cache hit.
+    assert extract_credit_step_arrays(arr) is arr
+    assert CreditStepArrays.from_steps(arr) is arr
+    assert extract_credit_step_arrays(steps) is arr
+
+    # Mutable list must NOT serve stale cached arrays after mutation.
+    mutable = list(steps)
+    arr_list_1 = extract_credit_step_arrays(mutable)
+    mutable[0] = CriticCreditStep(0.99, True, battle=9, act=2, act_floor_fraction=0.75)
+    arr_list_2 = extract_credit_step_arrays(mutable)
+    assert arr_list_1 is not arr_list_2
+    assert arr_list_2.in_combat[0]
+    assert int(arr_list_2.battle[0]) == 9
+
+    # Empty sequence reuses empty singleton.
+    assert len(extract_credit_step_arrays(())) == 0
+    assert extract_credit_step_arrays(()) is extract_credit_step_arrays([])
+
+
+def test_combat_gae_numpy_and_macro_out_of_range_clamp_fallback() -> None:
+    in_combat = np.array([True, True, True, False, True, True], dtype=np.bool_)
+    battle = np.array([1, 1, 2, 2, 3, 3], dtype=np.int32)
+    v = np.array([0.1, 0.2, 0.4, 0.5, 0.6, 0.8], dtype=np.float64)
+    gae = combat_gae_numpy(in_combat, battle, v, terminal_y=1.0, combat_lambda=0.5)
+    # idx 5: 1.0 - 0.8 = 0.2; idx 4: (0.8 - 0.6) + 0.5 * 0.2 = 0.3
+    # idx 2 (battle 2, next is non-combat): 0.5 - 0.4 = 0.1
+    # idx 1 (battle 1, next is battle 2 -> boundary): 0.4 - 0.2 = 0.2
+    # idx 0 (battle 1): (0.2 - 0.1) + 0.5 * 0.2 = 0.2
+    assert gae[[0, 1, 2, 4, 5]].tolist() == pytest.approx([0.2, 0.2, 0.1, 0.3, 0.2])
+    assert combat_gae_numpy(
+        np.empty(0, dtype=np.bool_), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64),
+        terminal_y=0.0,
+    ).size == 0
+
+    # Out-of-range q_frozen triggers clamped fallback matching scalar reference.
+    acts = np.array([0, 0, 0], dtype=np.uint8)
+    nc = np.array([False, False, False], dtype=np.bool_)
+    q_oob = np.array([[0.5, 0.5, 0.5, 0.5], [1.8, -0.5, 0.5, 0.5], [1.5, -0.4, 0.5, 0.5]], dtype=np.float64)
+    t_oob, _ = macro_step_gae_targets_numpy(acts, nc, q_oob, (True, False, False, False), critic_lambda=0.5)
+    assert t_oob[:, 0].tolist() == pytest.approx([1.0, 1.0, 1.0])
+    assert t_oob[:, 1].tolist() == pytest.approx([0.0, 0.0, 0.0])
+
+
+def test_vectorized_policy_advantages_and_scales_match_scalar_reference() -> None:
+    from dataclasses import dataclass
+    from math import fsum, sqrt
+
+    @dataclass(frozen=True)
+    class _DummyStep:
+        has_choice: bool
+
+    rng = np.random.default_rng(2026)
+    options = RLOOOptions(advantage_norm_floor=0.05, combat_policy_share=0.65)
+    episodes: list[PreparedEpisode[_DummyStep]] = []
+    raw_tuples: dict[int, tuple[float, ...]] = {}
+    raw_arrays: dict[int, np.ndarray] = {}
+
+    specs = [
+        ("Ironclad", True, True, 40),
+        ("Ironclad", True, False, 30),  # policy_signal=False still contributes zeros to norm denominators
+        ("Silent", True, True, 35),
+        ("Silent", False, True, 25),    # critic=None treats all choices as combat
+    ]
+    for idx, (char, has_critic, has_signal, length) in enumerate(specs):
+        norm_choices = tuple(bool(x) for x in rng.random(length) < 0.7)
+        steps = tuple(_DummyStep(c) for c in norm_choices)
+        critic = None
+        if has_critic:
+            credit = tuple(
+                CriticCreditStep(
+                    score_before=float(i) / length,
+                    in_combat=bool(rng.random() < 0.6),
+                    battle=int(i // 5),
+                    act=int(min(i // 15, 2)),
+                    act_floor_fraction=0.5,
+                )
+                for i in range(length)
+            )
+            critic = CriticEpisodeData(
+                inputs=(),
+                credit=credit,
+                boss_cleared=(True, False, False, False),
+                value_weights=milestone_value_weights(dual_boss=True),
+                terminal_y=0.5,
+                mean_other_y=0.4,
+                dual_boss=True,
+                step_arrays=extract_credit_step_arrays(credit),
+            )
+            adv_vals = rng.normal(0.0, 0.2, size=length).astype(np.float64)
+            if has_signal:
+                raw_tuples[idx] = tuple(adv_vals.tolist())
+                raw_arrays[idx] = adv_vals
+        episodes.append(PreparedEpisode(
+            index=idx,
+            steps=steps,
+            choices=norm_choices,
+            behavior_logs=(0.0,) * length,
+            advantage=0.15 if idx % 2 == 0 else -0.1,
+            policy_signal=has_signal,
+            critic=critic,
+            normalization_choices=norm_choices,
+            character=char,
+            ascension=10,
+        ))
+
+    # Scalar reference computation
+    ref_base: dict[int, tuple[float, ...]] = {}
+    for ep in episodes:
+        if not ep.policy_signal:
+            continue
+        ref_base[ep.index] = raw_tuples[ep.index] if ep.critic is not None else (ep.advantage,) * len(ep.steps)
+    c_sq: dict[str, list[float]] = {}
+    b_sq: dict[str, list[float]] = {}
+    for ep in episodes:
+        ch = ep.character or "*"
+        advs = ref_base.get(ep.index)
+        for pos, chosen in enumerate(ep.normalization_choices):
+            if not chosen:
+                continue
+            val_sq = advs[pos] * advs[pos] if advs is not None else 0.0
+            if ep.critic is None or ep.critic.credit[pos].in_combat:
+                c_sq.setdefault(ch, []).append(val_sq)
+            else:
+                b_sq.setdefault(ch, []).append(val_sq)
+    assert options.advantage_norm_floor is not None
+    floor = options.advantage_norm_floor
+    c_scales = {ch: max(sqrt(fsum(vs) / len(vs)), floor) for ch, vs in c_sq.items() if vs}
+    b_scales = {ch: max(sqrt(fsum(vs) / len(vs)), floor) for ch, vs in b_sq.items() if vs}
+    ref_scaled = {
+        ep.index: (
+            tuple(v / c_scales.get(ep.character or "*", 1.0) for v in ref_base[ep.index])
+            if ep.critic is None
+            else tuple(
+                v / (c_scales.get(ep.character or "*", 1.0) if s.in_combat else b_scales.get(ep.character or "*", 1.0))
+                for v, s in zip(ref_base[ep.index], ep.critic.credit, strict=True)
+            )
+        )
+        for ep in episodes
+        if ep.index in ref_base
+    }
+
+    got_from_tuples = build_policy_advantages(episodes, raw_tuples, options)
+    got_from_arrays = build_policy_advantages(episodes, raw_arrays, options)
+    got_fp32 = build_policy_advantage_arrays(episodes, raw_arrays, options)
+    assert set(got_from_tuples) == set(ref_scaled) == set(got_from_arrays) == set(got_fp32)
+    for ep_idx, expected in ref_scaled.items():
+        assert got_from_tuples[ep_idx] == pytest.approx(expected, rel=1e-12, abs=1e-14)
+        assert got_from_arrays[ep_idx] == pytest.approx(expected, rel=1e-12, abs=1e-14)
+        assert got_fp32[ep_idx].dtype == np.float32
+        assert got_fp32[ep_idx].tolist() == pytest.approx(expected, rel=1e-6, abs=1e-6)
+
+    # Advantage norm floor disabled returns raw values unchanged.
+    no_norm_opts = RLOOOptions(advantage_norm_floor=None)
+    unscaled = build_policy_advantages(episodes, raw_tuples, no_norm_opts)
+    assert unscaled[0] is raw_tuples[0]
+    unscaled_fp32 = build_policy_advantage_arrays(episodes, raw_arrays, no_norm_opts)
+    assert unscaled_fp32[0].dtype == np.float32
+    assert unscaled_fp32[0].tolist() == pytest.approx(raw_tuples[0], rel=1e-6, abs=1e-6)
+
+    # Vectorized compute_policy_scales matches scalar counts.
+    scales = compute_policy_scales(episodes, options)
+    total_c = sum(len(vs) for vs in c_sq.values())
+    total_b = sum(len(vs) for vs in b_sq.values())
+    assert scales.combat_policy == pytest.approx(options.combat_policy_share / total_c)
+    assert scales.between_policy == pytest.approx((1.0 - options.combat_policy_share) / total_b)
+
+
+def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path) -> None:
+    from unittest.mock import patch
+
+    non_contig = torch.arange(12, dtype=torch.float32).reshape(3, 4).t()
+    assert not non_contig.is_contiguous()
+    grad_tensor = torch.randn(2, 3, 4, dtype=torch.float32, requires_grad=True)
+
+    views: dict[str, torch.Tensor] = {
+        "fp32_scalar": torch.tensor(3.5, dtype=torch.float32),
+        "fp32_empty": torch.empty((0, 4), dtype=torch.float32),
+        "fp32_non_contig": non_contig,
+        "fp32_3d_grad": grad_tensor,
+        "bf16_weight": torch.randn(4, 5, dtype=torch.bfloat16),
+        "fp16_bias": torch.randn(5, dtype=torch.float16),
+        "i64_step": torch.tensor(17, dtype=torch.int64),
+        "i32_vec": torch.tensor([1, -2, 3], dtype=torch.int32),
+        "bool_mask": torch.tensor([[True, False], [False, True]], dtype=torch.bool),
+    }
+
+    snap = _cpu_snapshot(views)
+    assert list(snap.keys()) == list(views.keys())
+    for name, src in views.items():
+        dst = snap[name]
+        assert dst.device.type == "cpu"
+        assert dst.dtype == src.dtype
+        assert dst.shape == src.shape
+        assert dst.is_contiguous()
+        assert not dst.requires_grad
+        assert torch.equal(dst, src.detach())
+
+    # Mutating source tensors after snapshot must not affect snapshot values.
+    orig_val = snap["fp32_scalar"].clone()
+    views["fp32_scalar"].fill_(-99.0)
+    assert torch.equal(snap["fp32_scalar"], orig_val)
+
+    # Coalesced group path: test multi-tensor (float32) + multi-tensor (bfloat16) + single-tensor (int64)
+    # and verify exact D2H transfer count (one .to(device="cpu", ...) per (device, dtype) group).
+    fp32_items = [
+        ("a_scalar", torch.tensor(1.25, dtype=torch.float32)),
+        ("b_empty", torch.empty((0, 3), dtype=torch.float32)),
+        ("c_non_contig", torch.arange(6, dtype=torch.float32).reshape(2, 3).t()),
+        ("d_3d", torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)),
+    ]
+    bf16_items = [
+        ("e_bf16", torch.randn(3, 2, dtype=torch.bfloat16)),
+        ("f_bf16_1d", torch.randn(7, dtype=torch.bfloat16)),
+    ]
+    i64_items = [("g_i64", torch.tensor([42, 99], dtype=torch.int64))]
+
+    to_calls: list[tuple[torch.dtype, tuple[int, ...]]] = []
+    real_to = torch.Tensor.to
+
+    def recording_to(self: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+        if kwargs.get("device") == "cpu" or (args and args[0] == "cpu"):
+            to_calls.append((self.dtype, tuple(self.shape)))
+        return real_to(self, *args, **kwargs)
+
+    with patch.object(torch.Tensor, "to", recording_to):
+        grouped_out: dict[str, torch.Tensor] = {}
+        for grp in (fp32_items, bf16_items, i64_items):
+            for name, tensor in _snapshot_device_group(grp):
+                grouped_out[name] = tensor
+
+    # Exactly 1 coalesced D2H call per (device, dtype) group (3 calls for 7 tensors).
+    assert len(to_calls) == 3
+    assert to_calls[0] == (torch.float32, (1 + 0 + 6 + 24,))
+    assert to_calls[1] == (torch.bfloat16, (6 + 7,))
+    assert to_calls[2] == (torch.int64, (2,))
+
+    for name, src in (*fp32_items, *bf16_items, *i64_items):
+        dst = grouped_out[name]
+        assert dst.device.type == "cpu"
+        assert dst.dtype == src.dtype
+        assert dst.shape == src.shape
+        assert dst.is_contiguous()
+        assert torch.equal(dst, src)
+
+    # Verify torch.save / torch.load roundtrip of shared-storage coalesced snapshot.
+    ckpt_file = tmp_path / "snap.pt"
+    torch.save(grouped_out, ckpt_file)
+    reloaded = torch.load(ckpt_file, map_location="cpu", weights_only=True)
+    assert list(reloaded.keys()) == list(grouped_out.keys())
+    for name, expected in grouped_out.items():
+        assert reloaded[name].dtype == expected.dtype
+        assert reloaded[name].shape == expected.shape
+        assert torch.equal(reloaded[name], expected)
+
+    # Empty snapshot returns empty dict.
+    assert _cpu_snapshot({}) == {}
+
+    # If a CUDA device is available, exercise full end-to-end CUDA coalescing in _cpu_snapshot.
+    if torch.cuda.is_available():
+        cuda_views = {
+            "w1": torch.randn(3, 4, device="cuda", dtype=torch.float32),
+            "w2": torch.randn(2, 5, device="cuda", dtype=torch.float32).t(),
+            "b1": torch.randn(4, device="cuda", dtype=torch.bfloat16),
+            "b2": torch.randn(2, 2, device="cuda", dtype=torch.bfloat16),
+            "cpu_step": torch.tensor(5, dtype=torch.int64),
+        }
+        cuda_calls: list[torch.dtype] = []
+
+        def rec_cuda_to(self: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+            if self.is_cuda and (kwargs.get("device") == "cpu" or (args and args[0] == "cpu")):
+                cuda_calls.append(self.dtype)
+            return real_to(self, *args, **kwargs)
+
+        with patch.object(torch.Tensor, "to", rec_cuda_to):
+            cuda_snap = _cpu_snapshot(cuda_views)
+        assert len(cuda_calls) == 2
+        assert list(cuda_snap.keys()) == list(cuda_views.keys())
+        for name, src in cuda_views.items():
+            assert cuda_snap[name].device.type == "cpu"
+            assert cuda_snap[name].shape == src.shape
+            assert cuda_snap[name].dtype == src.dtype
+            assert torch.equal(cuda_snap[name], src.cpu())

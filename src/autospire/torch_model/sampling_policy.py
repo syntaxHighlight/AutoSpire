@@ -7,7 +7,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
-from typing import Any, Literal, Self, cast
+from typing import Any, Literal, Self
 
 import torch
 from torch import nn
@@ -42,7 +42,6 @@ from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
     ActionHead,
-    FrozenSceneActionHeads,
     RecipePolicyDecision,
     RootSampling,
     _root_sampling,
@@ -50,7 +49,7 @@ from .action_head import (
     draw_key,
     encode_action_routes,
     sample_roots_arrays,
-    score_decisions_with_heads,
+    score_decisions,
     uniform_from_key,
 )
 from .frozen_weights import FrozenLinear
@@ -181,10 +180,7 @@ class SamplingPolicy(nn.Module):
         self.scalar_weight = nn.Parameter(torch.randn((len(roles), width)) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
-        self.scene_action_heads: Mapping[str, ActionHead] = cast(
-            Mapping[str, ActionHead],
-            nn.ModuleDict({name: ActionHead(width, heads, logit_softcap=logit_softcap) for name in SCENE_KINDS}),
-        )
+        self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
 
         actor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -195,12 +191,14 @@ class SamplingPolicy(nn.Module):
             if not set(character_experts.layers) <= set(actor_symbols):
                 raise RecipeError("characterExperts.layers must be a subset of actor scene layers")
             self._character_names = character_experts.characters
+            self._character_order = {name: i for i, name in enumerate(self._character_names)}
             self._character_by_normalized = {
                 normalize_character_name(name): name for name in self._character_names
             }
             self._expert_block_indices = frozenset(actor_symbols[symbol] for symbol in character_experts.layers)
         else:
             self._character_names = ()
+            self._character_order = {}
             self._character_by_normalized = {}
             self._expert_block_indices = frozenset()
 
@@ -209,10 +207,12 @@ class SamplingPolicy(nn.Module):
             if not set(scene_experts.layers) <= set(actor_symbols):
                 raise RecipeError("sceneExperts.layers must be a subset of actor scene layers")
             self._scene_names = scene_experts.scenes
+            self._scene_order = {name: i for i, name in enumerate(self._scene_names)}
             self._scene_name_set = frozenset(self._scene_names)
             self._scene_expert_block_indices = frozenset(actor_symbols[symbol] for symbol in scene_experts.layers)
         else:
             self._scene_names = ()
+            self._scene_order = {}
             self._scene_name_set = frozenset()
             self._scene_expert_block_indices = frozenset()
 
@@ -234,7 +234,6 @@ class SamplingPolicy(nn.Module):
         self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self._cache_frozen = False
         self._frozen_cache_valid = False
-        self._frozen_scene_action_heads: FrozenSceneActionHeads | None = None
 
     @property
     def device(self) -> torch.device:
@@ -255,9 +254,6 @@ class SamplingPolicy(nn.Module):
     @property
     def has_scene_experts(self) -> bool:
         return self._scene_experts is not None
-
-    def _iter_action_heads(self) -> tuple[ActionHead, ...]:
-        return tuple(self.scene_action_heads.values())
 
     def resolve_character(self, character: str | None) -> str:
         if character is None:
@@ -281,9 +277,6 @@ class SamplingPolicy(nn.Module):
         return name
 
     def active_parameter_count(self) -> int:
-        char_marker = f".character_experts.{self._character_names[0]}." if self.has_character_experts else None
-        scene_marker = f".scene_experts.{self._scene_names[0]}." if self.has_scene_experts else None
-        action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}."
         total = 0
         seen: set[int] = set()
         for name, param in self.named_parameters():
@@ -291,37 +284,41 @@ class SamplingPolicy(nn.Module):
             if pid in seen:
                 continue
             seen.add(pid)
-            if char_marker is not None and ".character_experts." in name and char_marker not in name:
-                continue
-            if scene_marker is not None and ".scene_experts." in name and scene_marker not in name:
+            if name.startswith("critic.readout_between."):
                 continue
             if (
-                name.startswith("scene_action_heads.")
-                and not name.startswith(action_head_prefix)
+                ".character_experts." in name
+                or ".scene_experts." in name
+                or name in (
+                    "action_head.scene_embed.weight",
+                    "action_head.scorer_out_w",
+                    "action_head.scorer_out_b",
+                )
             ):
-                continue
-            if (
-                name.startswith("critic.readout_norm_between.")
-                or name.startswith("critic.readout_blocks_between.")
-                or name.startswith("critic.readout_between.")
-            ):
-                continue
-            total += param.numel()
+                total += param.numel() // max(1, int(param.shape[0]))
+            else:
+                total += param.numel()
         return total
 
     @staticmethod
-    def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[bool | None, ...]:
-        return tuple(None if block.compute_weights is None else block.compute_weights.frozen for block in blocks)
+    def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[Literal["frozen", "training"] | None, ...]:
+        return tuple(
+            "frozen" if block.frozen
+            else ("training" if block.self_attention.qkv_proj.training_cached else None)
+            for block in blocks
+        )
 
     @staticmethod
     def _restore_block_weights(
-        blocks: Sequence[TransformerLayer], states: Sequence[bool | None], dtype: torch.dtype,
+        blocks: Sequence[TransformerLayer],
+        states: Sequence[Literal["frozen", "training"] | None],
+        dtype: torch.dtype,
     ) -> None:
-        for block, was_frozen in zip(blocks, states, strict=True):
-            if was_frozen is None:
+        for block, state in zip(blocks, states, strict=True):
+            if state is None:
                 block.clear_compute_weights(release=False)
             else:
-                block.publish_compute_weights(dtype, frozen=was_frozen, check_versions=True)
+                block.publish_compute_weights(dtype, frozen=(state == "frozen"), check_versions=True)
 
     @contextmanager
     def frozen_weights(self) -> Generator[None]:
@@ -333,6 +330,10 @@ class SamplingPolicy(nn.Module):
             compute_dtype = self.entities.compute_dtype
             prev_scene = self._block_weight_states(self.scene.blocks)
             prev_entities_active = self.entities._embedding_buf.active
+            prev_training_cached = (
+                self.scene_encoder.fold_projection.training_cached
+                or self.action_head.scorer_in.training_cached
+            )
             try:
                 self._cache_frozen = True
                 self.publish_compute_weights("all", check_versions=True)
@@ -343,11 +344,10 @@ class SamplingPolicy(nn.Module):
                 if not prev_entities_active:
                     self.entities.clear_compute_weights(release=False)
                 self._clear_frozen_linears(self.scene_encoder, release=False)
-                for head in self._iter_action_heads():
-                    self._clear_frozen_linears(head, release=False)
-                if self._frozen_scene_action_heads is not None:
-                    self._frozen_scene_action_heads.active = False
+                self._clear_frozen_linears(self.action_head, release=False)
                 self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
+                if prev_training_cached and self.device.type == "cuda" and compute_dtype == torch.bfloat16:
+                    refresh_training_weights(self)
 
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
@@ -358,10 +358,10 @@ class SamplingPolicy(nn.Module):
         self.clear_compute_weights("all", release=False)
 
     @staticmethod
-    def _publish_frozen_linears(module: nn.Module, dtype: torch.dtype) -> None:
+    def _publish_frozen_linears(module: nn.Module, dtype: torch.dtype, *, check_versions: bool = False) -> None:
         for layer in module.modules():
             if isinstance(layer, FrozenLinear):
-                layer.publish_compute_weights(dtype)
+                layer.publish_compute_weights(dtype, active=True, check_versions=check_versions)
 
     @staticmethod
     def _clear_frozen_linears(module: nn.Module, *, release: bool) -> None:
@@ -369,28 +369,15 @@ class SamplingPolicy(nn.Module):
             if isinstance(layer, FrozenLinear):
                 layer.clear_compute_weights(release=release)
 
-    def _publish_frozen_scene_action_heads(self) -> None:
-        dtype = self.entities.compute_dtype
-        device = self.device
-        existing = self._frozen_scene_action_heads
-        if (
-            existing is not None
-            and existing.scorer_in_w.device == device
-            and existing.scorer_in_w.dtype == dtype
-        ):
-            existing.refresh_from_heads(self.scene_action_heads)
-        else:
-            self._frozen_scene_action_heads = FrozenSceneActionHeads.from_heads(
-                self.scene_action_heads, compute_dtype=dtype,
-            )
-
-    def _publish_non_scene_weights(self) -> None:
-        self.entities.publish_compute_weights()
+    def _publish_non_scene_weights(self, *, check_versions: bool = False) -> None:
+        self.entities.publish_compute_weights(check_versions=check_versions)
         if self.device.type == "cuda":
-            self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
-            for head in self._iter_action_heads():
-                self._publish_frozen_linears(head, self.entities.compute_dtype)
-            self._publish_frozen_scene_action_heads()
+            self._publish_frozen_linears(
+                self.scene_encoder, self.entities.compute_dtype, check_versions=check_versions,
+            )
+            self._publish_frozen_linears(
+                self.action_head, self.entities.compute_dtype, check_versions=check_versions,
+            )
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
@@ -407,7 +394,7 @@ class SamplingPolicy(nn.Module):
         )
         if first_qkv is not None and (first_qkv.device != device or first_qkv.dtype != compute_dtype):
             self.clear_compute_weights("all", release=True)
-        self._publish_non_scene_weights()
+        self._publish_non_scene_weights(check_versions=check_versions)
         for block in self.scene.blocks:
             block.publish_compute_weights(compute_dtype, frozen=True, check_versions=check_versions)
         self._frozen_cache_valid = True
@@ -421,12 +408,7 @@ class SamplingPolicy(nn.Module):
         self._frozen_cache_valid = False
         self.entities.clear_compute_weights(release=release)
         self._clear_frozen_linears(self.scene_encoder, release=release)
-        for head in self._iter_action_heads():
-            self._clear_frozen_linears(head, release=release)
-        if release:
-            self._frozen_scene_action_heads = None
-        elif self._frozen_scene_action_heads is not None:
-            self._frozen_scene_action_heads.active = False
+        self._clear_frozen_linears(self.action_head, release=release)
         for block in self.scene.blocks:
             block.clear_compute_weights(release=release)
         if release:
@@ -505,7 +487,11 @@ class SamplingPolicy(nn.Module):
         if plan is None:
             characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
             scene_names = [self.resolve_scene(item.scene_kind) for item in items] if self.has_scene_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
+            plan = plan_scene_gather(
+                layouts, scene.starts, characters=characters, scenes=scene_names,
+                character_order=self._character_order or None,
+                scene_order=self._scene_order or None,
+            )
         if resident:
             sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
             parts = tuple(item.entities for item in items)
@@ -529,7 +515,7 @@ class SamplingPolicy(nn.Module):
             scene.indices, plan.gather,
             None if fused else sampling.gather, None if fused else sampling.last,
             actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
-            *actions.scene_bucket_columns(),
+            actions.action_scene_kinds,
         )
         floats = (scene.weights, sampling.uniforms)
         slab = pack_slab(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
@@ -561,7 +547,11 @@ class SamplingPolicy(nn.Module):
             scene = self.scene_encoder.prepare(layouts)
             characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
             scene_names = [self.resolve_scene(item.scene_kind) for item in prepared] if self.has_scene_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters, scenes=scene_names)
+            plan = plan_scene_gather(
+                layouts, scene.starts, characters=characters, scenes=scene_names,
+                character_order=self._character_order or None,
+                scene_order=self._scene_order or None,
+            )
             uploaded = None
             if entities is None:
                 slab = pack_slab(
@@ -594,10 +584,14 @@ class SamplingPolicy(nn.Module):
         scene_slices: tuple[tuple[str, int, int], ...] = (),
     ) -> _ScenePack:
         gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
+        target_dtype = self.entities.compute_dtype if entities.is_cuda else torch.float32
+        summary = self.scene_summary if self.scene_summary.dtype == target_dtype else self.scene_summary.to(target_dtype)
+        ent = entities if entities.dtype == target_dtype else entities.to(target_dtype)
         if cold_tokens.shape[0]:
-            pool = torch.cat((self.scene_summary.float(), entities.float(), cold_tokens.float()), dim=0)
+            cold = cold_tokens if cold_tokens.dtype == target_dtype else cold_tokens.to(target_dtype)
+            pool = torch.cat((summary, ent, cold), dim=0)
         else:
-            pool = torch.cat((self.scene_summary.float(), entities.float()), dim=0)
+            pool = torch.cat((summary, ent), dim=0)
         tokens = select_rows(pool, gather)
         # Only the Actor needs static capacity. Exact training lengths also let
         # attention write out and dqkv without first zeroing the entire buffer.
@@ -647,8 +641,8 @@ class SamplingPolicy(nn.Module):
             prepared, self._encoded_entities(prepared, root), root,
         )
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
-        return score_decisions_with_heads(
-            self.scene_action_heads,
+        return score_decisions(
+            self.action_head,
             prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
             entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
             operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,

@@ -1,8 +1,9 @@
-"""Action encoding, cross-action attention, decision scoring, and root sampling."""
+"""Shared scene-conditioned action encoding, cross-action attention, scoring, and root sampling."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, pairwise
 
@@ -20,9 +21,10 @@ from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.actor import root_cdf, use_actor_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
+from kernels.v4_ops import fused_residual_norm, liger_swiglu
 
 from .frozen_weights import FrozenLinear
-from .layers import _swiglu, apply_qk_norm, policy_linear, policy_norm, select_rows, sinusoidal_positions
+from .layers import apply_qk_norm, policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 
 def _mix64(value: int) -> int:
@@ -172,10 +174,10 @@ class CrossActionAttention(nn.Module):
             self.ffn_out.weight.zero_()
 
     def _finish_block(self, stream: torch.Tensor, attended: torch.Tensor, proj_dtype: torch.dtype) -> torch.Tensor:
-        h = stream + policy_linear(self.out, attended.to(proj_dtype))
-        ffn_h = policy_norm(self.ffn_norm, h)
-        proj = policy_linear(self.ffn_in, ffn_h.to(proj_dtype))
-        act = _swiglu(proj)
+        out_delta = policy_linear(self.out, attended if attended.dtype == proj_dtype else attended.to(proj_dtype))
+        h, ffn_h = fused_residual_norm(stream, out_delta, self.ffn_norm)
+        proj = policy_linear(self.ffn_in, ffn_h if ffn_h.dtype == proj_dtype else ffn_h.to(proj_dtype))
+        act = liger_swiglu(proj)
         h = h + policy_linear(self.ffn_out, act)
         return h.float()
 
@@ -186,9 +188,9 @@ class CrossActionAttention(nn.Module):
         if hidden.shape[0] == 0:
             return hidden.float()
         proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
-        stream = hidden.to(proj_dtype)
-        normed = policy_norm(self.norm, stream)
-        qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(-1, 3, self.heads, self.head_width)
+        stream = hidden if hidden.dtype == proj_dtype else hidden.to(proj_dtype)
+        normed = policy_norm(self.norm, stream, out_dtype=proj_dtype)
+        qkv = policy_linear(self.qkv, normed).reshape(-1, 3, self.heads, self.head_width)
         starts = tuple(root_starts.tolist()) if isinstance(root_starts, np.ndarray) else tuple(int(x) for x in root_starts)
         if cu_seqlens is not None and can_use_varlen_attention(qkv.device, qkv.dtype, self.head_width):
             qkv = apply_qk_norm(qkv, self.q_norm, self.k_norm)
@@ -210,9 +212,9 @@ class CrossActionAttention(nn.Module):
             return hidden.float()
         device = hidden.device
         proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
-        stream = hidden.to(proj_dtype)
-        normed = policy_norm(self.norm, stream)
-        qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(total_actions, 3, self.heads, self.head_width)
+        stream = hidden if hidden.dtype == proj_dtype else hidden.to(proj_dtype)
+        normed = policy_norm(self.norm, stream, out_dtype=proj_dtype)
+        qkv = policy_linear(self.qkv, normed).reshape(total_actions, 3, self.heads, self.head_width)
         qkv = apply_qk_norm(qkv, self.q_norm, self.k_norm)
         if use_actor_kernels(device) and self.head_width % 8 == 0 and proj_dtype in (torch.bfloat16, torch.float16):
             attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, self.width)
@@ -318,54 +320,104 @@ def encode_action_routes(
 
 
 class ActionHead(nn.Module):
-    """Interactive action scorer over contextualized scene rows."""
+    """Shared scene-conditioned interactive action scorer with 4 lightweight linear heads."""
 
-    def __init__(self, width: int, heads: int, *, logit_softcap: float | None = None) -> None:
+    def __init__(
+        self,
+        width: int,
+        heads: int,
+        *,
+        num_scenes: int = len(SCENE_KINDS),
+        logit_softcap: float | None = None,
+    ) -> None:
         super().__init__()
         self.width = width
+        self.num_scenes = num_scenes
         self.logit_softcap = logit_softcap
         self.action_norm = nn.RMSNorm(width, eps=1e-5)
         self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False)
+        self.scene_embed = nn.Embedding(num_scenes, width)
+        self.scene_film = FrozenLinear(width, 2 * width, bias=False)
         self.cross_attn = CrossActionAttention(width, heads)
-        self.scorer_out = nn.Linear(width, 1)
+        self.scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
+        self.scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
         with torch.no_grad():
-            self.scorer_out.weight.mul_(0.1)
-            self.scorer_out.bias.zero_()
+            nn.init.normal_(self.scene_embed.weight, std=width**-0.5)
+            # Zero-init FiLM gives an exact identity modulation (scale=0, shift=0) at cold start.
+            self.scene_film.weight.zero_()
+            nn.init.kaiming_uniform_(self.scorer_out_w, a=math.sqrt(5))
+            self.scorer_out_w.mul_(0.1)
+            self.scorer_out_b.zero_()
+
+    def _prepare_hidden(
+        self,
+        action_vecs: torch.Tensor,
+        summaries: torch.Tensor,
+        action_scene_kinds: torch.Tensor,
+        *,
+        compute_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        proj_dtype = compute_dtype if action_vecs.is_cuda else torch.float32
+        normed_actions = policy_norm(self.action_norm, action_vecs, out_dtype=proj_dtype)
+        sum_proj = summaries if summaries.dtype == proj_dtype else summaries.to(proj_dtype)
+        pair = torch.cat((normed_actions, sum_proj), dim=-1)
+        hidden = liger_swiglu(policy_linear(self.scorer_in, pair))
+
+        # Actor static buckets fill inactive tail slots with -1; clamp_min(0) keeps table lookups safe.
+        safe_kinds = action_scene_kinds.clamp_min(0).long()
+        emb_w = self.scene_embed.weight
+        emb_in = emb_w if emb_w.dtype == proj_dtype else emb_w.to(proj_dtype)
+        film_table = policy_linear(self.scene_film, emb_in)
+        scale_table, shift_table = film_table.chunk(2, dim=-1)
+        scale = select_rows(scale_table, safe_kinds)
+        shift = select_rows(shift_table, safe_kinds)
+        return hidden * (1.0 + scale) + shift, safe_kinds
+
+    def _score_from_hidden(self, hidden: torch.Tensor, safe_kinds: torch.Tensor) -> torch.Tensor:
+        w = select_rows(self.scorer_out_w, safe_kinds).float()
+        b = select_rows(self.scorer_out_b, safe_kinds).float()
+        raw_scores = (hidden.float() * w).sum(dim=-1) + b
+        return _apply_logit_softcap(raw_scores, self.logit_softcap)
 
     def score_raw(
-        self, action_vecs: torch.Tensor, summaries: torch.Tensor,
-        *, root_starts: Sequence[int] | NDArray[np.int64], compute_dtype: torch.dtype,
+        self,
+        action_vecs: torch.Tensor,
+        summaries: torch.Tensor,
+        action_scene_kinds: torch.Tensor,
+        *,
+        root_starts: Sequence[int] | NDArray[np.int64],
+        compute_dtype: torch.dtype,
         cu_seqlens: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        action_vecs = policy_norm(self.action_norm, action_vecs)
-        pair = torch.cat((action_vecs, summaries), dim=-1)
-        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
-        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
-        hidden = _swiglu(projected)
+        if action_vecs.shape[0] == 0:
+            return action_vecs.new_empty((0,), dtype=torch.float32)
+        hidden, safe_kinds = self._prepare_hidden(
+            action_vecs, summaries, action_scene_kinds, compute_dtype=compute_dtype,
+        )
         hidden = self.cross_attn(
             hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
         )
-        raw_scores = F.linear(
-            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
-        ).squeeze(-1)
-        return _apply_logit_softcap(raw_scores, self.logit_softcap)
+        return self._score_from_hidden(hidden, safe_kinds)
 
     def score_static(
-        self, inputs: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
+        self,
+        inputs: torch.Tensor,
+        starts: torch.Tensor,
+        action_scene_kinds: torch.Tensor,
+        *,
+        max_choices: int,
+        compute_dtype: torch.dtype,
     ) -> torch.Tensor:
+        if inputs.shape[0] == 0:
+            return inputs.new_empty((0,), dtype=torch.float32)
         action_vecs, summaries = inputs.split(self.width, dim=-1)
-        action_vecs = policy_norm(self.action_norm, action_vecs)
-        pair = torch.cat((action_vecs, summaries), dim=-1)
-        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
-        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
-        hidden = _swiglu(projected)
+        hidden, safe_kinds = self._prepare_hidden(
+            action_vecs, summaries, action_scene_kinds, compute_dtype=compute_dtype,
+        )
         hidden = self.cross_attn.forward_static(
             hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
         )
-        raw_scores = F.linear(
-            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
-        ).squeeze(-1)
-        return _apply_logit_softcap(raw_scores, self.logit_softcap)
+        return self._score_from_hidden(hidden, safe_kinds)
 
 
 def _finalize_packed_scores(
@@ -389,8 +441,8 @@ def _finalize_packed_scores(
     return PackedActionScores(packed_log_probs, context_packed, packed_entropies, cu_actions)
 
 
-def score_packed_with_heads(
-    heads: Mapping[str, ActionHead],
+def score_packed_actions(
+    head: ActionHead,
     packed_actions: PackedActionBatch,
     *,
     device: torch.device,
@@ -406,11 +458,14 @@ def score_packed_with_heads(
     uploaded: DeviceColumns | None,
     scene_kinds: Sequence[int],
 ) -> PackedActionScores:
-    """Score complete segments in request order using 4 scene-routed ActionHeads."""
+    """Score complete segments in request order using the shared scene-conditioned ActionHead."""
     count = len(packed_actions.root_starts) - 1
+    if len(scene_kinds) != count:
+        raise ValueError(f"ActionHead requires {count} scene_kinds, got {len(scene_kinds)}")
     context_packed = policy_norm(final_norm, packed_output.float())
     if uploaded is not None:
-        output_starts_t, owners = uploaded[packed_actions.output_starts], uploaded[packed_actions.root_owners]
+        output_starts_t = uploaded[packed_actions.output_starts]
+        owners = uploaded[packed_actions.root_owners]
     else:
         output_starts_t, owners = pack_indices_to_device(
             (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
@@ -426,70 +481,33 @@ def score_packed_with_heads(
     action_summaries = select_rows(summaries, owners)
     cu_actions = None if uploaded is None else uploaded[packed_actions.root_starts].to(torch.int32)
 
-    if len(scene_kinds) != count:
-        raise ValueError(f"Scene-routed ActionHeads require {count} scene_kinds")
-    total_actions = action_vecs.shape[0]
-    if total_actions == 0:
-        scores = action_vecs.new_empty((0,), dtype=torch.float32)
-    elif packed_actions.scene_buckets:
-        scores = action_vecs.new_zeros((total_actions,), dtype=torch.float32)
-        for kind, act_idx_arr, sub_starts_arr, sub_starts in packed_actions.scene_buckets:
-            head = heads[SCENE_KINDS[kind]]
-            if uploaded is not None:
-                act_idx_t = uploaded[act_idx_arr]
-                sub_cu = uploaded[sub_starts_arr].to(torch.int32) if cu_actions is not None else None
-            else:
-                act_idx_t = to_device(act_idx_arr, device, dtype=torch.long)
-                sub_cu = to_device(sub_starts_arr, device, dtype=torch.int32) if cu_actions is not None else None
-            sub_scores = head.score_raw(
-                select_rows(action_vecs, act_idx_t),
-                select_rows(action_summaries, act_idx_t),
-                root_starts=sub_starts, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
-            )
-            scores = scores.index_copy(0, act_idx_t, sub_scores)
+    if packed_actions.action_scene_kinds is not None:
+        action_scene_kinds_t = (
+            uploaded[packed_actions.action_scene_kinds]
+            if uploaded is not None
+            else to_device(packed_actions.action_scene_kinds, device, dtype=torch.long)
+        )
     else:
-        by_kind: dict[int, list[int]] = {}
-        for dec_idx, kind in enumerate(scene_kinds):
-            by_kind.setdefault(int(kind), []).append(dec_idx)
-        if len(by_kind) == 1:
-            only_kind = next(iter(by_kind))
-            head = heads[SCENE_KINDS[only_kind]]
-            scores = head.score_raw(
-                action_vecs, action_summaries,
-                root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,
-            )
-        else:
-            root_starts = packed_actions.root_starts
-            scores = action_vecs.new_zeros((total_actions,), dtype=torch.float32)
-            for kind, dec_indices in by_kind.items():
-                head = heads[SCENE_KINDS[kind]]
-                act_indices: list[int] = []
-                sub_starts_list: list[int] = [0]
-                for dec_idx in dec_indices:
-                    s0, s1 = root_starts[dec_idx], root_starts[dec_idx + 1]
-                    act_indices.extend(range(s0, s1))
-                    sub_starts_list.append(len(act_indices))
-                if not act_indices:
-                    continue
-                act_idx_t = to_device(np.asarray(act_indices, dtype=np.int64), device, dtype=torch.long)
-                sub_cu = (
-                    to_device(np.asarray(sub_starts_list, dtype=np.int32), device, dtype=torch.int32)
-                    if cu_actions is not None else None
-                )
-                sub_scores = head.score_raw(
-                    select_rows(action_vecs, act_idx_t),
-                    select_rows(action_summaries, act_idx_t),
-                    root_starts=sub_starts_list, compute_dtype=compute_dtype, cu_seqlens=sub_cu,
-                )
-                scores = scores.index_copy(0, act_idx_t, sub_scores)
+        counts = np.diff(np.asarray(packed_actions.root_starts, dtype=np.int64))
+        expanded = np.repeat(np.asarray(scene_kinds, dtype=np.int32), counts)
+        action_scene_kinds_t = to_device(expanded, device, dtype=torch.long)
+
+    scores = head.score_raw(
+        action_vecs,
+        action_summaries,
+        action_scene_kinds_t,
+        root_starts=packed_actions.root_starts,
+        compute_dtype=compute_dtype,
+        cu_seqlens=cu_actions,
+    )
     return _finalize_packed_scores(
         scores, owners, count, context_packed, cu_actions,
         device=device, compute_entropy=compute_entropy,
     )
 
 
-def score_decisions_with_heads(
-    heads: Mapping[str, ActionHead],
+def score_decisions(
+    head: ActionHead,
     items: Sequence[PreparedRecipeDecision],
     *,
     device: torch.device,
@@ -516,13 +534,16 @@ def score_decisions_with_heads(
             items, key_spans, output_spans, entity_offset=entity_offset, scene_kinds=scene_kinds,
         )
         slab = native_slab.pack(device, (
-            packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts,
-            packed_actions.routes.packed, *packed_actions.scene_bucket_columns(),
+            packed_actions.output_starts,
+            packed_actions.root_owners,
+            packed_actions.root_starts,
+            packed_actions.routes.packed,
+            packed_actions.action_scene_kinds,
         ))
         if slab is not None:
             uploaded = slab.transfer.bind(device)
-    scores = score_packed_with_heads(
-        heads, packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
+    scores = score_packed_actions(
+        head, packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
         operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
         scalar_weight=scalar_weight, position_weight=position_weight,
         packed_keys=packed_keys, packed_output=packed_output,
@@ -539,204 +560,6 @@ def score_decisions_with_heads(
             zip(items, output_spans, key_spans, strict=True),
         )
     )
-
-
-@dataclass(slots=True)
-class FrozenSceneActionHeads:
-    """Contiguous stacked weights for the 4 SCENE_KINDS static ActionHeads (in-place updatable)."""
-
-    width: int
-    heads: int
-    head_width: int
-    logit_softcap: float | None
-    action_norm_eps: float
-    norm_eps: float
-    q_norm_eps: float
-    k_norm_eps: float
-    ffn_norm_eps: float
-    scorer_in_w: torch.Tensor
-    qkv_w: torch.Tensor
-    out_w: torch.Tensor
-    ffn_in_w: torch.Tensor
-    ffn_out_w: torch.Tensor
-    action_norm_w: torch.Tensor
-    norm_w: torch.Tensor
-    ffn_norm_w: torch.Tensor
-    q_norm_w: torch.Tensor
-    k_norm_w: torch.Tensor
-    scorer_out_w: torch.Tensor
-    scorer_out_b: torch.Tensor
-    active: bool = True
-
-    @classmethod
-    def from_heads(
-        cls,
-        heads: Mapping[str, ActionHead],
-        *,
-        compute_dtype: torch.dtype,
-    ) -> FrozenSceneActionHeads:
-        first = heads[SCENE_KINDS[0]]
-        width = first.width
-        num_heads = first.cross_attn.heads
-        head_width = first.cross_attn.head_width
-        device = first.scorer_in.weight.device
-        num_scenes = len(SCENE_KINDS)
-        eps_fallback = torch.finfo(torch.float32).eps
-        with torch.inference_mode(False), torch.no_grad():
-            instance = cls(
-                width=width,
-                heads=num_heads,
-                head_width=head_width,
-                logit_softcap=first.logit_softcap,
-                action_norm_eps=eps_fallback if first.action_norm.eps is None else first.action_norm.eps,
-                norm_eps=eps_fallback if first.cross_attn.norm.eps is None else first.cross_attn.norm.eps,
-                q_norm_eps=eps_fallback if first.cross_attn.q_norm.eps is None else first.cross_attn.q_norm.eps,
-                k_norm_eps=eps_fallback if first.cross_attn.k_norm.eps is None else first.cross_attn.k_norm.eps,
-                ffn_norm_eps=eps_fallback if first.cross_attn.ffn_norm.eps is None else first.cross_attn.ffn_norm.eps,
-                scorer_in_w=torch.empty((num_scenes, 2 * width, 2 * width), dtype=compute_dtype, device=device),
-                qkv_w=torch.empty((num_scenes, 3 * width, width), dtype=compute_dtype, device=device),
-                out_w=torch.empty((num_scenes, width, width), dtype=compute_dtype, device=device),
-                ffn_in_w=torch.empty((num_scenes, 2 * width, width), dtype=compute_dtype, device=device),
-                ffn_out_w=torch.empty((num_scenes, width, width), dtype=compute_dtype, device=device),
-                action_norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
-                norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
-                ffn_norm_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
-                q_norm_w=torch.empty((num_scenes, head_width), dtype=torch.float32, device=device),
-                k_norm_w=torch.empty((num_scenes, head_width), dtype=torch.float32, device=device),
-                scorer_out_w=torch.empty((num_scenes, width), dtype=torch.float32, device=device),
-                scorer_out_b=torch.empty((num_scenes,), dtype=torch.float32, device=device),
-                active=True,
-            )
-            instance.refresh_from_heads(heads)
-            return instance
-
-    def refresh_from_heads(self, heads: Mapping[str, ActionHead]) -> None:
-        """Copy all 4 scene ActionHead weights in-place so captured CUDA Graph pointers stay valid."""
-        with torch.inference_mode(False), torch.no_grad():
-            for i, name in enumerate(SCENE_KINDS):
-                h = heads[name]
-                ca = h.cross_attn
-                self.scorer_in_w[i].copy_(h.scorer_in.weight.detach())
-                self.qkv_w[i].copy_(ca.qkv.weight.detach())
-                self.out_w[i].copy_(ca.out.weight.detach())
-                self.ffn_in_w[i].copy_(ca.ffn_in.weight.detach())
-                self.ffn_out_w[i].copy_(ca.ffn_out.weight.detach())
-                assert h.action_norm.weight is not None
-                assert ca.norm.weight is not None
-                assert ca.ffn_norm.weight is not None
-                assert ca.q_norm.weight is not None
-                assert ca.k_norm.weight is not None
-                self.action_norm_w[i].copy_(h.action_norm.weight.detach())
-                self.norm_w[i].copy_(ca.norm.weight.detach())
-                self.ffn_norm_w[i].copy_(ca.ffn_norm.weight.detach())
-                self.q_norm_w[i].copy_(ca.q_norm.weight.detach())
-                self.k_norm_w[i].copy_(ca.k_norm.weight.detach())
-                self.scorer_out_w[i].copy_(h.scorer_out.weight.detach().squeeze(0))
-                self.scorer_out_b[i].copy_(h.scorer_out.bias.detach().squeeze(0))
-            self.active = True
-
-
-def _score_static_scene_heads_grouped(
-    frozen: FrozenSceneActionHeads,
-    inputs: torch.Tensor,
-    starts: torch.Tensor,
-    action_scene_kinds: torch.Tensor,
-    *,
-    max_choices: int,
-) -> torch.Tensor:
-    """Single-pass CUDA-Graph-safe ActionHead scoring across all 4 scene kinds."""
-    from kernels._triton_actor import grouped_qk_rms_norm_fwd, grouped_rms_norm_fwd
-    from kernels._triton_cuda import triton_grouped_linear_by_row, triton_grouped_linear_swiglu_by_row
-
-    total_actions = inputs.shape[0]
-    if total_actions == 0:
-        return inputs.new_empty((0,), dtype=torch.float32)
-    num_scenes = len(SCENE_KINDS)
-    width = frozen.width
-    action_vecs, summaries = inputs.split(width, dim=-1)
-    normed_actions = grouped_rms_norm_fwd(
-        action_vecs, frozen.action_norm_w, action_scene_kinds, frozen.action_norm_eps,
-        out_dtype=torch.bfloat16,
-    )
-    pair = torch.cat((normed_actions, summaries.to(torch.bfloat16)), dim=-1)
-    stream = triton_grouped_linear_swiglu_by_row(
-        pair, frozen.scorer_in_w.mT, action_scene_kinds, num_experts=num_scenes,
-    )
-    normed = grouped_rms_norm_fwd(
-        stream, frozen.norm_w, action_scene_kinds, frozen.norm_eps, out_dtype=torch.bfloat16,
-    )
-    qkv = triton_grouped_linear_by_row(
-        normed, frozen.qkv_w.mT, action_scene_kinds, num_experts=num_scenes,
-    ).reshape(total_actions, 3, frozen.heads, frozen.head_width)
-    qkv = grouped_qk_rms_norm_fwd(
-        qkv, frozen.q_norm_w, frozen.k_norm_w, action_scene_kinds,
-        frozen.q_norm_eps, frozen.k_norm_eps, inplace=True,
-    )
-    attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, width)
-    h = stream + triton_grouped_linear_by_row(
-        attended, frozen.out_w.mT, action_scene_kinds, num_experts=num_scenes,
-    )
-    ffn_h = grouped_rms_norm_fwd(
-        h, frozen.ffn_norm_w, action_scene_kinds, frozen.ffn_norm_eps, out_dtype=torch.bfloat16,
-    )
-    act = triton_grouped_linear_swiglu_by_row(
-        ffn_h, frozen.ffn_in_w.mT, action_scene_kinds, num_experts=num_scenes,
-    )
-    h = h + triton_grouped_linear_by_row(
-        act, frozen.ffn_out_w.mT, action_scene_kinds, num_experts=num_scenes,
-    )
-    kinds_l = action_scene_kinds.long()
-    raw_scores = (
-        (h.float() * frozen.scorer_out_w.index_select(0, kinds_l)).sum(-1)
-        + frozen.scorer_out_b.index_select(0, kinds_l)
-    )
-    return _apply_logit_softcap(raw_scores, frozen.logit_softcap)
-
-
-def score_static_scene_heads(
-    heads: Mapping[str, ActionHead],
-    inputs: torch.Tensor,
-    starts: torch.Tensor,
-    action_scene_kinds: torch.Tensor,
-    *,
-    max_choices: int,
-    compute_dtype: torch.dtype,
-    fixed_scene: str | None = None,
-    frozen_heads: FrozenSceneActionHeads | None = None,
-) -> torch.Tensor:
-    """CUDA-Graph-safe static dispatch across the 4 scene ActionHeads.
-
-    Inside a captured CUDA Graph, ``action_scene_kinds`` is an on-device tensor
-    whose values change across replays. On CUDA BF16 with ``frozen_heads``, all
-    4 scene heads are evaluated in a single grouped pass with 1 varlen attention
-    call instead of 4 separate head passes. On CPU, non-BF16, or without
-    ``frozen_heads``, falls back to evaluating all 4 heads and gathering.
-    When a static frame is known out-of-band to belong to one scene, callers
-    may pass ``fixed_scene`` to run only that head with identical output.
-    """
-    if fixed_scene is not None:
-        return heads[fixed_scene].score_static(
-            inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype,
-        )
-    if (
-        frozen_heads is not None
-        and frozen_heads.active
-        and inputs.is_cuda
-        and compute_dtype == torch.bfloat16
-        and use_actor_kernels(inputs.device)
-        and frozen_heads.head_width % 8 == 0
-    ):
-        return _score_static_scene_heads_grouped(
-            frozen_heads, inputs, starts, action_scene_kinds, max_choices=max_choices,
-        )
-    per_scene = torch.stack(
-        [
-            heads[name].score_static(inputs, starts, max_choices=max_choices, compute_dtype=compute_dtype)
-            for name in SCENE_KINDS
-        ],
-        dim=0,
-    )
-    return per_scene.gather(0, action_scene_kinds.long().unsqueeze(0)).squeeze(0)
 
 
 def sample_roots_arrays(

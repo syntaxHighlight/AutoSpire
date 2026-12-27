@@ -1,7 +1,7 @@
 ---
 id: task-060
 title: V4 模型架构重构：统一 StaticMoEBranch、共享条件化 ActionHead 与精简 Critic 读出
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-058, task-059]
@@ -38,7 +38,13 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] `layers.py` 中 `_fuse_ffn_parameters`、双类 `FrozenFFN`/`FrozenSceneFFN` 与 `_mixed_character_ffn` 已彻底移除；Actor、Learner 与 Critic 全 3 层（含 `readout`）统一经由 `Shared` + `StaticMoEBranch` 执行，静态路由不满足前提时 Fail-Fast 抛错。
-- [ ] `ActionHead` 已重构为共享 `CrossActionAttention` + 场景条件调制 + 4 路轻量线性输出头，Actor CUDA Graph 与 Learner 动作前向单测及逐决策数值对齐（`max_behavior_log_probability_error <= 0.005`）通过，且移除 `triton_grouped_linear_by_row` 与 `scene_buckets`。
-- [ ] Critic 读出已合并为单 MLP + 2 路域输出头，4 条件 Boss 头与 A0–A9 / A10 掩码语义保持不变。
-- [ ] `configs/models/scene-l8-d256-v4.yaml`、`autospire model-info` 与 `autospire preview` 工作正常，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+- [x] `layers.py` 中 `_fuse_ffn_parameters`、双类 `FrozenFFN`/`FrozenSceneFFN` 与 `_mixed_character_ffn` 已彻底移除；Actor、Learner 与 Critic 全 3 层（含 `readout`）统一经由 `Shared` + `StaticMoEBranch` 执行，静态路由不满足前提时 Fail-Fast 抛错。
+- [x] `ActionHead` 已重构为共享 `CrossActionAttention` + 场景条件调制 + 4 路轻量线性输出头，Actor CUDA Graph 与 Learner 动作前向单测及逐决策数值对齐（`max_behavior_log_probability_error <= 0.005`）通过，且移除 `triton_grouped_linear_by_row` 与 `scene_buckets`。
+- [x] Critic 读出已合并为单 MLP + 2 路域输出头，4 条件 Boss 头与 A0–A9 / A10 掩码语义保持不变。
+- [x] `configs/models/scene-l8-d256-v4.yaml`、`autospire model-info` 与 `autospire preview` 工作正常，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+
+## 验证证据
+
+- `autospire model-info`：`configs/models/scene-l8-d256-v4.yaml` 总参数 `35,135,284`（激活/角色 `12,409,369`）。
+- `MoonlightOptimizer` 完整适配 3D `StaticMoEBranch` 权重并保持稀疏专家局部步数与检查点校验一致。
+- `ruff check`、`ty check` 与全仓 `pytest -q tests/autospire tests/kernels`（1,286 passed, 0 failed）全部通过。

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import torch
 
 from autospire.config import ModelConfig
-from autospire.representation.scene_schema import SCENE_KINDS
 
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding", ("entities.",)),
@@ -21,7 +20,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "role_embeddings.",
             "scalar_weight",
             "position_weight",
-            "scene_action_heads.",
+            "action_head.",
         ),
     ),
     ("critic", ("critic.",)),
@@ -65,8 +64,7 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "scene_encoder.cold_pool_queries",
             "scene_encoder.cold_pool_ctx.",
             "scene_encoder.cold_pool_q.",
-            "scene_encoder.cold_pool_k.",
-            "scene_encoder.cold_pool_v.",
+            "scene_encoder.cold_pool_kv.",
             "scene_encoder.cold_pool_out.",
             "scene_encoder.cold_pool_norm.",
         ),
@@ -123,11 +121,6 @@ def inspect_preview_model(
     active_counts = {group: 0 for group, _ in _GROUPS}
     subcounts = {subgroup: 0 for subgroup, _ in _SUBGROUPS}
     seen_ids: set[int] = set()
-    experts = config.character_experts
-    active_char_marker = f".character_experts.{experts.characters[0]}." if experts is not None else None
-    scene_experts = config.scene_experts
-    active_scene_marker = f".scene_experts.{scene_experts.scenes[0]}." if scene_experts is not None else None
-    active_action_head_prefix = f"scene_action_heads.{SCENE_KINDS[0]}."
 
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -145,18 +138,19 @@ def inspect_preview_model(
         if subgroup is not None:
             subcounts[subgroup] += numel
 
-        inactive = (
-            (active_char_marker is not None and ".character_experts." in name and active_char_marker not in name)
-            or (active_scene_marker is not None and ".scene_experts." in name and active_scene_marker not in name)
-            or (
-                name.startswith("scene_action_heads.")
-                and not name.startswith(active_action_head_prefix)
+        if name.startswith("critic.readout_between."):
+            continue
+        if (
+            ".character_experts." in name
+            or ".scene_experts." in name
+            or name in (
+                "action_head.scene_embed.weight",
+                "action_head.scorer_out_w",
+                "action_head.scorer_out_b",
             )
-            or name.startswith("critic.readout_norm_between.")
-            or name.startswith("critic.readout_blocks_between.")
-            or name.startswith("critic.readout_between.")
-        )
-        if not inactive:
+        ):
+            active_counts[group] += numel // max(1, int(param.shape[0]))
+        else:
             active_counts[group] += numel
 
     distinct_actor_symbols = tuple(dict.fromkeys(config.actor_scene_layers))

@@ -50,8 +50,15 @@
       ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"],
       ["between_causal_beta", "signal/between_causal_beta"]
     ],
+    "bootstrap": [
+      ["bootstrap_policy_kl", "bootstrap/policy_kl"],
+      ["bootstrap_combat_policy_kl", "bootstrap/combat_policy_kl"],
+      ["bootstrap_between_combat_policy_kl", "bootstrap/between_combat_policy_kl"],
+      ["bootstrap_critic_bce", "bootstrap/critic_bce"]
+    ],
     "gpu": ["utilization.gpu", "memory.used", "power.draw"],
     "namespace_rules": [
+      { "namespace": "bootstrap", "keywords": ["bootstrap"] },
       { "namespace": "critic", "keywords": ["critic"] },
       { "namespace": "opt", "keywords": ["loss", "grad", "lr", "learning_rate", "kl", "clip", "ppo", "muon", "adam"] },
       { "namespace": "signal", "keywords": ["entropy", "prob", "advantage", "reward", "score", "tied"] },
@@ -116,8 +123,12 @@
     { "id": "opt_lr_scale", "tab": "opt", "title": "自适应学习率倍率", "kind": "round", "key": "opt/lr_scale", "fmt": "num3", "y_min": 0, "smoothable": false },
     { "id": "opt_lr_cap", "tab": "opt", "title": "自适应学习率上限", "kind": "round", "key": "opt/lr_cap", "fmt": "num3", "y_min": 0, "smoothable": false },
     { "id": "opt_desired_kl", "tab": "opt", "title": "自适应目标 KL 散度", "kind": "round", "key": "opt/desired_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
+    { "id": "bs_policy_kl", "tab": "opt", "overview": true, "title": "Bootstrap 策略 Forward-KL", "kind": "round", "key": "bootstrap/policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
+    { "id": "bs_combat_kl", "tab": "opt", "title": "Bootstrap 战斗策略 KL", "kind": "round", "key": "bootstrap/combat_policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
+    { "id": "bs_between_kl", "tab": "opt", "title": "Bootstrap 局外策略 KL", "kind": "round", "key": "bootstrap/between_combat_policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
 
     { "id": "cr_ev", "tab": "critic", "overview": true, "title": "Critic 解释方差 (真实终局)", "kind": "round", "key": "critic/explained_variance", "fmt": "num3" },
+    { "id": "bs_critic_bce", "tab": "critic", "overview": true, "title": "Bootstrap Critic 软 BCE", "kind": "round", "key": "bootstrap/critic_bce", "fmt": "num4", "y_min": 0, "smoothable": false },
     { "id": "cr_loss", "tab": "critic", "title": "Critic 总损失", "kind": "round", "key": "critic/value_loss", "fmt": "num4", "y_min": 0 },
     { "id": "cr_closs", "tab": "critic", "title": "战斗价值损失 (自举 TD-λ)", "kind": "round", "key": "critic/combat_value_loss", "fmt": "num4", "y_min": 0 },
     { "id": "cr_bloss", "tab": "critic", "title": "非战斗价值损失 (自举 TD-λ)", "kind": "round", "key": "critic/between_combat_value_loss", "fmt": "num4", "y_min": 0 },
@@ -307,7 +318,15 @@
     "precision": "计算精度",
     "training_memory_budget_mib": "显存预算 (MiB)",
     "rng_mode": "RNG 模式",
-    "rng_implementation": "RNG 实现"
+    "rng_implementation": "RNG 实现",
+    "epochs": "预热轮数 (Epochs)",
+    "datasets": "预热语料",
+    "shards": "语料分片数",
+    "episodes": "语料对局数",
+    "decisions": "语料决策数",
+    "critic_loss_weight": "Critic 损失权重",
+    "microbatch_decisions": "微批决策数",
+    "batch_decisions": "单步累计决策数"
   },
   "config_value_labels": {
     "constant": "恒定 (WSD)",
@@ -321,7 +340,8 @@
     "card_select": "局外选牌",
     "map": "地图选路",
     "meta": "商店/篝火/事件",
-    "between_combat": "局外"
+    "between_combat": "局外",
+    "bootstrap": "离线预热"
   },
   "config_hidden": [
     "experiment_dir",
@@ -330,6 +350,10 @@
     "critic_move_vocabulary_id"
   ],
   "metric_labels": {
+    "bootstrap/policy_kl": "Bootstrap 策略 Forward-KL",
+    "bootstrap/combat_policy_kl": "Bootstrap 战斗策略 KL",
+    "bootstrap/between_combat_policy_kl": "Bootstrap 局外策略 KL",
+    "bootstrap/critic_bce": "Bootstrap Critic 软 BCE",
     "critic/critic_between_combat_decisions": "非战斗 Critic 决策数",
     "critic/critic_combat_decisions": "战斗 Critic 决策数",
     "critic/critic_decisions": "Critic 决策数",
@@ -356,6 +380,8 @@
     "sys/policy_decision_count": "策略梯度决策数",
     "sys/policy_objective_decision_count": "策略目标决策数",
     "sys/qualification_seconds": "资格汇总与规划耗时",
+    "sys/replay_seconds": "Rust 重放耗时",
+    "sys/epoch_seconds": "单 Epoch 总耗时",
     "sys/gpu.temperature.gpu": "GPU 温度 (°C)",
     "sys/gpu.clocks.mem": "显存频率 (MHz)",
     "sys/gpu.fan.speed": "GPU 风扇转速 (%)",

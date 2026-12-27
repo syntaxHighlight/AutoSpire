@@ -201,19 +201,19 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
         attrs = {a["name"]: a["value"] for a in n["attributes"]}
         reflected_sum += int(attrs["parameter_count"].replace(",", ""))
     assert reflected_sum == expected_total
-    assert {"EntityRecipeEncoder", "TransformerStack", "ModuleDict", "CriticHead"} <= kinds
+    assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead"} <= kinds
 
 
-def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: Path) -> None:
+def test_preview_renders_v4_with_unified_moe_and_shared_action_head(tmp_path: Path) -> None:
     from autospire.config import ModelConfig, read_config
     from autospire.representation.preview import reflect_model_graph
     from autospire.torch_model.recipe_runtime import recipe_policy
 
-    v3_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l8-d256-v3.yaml"
-    out_train = tmp_path / "v3-train.json"
-    out_sample = tmp_path / "v3-sample.json"
-    assert main(["preview", "--model", str(v3_yaml), "--view", "training", "--output", str(out_train)]) == 0
-    assert main(["preview", "--model", str(v3_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
+    v4_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l8-d256-v4.yaml"
+    out_train = tmp_path / "v4-train.json"
+    out_sample = tmp_path / "v4-sample.json"
+    assert main(["preview", "--model", str(v4_yaml), "--view", "training", "--output", str(out_train)]) == 0
+    assert main(["preview", "--model", str(v4_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
 
     graph = json.loads(out_train.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
@@ -230,7 +230,8 @@ def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: 
     assert "Successor entity prediction" not in nodes
     assert nodes["Public scene"]["scene_experts"] == ["combat", "card_select", "map", "meta"]
     assert nodes["Public scene"]["active_feed_forward_width"] == 896
-    assert nodes["Action route scoring"]["scene_action_heads"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Action route scoring"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Action route scoring"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
     assert nodes["Action route scoring"]["scalar_projection"] == "per-role"
     critic_node = nodes["Privileged value estimation"]
     assert critic_node["domain_readouts"] == ["combat", "between_combat"]
@@ -244,16 +245,17 @@ def test_preview_renders_v3_without_successor_head_and_with_scene_moe(tmp_path: 
     assert critic_node["per_character_readout"] is True
     assert critic_node["draw_next_turn_embedding"] is True
 
-    cfg = ModelConfig.from_json(read_config(v3_yaml))
+    cfg = ModelConfig.from_json(read_config(v4_yaml))
     import torch
 
     with torch.device("meta"):
         model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
     assert critic_node["feed_forward_width"] == model.critic.transformer.blocks[0].active_feed_forward_width
-    doc = json.loads(reflect_model_graph(model, "v3-test"))
+    doc = json.loads(reflect_model_graph(model, "v4-test"))
     reflected_kinds = {n["type"]["name"] for n in doc["modules"][0]["nodes"]}
     assert "SuccessorHead" not in reflected_kinds
-    assert "ModuleDict" in reflected_kinds
+    assert "ActionHead" in reflected_kinds
+    assert "ModuleDict" not in reflected_kinds
     assert "CriticHead" in reflected_kinds
 
 

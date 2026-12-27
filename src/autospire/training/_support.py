@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import torch
@@ -118,12 +118,41 @@ def memory_device_used() -> int:
     return max(0, int(total) - int(free))
 
 
+def _snapshot_device_group(
+    items: Sequence[tuple[str, torch.Tensor]],
+) -> list[tuple[str, torch.Tensor]]:
+    """Coalesce same-(device, dtype) non-CPU tensors into a single contiguous D2H transfer."""
+    if len(items) == 1:
+        name, tensor = items[0]
+        return [(name, tensor.to(device="cpu", copy=True, memory_format=torch.contiguous_format))]
+    flat_dev = torch.cat([tensor.reshape(-1) for _, tensor in items])
+    flat_cpu = flat_dev.to(device="cpu", non_blocking=False)
+    del flat_dev
+    sizes = [tensor.numel() for _, tensor in items]
+    return [
+        (name, chunk.view_as(tensor))
+        for (name, tensor), chunk in zip(items, flat_cpu.split(sizes), strict=True)
+    ]
+
+
 def _cpu_snapshot(views: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """Copy directly into storage owned by the writer, even when the learner is on CPU."""
-    return {
-        name: value.detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
-        for name, value in views.items()
-    }
+    """Copy directly into storage owned by the writer, coalescing non-CPU D2H by (device, dtype)."""
+    if not views:
+        return {}
+    saved: dict[str, torch.Tensor] = {}
+    device_groups: dict[tuple[torch.device, torch.dtype], list[tuple[str, torch.Tensor]]] = {}
+    for name, value in views.items():
+        detached = value.detach()
+        if detached.device.type == "cpu":
+            saved[name] = detached.clone(memory_format=torch.contiguous_format)
+        else:
+            device_groups.setdefault((detached.device, detached.dtype), []).append((name, detached))
+    if not device_groups:
+        return saved
+    for items in device_groups.values():
+        for name, cpu_tensor in _snapshot_device_group(items):
+            saved[name] = cpu_tensor
+    return {name: saved[name] for name in views}
 
 
 def _training_optimizer_state(model: nn.Module, optimizer: MoonlightOptimizer) -> dict[str, torch.Tensor]:

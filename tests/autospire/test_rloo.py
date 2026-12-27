@@ -902,9 +902,16 @@ def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_ro
         ),
     )
 
-    absent_char_before = model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight.detach().clone()
-    absent_scene_before = model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight.detach().clone()
-    critic_absent_scene_before = model.critic.transformer.blocks[0].scene_experts["card_select"].feed_forward_in.weight.detach().clone()
+    actor_char = model.scene.blocks[0].character_experts
+    actor_scene = model.scene.blocks[0].scene_experts
+    critic_scene = model.critic.transformer.blocks[0].scene_experts
+    assert actor_char is not None and actor_scene is not None and critic_scene is not None
+    absent_char_idx = actor_char.name_to_index["Silent"]
+    absent_scene_idx = actor_scene.name_to_index["meta"]
+    critic_absent_scene_idx = critic_scene.name_to_index["card_select"]
+    absent_char_before = actor_char.w_in[absent_char_idx].detach().clone()
+    absent_scene_before = actor_scene.w_in[absent_scene_idx].detach().clone()
+    critic_absent_scene_before = critic_scene.w_in[critic_absent_scene_idx].detach().clone()
 
     metrics = train_rloo(
         model, opt, (group,),
@@ -915,11 +922,11 @@ def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_ro
     assert metrics.did_update
     assert metrics.critic_q4_loss is not None and metrics.critic_q4_loss > 0.0
     assert metrics.critic_q4_ev is not None
-    # Absent character and scene experts remain completely untouched (zero-grad skipped via expert_key_for_parameter).
-    torch.testing.assert_close(model.scene.blocks[0].character_experts["Silent"].feed_forward_in.weight, absent_char_before)
-    torch.testing.assert_close(model.scene.blocks[0].scene_experts["meta"].feed_forward_in.weight, absent_scene_before)
+    # Absent character and scene experts remain completely untouched (zero-grad skipped via 3D MoE Muon).
+    torch.testing.assert_close(actor_char.w_in[absent_char_idx], absent_char_before)
+    torch.testing.assert_close(actor_scene.w_in[absent_scene_idx], absent_scene_before)
     torch.testing.assert_close(
-        model.critic.transformer.blocks[0].scene_experts["card_select"].feed_forward_in.weight,
+        critic_scene.w_in[critic_absent_scene_idx],
         critic_absent_scene_before,
     )
     assert opt.expert_steps[("actor", "character_experts", "Ironclad")] == 1

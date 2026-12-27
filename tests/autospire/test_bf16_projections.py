@@ -89,12 +89,13 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     weights = dict(model.named_parameters())
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
-        "entities.embedding", "entities.entity_ffn_out", "scene_encoder.output_norm", "scene_encoder.fold_projection",
-        "critic.entity_projection",
-        "critic.readout_blocks_between.1", "critic.readout_between",
-        "scene_action_heads.meta.scorer_in", "scene_action_heads.meta.scorer_out",
+        "entities.embedding.weight", "entities.entity_ffn_out.weight",
+        "scene_encoder.output_norm.weight", "scene_encoder.fold_projection.weight",
+        "critic.entity_projection.weight",
+        "critic.readout_blocks.1.weight", "critic.readout_between.weight",
+        "action_head.scorer_in.weight", "action_head.scorer_out_w",
     ):
-        grad = weights[f"{name}.weight"].grad
+        grad = weights[name].grad
         assert grad is not None and grad.dtype == torch.float32 and torch.isfinite(grad).all() and grad.any(), name
 
 
@@ -123,7 +124,8 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
         copies = []
         for layer in (
             *actor.scene_encoder.projections,
-            *(head.scorer_in for head in actor.scene_action_heads.values()),
+            actor.action_head.scorer_in,
+            actor.action_head.scene_film,
         ):
             assert layer.weight.dtype == torch.float32
             if device == "cuda":

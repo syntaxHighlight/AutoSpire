@@ -38,7 +38,7 @@ from autospire.rollouts import native_round, recipe_collection
 from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupSlot, SinglePlan
 from autospire.storage import S3Backend
-from autospire.torch_model.action_head import score_packed_with_heads
+from autospire.torch_model.action_head import score_packed_actions
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training._support import _configure_memory
@@ -156,8 +156,8 @@ def _score_prepared_batch(
         pad=False, scene_slices=batch.scene_slices,
     )
     packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
-    scores = score_packed_with_heads(
-        model.scene_action_heads,
+    scores = score_packed_actions(
+        model.action_head,
         batch.actions,
         device=device,
         compute_dtype=model.entities.compute_dtype,

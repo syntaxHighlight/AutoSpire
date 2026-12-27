@@ -269,7 +269,11 @@ class TrainingConsole:
             _line("评估成绩 · 暂无结果", "dim") if self._evaluation_round is None
             else _line(f"评估成绩 · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
         )
-        title = "整局训练 · 战斗 GAE · 局外 RLOO"
+        title = (
+            "离线软标签预热 · Forward-KL · 4 头 Critic BCE"
+            if self._mode == "bootstrap"
+            else "整局训练 · 战斗 GAE · 局外 RLOO"
+        )
         return _Dashboard(
             progress, len(self._phases) + 1, self._model, self._plan, self._status,
             self._training_title, self._training, evaluation_title, tuple(self._evaluations.values()),
@@ -323,8 +327,6 @@ class TrainingConsole:
                 label, f"范数 {_metric(summary.get(f'{key}_gradient_norm'))}",
                 f"裁剪系数 {_metric(summary.get(f'{key}_gradient_clip_scale'))}",
             )
-        details.add_row(
-        )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
             "性能", f"采集 {_metric(summary.get('capture_seconds'), '.1f')} 秒",
@@ -338,6 +340,52 @@ class TrainingConsole:
                 "学习率", _metric(rate, ".3g") if rate is not None else "",
                 f"AdamW {_metric(adamw_rate, '.3g')}" if adamw_rate is not None else "",
             )
+        self._round_details = details
+
+    def _bootstrap_epoch_result(self, event: JSONObject) -> None:
+        raw_summary = event.get("summary")
+        summary = json_object(raw_summary, "Bootstrap summary") if isinstance(raw_summary, dict) else {}
+        epoch = cast(int, event.get("epoch", event.get("round", 0)))
+        self._training_title = _line(f"预热指标 · 第 {epoch}/{self._rounds} 轮", "bold cyan")
+        self._training = ()
+        details = Table.grid(padding=(0, 1))
+        details.add_column(style="dim", no_wrap=True)
+        details.add_column(no_wrap=True)
+        details.add_column(no_wrap=True)
+        details.add_column(no_wrap=True)
+
+        def _val(key: str) -> JSONValue:
+            return summary[key] if key in summary else event.get(key)
+
+        details.add_row(
+            "策略 KL",
+            f"总计 {_metric(_val('bootstrap_policy_kl'), '.4f')}",
+            f"战斗 {_metric(_val('bootstrap_combat_policy_kl'), '.4f')}",
+            f"局外 {_metric(_val('bootstrap_between_combat_policy_kl'), '.4f')}",
+        )
+        details.add_row(
+            "Critic",
+            f"软 BCE {_metric(_val('bootstrap_critic_bce'), '.4f')}",
+            f"更新步 {_metric(event.get('optimizer_updates'), 'd')}",
+            "",
+        )
+        for label, key in (("Actor", "actor"), ("Critic", "critic")):
+            if summary.get(f"{key}_gradient_norm") is not None:
+                details.add_row(
+                    label, f"范数 {_metric(summary.get(f'{key}_gradient_norm'))}",
+                    f"裁剪系数 {_metric(summary.get(f'{key}_gradient_clip_scale'))}",
+                    "",
+                )
+        speed = event.get("committed_policy_decisions_per_second")
+        details.add_row(
+            "性能",
+            f"重放 {_metric(summary.get('replay_seconds'), '.1f')} 秒",
+            f"更新 {_metric(summary.get('update_seconds'), '.1f')} 秒",
+            f"{_metric(speed, '.1f')} 决策/秒" if speed is not None else "",
+        )
+        rate = _val("learning_rate")
+        if rate is not None:
+            details.add_row("学习率", _metric(rate, ".3g"), "", "")
         self._round_details = details
 
     def handle(self, event: JSONValue) -> None:
@@ -361,6 +409,29 @@ class TrainingConsole:
                 live.update(self._dashboard())
                 live.start(refresh=True)
                 return
+            case "bootstrap_started":
+                self._rounds = cast(int, event.get("epochs", event.get("rounds", 1)))
+                self._mode = "bootstrap"
+                self._model = _model_lines(event)
+                self._plan = _line(
+                    f"离线软标签预热 · {event.get('shards', '—')} 分片 · "
+                    f"{event.get('episodes', '—')} 局 · {_metric(event.get('decisions'), ',d')} 决策",
+                    "dim",
+                )
+                self._training_title = _line("预热指标 · 等待首轮完成", "dim")
+                self._overall = progress.add_task("预热进度", total=self._rounds, completed=0)
+                live.update(self._dashboard())
+                live.start(refresh=True)
+                return
+            case "bootstrap_epoch_committed":
+                self._clear_phases()
+                assert self._overall is not None
+                epoch = cast(int, event.get("epoch", event.get("round", 0)))
+                progress.update(self._overall, completed=epoch)
+                self._bootstrap_epoch_result(event)
+            case "bootstrap_completed":
+                self._clear_phases()
+                self._status = _line("预热完成", "green")
             case "rloo_round_started":
                 self._start_phase(rollout, f"采集对局 · {self._round_label(event)}", total=cast(int, event["planned_runs"]))
             case "rloo_rollout_progress" | "rloo_evaluation_progress":

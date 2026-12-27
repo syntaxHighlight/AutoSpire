@@ -29,12 +29,16 @@ _GPU_FIELDS: tuple[str, ...] = tuple(_METRICS_CFG["gpu"])
 _OPTIMIZATION_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["optimization"])
 _CRITIC_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["critic"])
 _SIGNAL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["signal"])
+_BOOTSTRAP_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG.get("bootstrap", ()))
 _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
     (rule["namespace"], tuple(rule["keywords"])) for rule in _METRICS_CFG["namespace_rules"]
 )
 
 # Byte markers checked before json.loads so ~83% of lines (rloo_group) are skipped cheaply.
-_INTERESTING_EVENT_MARKERS = tuple(f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES)
+_BOOTSTRAP_EVENT_TYPES = ("bootstrap_started", "bootstrap_epoch_committed", "bootstrap_completed")
+_INTERESTING_EVENT_MARKERS = tuple(
+    f'"{kind}"'.encode() for kind in (*DASHBOARD_EVENT_TYPES, *_BOOTSTRAP_EVENT_TYPES)
+)
 
 _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_floors_reached", "max_floors_reached", "mean_progress", "mean_return",
@@ -42,7 +46,7 @@ _HANDLED_SUMMARY_KEYS = frozenset({
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
     "did_update", "optimizer_updates", "round",
-    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS)),
+    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS, *_BOOTSTRAP_FIELDS)),
 })
 
 _IGNORED_STARTED_KEYS = frozenset({
@@ -520,13 +524,15 @@ class RunCache:
 
     def _ingest(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
-        if kind == "rloo_started":
+        if kind in ("rloo_started", "bootstrap_started"):
             self._ingest_started(event)
         elif kind == "rloo_round_committed":
             self._ingest_round(event)
+        elif kind == "bootstrap_epoch_committed":
+            self._ingest_bootstrap_epoch(event)
         elif kind == "rloo_checkpoint_synced" and type(event.get("round")) is int:
             self.synced_round = event["round"]
-        elif kind == "rloo_completed":
+        elif kind in ("rloo_completed", "bootstrap_completed"):
             self._ingest_completed(event)
         elif kind in ("rloo_evaluation", "rloo_evaluation_restored"):
             self._ingest_evaluation(event)
@@ -534,6 +540,8 @@ class RunCache:
     def _ingest_completed(self, event: dict[str, Any]) -> None:
         self.completed = True
         raw_round = event.get("round")
+        if type(raw_round) is not int:
+            raw_round = event.get("epoch")
         if type(raw_round) is int and raw_round >= 0:
             self.completed_round = raw_round
 
@@ -577,13 +585,18 @@ class RunCache:
                         break
                 if valid_dict:
                     segment_config[key] = sanitized_dict
+        if event.get("type") == "bootstrap_started" and "rounds" not in segment_config:
+            epochs_val = segment_config.get("epochs")
+            if type(epochs_val) is int and epochs_val > 0:
+                segment_config["rounds"] = epochs_val
         self.config = dict(segment_config)
         snapshot_cfg = {k: v for k, v in sorted(segment_config.items()) if k not in _NON_DIFF_CONFIG_KEYS}
         if snapshot_cfg:
             prev_cfg = self.adjustments[-1].get("config") if self.adjustments else None
             changes = _diff_configs(prev_cfg if isinstance(prev_cfg, dict) else None, snapshot_cfg)
             raw_mode = event.get("mode")
-            mode = raw_mode if isinstance(raw_mode, str) and raw_mode else ("resume" if start_round > 0 else "train")
+            default_mode = "bootstrap" if event.get("type") == "bootstrap_started" else ("resume" if start_round > 0 else "train")
+            mode = raw_mode if isinstance(raw_mode, str) and raw_mode else default_mode
             raw_note = event.get("adjustment_note")
             note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
             self.adjustments.append({
@@ -622,6 +635,11 @@ class RunCache:
             "round_interval_s": _metric_at("sys/round_interval_s"),
             "elapsed_seconds": self.round_elapsed[idx] if idx < len(self.round_elapsed) else None,
         }
+        bs_kl = _metric_at("bootstrap/policy_kl")
+        bs_bce = _metric_at("bootstrap/critic_bce")
+        if bs_kl is not None or bs_bce is not None:
+            self.latest_kpi["bootstrap_policy_kl"] = bs_kl
+            self.latest_kpi["bootstrap_critic_bce"] = bs_bce
 
     @staticmethod
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
@@ -850,6 +868,51 @@ class RunCache:
             for label in set(store) | set(vals):
                 _append_aligned(store, label, vals.get(label), idx)
 
+        self._rebuild_latest_kpi()
+
+    def _ingest_bootstrap_epoch(self, event: dict[str, Any]) -> None:
+        raw_step = event.get("epoch")
+        if type(raw_step) is not int:
+            raw_step = event.get("round")
+        if type(raw_step) is not int:
+            return
+        self.completed = False
+        self.completed_round = None
+        if self.round_steps and raw_step <= self.round_steps[-1]:
+            self._truncate_from_step(raw_step)
+        idx = len(self.round_steps)
+        self.round_steps.append(raw_step)
+        self.round_elapsed.append(_finite(event.get("elapsed_seconds")))
+
+        summary = event.get("summary")
+        src_map = summary if isinstance(summary, dict) else {}
+        values: dict[str, float | None] = {}
+        for src, dst in _BOOTSTRAP_FIELDS:
+            raw = src_map.get(src) if src in src_map else event.get(src)
+            values[dst] = _finite(raw)
+        for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
+            raw = src_map.get(src) if src in src_map else event.get(src)
+            if (val := _finite(raw)) is not None:
+                values[dst] = val
+        for event_key, dst in (
+            ("committed_policy_decisions", "sys/decisions"),
+            ("committed_policy_decisions_per_second", "sys/throughput_dec_s"),
+            ("commit_interval_seconds", "sys/round_interval_s"),
+        ):
+            if (val := _finite(event.get(event_key))) is not None:
+                values[dst] = val
+        if (val := _finite(src_map.get("update_seconds"))) is not None:
+            values["sys/update_s"] = val
+        for field_name, raw_val in src_map.items():
+            if field_name in _HANDLED_SUMMARY_KEYS:
+                continue
+            if (val := _finite(raw_val)) is not None:
+                values[f"{_infer_metric_namespace(field_name)}/{field_name}"] = val
+        for key in set(self.round_metrics) | set(values):
+            _append_aligned(self.round_metrics, key, values.get(key), idx)
+        for store in self.train_chars.values():
+            for label in list(store):
+                _append_aligned(store, label, None, idx)
         self._rebuild_latest_kpi()
 
     def _ingest_evaluation(self, event: dict[str, Any]) -> None:

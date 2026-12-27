@@ -16,7 +16,9 @@ autospire = "autospire.cli:main"
 
 [dependency-groups]
 train = [
+  "liger-kernel==0.8.7 ; sys_platform == 'linux'",
   "numpy==2.5.5",
+  "packaging==26.3",
   "rich==15.0.0",
   "ruamel.yaml==0.19.1",
   "torch==2.15.0",

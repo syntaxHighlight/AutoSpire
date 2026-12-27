@@ -16,9 +16,10 @@ from autospire.representation.packing import (
 )
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
+from kernels.v4_ops import liger_swiglu
 
 from .frozen_weights import ComputeBuffer, FrozenLinear
-from .layers import _swiglu, policy_linear, policy_norm, select_rows
+from .layers import policy_linear, policy_norm, select_rows
 
 
 def split_packed_rows(values: torch.Tensor, bounds: Sequence[int]) -> list[torch.Tensor]:
@@ -84,11 +85,17 @@ class EntityRecipeEncoder(nn.Module):
         else:
             self.register_buffer("numeric_mask", mask, persistent=False)
 
-    def publish_compute_weights(self) -> None:
-        self._embedding_buf.publish(self.embedding.weight, self.compute_dtype)
+    def publish_compute_weights(self, *, check_versions: bool = False) -> None:
+        self._embedding_buf.publish(
+            self.embedding.weight, self.compute_dtype, active=True, training=False, check_versions=check_versions,
+        )
         if self.embedding.weight.is_cuda:
-            self.entity_ffn_in.publish_compute_weights(self.compute_dtype)
-            self.entity_ffn_out.publish_compute_weights(self.compute_dtype)
+            self.entity_ffn_in.publish_compute_weights(
+                self.compute_dtype, active=True, check_versions=check_versions,
+            )
+            self.entity_ffn_out.publish_compute_weights(
+                self.compute_dtype, active=True, check_versions=check_versions,
+            )
         else:
             self.entity_ffn_in.clear_compute_weights(release=False)
             self.entity_ffn_out.clear_compute_weights(release=False)
@@ -101,6 +108,12 @@ class EntityRecipeEncoder(nn.Module):
     def prepare_batch(self, rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
         """Lay out all groups consecutively, retaining their row counts for routing."""
         return prepare_recipe_batch(rows)
+
+    def _cuda_embedding_weight(self) -> torch.Tensor:
+        """Return frozen BF16 table when active in no_grad, else FP32 master directly (zero full-table cast)."""
+        if self._embedding_buf.active and self._embedding_buf.tensor is not None and not torch.is_grad_enabled():
+            return self._embedding_buf.tensor
+        return self.embedding.weight
 
     def _embedding_weight(self) -> torch.Tensor:
         return self._embedding_buf.get(self.embedding.weight, self.compute_dtype)
@@ -117,20 +130,21 @@ class EntityRecipeEncoder(nn.Module):
             policy_norm(self.discrete_norm, disc.float())
             + policy_norm(self.numeric_norm, num.float()) * self.numeric_scale.float()
         )
-        rows = policy_norm(self.normalization, rows)
-        return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
+        return policy_norm(self.normalization, rows, out_dtype=self.compute_dtype)
 
     def encode_static(
         self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Encode a fixed actor bucket. Padded rows repeat the terminal CSR offset."""
-        weight = self._embedding_weight()
-        if weight.is_cuda:
+        if self.embedding.weight.is_cuda:
             from kernels._triton_actor import static_dual_embedding_bag
 
-            disc, num = static_dual_embedding_bag(indices, weight, offsets, self.numeric_mask, coefficients)
+            weight = self._cuda_embedding_weight()
+            disc, num = static_dual_embedding_bag(
+                indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
+            )
         else:
-            # PyTorch F.embedding_bag expects an exact-sized term buffer.
+            weight = self._embedding_weight()
             terms = int(offsets[-1])
             idx = indices[:terms]
             is_num = self.numeric_mask[idx].to(weight.dtype)
@@ -149,21 +163,31 @@ class EntityRecipeEncoder(nn.Module):
         device = self.embedding.weight.device
         if not batch.indices.size:
             return torch.zeros((batch.row_count, self.width), dtype=self.compute_dtype, device=device)
-        weight = self._embedding_weight()
+        use_cuda_bag = device.type == "cuda" and use_scene_kernels(device)
+        if device.type == "cuda" and torch.is_grad_enabled() and not use_cuda_bag:
+            raise RuntimeError("CUDA training requires fused Triton DualEmbeddingBag kernel")
         if columns is None:
             indices, offsets = pack_indices_to_device((batch.indices, batch.offsets), device, dtype=torch.long)
+            coeff_dtype = torch.float32 if use_cuda_bag else self.compute_dtype
             coefficients = (
                 None if batch.coefficients is None
-                else to_device(batch.coefficients, device, dtype=self.compute_dtype)
+                else to_device(batch.coefficients, device, dtype=coeff_dtype)
             )
         else:
             indices, offsets = columns[batch.indices], columns[batch.offsets]
-            coefficients = None if batch.coefficients is None else columns[batch.coefficients].to(self.compute_dtype)
-        if weight.is_cuda and use_scene_kernels(weight.device):
+            coefficients = (
+                None if batch.coefficients is None
+                else (columns[batch.coefficients] if use_cuda_bag else columns[batch.coefficients].to(self.compute_dtype))
+            )
+        if use_cuda_bag:
             from kernels._triton_actor import dual_embedding_bag
 
-            disc, num = dual_embedding_bag(indices, weight, offsets, self.numeric_mask, coefficients)
+            weight = self._cuda_embedding_weight()
+            disc, num = dual_embedding_bag(
+                indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
+            )
         else:
+            weight = self._embedding_weight()
             is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
             base_w = torch.ones_like(is_num) if coefficients is None else coefficients
             disc = F.embedding_bag(
@@ -178,9 +202,10 @@ class EntityRecipeEncoder(nn.Module):
         if rows.is_cuda and rows.dtype != self.compute_dtype:
             rows = rows.to(self.compute_dtype)
         proj_dtype = self.compute_dtype if rows.is_cuda else torch.float32
-        proj = policy_linear(self.entity_ffn_in, rows.to(proj_dtype))
-        hidden = _swiglu(proj)
-        rows = rows + policy_linear(self.entity_ffn_out, hidden).to(rows.dtype)
+        proj = policy_linear(self.entity_ffn_in, rows if rows.dtype == proj_dtype else rows.to(proj_dtype))
+        hidden = liger_swiglu(proj)
+        delta = policy_linear(self.entity_ffn_out, hidden)
+        rows = rows + (delta if delta.dtype == rows.dtype else delta.to(rows.dtype))
         return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
 
     def encode_packed_batches(self, batches: Sequence[PreparedRecipeBatch]) -> torch.Tensor:

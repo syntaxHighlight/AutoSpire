@@ -56,7 +56,7 @@ def test_parameter_breakdown_matches_model_weights(
         "action_scoring": (
             "operation_embeddings.", "role_embeddings.",
             "scalar_weight", "position_weight",
-            "scene_action_heads.",
+            "action_head.",
         ),
         "critic": ("critic.",),
     }

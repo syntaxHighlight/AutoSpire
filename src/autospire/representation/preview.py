@@ -96,11 +96,15 @@ def render_model_preview(
     inputs = ["public_entity_recipes", "legal_action_routes"]
     outputs = ["action_scores"]
     policy_attributes: JSONObject = {
-        "readout": "SwiGLU projection + 1-layer Action Transformer (QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + Linear readout",
+        "readout": (
+            "SwiGLU projection + Scene FiLM conditioning + 1-layer shared Action Transformer "
+            "(QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + 4-way lightweight linear readout"
+        ),
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
         "scalar_projection": "per-role",
+        "scene_conditioning": "Scene Embedding + FiLM (scale/shift)",
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
-        "scene_action_heads": list(SCENE_KINDS),
+        "scene_output_heads": list(SCENE_KINDS),
         **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
     }
     actor_scene_attributes: JSONObject = dict(scene_attributes)
@@ -265,9 +269,9 @@ _DEFAULT_REFLECT_EDGES: tuple[tuple[str, str, str], ...] = (
     ("entities", "scene_encoder", "entity_tokens"),
     ("scene_encoder", "scene", "scene_tokens"),
     ("root_parameters", "scene", "scene_summary"),
-    ("scene", "scene_action_heads", "actor_residual"),
-    ("operation_embeddings", "scene_action_heads", "op_emb"),
-    ("role_embeddings", "scene_action_heads", "role_emb"),
+    ("scene", "action_head", "actor_residual"),
+    ("operation_embeddings", "action_head", "op_emb"),
+    ("role_embeddings", "action_head", "role_emb"),
     ("scene", "critic", "actor_residual"),
 )
 

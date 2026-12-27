@@ -18,7 +18,9 @@ dev = [
     { name = "ty" },
 ]
 train = [
+    { name = "liger-kernel", marker = "sys_platform == 'linux'" },
     { name = "numpy" },
+    { name = "packaging" },
     { name = "rich" },
     { name = "ruamel-yaml" },
     { name = "torch" },
@@ -34,7 +36,9 @@ dev = [
     { name = "ty", specifier = "==1.3.0" },
 ]
 train = [
+    { name = "liger-kernel", marker = "sys_platform == 'linux'", specifier = "==0.8.7" },
     { name = "numpy", specifier = "==2.5.5" },
+    { name = "packaging", specifier = "==26.3" },
     { name = "rich", specifier = "==15.0.0" },
     { name = "ruamel-yaml", specifier = "==0.19.1" },
     { name = "torch", specifier = "==2.15.0" },
@@ -191,6 +195,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d3/59/322338183ecda247fb5d1763a6cbe46eff7222eaeebafd9fa65d4bf5cb11/jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d", size = 27377, upload-time = "2026-01-22T16:35:26.279Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64", size = 20419, upload-time = "2026-01-22T16:35:24.919Z" },
+]
+
+[[package]]
+name = "liger-kernel"
+version = "0.8.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "torch" },
+    { name = "triton" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8b/6c/546eeabdcb8ae4f4f5e9486a2fabe72444c30d59ceb59b14e989523fa838/liger_kernel-0.8.7.tar.gz", hash = "sha256:ba7ade2545fd3d0b99a34dfee05f0878653cf49b5c88b62cae3601035245c313", size = 6910794, upload-time = "2026-12-16T17:53:34.022Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/2e/102eefe6c85b92b54e40771efc6a3dc501a4ef0456554d9f6a79eb3e8696/liger_kernel-0.8.7-py3-none-any.whl", hash = "sha256:2948150687e9525420bb2bff81a26732e7b41f86979d501141a5092491cedbdc", size = 939967, upload-time = "2026-12-16T17:53:32.733Z" },
 ]
 
 [[package]]

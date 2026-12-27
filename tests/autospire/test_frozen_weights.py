@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 import torch
@@ -194,7 +193,7 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     assert (96, 32) in eager.casts
     with _WeightCasts(stack) as refresh:
         refresh_training_weights(stack)
-    assert refresh.concatenated
+    assert not refresh.concatenated
     with _WeightCasts(stack) as training:
         run()
         run()
@@ -261,13 +260,14 @@ def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_expe
     refresh_training_weights(policy)
 
     def block_ptrs(block: TransformerLayer) -> tuple[int, ...]:
-        cw = block.compute_weights
-        assert cw is not None
-        ptrs = [t.data_ptr() for t in cw.attention.copies]
-        for key in sorted(cw.ffns, key=lambda item: "" if item is None else item):
-            ptrs.extend(t.data_ptr() for t in cw.ffns[key].copies)
-        if cw.frozen_ffn is not None:
-            ptrs.extend((cw.frozen_ffn.inputs.data_ptr(), cw.frozen_ffn.outputs.data_ptr()))
+        ptrs: list[int] = []
+        for mod in block._managed_modules():
+            if hasattr(mod, "frozen_weight"):
+                assert mod.frozen_weight is not None
+                ptrs.append(mod.frozen_weight.data_ptr())
+            else:
+                assert mod.frozen_w_in is not None and mod.frozen_w_out is not None
+                ptrs.extend((mod.frozen_w_in.data_ptr(), mod.frozen_w_out.data_ptr()))
         return tuple(ptrs)
 
     blocks = policy.critic.transformer.blocks
@@ -276,15 +276,10 @@ def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_expe
         assert block.compute_weights.frozen is False
     before_ptrs = [block_ptrs(block) for block in blocks]
 
-    with (
-        patch.object(TransformerLayer, "fused_ffn_parameters", side_effect=AssertionError("repacked FFN")),
-        policy.frozen_weights(critic_only=True),
-    ):
-        # On CPU, CriticHead activates blocks[:-1]; on CUDA, all blocks are active.
-        expected_frozen = len(blocks) if policy.device.type == "cuda" else len(blocks) - 1
+    with policy.frozen_weights(critic_only=True):
         for idx, block in enumerate(blocks):
             assert block.compute_weights is not None
-            assert block.compute_weights.frozen is (idx < expected_frozen)
+            assert block.compute_weights.frozen is True
             assert block_ptrs(block) == before_ptrs[idx]
 
     for idx, block in enumerate(blocks):

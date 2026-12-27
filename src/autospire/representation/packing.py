@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+from autospire.config import (
+    DEFAULT_CHARACTER_EXPERT_CHARACTERS,
+    DEFAULT_NONCOMBAT_MAP_DEPTH,
+    DEFAULT_SCENE_EXPERT_SCENES,
+)
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_batch
 from autospire.engine.native import load_native_extension
@@ -206,6 +210,15 @@ class PackedScenePlan:
     character_slices: tuple[tuple[str, int, int], ...]
 
 
+_DEFAULT_CHAR_ORDER = {name: idx for idx, name in enumerate(DEFAULT_CHARACTER_EXPERT_CHARACTERS)}
+_DEFAULT_SCENE_ORDER = {name: idx for idx, name in enumerate(DEFAULT_SCENE_EXPERT_SCENES)}
+
+
+def _sort_key_for_name(name: str, order: Mapping[str, int]) -> tuple[int, int | str]:
+    idx = order.get(name)
+    return (0, idx) if idx is not None else (1, name)
+
+
 def plan_scene_gather(
     layouts: Sequence[SceneEncoding],
     key_starts: Sequence[int],
@@ -213,14 +226,14 @@ def plan_scene_gather(
     *,
     characters: Sequence[str] | None = None,
     scenes: Sequence[str] | None = None,
+    character_order: Mapping[str, int] | None = None,
+    scene_order: Mapping[str, int] | None = None,
 ) -> PackedScenePlan:
-    """Compute gather indices, segment starts, and character slices for a packed scene batch.
+    """Compute gather indices, segment starts, and canonical character/scene slices for a packed scene batch.
 
-    When both ``characters`` and ``scenes`` are supplied, decisions are grouped by
-    ``character`` first (preserving one contiguous slice per character) and by
-    ``scene`` within each character so ``scene_slices`` stays bounded by at most
-    ``num_characters * num_scenes`` contiguous runs instead of fragmenting on every
-    episode step transition.
+    When both ``characters`` and ``scenes`` are supplied, decisions are ordered canonically by
+    ``(character, scene)`` so ``character_slices`` matches ``StaticMoEBranch`` expert order with
+    zero permutation and ``scene_slices`` has at most one run per active ``(character, scene)``.
     """
     readout_offset = 1
     entity_offset = readout_offset + len(layouts) * slot_count
@@ -230,6 +243,8 @@ def plan_scene_gather(
     starts = [0]
     output_spans: list[tuple[int, int]] = [(0, 0)] * len(layouts)
     character_slices: list[tuple[str, int, int]] = []
+    char_rank = _DEFAULT_CHAR_ORDER if character_order is None else character_order
+    scene_rank = _DEFAULT_SCENE_ORDER if scene_order is None else scene_order
 
     if scenes is not None and len(scenes) != len(layouts):
         raise ValueError(f"scenes length ({len(scenes)}) must match layouts length ({len(layouts)})")
@@ -240,21 +255,24 @@ def plan_scene_gather(
         by_char: dict[str, list[int]] = {}
         for index, char_name in enumerate(characters):
             by_char.setdefault(char_name, []).append(index)
+        ordered_chars = sorted(by_char, key=lambda name: _sort_key_for_name(name, char_rank))
         if scenes is not None:
             grouped: list[tuple[str | None, Sequence[int]]] = []
-            for char_name, char_indices in by_char.items():
+            for char_name in ordered_chars:
                 by_scene: dict[str, list[int]] = {}
-                for idx in char_indices:
+                for idx in by_char[char_name]:
                     by_scene.setdefault(scenes[idx], []).append(idx)
-                grouped.append((char_name, [idx for part in by_scene.values() for idx in part]))
+                ordered_scenes = sorted(by_scene, key=lambda name: _sort_key_for_name(name, scene_rank))
+                grouped.append((char_name, [idx for s_name in ordered_scenes for idx in by_scene[s_name]]))
             groups: Sequence[tuple[str | None, Sequence[int]]] = tuple(grouped)
         else:
-            groups = tuple(by_char.items())
+            groups = tuple((char_name, by_char[char_name]) for char_name in ordered_chars)
     elif scenes is not None:
         by_scene_only: dict[str, list[int]] = {}
         for index, scene_name in enumerate(scenes):
             by_scene_only.setdefault(scene_name, []).append(index)
-        groups = ((None, [idx for part in by_scene_only.values() for idx in part]),)
+        ordered_scenes = sorted(by_scene_only, key=lambda name: _sort_key_for_name(name, scene_rank))
+        groups = ((None, [idx for s_name in ordered_scenes for idx in by_scene_only[s_name]]),)
     else:
         groups = ((None, range(len(layouts))),)
 
@@ -292,17 +310,7 @@ class PackedActionBatch:
     root_owners: NDArray[np.int32]
     output_starts: NDArray[np.int32]
     routes: ActionRoutes
-    scene_buckets: tuple[tuple[int, NDArray[np.int32], NDArray[np.int32], tuple[int, ...]], ...] = ()
-
-    def scene_bucket_columns(self) -> tuple[NDArray[np.int32], ...]:
-        """Flat integer arrays for pinned-slab H2D upload (zero Learner-thread indexing)."""
-        if not self.scene_buckets:
-            return ()
-        cols: list[NDArray[np.int32]] = []
-        for _, act_idx, sub_starts, _ in self.scene_buckets:
-            cols.append(act_idx)
-            cols.append(sub_starts)
-        return tuple(cols)
+    action_scene_kinds: NDArray[np.int32] | None = None
 
 
 def pack_decision_actions(
@@ -322,32 +330,14 @@ def pack_decision_actions(
     root_owners.setflags(write=False)
     output_starts.setflags(write=False)
 
-    scene_buckets: list[tuple[int, NDArray[np.int32], NDArray[np.int32], tuple[int, ...]]] = []
-    if scene_kinds is not None and root_starts[-1] > 0:
+    action_scene_kinds: NDArray[np.int32] | None = None
+    if scene_kinds is not None:
         if len(scene_kinds) != len(items):
             raise ValueError(f"scene_kinds length ({len(scene_kinds)}) must match items length ({len(items)})")
-        by_kind: dict[int, list[int]] = {}
-        for dec_idx, kind in enumerate(scene_kinds):
-            by_kind.setdefault(int(kind), []).append(dec_idx)
-        if len(by_kind) > 1:
-            for kind, dec_indices in by_kind.items():
-                parts: list[NDArray[np.int32]] = []
-                sub_counts: list[int] = []
-                for dec_idx in dec_indices:
-                    s0, s1 = root_starts[dec_idx], root_starts[dec_idx + 1]
-                    if s1 > s0:
-                        parts.append(np.arange(s0, s1, dtype=np.int32))
-                        sub_counts.append(s1 - s0)
-                if not parts:
-                    continue
-                act_idx = np.concatenate(parts) if len(parts) > 1 else parts[0]
-                sub_starts_tuple = tuple(accumulate(sub_counts, initial=0))
-                sub_starts_arr = np.asarray(sub_starts_tuple, dtype=np.int32)
-                act_idx.setflags(write=False)
-                sub_starts_arr.setflags(write=False)
-                scene_buckets.append((kind, act_idx, sub_starts_arr, sub_starts_tuple))
+        action_scene_kinds = np.repeat(np.asarray(scene_kinds, dtype=np.int32), counts)
+        action_scene_kinds.setflags(write=False)
 
-    return PackedActionBatch(root_starts, root_owners, output_starts, routes, tuple(scene_buckets))
+    return PackedActionBatch(root_starts, root_owners, output_starts, routes, action_scene_kinds)
 
 
 def _pack_routes(

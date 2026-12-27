@@ -31,9 +31,10 @@ from kernels.torch_scene_attention import (
     PackedSelfAttention,
     prepare_readout_attention,
 )
+from kernels.v4_ops import liger_swiglu
 
 from .frozen_weights import ComputeBuffer, FrozenLinear
-from .layers import PackedReadout, TransformerStack, _swiglu, policy_linear, policy_norm, select_rows
+from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 from .visible_round import VisibleRound
 
@@ -75,8 +76,7 @@ class PreparedCriticBatch:
     readout_character_slices: tuple[tuple[str, int, int], ...] | None = None
     body_scene_slices: tuple[tuple[str, int, int], ...] | None = None
     readout_scene_slices: tuple[tuple[str, int, int], ...] | None = None
-    combat_rows: torch.Tensor | None = None
-    between_rows: torch.Tensor | None = None
+    is_combat: torch.Tensor | None = None
     all_combat: bool = False
     none_combat: bool = False
 
@@ -110,10 +110,9 @@ class CriticLayout:
         else:
             transferred = tuple(uploaded[col] for col in self.integers)
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
-        gather, query_rows, kinds, character_ids, inv_order_t, combat_rows_t, between_rows_t, *indices = transferred
+        gather, query_rows, kinds, character_ids, inv_order_t, is_combat_t, *indices = transferred
         inv_order = inv_order_t if len(inv_order_t) else None
-        combat_rows = combat_rows_t if len(combat_rows_t) else None
-        between_rows = between_rows_t if len(between_rows_t) else None
+        is_combat = is_combat_t.bool() if len(is_combat_t) else None
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids,
             tuple(indices), kinds,
@@ -121,13 +120,13 @@ class CriticLayout:
             PackedReadout(query_rows, self.readout()),
             inv_order, self.body_character_slices, self.readout_character_slices,
             self.body_scene_slices, self.readout_scene_slices,
-            combat_rows, between_rows, self.all_combat, self.none_combat,
+            is_combat, self.all_combat, self.none_combat,
         )
 
 
-def _make_readout_branch(
-    width: int, readout_width: int, readout_layers: int, out_features: int,
-) -> tuple[nn.RMSNorm | None, nn.ModuleList, nn.Linear]:
+def _make_readout_mlp(
+    width: int, readout_width: int, readout_layers: int,
+) -> tuple[nn.RMSNorm | None, nn.ModuleList, int]:
     norm = nn.RMSNorm(width, eps=1e-5) if readout_layers > 0 else None
     blocks = nn.ModuleList()
     in_w = width
@@ -135,12 +134,16 @@ def _make_readout_branch(
         blocks.append(FrozenLinear(in_w, 2 * readout_width, bias=False))
         in_w = readout_width
     output_width = readout_width if readout_layers else width
-    linear = nn.Linear(output_width, out_features)
+    return norm, blocks, output_width
+
+
+def _make_readout_head(in_features: int, out_features: int) -> nn.Linear:
+    linear = nn.Linear(in_features, out_features)
     # Keep a new critic's untrained conditional act-boss logits near zero.
     with torch.no_grad():
         linear.weight.mul_(0.01)
         linear.bias.zero_()
-    return norm, blocks, linear
+    return linear
 
 
 ACT_BOSS_HEADS = 4
@@ -185,6 +188,7 @@ class CriticHead(nn.Module):
         use_experts = bool(characters) and shared_hidden is not None and expert_hidden is not None
         use_scene_experts = bool(scenes) and scene_expert_hidden is not None
         self._scene_names = tuple(scenes)
+        self._scene_ids = {name: i for i, name in enumerate(self._scene_names)}
         self._scene_set = frozenset(self._scene_names)
         self.draw_next_turn = nn.Embedding(2, width)
         nn.init.normal_(self.draw_next_turn.weight, std=width**-0.5)
@@ -202,12 +206,11 @@ class CriticHead(nn.Module):
         self._has_scene_experts = use_scene_experts
         self._per_character_readout = bool(characters)
         out_features = ACT_BOSS_HEADS * len(characters) if self._per_character_readout else ACT_BOSS_HEADS
-        self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat = _make_readout_branch(
-            width, readout_width, readout_layers, out_features,
+        self.readout_norm, self.readout_blocks, readout_out_width = _make_readout_mlp(
+            width, readout_width, readout_layers,
         )
-        self.readout_norm_between, self.readout_blocks_between, self.readout_between = _make_readout_branch(
-            width, readout_width, readout_layers, out_features,
-        )
+        self.readout_combat = _make_readout_head(readout_out_width, out_features)
+        self.readout_between = _make_readout_head(readout_out_width, out_features)
 
     @property
     def act_boss_heads(self) -> int:
@@ -236,7 +239,7 @@ class CriticHead(nn.Module):
                 for block in self.transformer.blocks:
                     block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
         elif publish_blocks:
-            for block in self.transformer.blocks[:-1]:
+            for block in self.transformer.blocks:
                 block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
 
     def clear_compute_weights(self, *, release: bool = False, clear_blocks: bool = True) -> None:
@@ -313,20 +316,21 @@ class CriticHead(nn.Module):
                     raise ValueError(f"Unknown scene for critic scene experts: {name}")
                 scene_names.append(name)
 
-        # Group decisions by character (and scene when scene experts are active) so MoE tiles stay contiguous.
+        # Canonical (character_id, scene_id) sort guarantees StaticMoEBranch routing invariants.
         ordered_starts = packed.starts
         ordered_characters = characters
         ordered_scenes = scene_names
         inv_order_col: NDArray[np.int64] | Sequence[int] = ()
         if n_decisions > 1 and (self._has_character_experts or self._has_scene_experts):
-            by_key: dict[tuple[str | None, str | None], list[int]] = {}
-            for dec_idx in range(n_decisions):
-                key = (
-                    characters[dec_idx] if self._has_character_experts and characters is not None else None,
-                    scene_names[dec_idx] if self._has_scene_experts and scene_names is not None else None,
-                )
-                by_key.setdefault(key, []).append(dec_idx)
-            order = [dec_idx for group in by_key.values() for dec_idx in group]
+            order = sorted(
+                range(n_decisions),
+                key=lambda dec_idx: (
+                    self._character_ids[characters[dec_idx]]
+                    if self._has_character_experts and characters is not None else 0,
+                    self._scene_ids[scene_names[dec_idx]]
+                    if self._has_scene_experts and scene_names is not None else 0,
+                ),
+            )
             if order != list(range(len(order))):
                 inv_order = np.empty(len(order), dtype=np.int64)
                 inv_order[order] = np.arange(len(order), dtype=np.int64)
@@ -370,18 +374,16 @@ class CriticHead(nn.Module):
             body_scene_slices = _rle_slices(ordered_scenes, token_spans)
             readout_scene_slices = _rle_slices(ordered_scenes, dec_spans)
 
-        combat_rows: Sequence[int] = ()
-        between_rows: Sequence[int] = ()
-        combat_list = [i for i, k in enumerate(resolved_scene_kinds) if int(k) == 0]
-        between_list = [i for i, k in enumerate(resolved_scene_kinds) if int(k) != 0]
-        all_combat = len(between_list) == 0
-        none_combat = len(combat_list) == 0
-        if not all_combat and not none_combat:
-            combat_rows = combat_list
-            between_rows = between_list
+        combat_flags = [1 if int(k) == 0 else 0 for k in resolved_scene_kinds]
+        combat_count = sum(combat_flags)
+        all_combat = combat_count == n_decisions
+        none_combat = combat_count == 0
+        is_combat_col: NDArray[np.int32] | Sequence[int] = (
+            np.asarray(combat_flags, dtype=np.int32) if not all_combat and not none_combat else ()
+        )
 
         integers = (
-            gather, query_rows, packed.private_kinds, character_ids, inv_order_col, combat_rows, between_rows,
+            gather, query_rows, packed.private_kinds, character_ids, inv_order_col, is_combat_col,
             *(col if col is not None else () for col in columns),
         )
         return CriticLayout(
@@ -493,31 +495,6 @@ class CriticHead(nn.Module):
             context = select_rows(context, batch.inv_order)
         return context.float()
 
-    def _apply_readout_branch(
-        self,
-        context: torch.Tensor,
-        norm: nn.RMSNorm | None,
-        blocks: nn.ModuleList | None,
-        linear: nn.Linear,
-        character_ids: torch.Tensor,
-        token_dtype: torch.dtype,
-    ) -> torch.Tensor:
-        h = context
-        if blocks is not None and len(blocks):
-            assert norm is not None
-            h = policy_norm(norm, h).to(token_dtype)
-            for layer in blocks:
-                assert isinstance(layer, FrozenLinear)
-                h = _swiglu(policy_linear(layer, h))
-        logits = linear(h.float())
-        if not self._per_character_readout:
-            return logits
-        n = logits.shape[0]
-        if n == 0:
-            return logits.new_empty((0, ACT_BOSS_HEADS))
-        per_char = logits.view(n, len(self._character_ids), ACT_BOSS_HEADS)
-        return per_char[torch.arange(n, device=logits.device), character_ids]
-
     def forward_prepared(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
@@ -535,31 +512,29 @@ class CriticHead(nn.Module):
         n = context.shape[0]
         if n == 0:
             return context.new_empty((0, ACT_BOSS_HEADS), dtype=torch.float32)
+        h = context
+        if len(self.readout_blocks):
+            assert self.readout_norm is not None
+            h = policy_norm(self.readout_norm, h, out_dtype=token_dtype)
+            for layer in self.readout_blocks:
+                assert isinstance(layer, FrozenLinear)
+                h = liger_swiglu(policy_linear(layer, h))
+        h_f = h.float()
         if batch.all_combat:
-            return self._apply_readout_branch(
-                context, self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat,
-                batch.character_ids, token_dtype,
+            logits = self.readout_combat(h_f)
+        elif batch.none_combat:
+            logits = self.readout_between(h_f)
+        else:
+            assert batch.is_combat is not None
+            logits = torch.where(
+                batch.is_combat[:, None],
+                self.readout_combat(h_f),
+                self.readout_between(h_f),
             )
-        if batch.none_combat:
-            return self._apply_readout_branch(
-                context, self.readout_norm_between, self.readout_blocks_between, self.readout_between,
-                batch.character_ids, token_dtype,
-            )
-        assert batch.combat_rows is not None and batch.between_rows is not None
-        combat_chars = select_rows(batch.character_ids, batch.combat_rows) if self._per_character_readout else batch.character_ids
-        between_chars = select_rows(batch.character_ids, batch.between_rows) if self._per_character_readout else batch.character_ids
-        combat_logits = self._apply_readout_branch(
-            select_rows(context, batch.combat_rows),
-            self.readout_norm_combat, self.readout_blocks_combat, self.readout_combat,
-            combat_chars, token_dtype,
-        )
-        between_logits = self._apply_readout_branch(
-            select_rows(context, batch.between_rows),
-            self.readout_norm_between, self.readout_blocks_between, self.readout_between,
-            between_chars, token_dtype,
-        )
-        out = context.new_zeros((n, ACT_BOSS_HEADS), dtype=torch.float32)
-        return out.index_copy(0, batch.combat_rows, combat_logits).index_copy(0, batch.between_rows, between_logits)
+        if not self._per_character_readout:
+            return logits
+        per_char = logits.view(n, len(self._character_ids), ACT_BOSS_HEADS)
+        return per_char[torch.arange(n, device=logits.device), batch.character_ids]
 
 
 class _ScaleGrad(torch.autograd.Function):
@@ -634,6 +609,8 @@ def bind_critic_inputs(
         if plan.uploaded is not None
         else (None if plan.transfer is None else plan.transfer.bind(device))
     )
+    if device.type == "cuda" and torch.is_grad_enabled() and uploaded is None:
+        raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab for critic inputs")
     if uploaded is not None:
         visible, enemies, rooms, order, hidden_gather = (uploaded[col] for col in columns)
     else:

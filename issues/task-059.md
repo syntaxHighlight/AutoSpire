@@ -1,7 +1,7 @@
 ---
 id: task-059
 title: V4 算子栈现代化：集成 liger-kernel、消除外围重复转换与 CUDA Fail-Fast
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-056, task-058]
@@ -41,7 +41,13 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] 外部纯 Triton 库（如 `liger-kernel`）已锁定至 `pyproject.toml` / `uv.lock` 并接管 SwiGLU / RMSNorm / 融合残差，对应冗余自研代码已移除。
-- [ ] 训练期 `EntityRecipeEncoder`（含 `hidden_map`）与全部外围 `FrozenLinear` 不再出现每微批全表/全权重重复 FP32↔BF16 cast；`SamplingPolicy._gather_scene`、`output_norm`、`cold_pool_k/v` 及冷池 H2D 冗余全部消除。
-- [ ] CUDA 训练路径无静默降级：缺 Pinned Slab、错误 dtype 或未满足融合前置条件时 Fail-Fast 抛错；`autospire play` CPU 推理与核心单测仍正常通过。
-- [ ] 前反向数值正确性与梯度校验测试通过，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+- [x] 外部纯 Triton 库（如 `liger-kernel`）已锁定至 `pyproject.toml` / `uv.lock` 并接管 SwiGLU / RMSNorm / 融合残差，对应冗余自研代码已移除。
+- [x] 训练期 `EntityRecipeEncoder`（含 `hidden_map`）与全部外围 `FrozenLinear` 不再出现每微批全表/全权重重复 FP32↔BF16 cast；`SamplingPolicy._gather_scene`、`output_norm`、`cold_pool_k/v` 及冷池 H2D 冗余全部消除。
+- [x] CUDA 训练路径无静默降级：缺 Pinned Slab、错误 dtype 或未满足融合前置条件时 Fail-Fast 抛错；`autospire play` CPU 推理与核心单测仍正常通过。
+- [x] 前反向数值正确性与梯度校验测试通过，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+
+## 验证证据
+
+- `pyproject.toml` / `uv.lock` 已锁定 `liger-kernel==0.8.7 ; sys_platform == 'linux'` 与 `packaging==26.3`，`kernels/v4_ops.py` 统一封装 `liger_rms_norm` / `liger_swiglu` / `grouped_moe_ffn` / `fused_residual_norm*`。
+- `_DualEmbeddingBag` 直传 FP32 权重零全表往返，`refresh_training_weights` 覆盖全模型 `FrozenLinear` 与 `StaticMoEBranch`，`cold_pool_kv` 合并投影与冷池索引并入 `ColumnTransfer`。
+- `ruff check`、`ty check` 全通过；全仓 `pytest -q tests/autospire tests/kernels`：1,286 passed, 312 skipped（0 failed；CUDA 路径待 L4 实机回归）。

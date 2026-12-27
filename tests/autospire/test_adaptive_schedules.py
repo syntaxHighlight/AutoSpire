@@ -13,7 +13,7 @@ from autospire.training.adaptive_schedules import (
     EpisodeStepScaleObservation,
     observe_episode_step_scales,
 )
-from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.critic_credit import CriticCreditStep, extract_credit_step_arrays
 
 
 def test_initial_state() -> None:
@@ -258,3 +258,75 @@ def test_a10_dual_boss_credit_step_advances_act_to_3_and_excludes_act3_from_macr
     obs = observe_episode_step_scales("Ironclad", 10, steps, boss_cleared=(True, True, True, True))
     assert obs.act_macro_steps == pytest.approx((40 + 44 + 42) / 3)
     assert obs.battle_steps == pytest.approx(20.0)
+
+
+def test_vectorized_observe_episode_step_scales_parity_and_credit_arrays_passthrough() -> None:
+    from collections import Counter
+
+    def _ref_observe(
+        character: str,
+        ascension: int,
+        credit_steps: tuple[CriticCreditStep, ...],
+        boss_cleared: tuple[bool, ...] | None,
+    ) -> EpisodeStepScaleObservation:
+        act_counts: Counter[int] = Counter()
+        battle_counts: Counter[int] = Counter()
+        for step in credit_steps:
+            if step.in_combat:
+                battle_counts[step.battle] += 1
+            elif 0 <= step.act <= 2:
+                act_counts[step.act] += 1
+        act_macro: float | None = None
+        if act_counts:
+            if boss_cleared is not None:
+                completed = [c for a, c in act_counts.items() if 0 <= a < len(boss_cleared) and boss_cleared[a]]
+                if completed:
+                    act_macro = sum(completed) / len(completed)
+            else:
+                act_macro = sum(act_counts.values()) / len(act_counts)
+        battle_avg = sum(battle_counts.values()) / len(battle_counts) if battle_counts else None
+        return EpisodeStepScaleObservation(character, ascension, act_macro, battle_avg)
+
+    cases: list[tuple[tuple[CriticCreditStep, ...], tuple[bool, ...] | None]] = [
+        # Empty episode
+        ((), None),
+        ((), (True, True, True, True)),
+        # Single combat step only
+        ((CriticCreditStep(0.1, True, battle=1, act=0),), None),
+        # Single non-combat step only
+        ((CriticCreditStep(0.1, False, battle=0, act=1),), None),
+        ((CriticCreditStep(0.1, False, battle=0, act=1),), (True, False, False, False)),
+        # Non-monotonic small battle IDs + boss_cleared=None
+        (
+            (
+                CriticCreditStep(0.0, False, battle=0, act=0),
+                CriticCreditStep(0.1, True, battle=2, act=0),
+                CriticCreditStep(0.2, True, battle=1, act=0),
+                CriticCreditStep(0.3, True, battle=2, act=0),
+                CriticCreditStep(0.4, False, battle=2, act=1),
+                CriticCreditStep(0.5, True, battle=5, act=1),
+                CriticCreditStep(0.6, True, battle=1, act=1),
+                CriticCreditStep(0.9, False, battle=5, act=3),
+            ),
+            None,
+        ),
+        # Non-monotonic large/negative battle IDs hitting np.unique fallback
+        (
+            (
+                CriticCreditStep(0.0, True, battle=10000, act=0),
+                CriticCreditStep(0.2, True, battle=-3, act=0),
+                CriticCreditStep(0.4, True, battle=10000, act=1),
+                CriticCreditStep(0.6, False, battle=0, act=2),
+            ),
+            (True, True, True, False),
+        ),
+    ]
+
+    for steps, cleared in cases:
+        expected = _ref_observe("Defect", 10, steps, cleared)
+        from_seq = observe_episode_step_scales("Defect", 10, steps, boss_cleared=cleared)
+        from_arr = observe_episode_step_scales(
+            "Defect", 10, extract_credit_step_arrays(steps), boss_cleared=cleared,
+        )
+        assert from_seq == expected
+        assert from_arr == expected

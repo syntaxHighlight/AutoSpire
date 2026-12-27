@@ -122,7 +122,7 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
 
 def test_project_model_is_l8_d256_v3_with_six_character_and_scene_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l8-d256-v3.yaml"
+    assert path.name == "scene-l8-d256-v4.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (256, 4)
@@ -309,7 +309,7 @@ def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
 
 
 def test_v3_model_config_scene_experts_and_validation() -> None:
-    v3_fields = read_config(_CONFIGS / "models/scene-l8-d256-v3.yaml")
+    v3_fields = read_config(_CONFIGS / "models/scene-l8-d256-v4.yaml")
     v3 = ModelConfig.from_json(v3_fields)
     assert (v3.width, v3.heads) == (256, 4)
     assert v3.actor_scene_layers == "ABCDEFGH"
@@ -351,7 +351,7 @@ def test_default_project_config_targets_v3_and_passes_rl_validation() -> None:
     from autospire.config import validate_rl_training_config
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l8-d256-v3.yaml"
+    assert defaults["model"].name == "scene-l8-d256-v4.yaml"
     assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
 
     v3_model = ModelConfig.from_json(read_config(defaults["model"]))
@@ -387,7 +387,7 @@ def test_training_defaults_to_moonlight_muon() -> None:
 
 def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l8-d256-v3.yaml"
+    assert paths["model"].name == "scene-l8-d256-v4.yaml"
     assert paths["training"].name == "rloo-64x4-g4-v3.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
@@ -520,7 +520,7 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
 
 
 def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
-    expected_models = ["scene-l8-d256-v3.yaml"]
+    expected_models = ["scene-l8-d256-v4.yaml"]
     expected_all_trainings = [
         "base.yaml",
         "rloo-64x4-g4-v3.yaml",
@@ -531,7 +531,7 @@ def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l8-d256-v3.yaml"
+    assert defaults["model"].name == "scene-l8-d256-v4.yaml"
     assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
     assert ModelConfig.from_json(read_config(defaults["model"])).logit_softcap == pytest.approx(24.0)
     g4_v3 = TrainingConfig.from_json(read_config(defaults["training"]))

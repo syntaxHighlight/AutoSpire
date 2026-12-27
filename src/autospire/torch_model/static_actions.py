@@ -18,8 +18,6 @@ from autospire.torch_model.static_buckets import (
     default_action_bucket,
 )
 
-from .action_head import score_static_scene_heads
-
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import PreparedRecipeDecision
 
@@ -50,8 +48,8 @@ def fill_static_action_scene_kinds(
     scene_kinds: Sequence[int],
     out_scene_kinds: np.ndarray,
 ) -> None:
-    """Populate per-action scene_kind IDs from decision action offsets."""
-    out_scene_kinds.fill(0)
+    """Populate per-action scene_kind IDs; fill inactive trailing padding with -1 sentinel."""
+    out_scene_kinds.fill(-1)
     for i, kind in enumerate(scene_kinds):
         s0, s1 = int(starts[i]), int(starts[i + 1])
         if s1 > s0:
@@ -103,20 +101,20 @@ def prepare_actions_direct(
 def sample_actions(
     model: SamplingPolicy, context: torch.Tensor, keys: torch.Tensor, columns: tuple[torch.Tensor, ...],
 ) -> torch.Tensor:
-    """Use the same FP32 score, Cross-Action Attention, segment normalization and strict-CDF draw as eager CUDA."""
+    """Use the same ActionHead, segment normalization and strict-CDF draw as eager CUDA."""
     from kernels._triton_actor import root_pairs, static_log_softmax_sample
 
-    pairs, arguments, starts, draws = columns[:4]
+    pairs, arguments, starts, draws, action_scene_kinds = columns[:5]
     max_choices = _sampling_width(len(draws))
+    out_dtype = model.entities.compute_dtype if context.is_cuda else torch.float32
     inputs = root_pairs(
         context, keys, model.operation_embeddings.weight, model.role_embeddings.weight,
         model.scalar_weight, model.position_weight, pairs, arguments,
+        out_dtype=out_dtype,
     )
-    action_scene_kinds = columns[4]
-    scores = score_static_scene_heads(
-        model.scene_action_heads, inputs, starts, action_scene_kinds,
+    scores = model.action_head.score_static(
+        inputs, starts, action_scene_kinds,
         max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
-        frozen_heads=model._frozen_scene_action_heads,
     )
     ordinals, selected = static_log_softmax_sample(scores, draws, starts)
     return torch.stack((ordinals.float(), selected))
