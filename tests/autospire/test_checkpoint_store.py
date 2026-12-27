@@ -1360,12 +1360,17 @@ def test_readonly_selection_matches_between_local_and_s3_while_resume_requires_a
     for fname in ("model.pt", "checkpoint.json"):
         backend.upload_file(r2.directory / fname, f"experiments/exp1/checkpoints/round-2/{fname}")
 
-    # Read-only loading (by experiment name and by explicit round) consistently selects R2 on both local and S3.
+    # Read-only loading (by experiment name, explicit round, and play) consistently selects R2 on both local and S3.
     for source in ("exp1", "exp1/round-2"):
         with open_readonly_checkpoint(source, local_root=local_root) as local_meta:
             assert local_meta.completed_rounds == 2
         with open_readonly_checkpoint(source, remote=backend, scratch_parent=tmp_path / "scratch") as s3_meta:
             assert s3_meta.completed_rounds == 2
+    assert restore_remote_checkpoint(
+        backend, "exp1", tmp_path / "play-s3", purpose="play",
+    ).metadata.completed_rounds == 2
+    play_local = checkpoint.select_latest_complete_checkpoint(exp_dir / "checkpoints", require_optimizer=False)
+    assert play_local is not None and play_local.completed_rounds == 2
 
     # Resume strictly requires all 3 files (model.pt + optimizer.pt + checkpoint.json) and selects R1 on both.
     assert checkpoint_store.latest_complete_checkpoint(exp_dir / "checkpoints").completed_rounds == 1

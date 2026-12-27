@@ -1361,3 +1361,67 @@ def test_distill_heldout_kl_bce_converges_across_teacher_and_dagger_phases(
     assert bce_p1 < bce_init
     assert kl_p2 < kl_p1
     assert bce_p2 < bce_p1
+
+
+def test_distill_rejects_three_head_student_model(tmp_path: Path) -> None:
+    """3-head models are retired for distillation students while remaining valid as frozen V2 teachers."""
+    teacher_ckpts = tmp_path / "v2-teacher" / "checkpoints"
+    teacher_meta, _ = _build_synthetic_v2_teacher_checkpoint(teacher_ckpts, completed_rounds=4, ascension=0)
+    three_head_student_cfg = _v2_teacher_model_config()
+    distill_cfg = TrainingConfig.from_json({
+        "rounds": 1,
+        "groupsPerRound": 1,
+        "groupSize": 2,
+        "trainingSeed": 7,
+        "learningRate": 0.001,
+        "differenceGradCap": 0.0,
+        "rolloutCharacters": list(_CHARACTERS),
+        "engine": {
+            "fork": str(_FORK),
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 200,
+            "timeoutSeconds": 60,
+        },
+    })
+    with pytest.raises(ValueError, match="3-head Critic models are retired"):
+        asyncio.run(distill_configured_online(
+            three_head_student_cfg,
+            distill_cfg,
+            tmp_path / "rejected-distill",
+            teacher=teacher_meta,
+            teacher_rollout_rounds=1,
+            emit=lambda _: None,
+        ))
+
+
+def test_checkpoint_receipts_allow_unchanged_first_char_during_multichar_reeval(tmp_path: Path) -> None:
+    """Same-round multi-char re-eval interrupted after an unchanged 1st char must still persist receipts."""
+    receipts: JSONObject = {
+        "CHARACTER.IRONCLAD": {
+            "status": "completed",
+            "policy_id": "p:1",
+            "round": 1,
+            "character": "CHARACTER.IRONCLAD",
+            "target_ascension": 0,
+            "attempts": 4,
+            "verified_terminal_runs": 4,
+            "wins": 2,
+        },
+    }
+    meta = save_checkpoint(
+        tmp_path / "ckpts",
+        1,
+        model_configuration={"width": 16},
+        vocabulary={"id": "v", "symbols": ["a"], "operations": ["END_TURN"], "roles": ["source"]},
+        optimizer_configuration={"learning_rate": 1e-3},
+        weights={"w": torch.zeros(1)},
+        optimizer_state={"optimizer.step": torch.tensor(1, dtype=torch.int64)},
+        optimizer_updates=1,
+        online_policy_id="p:1",
+        evaluated_round=1,
+        evaluated_openings=(("CHARACTER.IRONCLAD", 0), ("CHARACTER.SILENT", 0)),
+        evaluation_receipts=receipts,
+    )
+    assert meta.evaluation_receipts is not None
+    assert "CHARACTER.IRONCLAD" in meta.evaluation_receipts

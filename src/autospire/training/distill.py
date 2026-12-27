@@ -1136,6 +1136,11 @@ def train_distill_step(
     """Accumulate Forward-KL policy loss + masked soft-BCE critic loss over one round and step optimizer."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Distillation memory planning requires a positive byte budget")
+    if student.critic.act_boss_heads != 4:
+        raise RLOOError(
+            "3-head Critic models are retired for training and distillation students "
+            "(read-only inference / frozen --teacher only); use a 4-head V3 student model."
+        )
     if any(layer.compute_weights is None for layer in student.scene.blocks):
         student.refresh_training_weights()
 
@@ -1405,6 +1410,11 @@ async def distill_configured_online(
 
     if type(teacher_rollout_rounds) is not int or teacher_rollout_rounds < 0:
         raise ValueError("teacher_rollout_rounds must be a non-negative integer")
+    if model_config.critic.act_boss_heads != 4:
+        raise ValueError(
+            "3-head Critic models are retired for training and distillation students "
+            "(read-only inference / frozen --teacher only); use a 4-head V3 student model."
+        )
 
     options = configuration.rloo_options
     memory_budget_mib = configuration.training_memory_budget_mib

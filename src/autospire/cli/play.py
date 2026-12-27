@@ -402,7 +402,8 @@ def _run_play(args: argparse.Namespace) -> int:
     from autospire.engine.native import load_native_extension
     from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.storage import S3Backend, parse_storage, validate_experiment_name
-    from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
+    from autospire.training.checkpoint import CheckpointError, select_latest_complete_checkpoint
+    from autospire.training.checkpoint_store import restore_remote_checkpoint
     from autospire.training.evaluate import load_sampling_policy
 
     fork = Path("vendor/spire-sim")
@@ -417,7 +418,9 @@ def _run_play(args: argparse.Namespace) -> int:
             metadata = restore_remote_checkpoint(S3Backend(loc), experiment, restore_root, purpose="play").metadata
         else:
             ckpt_root = resolve_local_play_checkpoint(args.checkpoint, loc)
-            metadata = latest_complete_checkpoint(ckpt_root)
+            metadata = select_latest_complete_checkpoint(ckpt_root, require_optimizer=False)
+            if metadata is None:
+                raise CheckpointError(f"No readable checkpoint in {ckpt_root}")
 
         vocab = InstalledVocabulary.load(ext, Path("."), fork)
         model = load_sampling_policy(metadata, vocab, device=torch.device(args.device))

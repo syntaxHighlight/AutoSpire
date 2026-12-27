@@ -396,16 +396,20 @@ def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
     ):
         args = build_parser().parse_args(argv)
         seen_rounds: list[int] = []
-        from autospire.training.checkpoint_store import latest_complete_checkpoint as real_latest
+        from autospire.training.checkpoint import select_latest_complete_checkpoint as real_select
 
-        def _capture_latest(directory: Path, *, sink: list[int] = seen_rounds) -> object:
-            meta = real_latest(directory)
+        def _capture_select(
+            directory: Path, *, require_optimizer: bool = True, sink: list[int] = seen_rounds,
+        ) -> object:
+            assert not require_optimizer
+            meta = real_select(directory, require_optimizer=require_optimizer)
+            assert meta is not None
             sink.append(meta.completed_rounds)
             return meta
 
         with (
             patch("autospire.engine.native.load_native_extension", return_value=ext),
-            patch("autospire.training.checkpoint_store.latest_complete_checkpoint", side_effect=_capture_latest),
+            patch("autospire.training.checkpoint.select_latest_complete_checkpoint", side_effect=_capture_select),
             patch.object(InstalledVocabulary, "load", return_value=installed_vocab),
             patch("autospire.cli.play.make_play_server") as server,
         ):

@@ -448,7 +448,7 @@ def restore_remote_checkpoint(
     if os.path.lexists(local_dir):
         raise CheckpointError(f"Restore destination already exists: {local_dir}")
     prefix = _remote_checkpoint_prefix(experiment)
-    required = _READONLY_FILES_SET if purpose == "weights" else _CHECKPOINT_FILES_SET
+    required = _READONLY_FILES_SET if purpose in ("weights", "play") else _CHECKPOINT_FILES_SET
     chosen: int | None = None
     if round_number is not None:
         if type(round_number) is not int or round_number < 0:

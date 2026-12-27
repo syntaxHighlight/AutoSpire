@@ -450,26 +450,8 @@ def _validate_receipts(
         return
     if policy_id is None or not receipts:
         raise CheckpointError("Only a pending policy evaluation can carry receipts")
-    if evaluated == completed:
-        if evaluated_openings is None:
-            raise CheckpointError("Only a pending policy evaluation can carry receipts")
-        completed_keys = {
-            (char.strip().upper().removeprefix("CHARACTER."), asc)
-            for char, asc in evaluated_openings
-        }
-        has_new_opening = False
-        for report in receipts.values():
-            if not isinstance(report, dict):
-                continue
-            char_val = report.get("character")
-            asc_val = report.get("target_ascension")
-            if isinstance(char_val, str) and type(asc_val) is int:
-                key = (char_val.strip().upper().removeprefix("CHARACTER."), asc_val)
-                if key not in completed_keys:
-                    has_new_opening = True
-                    break
-        if not has_new_opening:
-            raise CheckpointError("Only a pending policy evaluation can carry receipts")
+    if evaluated == completed and evaluated_openings is None:
+        raise CheckpointError("Only a pending policy evaluation can carry receipts")
     for report in receipts.values():
         if (not isinstance(report, dict) or report.get("status") != "completed"
                 or report.get("policy_id") != policy_id or report.get("round") != completed):

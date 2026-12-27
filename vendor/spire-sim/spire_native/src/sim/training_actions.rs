@@ -522,14 +522,17 @@ fn end_turn_outcome_is_uncertain(
 
     // Lightning/Dark/Glass orb passives fire at end of player turn before enemies attack.
     // Lightning chooses a random target; only mark uncertain if passive damage could down an enemy.
+    // GoldPlatedCables fires the front (slot 0) orb passive an extra time.
     let focus = combat.player_power_amount(PowerKind::Focus);
+    let cables = combat.relics.owns(RelicKind::GoldPlatedCables);
     let mut max_end_turn_orb_dmg = 0i32;
     let mut has_glass = false;
-    for orb in &combat.player.orbs.slots {
+    for (idx, orb) in combat.player.orbs.slots.iter().enumerate() {
+        let triggers = if cables && idx == 0 { 2 } else { 1 };
         match orb {
             Orb::Lightning => {
                 max_end_turn_orb_dmg =
-                    max_end_turn_orb_dmg.saturating_add((3 + focus).max(0));
+                    max_end_turn_orb_dmg.saturating_add((3 + focus).max(0).saturating_mul(triggers));
             }
             Orb::Glass { .. } => {
                 has_glass = true;
@@ -595,20 +598,29 @@ pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> E
         };
     }
 
+    let initial_block_zero = combat.player.block == 0;
     let mut rem_block = combat.player.block.max(0);
     // Deterministic end-of-player-turn block gains before enemy attacks.
+    // Orichalcum / FakeOrichalcum arm on the turn-end-start block==0 snapshot BEFORE other grants.
     let focus = combat.player_power_amount(PowerKind::Focus);
+    let cables = combat.relics.owns(RelicKind::GoldPlatedCables);
     let frost_passive = (2 + focus).max(0);
-    for orb in &combat.player.orbs.slots {
+    for (idx, orb) in combat.player.orbs.slots.iter().enumerate() {
         if matches!(orb, Orb::Frost) {
-            rem_block = rem_block.saturating_add(frost_passive);
+            let triggers = if cables && idx == 0 { 2 } else { 1 };
+            rem_block = rem_block.saturating_add(frost_passive.saturating_mul(triggers));
         }
     }
     let metallicize = combat.player_power_amount(PowerKind::Metallicize).max(0);
     let plating = combat.player_power_amount(PowerKind::Plating).max(0);
     rem_block = rem_block.saturating_add(metallicize).saturating_add(plating);
-    if rem_block == 0 && combat.relics.owns(RelicKind::Orichalcum) {
-        rem_block = rem_block.saturating_add(6);
+    if initial_block_zero {
+        if combat.relics.owns(RelicKind::Orichalcum) {
+            rem_block = rem_block.saturating_add(6);
+        }
+        if combat.relics.owns(RelicKind::FakeOrichalcum) {
+            rem_block = rem_block.saturating_add(3);
+        }
     }
 
     let mut rem_wuppy_hp = public_wuppy_hp(combat);
