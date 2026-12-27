@@ -362,20 +362,22 @@ class MoonlightOptimizer:
                 for key, value in state.items():
                     if isinstance(value, torch.Tensor):
                         tensors[f"adamw.{name}.{key}"] = value.detach()
-        if training_checkpoint and self._expert_keys:
+        if self._expert_keys:
             # Separate per-(branch, expert_group, expert_name) presence and local step vectors
-            # survive loss of every slot for an active expert while allowing asymmetric branch updates.
+            # survive loss of every slot for an active expert while allowing asymmetric branch updates,
+            # and keep local steps lossless across debug rollbacks for bias-free pure-Muon experts.
             active = {
                 key for name, key in self._expert_by_name.items()
                 if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors
             }
-            tensors[_ACTIVE_EXPERTS] = torch.tensor(
-                [key in active for key in self._expert_keys], dtype=torch.bool,
-            )
             tensors[_EXPERT_STEPS] = torch.tensor(
                 [self._expert_steps[key] if key in active else 0 for key in self._expert_keys],
                 dtype=torch.int64,
             )
+            if training_checkpoint:
+                tensors[_ACTIVE_EXPERTS] = torch.tensor(
+                    [key in active for key in self._expert_keys], dtype=torch.bool,
+                )
         return tensors
 
     def _validate_slots(
@@ -386,30 +388,44 @@ class MoonlightOptimizer:
         active: set[ExpertKey] = set()
         counts: dict[ExpertKey | None, int] = {None: step}
         restored_expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
-        if training_checkpoint and self._expert_keys:
+        has_explicit_expert_steps = False
+        if self._expert_keys:
             keys = self._expert_keys
-            mask = remaining.pop(_ACTIVE_EXPERTS, None)
-            if mask is None or mask.dtype != torch.bool or mask.shape != (len(keys),):
-                raise OptimizerConfigError(f"Expected {_ACTIVE_EXPERTS} to be a boolean vector for {keys}")
-            step_vec = remaining.pop(_EXPERT_STEPS, None)
-            if step_vec is None or step_vec.dtype != torch.int64 or step_vec.shape != (len(keys),):
-                raise OptimizerConfigError(f"Expected {_EXPERT_STEPS} to be an int64 vector for {keys}")
-            for key, used, local_step in zip(keys, mask.tolist(), step_vec.tolist(), strict=True):
-                if not used:
-                    if local_step != 0:
+            if training_checkpoint:
+                mask = remaining.pop(_ACTIVE_EXPERTS, None)
+                if mask is None or mask.dtype != torch.bool or mask.shape != (len(keys),):
+                    raise OptimizerConfigError(f"Expected {_ACTIVE_EXPERTS} to be a boolean vector for {keys}")
+                step_vec = remaining.pop(_EXPERT_STEPS, None)
+                if step_vec is None or step_vec.dtype != torch.int64 or step_vec.shape != (len(keys),):
+                    raise OptimizerConfigError(f"Expected {_EXPERT_STEPS} to be an int64 vector for {keys}")
+                for key, used, local_step in zip(keys, mask.tolist(), step_vec.tolist(), strict=True):
+                    if not used:
+                        if local_step != 0:
+                            raise OptimizerConfigError(
+                                f"Checkpoint {_EXPERT_STEPS} for {key} must be 0 when inactive, got {local_step}"
+                            )
+                        continue
+                    if not step:
+                        raise OptimizerConfigError(f"Unexpected {_ACTIVE_EXPERTS} at optimizer.step=0")
+                    if not 1 <= local_step <= step:
                         raise OptimizerConfigError(
-                            f"Checkpoint {_EXPERT_STEPS} for {key} must be 0 when inactive, got {local_step}"
+                            f"Checkpoint {_EXPERT_STEPS} for {key} is {local_step}, expected in [1, {step}]"
                         )
-                    continue
-                if not step:
-                    raise OptimizerConfigError(f"Unexpected {_ACTIVE_EXPERTS} at optimizer.step=0")
-                if not 1 <= local_step <= step:
-                    raise OptimizerConfigError(
-                        f"Checkpoint {_EXPERT_STEPS} for {key} is {local_step}, expected in [1, {step}]"
-                    )
-                active.add(key)
-                counts[key] = local_step
-                restored_expert_steps[key] = local_step
+                    active.add(key)
+                    counts[key] = local_step
+                    restored_expert_steps[key] = local_step
+                has_explicit_expert_steps = True
+            elif _EXPERT_STEPS in remaining:
+                step_vec = remaining.pop(_EXPERT_STEPS)
+                if step_vec.dtype != torch.int64 or step_vec.shape != (len(keys),):
+                    raise OptimizerConfigError(f"Expected {_EXPERT_STEPS} to be an int64 vector for {keys}")
+                for key, local_step in zip(keys, step_vec.tolist(), strict=True):
+                    if not 0 <= local_step <= step:
+                        raise OptimizerConfigError(
+                            f"Checkpoint {_EXPERT_STEPS} for {key} is {local_step}, expected in [0, {step}]"
+                        )
+                    restored_expert_steps[key] = local_step
+                has_explicit_expert_steps = True
 
         groups: list[_SlotGroup] = []
         for name, param in self._name_to_param.items():
@@ -446,7 +462,7 @@ class MoonlightOptimizer:
                     required = "finite and nonnegative" if second_moment else "finite"
                     raise OptimizerConfigError(f"Expected {key} to be {required}")
                 values[slot] = value
-            if not training_checkpoint and expert_key is not None:
+            if not training_checkpoint and not has_explicit_expert_steps and expert_key is not None:
                 if not muon:
                     restored_expert_steps[expert_key] = local
                 elif restored_expert_steps[expert_key] == 0:

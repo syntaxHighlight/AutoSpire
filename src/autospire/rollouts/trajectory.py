@@ -41,13 +41,22 @@ def _count(value: JSONValue, name: str) -> int:
 class ArchiveOutcome:
     result: str
     source: str
+    cleared_act3_first_boss: bool = False
+
+    def __post_init__(self) -> None:
+        if self.result == "victory" and not self.cleared_act3_first_boss:
+            object.__setattr__(self, "cleared_act3_first_boss", True)
 
     @property
     def victory_score(self) -> int:
         return int(self.result == "victory")
 
     def to_json(self) -> JSONObject:
-        return {"result": self.result, "outcome_source": self.source}
+        return {
+            "result": self.result,
+            "outcome_source": self.source,
+            "cleared_act3_first_boss": self.cleared_act3_first_boss,
+        }
 
 
 ACT_PROGRESS_WEIGHTS = (1.0, 1.5, 2.0)

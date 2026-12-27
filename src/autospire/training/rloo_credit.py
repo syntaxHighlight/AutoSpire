@@ -26,8 +26,8 @@ from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
     CreditStepArrays,
-    _boss_weights_for_heads,
-    _normalize_boss_cleared,
+    _boss_weights_for_4heads,
+    _normalize_boss_cleared_4,
     extract_credit_step_arrays,
     macro_step_gae_targets_numpy,
     policy_advantages_v2_numpy,
@@ -72,12 +72,10 @@ def _ev_from_moments(
     return explained_variance_from_moments(target_centered_sq, residual_centered_sq, count)
 
 
-def critic_report_stat_width(num_heads: int) -> int:
-    if num_heads == 3:
-        return 21
+def critic_report_stat_width(num_heads: int = 4) -> int:
     if num_heads == 4:
         return 26
-    raise ValueError(f"Unsupported critic head count: {num_heads}")
+    raise ValueError(f"Unsupported critic head count: {num_heads} (RL training requires 4-head V3 critic)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,12 +193,12 @@ class _RoundCriticStats:
     between_causal_beta: float | None
     mean_abs_advantage: float | None
     nonzero_advantage_fraction: float | None
-    num_heads: int = 3
+    num_heads: int = 4
     effective_critic_lambda: float | None = None
     effective_combat_lambda: float | None = None
 
 
-def _empty_round_stats(num_heads: int = 3) -> _RoundCriticStats:
+def _empty_round_stats(num_heads: int = 4) -> _RoundCriticStats:
     return _RoundCriticStats(
         combat_count=0,
         between_count=0,
@@ -228,7 +226,7 @@ def _infer_num_heads(blocks: Sequence[_Block], credit: _RoundCredit) -> int:
     for block in blocks:
         if isinstance(block.episode, PreparedEpisode) and block.episode.index in credit.macro_targets:
             return int(credit.macro_targets[block.episode.index].shape[1])
-    return 3
+    return 4
 
 
 def _build_critic_report_host(
@@ -268,8 +266,8 @@ def _build_critic_report_host(
         else:
             sel = pos_arr
 
-        boss_w = _boss_weights_for_heads(data.value_weights.boss, num_heads)
-        outcomes = _normalize_boss_cleared(data.boss_cleared, num_heads)
+        boss_w = _boss_weights_for_4heads(data.value_weights.boss)
+        outcomes = _normalize_boss_cleared_4(data.boss_cleared)
 
         dst = mat_host[cursor:cursor + m]
         dst[:, 0:num_heads] = ep_targets[sel]
@@ -294,9 +292,9 @@ def _critic_value_report(
     *,
     batch_index: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    if logits.ndim != 2 or logits.shape[1] not in (3, 4):
-        raise RLOOError(f"Invalid Critic logits shape {tuple(logits.shape)}, expected (N, 3 or 4)")
-    num_heads = int(logits.shape[1])
+    if logits.ndim != 2 or logits.shape[1] != 4:
+        raise RLOOError(f"Invalid Critic logits shape {tuple(logits.shape)}, expected (N, 4)")
+    num_heads = 4
     if len(head_scales) < num_heads:
         raise RLOOError(f"Expected at least {num_heads} head_scales, got {len(head_scales)}")
 
@@ -394,12 +392,10 @@ def _resolve_episode_lambdas(
         critic_lam = float(critic_lambdas[key])
     elif data.critic_lambda is not None:
         critic_lam = float(data.critic_lambda)
-    elif adaptive_schedules is not None and key is not None:
-        critic_lam = adaptive_schedules.effective_critic_lambda_for(
-            key[0], key[1], explicit=options.critic_lambda,
-        )
     elif options.critic_lambda is not None:
         critic_lam = float(options.critic_lambda)
+    elif adaptive_schedules is not None and key is not None:
+        critic_lam = adaptive_schedules.effective_critic_lambda_for(key[0], key[1], explicit=None)
     else:
         critic_lam = AdaptiveScheduleState.initial().effective_critic_lambda_for("", 0)
 
@@ -407,12 +403,10 @@ def _resolve_episode_lambdas(
         combat_lam = float(combat_lambdas[key])
     elif data.combat_lambda is not None:
         combat_lam = float(data.combat_lambda)
-    elif adaptive_schedules is not None and key is not None:
-        combat_lam = adaptive_schedules.effective_combat_lambda_for(
-            key[0], key[1], explicit=options.combat_lambda,
-        )
     elif options.combat_lambda is not None:
         combat_lam = float(options.combat_lambda)
+    elif adaptive_schedules is not None and key is not None:
+        combat_lam = adaptive_schedules.effective_combat_lambda_for(key[0], key[1], explicit=None)
     else:
         combat_lam = AdaptiveScheduleState.initial().effective_combat_lambda_for("", 0)
 
@@ -447,11 +441,11 @@ class _RoundCredit:
                 f"out of {q_np.size} ({len(q_np)} rows)"
             )
         q_f64 = np.asarray(q_np, dtype=np.float64)
-        if q_f64.ndim != 2 or q_f64.shape[1] not in (3, 4):
+        if q_f64.ndim != 2 or q_f64.shape[1] != 4:
             raise RLOOError(
-                f"Invalid frozen critic predictions: shape {q_f64.shape}, expected (N, 3 or 4)"
+                f"Invalid frozen critic predictions: shape {q_f64.shape}, expected (N, 4)"
             )
-        num_heads = int(q_f64.shape[1])
+        num_heads = 4
         critic_blocks = [
             block for block in blocks
             if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None
@@ -524,7 +518,7 @@ class _RoundCredit:
             all_adv[offset:end] = adv_ep
             all_targets[offset:end] = targets_ep
             all_masks[offset:end] = masks_ep
-            outcomes = _normalize_boss_cleared(data.boss_cleared, num_heads)
+            outcomes = _normalize_boss_cleared_4(data.boss_cleared)
             for h in range(num_heads):
                 act_match = (step_arr.act >= 2) if h == 3 else (step_arr.act == h)
                 cnt_h = int(np.count_nonzero(masks_ep[:, h] & act_match))
@@ -666,10 +660,10 @@ def _frozen_credit(
                     requests, critic_inputs=private, visible_round=visible_round,
                     compare_visible=debug_validation, prepared=prepared,
                 )
-                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] not in (3, 4):
+                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] != 4:
                     raise RLOOError(
                         f"Invalid frozen critic predictions: shape {tuple(logits.shape)}, "
-                        f"expected ({len(private)}, 3 or 4) at critic batch {idx}"
+                        f"expected ({len(private)}, 4) at critic batch {idx}"
                     )
                 if expected_heads is None:
                     expected_heads = int(logits.shape[1])

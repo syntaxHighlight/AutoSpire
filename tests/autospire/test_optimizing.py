@@ -426,6 +426,106 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
     assert restored_opt.expert_steps[("critic", "character_experts", "Silent")] == 1
 
 
+def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_local_steps() -> None:
+    """#21 + test quality: real bias-free pure-Muon FFN experts preserve local step counts across rollback and resume."""
+    from unittest.mock import patch
+
+    from autospire.training._support import _optimizer, _training_optimizer_state
+    from autospire.training.rloo_math import RLOOError
+    from autospire.training.rloo_update import _publish_update
+
+    class _BiasFreeSparseExpertFFN(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Module()
+            self.scene.shared = nn.Linear(4, 4, bias=False)
+            self.scene.character_experts = nn.ModuleDict({
+                "Ironclad": nn.Linear(4, 4, bias=False),
+                "Silent": nn.Linear(4, 4, bias=False),
+                "Defect": nn.Linear(4, 4, bias=False),
+            })
+
+        def forward(self, x: torch.Tensor, character: str) -> torch.Tensor:
+            return self.scene.shared(x) + self.scene.character_experts[character](x)
+
+        def clear_compute_weights(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def refresh_training_weights(self) -> None:
+            pass
+
+    cfg = _optimizer_settings({"learningRate": 0.02, "weightDecay": 0.01})
+    torch.manual_seed(77)
+    model = _BiasFreeSparseExpertFFN()
+    opt = make_optimizer(model, cfg)
+    # Confirm every parameter is pure Muon (no AdamW bias params).
+    assert opt.adamw is None and opt.muon is not None
+
+    x1 = torch.tensor([[1.0, -0.5, 0.25, 0.75]])
+    x2 = torch.tensor([[-0.25, 0.5, -1.0, 0.5]])
+    x3 = torch.tensor([[0.3, 0.7, -0.2, -0.6]])
+
+    # Step 1: Ironclad primary + Silent auxiliary sample -> both activate (local step 1 each), Defect stays 0.
+    opt.zero_grad()
+    (model(x1, "Ironclad").pow(2).sum() + 0.5 * model(x1, "Silent").pow(2).sum()).backward()
+    opt.step()
+
+    # Step 2: Only Ironclad activates -> global step=2, Ironclad=2, Silent=1, Defect=0.
+    opt.zero_grad()
+    model(x2, "Ironclad").pow(2).sum().backward()
+    opt.step()
+
+    iron_key = ("actor", "character_experts", "Ironclad")
+    silent_key = ("actor", "character_experts", "Silent")
+    defect_key = ("actor", "character_experts", "Defect")
+    assert opt.step_count == 2
+    assert opt.expert_steps == {iron_key: 2, silent_key: 1, defect_key: 0}
+
+    # 1. Debug rollback on failed Step 3 must restore ALL weights, slots, AND pure-Muon local expert steps.
+    saved_weights = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    saved_slots = opt.state_tensors()
+    real_step = opt.step
+
+    def corrupt_step() -> None:
+        real_step()
+        with torch.no_grad():
+            model.scene.shared.weight.fill_(float("nan"))
+
+    opt.zero_grad()
+    (model(x3, "Ironclad").pow(2).sum() + model(x3, "Silent").pow(2).sum()).backward()
+    with (
+        patch.object(opt, "step", side_effect=corrupt_step),
+        pytest.raises(RLOOError, match="Nonfinite RLOO optimizer update"),
+    ):
+        _publish_update(model, opt, debug_validation=True)  # type: ignore[arg-type]
+
+    assert opt.step_count == 2
+    assert opt.expert_steps == {iron_key: 2, silent_key: 1, defect_key: 0}
+    for k, v in model.state_dict().items():
+        torch.testing.assert_close(v, saved_weights[k], rtol=0, atol=0)
+    torch.testing.assert_close(opt.state_tensors(), saved_slots, rtol=0, atol=0)
+
+    # 2. Checkpoint save/restore matches continuous training bit-for-bit on the next real step.
+    ckpt_state = _training_optimizer_state(model, opt)
+    resumed_model = _BiasFreeSparseExpertFFN()
+    resumed_model.load_state_dict(model.state_dict())
+    resumed_opt = _optimizer(resumed_model, cfg, ckpt_state, expected_updates=2)
+    assert resumed_opt.expert_steps == opt.expert_steps
+
+    for m, o in ((model, opt), (resumed_model, resumed_opt)):
+        o.zero_grad()
+        (m(x3, "Ironclad").pow(2).sum() + m(x3, "Silent").pow(2).sum()).backward()
+        o.step()
+
+    assert resumed_opt.expert_steps == opt.expert_steps == {iron_key: 3, silent_key: 2, defect_key: 0}
+    torch.testing.assert_close(resumed_model.state_dict(), model.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        _training_optimizer_state(resumed_model, resumed_opt),
+        _training_optimizer_state(model, opt),
+        rtol=0, atol=0,
+    )
+
+
 def test_moonlight_dynamic_lr_scale_composes_with_warmup_schedule_and_critic_multiplier() -> None:
     class _ActorCritic(nn.Module):
         def __init__(self) -> None:

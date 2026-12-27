@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 LAMBDA_MIN = 0.92
 LAMBDA_MAX = 0.995
 
-_REQUIRED_STATE_KEYS = frozenset(
+_STATE_KEYS = frozenset(
     {
         "diffCosEma",
         "diffConflictEma",
@@ -24,15 +24,10 @@ _REQUIRED_STATE_KEYS = frozenset(
         "progressBetaEma",
         "criticEvEma",
         "criticEvPeak",
-    }
-)
-_OPTIONAL_STATE_KEYS = frozenset(
-    {
         "actMacroStepsEma",
         "battleStepsEma",
     }
 )
-_STATE_KEYS = _REQUIRED_STATE_KEYS | _OPTIONAL_STATE_KEYS
 
 type StepScaleTable = tuple[tuple[tuple[str, int], float], ...]
 
@@ -76,8 +71,6 @@ def _as_progress_beta_tuple(value: JSONValue, *, field_name: str) -> tuple[float
 
 
 def _as_step_scale_table(value: JSONValue, *, field_name: str) -> StepScaleTable:
-    if value is None:
-        return ()
     if not isinstance(value, dict):
         raise ValueError(f"{field_name} must be a JSON object mapping '<character>:<ascension>' to positive numbers")
     parsed: dict[tuple[str, int], float] = {}
@@ -424,7 +417,7 @@ class AdaptiveScheduleState:
         unknown = sorted(set(data) - _STATE_KEYS)
         if unknown:
             raise ValueError(f"Unknown adaptive schedule state keys: {', '.join(unknown)}")
-        missing = sorted(_REQUIRED_STATE_KEYS - set(data))
+        missing = sorted(_STATE_KEYS - set(data))
         if missing:
             raise ValueError(f"Missing adaptive schedule state keys: {', '.join(missing)}")
         return cls(
@@ -439,9 +432,9 @@ class AdaptiveScheduleState:
             critic_ev_ema=_as_finite_float(data["criticEvEma"], field_name="criticEvEma"),
             critic_ev_peak=_as_finite_float(data["criticEvPeak"], field_name="criticEvPeak"),
             act_macro_steps_ema=_as_step_scale_table(
-                data.get("actMacroStepsEma"), field_name="actMacroStepsEma"
+                data["actMacroStepsEma"], field_name="actMacroStepsEma"
             ),
             battle_steps_ema=_as_step_scale_table(
-                data.get("battleStepsEma"), field_name="battleStepsEma"
+                data["battleStepsEma"], field_name="battleStepsEma"
             ),
         )

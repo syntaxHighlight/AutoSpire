@@ -130,30 +130,32 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_is_l8_d384_v2_with_six_character_experts() -> None:
+def test_project_model_is_l8_d256_v3_with_six_character_and_scene_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l8-d384-v2.yaml"
+    assert path.name == "scene-l8-d256-v3.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
-    assert (model.width, model.heads) == (384, 6)
+    assert (model.width, model.heads) == (256, 4)
     assert model.precision == "bfloat16"
-    assert model.critic.layers == 4
+    assert model.critic.layers == 3
     assert model.critic.readout_layers == 1
+    assert model.critic.act_boss_heads == 4
+    assert model.critic.domain_readouts is True
     assert model.actor_scene_layers == "ABCDEFGH"
-    assert model.successor_scene_layers == "I"
+    assert model.successor_scene_layers == ""
+    assert not model.has_successor_head
+    assert model.scene_action_heads is True
     assert model.logit_softcap == 24.0
     assert model.noncombat_map_depth == 5
-    expected_model = {
-        **model_fields,
-        "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}",
-    }
     assert model.character_experts is not None
     assert model.character_experts.layers == "ABCDEFGH"
-    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (384, 640)
+    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (256, 384)
     assert model.character_experts.characters == _ALL_CHARACTERS
-    expected_model["characterExperts"] = model.character_experts.to_json()
-    expected_model["critic"] = model.critic.to_json()
-    assert model.to_json() == expected_model
+    assert model.scene_experts is not None
+    assert model.scene_experts.layers == "ABCDEFGH"
+    assert model.scene_experts.expert_width == 256
+    assert model.scene_experts.scenes == ("combat", "card_select", "map", "meta")
+    assert ModelConfig.from_json(model.to_json()) == model
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
@@ -359,6 +361,8 @@ def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> N
         ({"layers": "CC", "expertWidth": 32}, "distinct uppercase"),
         ({"layers": "A", "expertWidth": 0}, "expertWidth"),
         ({"layers": "A", "expertWidth": 32, "scenes": []}, "nonempty"),
+        ({"layers": "A", "expertWidth": 32, "scenes": ["combat"]}, "cover all 4 scenes"),
+        ({"layers": "A", "expertWidth": 32, "scenes": ["combat", "map"]}, "cover all 4 scenes"),
         ({"layers": "A", "expertWidth": 32, "scenes": ["combat", "combat"]}, "distinct"),
         ({"layers": "A", "expertWidth": 32, "scenes": ["bogus"]}, "known scene"),
         ({"layers": "A", "expertWidth": 32, "extra": 1}, "Unknown sceneExperts"),
@@ -373,6 +377,33 @@ def test_v3_model_config_scene_experts_critic_and_successor_free_schedule() -> N
         ModelConfig.from_json({**base, "critic": {"layers": 1, "domainReadouts": "yes"}})
     with pytest.raises(ValueError, match="sceneActionHeads"):
         ModelConfig.from_json({**base, "sceneActionHeads": 1})
+
+
+def test_default_project_config_targets_v3_distill_caps_a9_and_rl_validation_guards() -> None:
+    from autospire.config import RLOOError, validate_rl_training_config
+
+    defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
+    assert defaults["model"].name == "scene-l8-d256-v3.yaml"
+    assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
+
+    v3_model = ModelConfig.from_json(read_config(defaults["model"]))
+    v3_training = TrainingConfig.from_json(read_config(defaults["training"]))
+    validate_rl_training_config(v3_model, v3_training)
+
+    distill_cfg = TrainingConfig.from_json(read_config(_CONFIGS / "training/distill-v3.yaml"))
+    assert distill_cfg.curriculum is not None
+    assert distill_cfg.curriculum.max_ascension == 9
+
+    # 3-head V2 model is rejected for RL training (read-only inference / frozen teacher only).
+    v2_model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v2.yaml"))
+    assert v2_model.critic.act_boss_heads == 3
+    with pytest.raises(RLOOError, match="4-head V3 critic"):
+        validate_rl_training_config(v2_model, v3_training)
+
+    # Successor-free 4-head model with differenceGradCap > 0 is rejected statically.
+    bad_diff = TrainingConfig.from_json({**_base_training_fields(), "differenceGradCap": 0.2})
+    with pytest.raises(RLOOError, match="SuccessorHead"):
+        validate_rl_training_config(v3_model, bad_diff)
 
 
 def test_training_defaults_to_moonlight_muon() -> None:
@@ -397,10 +428,10 @@ def test_training_defaults_to_moonlight_muon() -> None:
     }
 
 
-def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> None:
+def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l8-d384-v2.yaml"
-    assert paths["training"].name == "rloo-64x4-g4-v2.yaml"
+    assert paths["model"].name == "scene-l8-d256-v3.yaml"
+    assert paths["training"].name == "rloo-64x4-g4-v3.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -413,23 +444,24 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.rollout.concurrency == 256
     assert config.rollout.batch_size == 64
     assert config.rollout.work_limit == 131_072
-    assert config.rloo_options.ppo_epochs == 1
-    assert config.optimizer.learning_rate == pytest.approx(0.00075)
-    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.5)
+    assert config.rloo_options.ppo_epochs == 2
+    assert config.rloo_options.target_kl == pytest.approx(0.02)
+    assert config.optimizer.learning_rate == pytest.approx(0.0006)
+    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.0)
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
     assert config.optimizer.decay_updates is None
     assert config.optimizer.min_learning_rate_ratio is None
-    assert config.rloo_options.critic_lambda == pytest.approx(0.985)
-    assert config.rloo_options.combat_lambda == pytest.approx(0.985)
+    assert config.rloo_options.critic_lambda is None
+    assert config.rloo_options.combat_lambda is None
     assert config.rloo_options.combat_terminal_mix == pytest.approx(0.15)
     assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
     assert config.rloo_options.critic_trunk_grad_scale == pytest.approx(0.5)
-    assert config.rloo_options.difference_grad_cap == pytest.approx(0.2)
-    assert config.rloo_options.difference_min_cold_start_rounds == 128
-    assert config.rloo_options.difference_anneal_rounds == 256
+    assert config.rloo_options.difference_grad_cap == pytest.approx(0.0)
+    assert config.rloo_options.difference_enabled is False
+    assert config.adaptive_lr is not None and config.adaptive_lr.enabled is True
 
 
 @pytest.mark.parametrize(("key", "value"), [
@@ -558,8 +590,8 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l8-d384-v2.yaml"
-    assert defaults["training"].name == "rloo-64x4-g4-v2.yaml"
+    assert defaults["model"].name == "scene-l8-d256-v3.yaml"
+    assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
     ModelConfig.from_json(read_config(defaults["model"]))
     TrainingConfig.from_json(read_config(defaults["training"]))
 

@@ -22,7 +22,6 @@ DEFAULT_MAX_GRAD_NORM = 1.2
 DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
 DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
 DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
-DEFAULT_FLOOR_ANNEAL_THRESHOLD = 0.45
 DEFAULT_EFFICIENCY_PENALTY = 0.0
 DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
 DEFAULT_SCENE_ENCODER_EMA_DECAY = 0.98
@@ -414,6 +413,12 @@ class SceneExpertsConfig:
                 )
             seen.add(trimmed)
             canonical.append(trimmed)
+        missing_scenes = tuple(scene for scene in DEFAULT_SCENE_EXPERT_SCENES if scene not in seen)
+        if missing_scenes:
+            raise ValueError(
+                f"sceneExperts.scenes must cover all 4 scenes {DEFAULT_SCENE_EXPERT_SCENES}; "
+                f"missing: {', '.join(missing_scenes)}"
+            )
         object.__setattr__(self, "scenes", tuple(canonical))
 
     @classmethod
@@ -1081,7 +1086,6 @@ class RLOOOptions:
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
-    floor_anneal_threshold: float = DEFAULT_FLOOR_ANNEAL_THRESHOLD
     scene_encoder_ema_decay: float = DEFAULT_SCENE_ENCODER_EMA_DECAY
     difference_conflict_threshold: float = DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD
     advantage_norm_floor: float | None = DEFAULT_ADVANTAGE_NORM_FLOOR
@@ -1104,8 +1108,6 @@ class RLOOOptions:
             or not 0 <= self.critic_lambda <= 1
         ):
             raise RLOOError("criticLambda must be in [0, 1]")
-        if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
-            raise RLOOError("floorAnnealThreshold must be in [0, 1]")
         if not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX:
             raise RLOOError("differenceGradCap must be finite and nonnegative")
         if self.difference_min_cold_start_rounds is not None and (
@@ -1306,3 +1308,32 @@ class TrainingConfig:
 
     def optimizer_configuration(self) -> JSONObject:
         return self.optimizer.to_json()
+
+
+def validate_rl_training_config(model_config: ModelConfig, configuration: TrainingConfig) -> None:
+    """Validate static compatibility between model architecture and RL training options before collector startup."""
+    if model_config.critic.act_boss_heads != 4:
+        raise RLOOError(
+            "RL training requires a 4-head V3 critic (critic.actBossHeads=4); "
+            "3-head V2 models only support read-only inference or frozen distillation teacher "
+            "via 'autospire distill --teacher'"
+        )
+    if model_config.scene_experts is not None and set(model_config.scene_experts.scenes) != _KNOWN_SCENES:
+        missing = ", ".join(s for s in DEFAULT_SCENE_EXPERT_SCENES if s not in model_config.scene_experts.scenes)
+        raise RLOOError(
+            f"sceneExperts.scenes must cover all 4 scenes {DEFAULT_SCENE_EXPERT_SCENES}; missing: {missing}"
+        )
+    if not model_config.has_successor_head and configuration.rloo_options.difference_enabled:
+        raise RLOOError(
+            "Cannot train with differenceGradCap > 0 on a model without a SuccessorHead (set differenceGradCap: 0)"
+        )
+    if model_config.character_experts is not None:
+        expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
+        missing_characters = [
+            name for name in configuration.rollout_characters
+            if normalize_character_name(name) not in expert_characters
+        ]
+        if missing_characters:
+            raise ValueError(
+                f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
+            )

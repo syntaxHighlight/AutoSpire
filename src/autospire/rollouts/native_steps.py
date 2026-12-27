@@ -55,11 +55,11 @@ class RecipeEpisode:
         return self.outcome.result == "victory"
 
     @property
-    def boss_cleared(self) -> tuple[bool, bool, bool]:
+    def boss_cleared(self) -> tuple[bool, bool, bool, bool]:
         if self.progress is None:
-            return (False, False, self.victory)
+            return (False, False, self.outcome.cleared_act3_first_boss, self.victory)
         b = self.progress.bosses_by_act
-        return (b[0] > 0, b[1] > 0, self.victory)
+        return (b[0] > 0, b[1] > 0, self.outcome.cleared_act3_first_boss, self.victory)
 
 
 @dataclass(slots=True)
@@ -257,9 +257,16 @@ def _evaluation_run(completed: Any, run_id: str, ascension: int) -> EvaluationRu
     victory = completed.victory
     outcome_source = completed.outcome_source
     assert victory is not None and outcome_source is not None
+    cleared_act3_first_boss = bool(completed.cleared_act3_first_boss)
     return EvaluationRun(
-        run_id, ArchiveOutcome("victory" if victory else "defeat", outcome_source),
-        _build_native_milestones(completed.floors, completed.bosses), ascension,
+        run_id,
+        ArchiveOutcome(
+            "victory" if victory else "defeat",
+            outcome_source,
+            cleared_act3_first_boss=cleared_act3_first_boss,
+        ),
+        _build_native_milestones(completed.floors, completed.bosses),
+        ascension,
     )
 
 

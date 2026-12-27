@@ -184,8 +184,8 @@ def _differentiate_device_batch(
         reports.policy.append(values)
         if batch.private is not None:
             logits = losses.critic_logits
-            if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] not in (3, 4):
-                raise RLOOError("Invalid joint Critic logits shape")
+            if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] != 4:
+                raise RLOOError("Invalid joint Critic logits shape (expected 4-head V3 critic)")
             value_loss, stats = rloo_credit._critic_value_report(
                 blocks, logits, head_scales, credit,
                 batch_index=batch_index,
@@ -343,12 +343,30 @@ def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool)
     return norm, scale
 
 
-def _validate_and_publish(
-    model: RecipePolicy, optimizer: MoonlightOptimizer, metrics: RLOOMetrics, options: RLOOOptions, *, debug_validation: bool,
-) -> RLOOMetrics:
-    if not metrics.did_update:
-        return metrics
-    actor, critic, all_params, missing = [], [], [], []
+@dataclass(frozen=True, slots=True)
+class GradientStepStats:
+    """Gradient clipping telemetry returned by shared gradient commit."""
+
+    actor_gradient_norm: float | None
+    actor_gradient_clip_scale: float | None
+    critic_gradient_norm: float | None
+    critic_gradient_clip_scale: float | None
+
+
+def commit_gradient_step(
+    model: RecipePolicy,
+    optimizer: MoonlightOptimizer,
+    *,
+    max_grad_norm: float | None,
+    critic_max_grad_norm: float | None,
+    include_successor: bool,
+    debug_validation: bool = False,
+) -> GradientStepStats:
+    """Group actor/critic grads, zero-fill missing non-expert params, clip, step, and publish."""
+    actor: list[torch.Tensor] = []
+    critic: list[torch.Tensor] = []
+    all_params: list[nn.Parameter] = []
+    missing: list[nn.Parameter] = []
     for name, param in model.named_parameters():
         all_params.append(param)
         if param.grad is not None:
@@ -356,16 +374,40 @@ def _validate_and_publish(
         elif (
             param.requires_grad
             and expert_key_for_parameter(name) is None
-            and (options.difference_enabled or not (name.startswith("successor_head.") or name == "removed"))
+            and (include_successor or not (name.startswith("successor_head.") or name == "removed"))
         ):
             missing.append(param)
-    actor_norm, actor_scale = _clip_gradients(actor, options.max_grad_norm, debug_validation)
-    critic_norm, critic_scale = _clip_gradients(critic, options.critic_max_grad_norm, debug_validation)
+    actor_norm, actor_scale = _clip_gradients(actor, max_grad_norm, debug_validation)
+    critic_norm, critic_scale = _clip_gradients(critic, critic_max_grad_norm, debug_validation)
     # Leave absent experts untouched. Zero-fill other parameters for global optimizer decay.
     for param in missing:
         param.grad = torch.zeros_like(param)
     _publish_update(model, optimizer, debug_validation=debug_validation, params=all_params)
+    return GradientStepStats(
+        actor_gradient_norm=actor_norm,
+        actor_gradient_clip_scale=actor_scale,
+        critic_gradient_norm=critic_norm,
+        critic_gradient_clip_scale=critic_scale,
+    )
+
+
+def _validate_and_publish(
+    model: RecipePolicy, optimizer: MoonlightOptimizer, metrics: RLOOMetrics, options: RLOOOptions, *, debug_validation: bool,
+) -> RLOOMetrics:
+    if not metrics.did_update:
+        return metrics
+    grad_stats = commit_gradient_step(
+        model,
+        optimizer,
+        max_grad_norm=options.max_grad_norm,
+        critic_max_grad_norm=options.critic_max_grad_norm,
+        include_successor=options.difference_enabled,
+        debug_validation=debug_validation,
+    )
     return replace(
-        metrics, actor_gradient_norm=actor_norm, actor_gradient_clip_scale=actor_scale,
-        critic_gradient_norm=critic_norm, critic_gradient_clip_scale=critic_scale,
+        metrics,
+        actor_gradient_norm=grad_stats.actor_gradient_norm,
+        actor_gradient_clip_scale=grad_stats.actor_gradient_clip_scale,
+        critic_gradient_norm=grad_stats.critic_gradient_norm,
+        critic_gradient_clip_scale=grad_stats.critic_gradient_clip_scale,
     )

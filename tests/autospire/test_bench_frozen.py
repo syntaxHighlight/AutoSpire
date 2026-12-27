@@ -319,3 +319,32 @@ def test_frozen_replay_consumes_final_native_draw_key_without_rederiving(monkeyp
             assert actor._scheduler_thread is None
 
     asyncio.run(exercise())
+
+
+def test_unpack_native_eager_item_validates_tuple_length_and_owns_borrowed_frame() -> None:
+    from autospire.recipes import RecipeAction, RecipeError
+    from autospire.representation.scene_layout import unpack_native_eager_item
+    from autospire.torch_model.sampling_policy import draw_key
+    from tests.autospire.conftest import native_decision
+
+    decision = native_decision(
+        "unpack-check", [[1]], actions=(RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ())),
+    )
+    frame = decision.native_frame
+    assert frame is not None
+    raw = frame._raw
+    raw_item = (3, "run-xyz", "Ironclad", 42, draw_key(9), 17, True, raw, raw.scene(2), None, 0)
+    unpacked = unpack_native_eager_item(raw_item, scene_depth=2)
+    assert unpacked.slot == 3
+    assert unpacked.run_id == "run-xyz"
+    assert unpacked.character == "Ironclad"
+    assert unpacked.policy_seed == 42
+    assert unpacked.draw_key == draw_key(9)
+    assert unpacked.visible_key == 17
+    assert unpacked.reset_flag is True
+    assert unpacked.decision.revision == "native:3:17"
+    assert unpacked.layout.noncombat_map_depth == 2
+    assert unpacked.prev_action_ordinal == 0
+
+    with pytest.raises(RecipeError, match="11-tuple"):
+        unpack_native_eager_item(raw_item[:-1], scene_depth=2)

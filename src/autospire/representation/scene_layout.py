@@ -399,3 +399,66 @@ def scene_layout(
     if decision.native_frame is None:
         raise RecipeError("scene_layout requires a native Rust decision frame")
     return native_layout(decision.native_frame, noncombat_map_depth)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeEagerDecision:
+    """Named view over one 11-tuple PyActorBatch eager item, owning BorrowedFrame lifetime."""
+
+    slot: int
+    run_id: str
+    character: str | None
+    policy_seed: int
+    draw_key: int
+    visible_key: int
+    reset_flag: bool
+    frame: BorrowedFrame
+    decision: DecisionRecipes
+    layout: SceneLayout
+    settled: Any
+    prev_action_ordinal: int | None
+
+
+def unpack_native_eager_item(
+    raw_item: tuple[Any, ...],
+    *,
+    scene_depth: int,
+) -> NativeEagerDecision:
+    """Unpack one 11-tuple native eager input into BorrowedFrame, DecisionRecipes, and SceneLayout."""
+    if len(raw_item) != 11:
+        raise RecipeError(f"Expected 11-tuple native eager input, got length {len(raw_item)}")
+    (
+        slot, run_id, character, policy_seed, draw_key_val, visible_key,
+        reset_flag, py_frame, py_layout, py_settled, prev_action_ordinal,
+    ) = raw_item
+    slot_int = int(slot)
+    vis_int = int(visible_key)
+    frame = BorrowedFrame(py_frame)
+    decision = frame.decision(f"native:{slot_int}:{vis_int}")
+    layout = scene_layout_from_native(frame, py_layout, scene_depth)
+    return NativeEagerDecision(
+        slot=slot_int,
+        run_id=str(run_id),
+        character=None if character is None else str(character),
+        policy_seed=int(policy_seed),
+        draw_key=int(draw_key_val),
+        visible_key=vis_int,
+        reset_flag=bool(reset_flag),
+        frame=frame,
+        decision=decision,
+        layout=layout,
+        settled=py_settled,
+        prev_action_ordinal=None if prev_action_ordinal is None else int(prev_action_ordinal),
+    )
+
+
+def unpack_native_eager_batch(
+    batch_obj: Any,
+    *,
+    scene_depth: int,
+) -> list[NativeEagerDecision]:
+    """Unpack every 11-tuple eager input from a native PyActorBatch."""
+    return [
+        unpack_native_eager_item(item, scene_depth=scene_depth)
+        for item in batch_obj.to_eager_inputs()
+    ]

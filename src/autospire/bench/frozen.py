@@ -122,18 +122,13 @@ class ProbeActor(RecipeActor):
 
     def prepare_replay(self) -> None:
         """Prepare the retained roots once, outside the measured rollout and replay intervals."""
-        from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
+        from autospire.representation.scene_layout import unpack_native_eager_item
 
-        for (
-            slot, _run_id, character, _policy_seed, draw_key_val, visible_key,
-            _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
-        ) in self._native_samples:
-            frame = BorrowedFrame(py_frame)
-            decision = frame.decision(f"native:{slot}:{visible_key}")
-            layout = scene_layout_from_native(frame, py_layout, self.model.noncombat_map_depth)
-            prepared = self.model.prepare_decision(decision, layout=layout, character=character)
+        for raw_item in self._native_samples:
+            item = unpack_native_eager_item(raw_item, scene_depth=self.model.noncombat_map_depth)
+            prepared = self.model.prepare_decision(item.decision, layout=item.layout, character=item.character)
             self.model.scene_encoder.precompile(prepared.encoding)
-            self.samples.append((_RootInputs(prepared), int(draw_key_val)))
+            self.samples.append((_RootInputs(prepared), item.draw_key))
         self._native_samples.clear()
 
     def drive_native_rollout(

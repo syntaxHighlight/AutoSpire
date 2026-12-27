@@ -320,9 +320,7 @@ class RecipeActor:
             # Charge only packed rows, terms and messages. The source frame
             # also contains e.g. the entire deck and map during combat.
             layout = root.encoding
-            counts = getattr(layout, "_native_counts", None)
-            tag_count = counts[1] if isinstance(counts, tuple) else len(layout.owner_tags)
-            work = layout.row_count + root.entities.indices.size + layout.message_count + tag_count
+            work = layout.row_count + root.entities.indices.size + layout.message_count + layout.owner_tag_count
         return inputs, work
 
     def _build_root_inputs(
@@ -799,27 +797,20 @@ class RecipeActor:
         scene_depth: int,
         read_logps: bool = True,
     ) -> tuple[list[int], list[float] | None]:
-        from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
+        from autospire.representation.scene_layout import unpack_native_eager_batch
 
         started = perf_counter()
-        raw_items = batch_obj.to_eager_inputs()
         root_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
         visible_keys: list[int] = []
         token_counts: list[int] = []
 
-        for (
-            slot, _run_id, character, _policy_seed, draw_key_val, visible_key,
-            _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
-        ) in raw_items:
-            frame = BorrowedFrame(py_frame)
-            decision = frame.decision(f"native:{slot}:{visible_key}")
-            layout = scene_layout_from_native(frame, py_layout, scene_depth)
-            prepared = self.model.prepare_decision(decision, layout=layout, character=character)
+        for item in unpack_native_eager_batch(batch_obj, scene_depth=scene_depth):
+            prepared = self.model.prepare_decision(item.decision, layout=item.layout, character=item.character)
             self.model.scene_encoder.precompile(prepared.encoding)
             root_items.append(prepared)
-            draw_keys_list.append(int(draw_key_val))
-            visible_keys.append(int(visible_key))
+            draw_keys_list.append(item.draw_key)
+            visible_keys.append(item.visible_key)
             token_counts.append(prepared.scene.token_count)
 
         packed = self.model.prepare_root_batch(root_items, draw_keys_list, resident=False)

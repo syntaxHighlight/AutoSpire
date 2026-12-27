@@ -140,7 +140,7 @@ class AdaptiveLrState:
             raise ValueError("eval_score must be a finite number")
         score = float(eval_score)
         cfg = self.config
-        if self.best_eval_score is None or score >= self.best_eval_score + cfg.plateau_min_delta:
+        if self.best_eval_score is None or score - self.best_eval_score > cfg.plateau_min_delta:
             return replace(self, best_eval_score=score, plateau_evals=0)
         next_plateau = self.plateau_evals + 1
         if next_plateau >= cfg.plateau_patience:
@@ -193,7 +193,10 @@ class AdaptiveLrState:
 
         clamped_cap = _clamp(lr_cap, config.min_lr_ratio, max(1.0, config.max_lr_ratio))
         clamped_scale = _clamp(lr_scale, config.min_lr_ratio, min(clamped_cap, config.max_lr_ratio))
-        clamped_kl = max(config.desired_kl * config.min_lr_ratio, desired_kl)
+        if cooldown_count == 0:
+            clamped_kl = config.desired_kl
+        else:
+            clamped_kl = _clamp(desired_kl, config.desired_kl * config.min_lr_ratio, config.desired_kl)
         return cls(
             config=config,
             lr_scale=clamped_scale,

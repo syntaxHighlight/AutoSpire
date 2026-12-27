@@ -28,6 +28,19 @@ _PREVIEW_MIN_VERIFIED = 16
 type _OutcomeWindow = tuple[tuple[int, int], ...]
 
 
+def is_complete_evaluation_panel(wins: int, verified: int, attempts: int, *, expected_attempts: int) -> bool:
+    """True iff every configured held-out seed reached a verified terminal run."""
+    return (
+        type(wins) is int
+        and type(verified) is int
+        and type(attempts) is int
+        and expected_attempts >= 1
+        and attempts == expected_attempts
+        and verified == attempts
+        and 0 <= wins <= verified
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class BlockedPromotion:
     character: str
@@ -201,9 +214,36 @@ class CurriculumState:
 
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
         """Assign targets to a round's fresh groups using one-based round numbers."""
-        return tuple(islice(self._targets(round_number, (round_number - 1) * groups), groups))
+        return self.plan_targets(round_number, groups)[0]
 
-    def _targets(self, round_number: int, start: int) -> Iterator[RunTarget]:
+    def plan_targets(
+        self,
+        round_number: int,
+        groups: int,
+        *,
+        preview_offsets: Mapping[str, int] | None = None,
+    ) -> tuple[tuple[RunTarget, ...], dict[str, int]]:
+        """Assign targets and report per-character frontier/preview visits allocated for in-flight tracking."""
+        allocated: dict[str, int] = {}
+        assigned = tuple(islice(
+            self._targets(
+                round_number,
+                (round_number - 1) * groups,
+                preview_offsets=preview_offsets,
+                allocated_preview=allocated,
+            ),
+            groups,
+        ))
+        return assigned, allocated
+
+    def _targets(
+        self,
+        round_number: int,
+        start: int,
+        *,
+        preview_offsets: Mapping[str, int] | None = None,
+        allocated_preview: dict[str, int] | None = None,
+    ) -> Iterator[RunTarget]:
         role_count = len(self._characters)
         if self._settings is None:
             for index in count(start):
@@ -224,7 +264,10 @@ class CurriculumState:
             )
             for progress in self._characters
         )
-        frontier_visits = [progress.preview_visits for progress in self._characters]
+        frontier_visits = [
+            progress.preview_visits + (preview_offsets.get(progress.target.character, 0) if preview_offsets else 0)
+            for progress in self._characters
+        ]
         exploration = self._settings.role_exploration_fraction
         if exploration is None:
             assignments = (
@@ -249,10 +292,18 @@ class CurriculumState:
                         rng = Random((self._training_seed << 64) + index)
                         level = rng.choices(range(earlier_levels + 1), weights=weights[role])[0]
                         target = RunTarget(frontier_target.character, self._initial_ascension + level)
-            if preview_eligible[role] and target.ascension == frontier_target.ascension:
+            if (
+                preview > 0
+                and frontier_target.ascension < self._settings.max_ascension
+                and target.ascension == frontier_target.ascension
+            ):
                 fv = frontier_visits[role]
                 frontier_visits[role] = fv + 1
-                if int((fv + 1) * preview) > int(fv * preview):
+                if allocated_preview is not None:
+                    allocated_preview[frontier_target.character] = (
+                        allocated_preview.get(frontier_target.character, 0) + 1
+                    )
+                if preview_eligible[role] and int((fv + 1) * preview) > int(fv * preview):
                     target = RunTarget(frontier_target.character, frontier_target.ascension + 1)
             yield target
 
@@ -371,7 +422,7 @@ class CurriculumState:
                 characters.append(progress)
                 continue
             wins, verified, attempts = results[target.character]
-            if verified != attempts or attempts != self._evaluation_size:
+            if not is_complete_evaluation_panel(wins, verified, attempts, expected_attempts=self._evaluation_size):
                 if verified > 0 and wins / verified >= settings.promotion_win_rate:
                     blocked.append(BlockedPromotion(target.character, target.ascension, wins, verified, attempts))
                 characters.append(progress)
@@ -547,3 +598,42 @@ def _restore_role_sampling(
     if (assigned_groups == 0 and last_group != 0) or sum(map(len, windows)) > assigned_groups:
         raise ValueError(f"Invalid checkpoint role sampling group counts for {character}")
     return replace(progress, assigned_groups=assigned_groups, last_group=last_group, decision_history=tuple(windows))
+
+
+class PreviewQuotaTracker:
+    """Decouple allocated in-flight preview quota from committed policy versions across Lag-1 pipelining."""
+
+    __slots__ = ("_in_flight",)
+
+    def __init__(self) -> None:
+        self._in_flight: dict[int, dict[str, int]] = {}
+
+    def plan(
+        self,
+        curriculum: CurriculumState,
+        round_number: int,
+        groups: int,
+        *,
+        committed_round: int,
+    ) -> tuple[RunTarget, ...]:
+        """Plan one round's targets while accounting for allocated but not-yet-committed rounds."""
+        for finished in [r for r in self._in_flight if r <= committed_round]:
+            del self._in_flight[finished]
+        offsets: dict[str, int] = {}
+        for pending_round, deltas in self._in_flight.items():
+            if pending_round > committed_round and pending_round != round_number:
+                for character, count_val in deltas.items():
+                    offsets[character] = offsets.get(character, 0) + count_val
+        targets, allocated = curriculum.plan_targets(
+            round_number, groups, preview_offsets=offsets or None,
+        )
+        self._in_flight[round_number] = allocated
+        return targets
+
+    def rollback(self, round_number: int) -> None:
+        """Release a planned round's in-flight preview reservation if capture fails before commit."""
+        self._in_flight.pop(round_number, None)
+
+    def clear(self) -> None:
+        """Clear all in-flight reservations after a full pipeline drain (e.g. evaluation)."""
+        self._in_flight.clear()

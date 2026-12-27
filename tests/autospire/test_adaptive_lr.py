@@ -242,3 +242,52 @@ def test_adaptive_lr_state_json_round_trip_and_validation() -> None:
         AdaptiveLrState.from_json(cfg, {**payload, "lrScale": 0.0})
     with pytest.raises(ValueError, match="plateauEvals"):
         AdaptiveLrState.from_json(cfg, {**payload, "plateauEvals": -1})
+
+
+def test_plateau_tie_does_not_reset_patience_even_when_min_delta_is_zero() -> None:
+    cfg = AdaptiveLrConfig(plateau_patience=1, plateau_min_delta=0.0, plateau_lr_decay=0.5)
+    s0 = AdaptiveLrState.initial(cfg)
+    s1 = s0.observe_evaluation(0.50)
+    assert s1.best_eval_score == pytest.approx(0.50)
+    assert s1.plateau_evals == 0
+    assert s1.cooldown_count == 0
+
+    # Equal score (delta == 0 <= min_delta == 0) is a plateau, NOT an improvement, so patience=1 cools down.
+    s2 = s1.observe_evaluation(0.50)
+    assert s2.cooldown_count == 1
+    assert s2.lr_cap == pytest.approx(0.5)
+
+    # Exact delta == plateau_min_delta (> 0) also does not count as strict improvement.
+    cfg_pos = AdaptiveLrConfig(plateau_patience=2, plateau_min_delta=0.01)
+    p1 = AdaptiveLrState.initial(cfg_pos).observe_evaluation(0.40)
+    p2 = p1.observe_evaluation(0.41)  # delta == 0.01 <= 0.01 -> plateau
+    assert p2.plateau_evals == 1
+    assert p2.best_eval_score == pytest.approx(0.40)
+    p3 = p2.observe_evaluation(0.4101)  # delta > 0.01 -> improvement resets patience
+    assert p3.plateau_evals == 0
+    assert p3.best_eval_score == pytest.approx(0.4101)
+
+
+def test_resume_desired_kl_override_applies_when_uncooled_and_clamps_when_cooled() -> None:
+    base_cfg = AdaptiveLrConfig(desired_kl=0.004, plateau_patience=1, plateau_kl_decay=0.75, min_lr_ratio=0.15)
+    uncooled = AdaptiveLrState.initial(base_cfg).observe_round(0.004)
+    assert uncooled.cooldown_count == 0
+    uncooled_payload = uncooled.to_json()
+
+    # Uncooled resume with user-edited desiredKl (0.004 -> 0.008 or 0.002) adopts the configured desiredKl.
+    raised_cfg = AdaptiveLrConfig(desired_kl=0.008, plateau_patience=1, plateau_kl_decay=0.75, min_lr_ratio=0.15)
+    restored_raised = AdaptiveLrState.from_json(raised_cfg, uncooled_payload)
+    assert restored_raised.desired_kl == pytest.approx(0.008)
+    lowered_cfg = AdaptiveLrConfig(desired_kl=0.002, plateau_patience=1, plateau_kl_decay=0.75, min_lr_ratio=0.15)
+    restored_lowered = AdaptiveLrState.from_json(lowered_cfg, uncooled_payload)
+    assert restored_lowered.desired_kl == pytest.approx(0.002)
+
+    # Cooled state retains its decayed desiredKl within [config.desired_kl * min_lr_ratio, config.desired_kl].
+    cooled = uncooled.observe_evaluation(0.50).observe_evaluation(0.50)
+    assert cooled.cooldown_count == 1
+    assert cooled.desired_kl == pytest.approx(0.003)
+    restored_cooled = AdaptiveLrState.from_json(base_cfg, cooled.to_json())
+    assert restored_cooled.desired_kl == pytest.approx(0.003)
+    # If config lowers desiredKl below the saved cooled value, cap at the new config desiredKl.
+    restored_capped = AdaptiveLrState.from_json(lowered_cfg, cooled.to_json())
+    assert restored_capped.desired_kl == pytest.approx(0.002)

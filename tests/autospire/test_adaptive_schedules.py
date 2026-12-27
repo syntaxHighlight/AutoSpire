@@ -269,7 +269,13 @@ def test_causal_step_scale_observation_and_per_opening_adaptive_lambdas() -> Non
     assert clamped.effective_combat_lambda_for("Long", 10) == pytest.approx(LAMBDA_MAX)
 
 
-def test_step_scale_ema_json_roundtrip_and_legacy_compat() -> None:
+def test_step_scale_ema_json_roundtrip_and_strict_schema() -> None:
+    cold = AdaptiveScheduleState.initial()
+    cold_encoded = cold.to_json()
+    assert cold_encoded["actMacroStepsEma"] == {}
+    assert cold_encoded["battleStepsEma"] == {}
+    assert AdaptiveScheduleState.from_json(cold_encoded) == cold
+
     state = AdaptiveScheduleState(
         diff_cos_ema=0.01,
         diff_conflict_ema=0.2,
@@ -285,14 +291,13 @@ def test_step_scale_ema_json_roundtrip_and_legacy_compat() -> None:
     assert encoded["battleStepsEma"] == {"Ironclad:10": 24.0, "Silent:9": 38.5}
     assert AdaptiveScheduleState.from_json(encoded) == state
 
-    # Legacy JSON lacking actMacroStepsEma / battleStepsEma loads cleanly with empty defaults.
-    legacy = dict(encoded)
-    legacy.pop("actMacroStepsEma")
-    legacy.pop("battleStepsEma")
-    restored_legacy = AdaptiveScheduleState.from_json(legacy)
-    assert restored_legacy.act_macro_steps_ema == ()
-    assert restored_legacy.battle_steps_ema == ()
-    assert restored_legacy.critic_ev_peak == pytest.approx(0.45)
+    # Missing actMacroStepsEma or battleStepsEma is rejected (no legacy JSON fallback).
+    for missing_key in ("actMacroStepsEma", "battleStepsEma"):
+        incomplete = {k: v for k, v in encoded.items() if k != missing_key}
+        with pytest.raises(ValueError, match="Missing adaptive schedule state keys"):
+            AdaptiveScheduleState.from_json(incomplete)
+        with pytest.raises(ValueError, match=missing_key):
+            AdaptiveScheduleState.from_json({**encoded, missing_key: None})
 
     with pytest.raises(ValueError, match="<character>:<ascension>"):
         AdaptiveScheduleState.from_json({**encoded, "actMacroStepsEma": {"Ironclad": 40.0}})

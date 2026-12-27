@@ -110,7 +110,7 @@ class CheckpointMetadata:
     online_policy_id: str | None = None
     evaluated_round: int = 0
     evaluation_receipts: JSONObject | None = None
-    act_clear_rates: JSONObject | None = None
+    evaluated_openings: tuple[tuple[str, int], ...] | None = None
     adaptive_entropy_state: JSONObject | None = None
     adaptive_schedule_state: JSONObject | None = None
     adaptive_lr_state: JSONObject | None = None
@@ -306,13 +306,13 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     evaluated_round = manifest.get("evaluated_round", 0)
     if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
         raise malformed()
+    evaluated_openings = _parse_evaluated_openings(manifest.get("evaluated_openings"), directory)
+    if evaluated_openings is not None and evaluated_round == 0:
+        raise malformed()
     receipts = manifest.get("evaluation_receipts")
     if receipts is not None and not isinstance(receipts, dict):
         raise malformed()
-    _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id)
-    act_clear_rates = manifest.get("actClearRates")
-    if act_clear_rates is not None and not isinstance(act_clear_rates, dict):
-        raise malformed()
+    _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id, evaluated_openings)
     adaptive_entropy_state = manifest.get("adaptiveEntropyState")
     if adaptive_entropy_state is not None and not isinstance(adaptive_entropy_state, dict):
         raise malformed()
@@ -334,7 +334,7 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
-        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
+        evaluated_openings=evaluated_openings, adaptive_entropy_state=adaptive_entropy_state,
         adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
         experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration, format=fmt,
     )
@@ -358,10 +358,13 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["online_policy_id"] = metadata.online_policy_id
     if metadata.evaluated_round > 0:
         manifest["evaluated_round"] = metadata.evaluated_round
+    if metadata.evaluated_openings is not None:
+        manifest["evaluated_openings"] = [
+            {"character": character, "ascension": ascension}
+            for character, ascension in metadata.evaluated_openings
+        ]
     if metadata.evaluation_receipts is not None:
         manifest["evaluation_receipts"] = metadata.evaluation_receipts
-    if metadata.act_clear_rates is not None:
-        manifest["actClearRates"] = metadata.act_clear_rates
     if metadata.adaptive_entropy_state is not None:
         manifest["adaptiveEntropyState"] = metadata.adaptive_entropy_state
     if metadata.adaptive_schedule_state is not None:
@@ -400,13 +403,73 @@ def validate_evaluation_counts(
     return wins, verified, attempts
 
 
+def _parse_evaluated_openings(
+    raw: JSONValue, directory: Path,
+) -> tuple[tuple[str, int], ...] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise CheckpointError(f"Invalid checkpoint metadata: {directory}")
+    openings: list[tuple[str, int]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise CheckpointError(f"Invalid checkpoint metadata: {directory}")
+        character = item.get("character")
+        ascension = item.get("ascension")
+        if (
+            not isinstance(character, str)
+            or not character.strip()
+            or type(ascension) is not int
+            or ascension < 0
+        ):
+            raise CheckpointError(f"Invalid checkpoint metadata: {directory}")
+        openings.append((character.strip(), ascension))
+    return tuple(openings)
+
+
+def _validate_evaluated_openings(
+    evaluated_openings: tuple[tuple[str, int], ...] | None, evaluated_round: int,
+) -> None:
+    if evaluated_openings is None:
+        return
+    if evaluated_round == 0 or not evaluated_openings:
+        raise CheckpointError("Evaluated openings require a nonzero evaluated round")
+    for character, ascension in evaluated_openings:
+        if not isinstance(character, str) or not character.strip() or type(ascension) is not int or ascension < 0:
+            raise CheckpointError("Invalid evaluated opening entry")
+
+
 def _validate_receipts(
-    receipts: JSONObject | None, completed: int, evaluated: int, policy_id: str | None,
+    receipts: JSONObject | None,
+    completed: int,
+    evaluated: int,
+    policy_id: str | None,
+    evaluated_openings: tuple[tuple[str, int], ...] | None = None,
 ) -> None:
     if receipts is None:
         return
-    if evaluated == completed or policy_id is None or not receipts:
+    if policy_id is None or not receipts:
         raise CheckpointError("Only a pending policy evaluation can carry receipts")
+    if evaluated == completed:
+        if evaluated_openings is None:
+            raise CheckpointError("Only a pending policy evaluation can carry receipts")
+        completed_keys = {
+            (char.strip().upper().removeprefix("CHARACTER."), asc)
+            for char, asc in evaluated_openings
+        }
+        has_new_opening = False
+        for report in receipts.values():
+            if not isinstance(report, dict):
+                continue
+            char_val = report.get("character")
+            asc_val = report.get("target_ascension")
+            if isinstance(char_val, str) and type(asc_val) is int:
+                key = (char_val.strip().upper().removeprefix("CHARACTER."), asc_val)
+                if key not in completed_keys:
+                    has_new_opening = True
+                    break
+        if not has_new_opening:
+            raise CheckpointError("Only a pending policy evaluation can carry receipts")
     for report in receipts.values():
         if (not isinstance(report, dict) or report.get("status") != "completed"
                 or report.get("policy_id") != policy_id or report.get("round") != completed):
@@ -439,8 +502,10 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
     if previous.training_configuration != updated.training_configuration:
         raise CheckpointError(f"Checkpoint training configuration mismatch: {previous.directory}")
     _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)
+    _validate_evaluated_openings(updated.evaluated_openings, updated.evaluated_round)
     _validate_receipts(
-        updated.evaluation_receipts, updated.completed_rounds, updated.evaluated_round, updated.online_policy_id,
+        updated.evaluation_receipts, updated.completed_rounds, updated.evaluated_round,
+        updated.online_policy_id, updated.evaluated_openings,
     )
     if updated.evaluated_round < previous.evaluated_round:
         raise CheckpointError(f"Checkpoint evaluated round cannot go backwards: {previous.directory}")
@@ -459,7 +524,7 @@ def update_checkpoint_progress(
     checkpoints_directory: Path, completed_rounds: int, *,
     online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
     evaluation_receipts: JSONObject | None = None,
-    act_clear_rates: JSONObject | None = None,
+    evaluated_openings: tuple[tuple[str, int], ...] | None = None,
     adaptive_entropy_state: JSONObject | None = None,
     adaptive_schedule_state: JSONObject | None = None,
     adaptive_lr_state: JSONObject | None = None,
@@ -472,7 +537,7 @@ def update_checkpoint_progress(
     updated = replace(
         previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
         curriculum_state=curriculum_state, evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
-        act_clear_rates=act_clear_rates if act_clear_rates is not None else previous.act_clear_rates,
+        evaluated_openings=evaluated_openings if evaluated_openings is not None else previous.evaluated_openings,
         adaptive_entropy_state=(
             adaptive_entropy_state if adaptive_entropy_state is not None else previous.adaptive_entropy_state
         ),
@@ -515,7 +580,7 @@ def save_checkpoint(
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
     evaluation_receipts: JSONObject | None = None,
-    act_clear_rates: JSONObject | None = None,
+    evaluated_openings: tuple[tuple[str, int], ...] | None = None,
     adaptive_entropy_state: JSONObject | None = None,
     adaptive_schedule_state: JSONObject | None = None,
     adaptive_lr_state: JSONObject | None = None,
@@ -540,11 +605,12 @@ def save_checkpoint(
     if type(archived) is not bool:
         raise CheckpointError("Checkpoint archived flag must be a boolean")
     _validate_progress(completed_rounds, curriculum_state, evaluated_round)
-    _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id)
+    _validate_evaluated_openings(evaluated_openings, evaluated_round)
+    _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id, evaluated_openings)
     metadata = CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
-        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
+        evaluated_openings=evaluated_openings, adaptive_entropy_state=adaptive_entropy_state,
         adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
         experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration,
     )

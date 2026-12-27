@@ -6,7 +6,7 @@ from collections import Counter, deque
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from itertools import count
 from math import isfinite
@@ -29,7 +29,7 @@ from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
 from autospire.training.adaptive_lr import AdaptiveLrState
-from autospire.training.adaptive_schedules import AdaptiveScheduleState, EpisodeStepScaleObservation
+from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -41,7 +41,6 @@ from autospire.training.checkpoint import (
     verify_checkpoint_compatibility,
     verify_checkpoint_tensors,
 )
-from autospire.training.critic_credit import ActClearRates
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.online_outcomes import _resume_curriculum, _round_options
 from autospire.training.optimizing import (
@@ -158,12 +157,10 @@ class _OnlineBatch:
     auxiliary: list[Sequence[RecipeStep]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
-    act_clear_observations: list[tuple[str, int, bool, bool, bool]]
     visible_round: VisibleRound
     precomputed: object | None = None
     planned_difference_enabled: bool | None = None
     owner_tag_perm: torch.Tensor | None = None
-    step_scale_observations: list[EpisodeStepScaleObservation] = field(default_factory=list)
 
     @property
     def capture_seconds(self) -> float:
@@ -236,7 +233,6 @@ class _OnlineBatch:
         # retain the batch, and free-threaded Python can defer its finalizer.
         self.groups.clear()
         self.auxiliary.clear()
-        self.step_scale_observations.clear()
         self.precomputed = None
 
 
@@ -265,6 +261,7 @@ class _RoundExecutor:
     def update(
         self, round_index: int, batch: _OnlineBatch, *, off_policy: bool = False,
         round_options: RLOOOptions | None = None,
+        adaptive_schedules: AdaptiveScheduleState | None = None,
     ) -> _RoundUpdate:
         started = perf_counter()
         active_options = self.options if round_options is None else round_options
@@ -275,6 +272,7 @@ class _RoundExecutor:
                 visible_round=batch.visible_round, calibrator=self.calibrator, off_policy=off_policy,
                 precomputed=batch.precomputed,
                 host_executor=self.host_executor,
+                adaptive_schedules=adaptive_schedules,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
@@ -556,11 +554,6 @@ def _initial_training_state(
     init_from: CheckpointMetadata | None = None,
 ) -> TrainingState:
     options = configuration.rloo_options
-    initial_clear_rates = (
-        ActClearRates.from_json(metadata.act_clear_rates)
-        if metadata is not None and metadata.act_clear_rates is not None
-        else ActClearRates.initial()
-    )
     initial_adaptive_entropy: AdaptiveEntropyState | None = None
     if options.adaptive_entropy is not None:
         if metadata is not None and metadata.adaptive_entropy_state is not None:
@@ -594,7 +587,7 @@ def _initial_training_state(
         ready,
         0 if metadata is None else metadata.evaluated_round,
         None if metadata is None else metadata.evaluation_receipts,
-        act_clear_rates=initial_clear_rates,
+        evaluated_openings=None if metadata is None else metadata.evaluated_openings,
         adaptive_entropy=initial_adaptive_entropy,
         adaptive_schedules=initial_adaptive_schedules,
         adaptive_lr=initial_adaptive_lr,

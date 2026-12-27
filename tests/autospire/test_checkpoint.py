@@ -440,7 +440,7 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
     experiment = tmp_path / "experiment"
     directory = experiment / "checkpoints"
     _install_stub_collector(monkeypatch, checkpoints=directory, critic_move_id=lambda: "moves")
-    model = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1))
+    model = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4))
     training = TrainingConfig.from_json(
         _base_training_fields(rounds=1, groupsPerRound=2, groupSize=2, rolloutConcurrency=1, evaluation=None),
     )
@@ -1071,3 +1071,68 @@ def test_prune_preserves_corrupt_reclaims_incomplete_newer_and_surfaces_dir_io_e
             checkpoint.select_latest_complete_checkpoint(tmp_path)
         with pytest.raises(OSError, match="simulated dir stat failure"):
             prune_checkpoints(republished)
+
+
+def test_checkpoint_persists_evaluated_openings_and_ignores_legacy_act_clear_rates(tmp_path: Path) -> None:
+    import torch
+
+    from autospire.training.checkpoint import parse_checkpoint_metadata
+
+    model_cfg = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4)).to_json()
+    opt_cfg = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
+    saved = save_checkpoint(
+        tmp_path,
+        2,
+        model_configuration=model_cfg,
+        vocabulary={"tableSize": 8},
+        optimizer_configuration=opt_cfg,
+        weights={"w": torch.zeros(1)},
+        optimizer_state={"optimizer.step": torch.tensor(2, dtype=torch.int64)},
+        optimizer_updates=2,
+        online_policy_id="sess:2",
+        evaluated_round=2,
+        evaluated_openings=(("Ironclad", 0), ("Silent", 3)),
+    )
+    assert saved.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
+    reread = read_checkpoint_metadata(tmp_path, 2)
+    assert reread.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
+    raw = json.loads((saved.directory / "checkpoint.json").read_text(encoding="utf-8"))
+    assert "actClearRates" not in raw
+    assert raw["evaluated_openings"] == [
+        {"character": "Ironclad", "ascension": 0},
+        {"character": "Silent", "ascension": 3},
+    ]
+
+    # Updating evaluated_openings on same round persists cleanly.
+    updated = update_checkpoint_progress(
+        tmp_path,
+        2,
+        online_policy_id="sess:2",
+        optimizer_updates=2,
+        curriculum_state=None,
+        evaluated_round=2,
+        evaluated_openings=(("Ironclad", 6),),
+    )
+    assert updated.evaluated_openings == (("Ironclad", 6),)
+    assert read_checkpoint_metadata(tmp_path, 2).evaluated_openings == (("Ironclad", 6),)
+
+    # Read-only V2 teacher manifest with legacy actClearRates parses without error.
+    legacy_raw = {**raw, "actClearRates": {"window": 128, "history": {"Ironclad:0": [[True, False, False]]}}}
+    parsed = parse_checkpoint_metadata(saved.directory, 2, legacy_raw)
+    assert parsed.completed_rounds == 2
+
+    # Invalid evaluated_openings when evaluated_round == 0 is rejected.
+    with pytest.raises(CheckpointError, match="nonzero evaluated round"):
+        save_checkpoint(
+            tmp_path,
+            3,
+            model_configuration=model_cfg,
+            vocabulary={"tableSize": 8},
+            optimizer_configuration=opt_cfg,
+            weights={"w": torch.zeros(1)},
+            optimizer_state={"optimizer.step": torch.tensor(3, dtype=torch.int64)},
+            optimizer_updates=3,
+            online_policy_id="sess:3",
+            evaluated_round=0,
+            evaluated_openings=(("Ironclad", 0),),
+        )

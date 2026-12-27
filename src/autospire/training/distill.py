@@ -1720,7 +1720,7 @@ async def distill_configured_online(
                         capture_ready = perf_counter()
 
                         events_buffer: list[JSONValue] = []
-                        _, _, _, summary, observations, _ = _round_objectives(
+                        _, _, _, summary, observations = _round_objectives(
                             collection.groups,
                             plans,
                             evidence=attempt / "groups.json",
@@ -1745,7 +1745,6 @@ async def distill_configured_online(
                             "valid_runs": summary["valid_runs"],
                             "mean_native_progress": summary["mean_native_progress"],
                             "mean_return": summary["mean_return"],
-                            "mean_progress": summary["mean_progress"],
                         })
 
                         def _run_distill_update(

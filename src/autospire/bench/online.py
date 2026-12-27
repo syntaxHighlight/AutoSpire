@@ -164,7 +164,7 @@ def _round(
         "round_peak_active_bytes": integer(event, "round_peak_device_active_bytes", minimum=0),
         "actor": data["onlineRecipeBatching"],
         **{k: summary[k] for k in (
-            "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_progress",
+            "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_return",
             "actor_gradient_norm", "actor_gradient_clip_scale", "critic_gradient_norm", "critic_gradient_clip_scale",
             
             "difference_loss", "difference_grad_cos", "difference_grad_conflict_fraction",

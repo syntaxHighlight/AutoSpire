@@ -20,6 +20,7 @@ from autospire.training._support import (
     memory_device_total,
     sample_memory_peak,
 )
+from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
@@ -85,6 +86,7 @@ def _compute_update(
     cached_credit: _RoundCredit | None = None,
     cached_prepared: list[PreparedTrainingBatch | None] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
+    adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> tuple[RLOOMetrics, bool, _RoundCredit]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
@@ -131,6 +133,7 @@ def _compute_update(
             visible_round=visible_round, calibrator=calibrator, executor=executor,
             cached_credit=cached_credit,
             on_phase_a_started=_prefetch_phase_b,
+            adaptive_schedules=adaptive_schedules,
         )
         advantages_by_episode = build_policy_advantages(episodes, credit.advantages, options)
         policy_scales = compute_policy_scales(episodes, options)
@@ -339,10 +342,17 @@ def train_rloo(
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
     precomputed: tuple[list[_Episode[RecipeStep]], int, int, _RoundWork] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
+    adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> RLOOMetrics:
     """Accumulate one batch and publish up to ppo_epochs optimizer steps."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
+    if model.critic.act_boss_heads != 4:
+        raise RLOOError(
+            "RL training requires a 4-head V3 critic (critic.actBossHeads=4); "
+            "3-head V2 models only support read-only inference or frozen distillation teacher "
+            "via 'autospire distill --teacher'"
+        )
     if model.successor_head is None and options.difference_enabled:
         raise RLOOError(
             "Cannot train with differenceGradCap > 0 on a model without a SuccessorHead (set differenceGradCap: 0)"
@@ -409,6 +419,7 @@ def train_rloo(
                     cached_credit=cached_credit,
                     cached_prepared=cached_prepared,
                     host_executor=active_executor,
+                    adaptive_schedules=adaptive_schedules,
                 )
                 if epoch_index == 0:
                     cached_credit = epoch_credit

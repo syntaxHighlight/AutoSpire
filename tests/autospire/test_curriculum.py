@@ -415,7 +415,16 @@ def test_frontier_preview_carries_quota_remainder_across_rounds_and_round_trips(
     assert resumed == uninterrupted
 
 
-def test_frontier_preview_restores_legacy_state_without_preview_visits_and_resets_on_promotion() -> None:
+def test_frontier_preview_enabling_from_disabled_checkpoint_and_reset_on_promotion() -> None:
+    disabled_cfg = _configuration(
+        rolloutCharacters=["Ironclad"],
+        curriculum={
+            "maxAscension": 3,
+            "promotionWinRate": 0.5,
+            "consecutivePasses": 1,
+            "frontierPreviewFraction": 0.0,
+        },
+    )
     configuration = _configuration(
         rolloutCharacters=["Ironclad"],
         curriculum={
@@ -425,15 +434,13 @@ def test_frontier_preview_restores_legacy_state_without_preview_visits_and_reset
             "frontierPreviewFraction": 0.10,
         },
     )
-    state = CurriculumState.initial(configuration).observe([
+    disabled_state = CurriculumState.initial(disabled_cfg).observe([
         CurriculumObservation(RunTarget("Ironclad", 0), 2, 4, 300.0) for _ in range(4)
     ])
-    serialized = state.to_json()
-    assert json_object(serialized["previewVisits"], "previewVisits")["Ironclad"] == 4
-
-    # Legacy checkpoints omit previewVisits; restoring defaults to 0 and still converges to 10%.
-    legacy = {key: value for key, value in serialized.items() if key != "previewVisits"}
-    restored = CurriculumState.from_json(configuration, legacy)
+    # Write side omits previewVisits when frontierPreviewFraction == 0; toggling it on starts from 0.
+    disabled_json = disabled_state.to_json()
+    assert "previewVisits" not in disabled_json
+    restored = CurriculumState.from_json(configuration, disabled_json)
     assert json_object(restored.to_json()["previewVisits"], "previewVisits")["Ironclad"] == 0
     previews = 0
     for round_number in range(1, 101):
@@ -446,10 +453,122 @@ def test_frontier_preview_restores_legacy_state_without_preview_visits_and_reset
     promoted = restored.advance({"Ironclad": (2, 2, 2)})
     assert json_object(promoted.to_json()["previewVisits"], "previewVisits")["Ironclad"] == 0
 
+    serialized = restored.to_json()
     with pytest.raises(ValueError, match="preview visits characters"):
         CurriculumState.from_json(configuration, {**serialized, "previewVisits": {"Silent": 1}})
     with pytest.raises(ValueError, match="Ironclad"):
         CurriculumState.from_json(configuration, {**serialized, "previewVisits": {"Ironclad": -1}})
+
+
+@pytest.mark.parametrize(("groups_per_round", "eval_every", "expected_previews"), [
+    (1, 2, 10),
+    (8, 5, 80),
+])
+def test_frontier_preview_quota_matches_serial_under_lag1_pipelining_and_eval_drain(
+    groups_per_round: int, eval_every: int, expected_previews: int,
+) -> None:
+    from autospire.training.curriculum import PreviewQuotaTracker
+
+    configuration = _configuration(
+        rolloutCharacters=["Ironclad"],
+        curriculum={
+            "maxAscension": 3,
+            "promotionWinRate": 0.5,
+            "frontierPreviewFraction": 0.10,
+            "roleExplorationFraction": None,
+        },
+        evaluation={"everyRounds": eval_every, "seeds": ["E1", "E2"]},
+    )
+    # Warm up 16 verified runs at 50% WR so preview is immediately eligible, then reset previewVisits=0
+    # by restoring from a freshly enabled state.
+    base_state = CurriculumState.initial(configuration).observe([
+        CurriculumObservation(RunTarget("Ironclad", 0), 2, 4, 300.0) for _ in range(4)
+    ])
+    base_json = base_state.to_json()
+    base_json["previewVisits"] = {"Ironclad": 0}
+    initial_state = CurriculumState.from_json(configuration, base_json)
+
+    # 1. Serial replay over 100 rounds (no Lag-1).
+    serial_state = initial_state
+    serial_previews = 0
+    for round_number in range(1, 101):
+        targets = serial_state.targets(round_number, groups_per_round)
+        serial_previews += sum(t == RunTarget("Ironclad", 1) for t in targets)
+        serial_state = serial_state.observe([
+            CurriculumObservation(t, 2, 4, 300.0) for t in targets
+        ])
+        if round_number % eval_every == 0:
+            serial_state = serial_state.advance({"Ironclad": (0, 2, 2)})
+    assert serial_previews == expected_previews
+
+    # 2. Exact Lag-1 pipelined online scheduling order with eval drains + mid-run resume at round 50.
+    def run_pipelined(
+        start_state: CurriculumState, start_round: int, end_round: int,
+    ) -> tuple[CurriculumState, int]:
+        training_state = start_state
+        committed_round = start_round - 1
+        actor_behavior = training_state
+        actor_round = committed_round
+        pending_commit: tuple[int, tuple[RunTarget, ...]] | None = None
+        tracker = PreviewQuotaTracker()
+        previews = 0
+
+        for round_number in range(start_round, end_round + 1):
+            if pending_commit is not None and (round_number - 1) % eval_every == 0:
+                p_round, p_targets = pending_commit
+                training_state = training_state.observe([
+                    CurriculumObservation(t, 2, 4, 300.0) for t in p_targets
+                ])
+                committed_round = p_round
+                pending_commit = None
+                tracker.clear()
+                training_state = training_state.advance({"Ironclad": (0, 2, 2)})
+                actor_behavior = training_state
+                actor_round = committed_round
+
+            targets = tracker.plan(
+                actor_behavior, round_number, groups_per_round, committed_round=actor_round,
+            )
+            previews += sum(t == RunTarget("Ironclad", 1) for t in targets)
+
+            if pending_commit is not None:
+                p_round, p_targets = pending_commit
+                training_state = training_state.observe([
+                    CurriculumObservation(t, 2, 4, 300.0) for t in p_targets
+                ])
+                committed_round = p_round
+                pending_commit = None
+
+            if round_number < end_round:
+                actor_behavior = training_state
+                actor_round = committed_round
+            pending_commit = (round_number, targets)
+
+        if pending_commit is not None:
+            _, p_targets = pending_commit
+            training_state = training_state.observe([
+                CurriculumObservation(t, 2, 4, 300.0) for t in p_targets
+            ])
+            if end_round % eval_every == 0:
+                training_state = training_state.advance({"Ironclad": (0, 2, 2)})
+        return training_state, previews
+
+    pipe_state, pipe_previews = run_pipelined(initial_state, 1, 100)
+    assert pipe_previews == serial_previews == expected_previews
+    assert pipe_state == serial_state
+
+    # 3. Split at round 50 checkpoint & resume -> identical total previews.
+    first_half_state, first_previews = run_pipelined(initial_state, 1, 50)
+    resumed_state = CurriculumState.from_json(configuration, first_half_state.to_json())
+    _, second_previews = run_pipelined(resumed_state, 51, 100)
+    assert first_previews + second_previews == expected_previews
+
+    # 4. Rollback on capture failure does not double-count preview quota.
+    tracker = PreviewQuotaTracker()
+    r1_first = tracker.plan(initial_state, 1, groups_per_round, committed_round=0)
+    tracker.rollback(1)
+    r1_retry = tracker.plan(initial_state, 1, groups_per_round, committed_round=0)
+    assert r1_retry == r1_first
 
 
 def test_clamped_softmax_normalizes_under_multi_boundary_saturation() -> None:

@@ -36,10 +36,11 @@ from autospire.training.rloo_update import _clip_gradients, _gradient_norm
 _LARGE_BUDGET = 128 << 20
 
 
-def _tiny_model(seed: int = 17) -> RecipePolicy:
+def _tiny_model(seed: int = 17, *, act_boss_heads: int = 4) -> RecipePolicy:
     torch.manual_seed(seed)
     return RecipePolicy(
-        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1),
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        critic=CriticConfig(layers=1, act_boss_heads=act_boss_heads),
     )
 
 
@@ -197,6 +198,25 @@ def test_tied_group_still_trains_critic_and_gae_combat_credit() -> None:
         arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.5], dtype=np.float64),
         terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95,
     ).tolist() == pytest.approx((0.0, 0.0))
+
+    # Semantic #4: tied group (terminal_y == mean_other_y == 0.5, rloo_advantage == 0.0) with
+    # non-constant frozen values [0.5, 0.7] and beta=1.0 yields causal residual advantages [0.0, -0.2].
+    assert policy_advantages_v2_numpy(
+        arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.7], dtype=np.float64),
+        terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95, progress_betas=(1.0, 1.0, 1.0, 1.0),
+    ).tolist() == pytest.approx((0.0, -0.2))
+
+
+def test_train_rloo_rejects_three_head_v2_critic_model() -> None:
+    model_v2 = _tiny_model(seed=19, act_boss_heads=3)
+    optimizer = _tiny_optimizer(model_v2)
+    group = _make_group(model_v2, (0.8, 0.2))
+    with pytest.raises(RLOOError, match="4-head V3 critic"):
+        train_rloo(
+            model_v2, optimizer, (group,), options=RLOOOptions(),
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        )
+    assert optimizer.step_count == 0
 
 
 def test_rloo_audit_rejects_behavior_logp_mismatch_before_publication() -> None:
@@ -546,8 +566,8 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     )
     q_probs = torch.tensor(
         [
-            [0.8, 0.7, 0.6], [0.75, 0.65, 0.55], [0.85, 0.72, 0.62], [0.9, 0.8, 0.7],
-            [0.4, 0.3, 0.2], [0.35, 0.25, 0.15], [0.45, 0.32, 0.22], [0.5, 0.4, 0.3],
+            [0.8, 0.7, 0.6, 0.5], [0.75, 0.65, 0.55, 0.45], [0.85, 0.72, 0.62, 0.52], [0.9, 0.8, 0.7, 0.6],
+            [0.4, 0.3, 0.2, 0.1], [0.35, 0.25, 0.15, 0.1], [0.45, 0.32, 0.22, 0.15], [0.5, 0.4, 0.3, 0.2],
         ],
         dtype=torch.float32,
     )
@@ -784,11 +804,12 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     from types import SimpleNamespace
 
     from autospire.engine import EffectiveStart
+    from autospire.rollouts.native_steps import RecipeEpisode
     from autospire.rollouts.qualification import GroupPlan, SlotReport
     from autospire.rollouts.recipe_collection import RecipeGroupResult
     from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
     from autospire.training.adaptive_schedules import AdaptiveScheduleState
-    from autospire.training.critic_credit import ActClearRates, milestone_value_weights, terminal_return
+    from autospire.training.critic_credit import milestone_value_weights, terminal_return
     from autospire.training.online_outcomes import _round_objectives, extract_round_step_scales
 
     start_a10 = EffectiveStart(seed="SEED-A10", character="Silent", ascension=10)
@@ -800,58 +821,51 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
         *(CriticCreditStep(0.60, False, battle=1, act=1) for _ in range(14)),
         *(CriticCreditStep(0.80, True, battle=2, act=2) for _ in range(18)),
     )
-    # Outcome WITH explicit cleared_act3_first_boss=True (simulating task-043) vs fallback on bosses_by_act[2]==1.
-    outcome_explicit = SimpleNamespace(result="defeat", source="native", victory_score=0, cleared_act3_first_boss=True)
-    outcome_fallback = ArchiveOutcome(result="defeat", source="native")
+    # Strongly-typed ArchiveOutcome directly carries Rust's cleared_act3_first_boss flag (no getattr fallback).
+    outcome_boss1_cleared = ArchiveOutcome(result="defeat", source="native", cleared_act3_first_boss=True)
+    outcome_boss1_failed = ArchiveOutcome(result="defeat", source="native", cleared_act3_first_boss=False)
     progress_b1 = NativeMilestones(floors_by_act=(16, 16, 15), bosses_by_act=(1, 1, 1))
-    dummy_steps = [SimpleNamespace()] * len(credit_b1)
-    ep0 = SimpleNamespace(
-        run_id="run-0", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),
+    dummy_steps = tuple(SimpleNamespace() for _ in range(len(credit_b1)))
+    ep0 = RecipeEpisode(
+        run_id="run-0", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),  # type: ignore[arg-type]
+        outcome=outcome_boss1_cleared, progress=progress_b1, ascension=10, policy_id="sess:1",
         critic_inputs=(None,) * len(dummy_steps), critic_credit=credit_b1,
-        progress=progress_b1, outcome=outcome_explicit,
     )
-    ep1 = SimpleNamespace(
-        run_id="run-1", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),
+    ep1 = RecipeEpisode(
+        run_id="run-1", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),  # type: ignore[arg-type]
+        outcome=outcome_boss1_failed, progress=progress_b1, ascension=10, policy_id="sess:1",
         critic_inputs=(None,) * len(dummy_steps), critic_credit=credit_b1,
-        progress=progress_b1, outcome=outcome_fallback,
     )
-    reports = tuple(
-        SlotReport(slot=slot, stop="terminal", steps=len(dummy_steps), policy_decisions=len(dummy_steps), outcome=outcome_fallback, score=0.5)
-        for slot in plan_a10.slots
+    assert ep0.boss_cleared == (True, True, True, False)
+    assert ep1.boss_cleared == (True, True, False, False)
+    reports = (
+        SlotReport(slot=plan_a10.slots[0], stop="terminal", steps=len(dummy_steps), policy_decisions=len(dummy_steps), outcome=outcome_boss1_cleared, score=0.5),
+        SlotReport(slot=plan_a10.slots[1], stop="terminal", steps=len(dummy_steps), policy_decisions=len(dummy_steps), outcome=outcome_boss1_failed, score=0.4),
     )
-    collection = RecipeGroupResult(manifest={}, reports=reports, episodes=(ep0, ep1), scores=(0.5, 0.5))  # type: ignore[arg-type]
+    collection = RecipeGroupResult(manifest={}, reports=reports, episodes=(ep0, ep1), scores=(0.5, 0.4))
 
-    rates_high = ActClearRates.initial().observe("Silent", 10, cleared_act1=True, cleared_act2=True, victory=True)
-    sched = AdaptiveScheduleState(
-        act_macro_steps_ema=((("Silent", 10), 40.0),),
-        battle_steps_ema=((("Silent", 10), 25.0),),
-    )
-
-    groups_zero, _, _, _, _, _ = _round_objectives(
+    group_events: list[object] = []
+    groups, _, _, summary, _ = _round_objectives(
         [collection], [plan_a10], evidence=tmp_path / "g0.json", round_index=1,
-        emit=lambda _: None, track_curriculum=False,
-        act_clear_rates=ActClearRates.initial(), adaptive_schedules=sched,
+        emit=group_events.append, track_curriculum=False,
     )
-    groups_high, _, _, _, _, _ = _round_objectives(
-        [collection], [plan_a10], evidence=tmp_path / "g1.json", round_index=2,
-        emit=lambda _: None, track_curriculum=False,
-        act_clear_rates=rates_high, adaptive_schedules=sched,
-    )
+    assert "mean_return" in summary and "mean_progress" not in summary
+    assert all("mean_return" in e and "mean_progress" not in e for e in group_events if isinstance(e, dict))
 
-    # Stationary milestone weights do NOT drift with ActClearRates and default efficiency_penalty=0.0.
     expected_w = milestone_value_weights(pure_victory=False, dual_boss=True)
-    expected_r = terminal_return((True, True, True, False), (1.0, 1.0, 1.0), len(dummy_steps), 1500, expected_w)
-    assert len(groups_zero) == 1 and len(groups_zero[0]) == 2
-    for run in (*groups_zero[0], *groups_high[0]):
-        assert run.boss_cleared == (True, True, True, False)
-        assert run.value_weights == expected_w
-        assert run.reward == pytest.approx(expected_r)
-        assert run.ascension == 10
-        assert run.critic_lambda == pytest.approx(sched.effective_critic_lambda_for("Silent", 10))
-        assert run.combat_lambda == pytest.approx(sched.effective_combat_lambda_for("Silent", 10))
+    expected_r0 = terminal_return((True, True, True, False), (1.0, 1.0, 1.0), len(dummy_steps), 1500, expected_w)
+    expected_r1 = terminal_return((True, True, False, False), (1.0, 1.0, 1.0), len(dummy_steps), 1500, expected_w)
+    assert len(groups) == 1 and len(groups[0]) == 2
+    assert groups[0][0].boss_cleared == (True, True, True, False)
+    assert groups[0][1].boss_cleared == (True, True, False, False)
+    assert groups[0][0].reward == pytest.approx(expected_r0)
+    assert groups[0][1].reward == pytest.approx(expected_r1)
+    assert groups[0][0].reward > groups[0][1].reward
+    # Capture-side _round_objectives leaves lambdas unset so Phase A resolves them causally at commit.
+    assert groups[0][0].critic_lambda is None and groups[0][0].combat_lambda is None
 
     # pure_victory=True gives 0.0 reward for clearing only Act 3 Boss 1.
-    groups_pure, _, _, _, _, _ = _round_objectives(
+    groups_pure, _, _, _, _ = _round_objectives(
         [collection], [plan_a10], evidence=tmp_path / "g2.json", round_index=3,
         emit=lambda _: None, track_curriculum=False, pure_victory=True,
     )
@@ -859,7 +873,11 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     assert groups_pure[0][0].value_weights == milestone_value_weights(pure_victory=True, dual_boss=True)
 
     # Causal step scale extraction feeds next round's AdaptiveScheduleState.
-    step_obs = extract_round_step_scales(groups_zero)
+    sched = AdaptiveScheduleState(
+        act_macro_steps_ema=((("Silent", 10), 40.0),),
+        battle_steps_ema=((("Silent", 10), 25.0),),
+    )
+    step_obs = extract_round_step_scales(groups)
     assert len(step_obs) == 2
     assert step_obs[0].act_macro_steps == pytest.approx(12.0)  # mean of act 0 (10) and act 1 (14)
     assert step_obs[0].battle_steps == pytest.approx(15.0)  # mean of battle 1 (12) and battle 2 (18)

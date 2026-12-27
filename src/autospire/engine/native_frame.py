@@ -185,24 +185,11 @@ class BorrowedFrame:
 
     @property
     def scene_kind(self) -> int:
-        raw_kind = getattr(self._raw, "scene_kind", None)
-        if raw_kind is not None:
-            return int(raw_kind)
-        if getattr(self._raw, "in_combat", 0):
-            return 0
-        sections = {SECTIONS[k] for k, n in self._raw.sections_raw() if n > 0}
-        if "combat" in sections:
-            return 0
-        if "selection" in sections:
-            return 1
-        return 3
+        return int(self._raw.scene_kind)
 
     @property
     def cleared_act3_first_boss(self) -> bool:
-        raw_cleared = getattr(self._raw, "cleared_act3_first_boss", None)
-        if raw_cleared is not None:
-            return bool(raw_cleared)
-        return int(getattr(self._raw, "outcome", 0)) == 1
+        return bool(self._raw.cleared_act3_first_boss)
 
     def column(self, index: int, width: int = 1) -> np.ndarray:
         array: np.ndarray = self._raw.column(index)

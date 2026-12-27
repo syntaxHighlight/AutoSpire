@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from autospire.json_types import JSONObject, JSONValue
     from autospire.training.adaptive_entropy import AdaptiveEntropyState
     from autospire.training.adaptive_lr import AdaptiveLrState
-    from autospire.training.critic_credit import ActClearRates
     from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import MoonlightOptimizer
 
@@ -56,7 +55,7 @@ class TrainingState:
     ready: torch.cuda.Event | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None = None
-    act_clear_rates: ActClearRates | None = None
+    evaluated_openings: tuple[tuple[str, int], ...] | None = None
     adaptive_entropy: AdaptiveEntropyState | None = None
     adaptive_schedules: AdaptiveScheduleState = field(default_factory=AdaptiveScheduleState.initial)
     adaptive_lr: AdaptiveLrState | None = None
@@ -70,7 +69,7 @@ class _CheckpointSnapshot:
     curriculum_state: JSONObject | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None
-    act_clear_rates: JSONObject | None
+    evaluated_openings: tuple[tuple[str, int], ...] | None
     adaptive_entropy_state: JSONObject | None
     adaptive_schedule_state: JSONObject | None
     adaptive_lr_state: JSONObject | None
@@ -217,7 +216,7 @@ class CheckpointPublisher:
             curriculum_state=progress,
             evaluated_round=state.evaluated_round,
             evaluation_receipts=state.evaluation_receipts,
-            act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
+            evaluated_openings=state.evaluated_openings,
             adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             adaptive_schedule_state=state.adaptive_schedules.to_json(),
             adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
@@ -236,7 +235,7 @@ class CheckpointPublisher:
             optimizer_updates=snapshot.optimizer_updates, curriculum_state=snapshot.curriculum_state,
             online_policy_id=snapshot.online_policy_id, evaluated_round=snapshot.evaluated_round,
             evaluation_receipts=snapshot.evaluation_receipts,
-            act_clear_rates=snapshot.act_clear_rates,
+            evaluated_openings=snapshot.evaluated_openings,
             adaptive_entropy_state=snapshot.adaptive_entropy_state,
             adaptive_schedule_state=snapshot.adaptive_schedule_state,
             adaptive_lr_state=snapshot.adaptive_lr_state,
@@ -271,7 +270,7 @@ class CheckpointPublisher:
                 self.directory, completed, online_policy_id=version.policy_id,
                 optimizer_updates=version.optimizer_updates, curriculum_state=progress,
                 evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
-                act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
+                evaluated_openings=state.evaluated_openings,
                 adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
                 adaptive_schedule_state=state.adaptive_schedules.to_json(),
                 adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
@@ -524,6 +523,7 @@ class CheckpointPublisher:
             or local.completed_rounds != state.version.completed_rounds
             or local.evaluated_round != state.evaluated_round
             or local.evaluation_receipts != state.evaluation_receipts
+            or local.evaluated_openings != state.evaluated_openings
             or local.adaptive_lr_state != current_lr_json
             or (should_archive and not local.archived)
         )

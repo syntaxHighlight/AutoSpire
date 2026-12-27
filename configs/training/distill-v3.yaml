@@ -9,6 +9,9 @@ rolloutBatchWorkLimit: 131072
 checkpointEveryRounds: 32
 checkpointArchiveEveryRounds: 192
 
+curriculum:
+  maxAscension: 9
+
 learningRate: 0.001
 learningRateSchedule: cosine
 warmupUpdates: 16

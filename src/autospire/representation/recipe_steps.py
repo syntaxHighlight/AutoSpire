@@ -73,11 +73,7 @@ def infer_scene_kind(decision: DecisionRecipes) -> int:
     """Return deterministic 4-way scene kind: 0=combat, 1=card_select, 2=map, 3=meta."""
     frame = decision.native_frame
     if frame is not None:
-        raw_kind = getattr(frame._raw, "scene_kind", None)
-        if raw_kind is not None:
-            return int(raw_kind)
-        if getattr(frame._raw, "in_combat", 0):
-            return 0
+        return frame.scene_kind
     sections = {name for name, count in decision.sections if count > 0}
     if "combat" in sections:
         return 0
