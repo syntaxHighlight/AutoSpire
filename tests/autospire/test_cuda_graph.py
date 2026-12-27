@@ -818,9 +818,9 @@ def _check_v3_mixed_scene_graph_replay() -> None:
     policy.enable_frozen_cache()
     after = run_mixed((("Ironclad", 0), ("Silent", 1), ("Defect", 2), ("Ironclad", 3)), atol=0.04)
     assert not torch.allclose(before, after)
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == 1 and stats["hits"] == 4
     policy.scene.clear_cuda_graphs()
     policy.scene._cuda_graphs.replay_only = False
     fresh = run_mixed((("Ironclad", 0), ("Silent", 1), ("Defect", 2), ("Ironclad", 3)), atol=0.04)
     torch.testing.assert_close(after, fresh, atol=0, rtol=0)
-    stats = policy.scene.cuda_graph_stats()
-    assert stats["captures"] == 1 and stats["hits"] == 4
