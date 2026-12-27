@@ -231,9 +231,9 @@ class CriticHead(nn.Module):
         self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,
     ) -> None:
         if self.query.device.type == "cuda":
-            self._query_buf.publish(self.query, dtype)
+            self._query_buf.publish(self.query, dtype, check_versions=check_versions)
             for layer in self.projections:
-                layer.publish_compute_weights(dtype)
+                layer.publish_compute_weights(dtype, check_versions=check_versions)
             if publish_blocks:
                 for block in self.transformer.blocks:
                     block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)

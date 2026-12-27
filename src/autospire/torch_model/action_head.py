@@ -23,7 +23,7 @@ from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_devic
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
 from kernels.v4_ops import fused_residual_norm, liger_swiglu
 
-from .frozen_weights import FrozenLinear
+from .frozen_weights import ComputeBuffer, FrozenLinear
 from .layers import apply_qk_norm, policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 
@@ -341,6 +341,7 @@ class ActionHead(nn.Module):
         self.cross_attn = CrossActionAttention(width, heads)
         self.scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
         self.scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
+        self._scene_embed_buf = ComputeBuffer()
         with torch.no_grad():
             nn.init.normal_(self.scene_embed.weight, std=width**-0.5)
             # Zero-init FiLM gives an exact identity modulation (scale=0, shift=0) at cold start.
@@ -348,6 +349,12 @@ class ActionHead(nn.Module):
             nn.init.kaiming_uniform_(self.scorer_out_w, a=math.sqrt(5))
             self.scorer_out_w.mul_(0.1)
             self.scorer_out_b.zero_()
+
+    def publish_compute_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
+        self._scene_embed_buf.publish(self.scene_embed.weight, dtype, check_versions=check_versions)
+
+    def clear_compute_weights(self, *, release: bool = False) -> None:
+        self._scene_embed_buf.clear(release=release)
 
     def _prepare_hidden(
         self,
@@ -365,8 +372,7 @@ class ActionHead(nn.Module):
 
         # Actor static buckets fill inactive tail slots with -1; clamp_min(0) keeps table lookups safe.
         safe_kinds = action_scene_kinds.clamp_min(0).long()
-        emb_w = self.scene_embed.weight
-        emb_in = emb_w if emb_w.dtype == proj_dtype else emb_w.to(proj_dtype)
+        emb_in = self._scene_embed_buf.get(self.scene_embed.weight, proj_dtype)
         film_table = policy_linear(self.scene_film, emb_in)
         scale_table, shift_table = film_table.chunk(2, dim=-1)
         scale = select_rows(scale_table, safe_kinds)

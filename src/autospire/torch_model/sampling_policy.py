@@ -52,7 +52,7 @@ from .action_head import (
     score_decisions,
     uniform_from_key,
 )
-from .frozen_weights import FrozenLinear
+from .frozen_weights import ComputeBuffer, FrozenLinear
 from .layers import (
     TransformerLayer,
     TransformerStack,
@@ -232,8 +232,12 @@ class SamplingPolicy(nn.Module):
         self._online_buckets: Counter[str] = Counter()
 
         self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
+        self._summary_buf = ComputeBuffer()
         self._cache_frozen = False
         self._frozen_cache_valid = False
+
+    def _summary_token(self, dtype: torch.dtype) -> torch.Tensor:
+        return self._summary_buf.get(self.scene_summary, dtype)
 
     @property
     def device(self) -> torch.device:
@@ -343,6 +347,8 @@ class SamplingPolicy(nn.Module):
                 self._frozen_cache_valid = False
                 if not prev_entities_active:
                     self.entities.clear_compute_weights(release=False)
+                self._summary_buf.clear(release=False)
+                self.action_head.clear_compute_weights(release=False)
                 self._clear_frozen_linears(self.scene_encoder, release=False)
                 self._clear_frozen_linears(self.action_head, release=False)
                 self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
@@ -372,11 +378,14 @@ class SamplingPolicy(nn.Module):
     def _publish_non_scene_weights(self, *, check_versions: bool = False) -> None:
         self.entities.publish_compute_weights(check_versions=check_versions)
         if self.device.type == "cuda":
+            dtype = self.entities.compute_dtype
+            self._summary_buf.publish(self.scene_summary, dtype, check_versions=check_versions)
+            self.action_head.publish_compute_weights(dtype, check_versions=check_versions)
             self._publish_frozen_linears(
-                self.scene_encoder, self.entities.compute_dtype, check_versions=check_versions,
+                self.scene_encoder, dtype, check_versions=check_versions,
             )
             self._publish_frozen_linears(
-                self.action_head, self.entities.compute_dtype, check_versions=check_versions,
+                self.action_head, dtype, check_versions=check_versions,
             )
 
     def publish_compute_weights(
@@ -407,6 +416,8 @@ class SamplingPolicy(nn.Module):
             return
         self._frozen_cache_valid = False
         self.entities.clear_compute_weights(release=release)
+        self._summary_buf.clear(release=release)
+        self.action_head.clear_compute_weights(release=release)
         self._clear_frozen_linears(self.scene_encoder, release=release)
         self._clear_frozen_linears(self.action_head, release=release)
         for block in self.scene.blocks:
@@ -585,7 +596,7 @@ class SamplingPolicy(nn.Module):
     ) -> _ScenePack:
         gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
         target_dtype = self.entities.compute_dtype if entities.is_cuda else torch.float32
-        summary = self.scene_summary if self.scene_summary.dtype == target_dtype else self.scene_summary.to(target_dtype)
+        summary = self._summary_token(target_dtype)
         ent = entities if entities.dtype == target_dtype else entities.to(target_dtype)
         if cold_tokens.shape[0]:
             cold = cold_tokens if cold_tokens.dtype == target_dtype else cold_tokens.to(target_dtype)

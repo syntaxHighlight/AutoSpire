@@ -254,10 +254,9 @@ def _check_mixed_graph_replay() -> None:
     ).to(device).eval()
     with torch.no_grad():
         for block in policy.scene.blocks:
-            if isinstance(block, TransformerLayer) and block.has_character_experts:
-                for j, name in enumerate(chars):
-                    expert = block.character_experts[name]
-                    expert.feed_forward_out.weight[j].fill_(0.25)
+            if isinstance(block, TransformerLayer) and block.character_experts is not None:
+                for j in range(len(chars)):
+                    block.character_experts.w_out[j, j].fill_(0.25)
     policy.enable_frozen_cache()
 
     frames = [_make_decision(list(range(1, 5 + i)), table_size=32) for i in range(4)]
@@ -275,7 +274,7 @@ def _check_mixed_graph_replay() -> None:
         root = policy.prepare_root_batch(items, keys, resident=True)
         plan = graphs.prepare(root)
         assert plan is not None
-        samples = graphs.sample(plan, items, None)
+        samples = graphs.sample(plan, items)
         assert samples is not None
         assert [s[0] for s in samples] == actions.tolist()
         actual = torch.tensor([s[1] for s in samples])
@@ -569,12 +568,12 @@ def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
         root = model.prepare_root_batch(items, slots, resident=True)
         sampled = graphs.prepare(root)
         assert sampled is not None
-        assert graphs.sample(sampled, items, None) is not None
+        assert graphs.sample(sampled, items) is not None
         model.scene.seal_cuda_graphs()
         root.sampling.uniforms.fill(-1)
         greedy = graphs.prepare(root)
         assert greedy is not None
-        result = graphs.sample(greedy, items, None)
+        result = graphs.sample(greedy, items)
         assert result is not None
         assert [ordinal for ordinal, _, _ in result] == indices.tolist()
         torch.testing.assert_close(torch.tensor([p for _, p, _ in result]), logps.cpu(), atol=0.005, rtol=0)
@@ -790,7 +789,7 @@ def _check_v3_mixed_scene_graph_replay() -> None:
         root = policy.prepare_root_batch(items, keys, resident=True)
         plan = graphs.prepare(root)
         assert plan is not None
-        samples = graphs.sample(plan, items, None)
+        samples = graphs.sample(plan, items)
         assert samples is not None
         assert [s[0] for s in samples] == actions.tolist()
         actual = torch.tensor([s[1] for s in samples])

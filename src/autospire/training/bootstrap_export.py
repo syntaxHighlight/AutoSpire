@@ -172,7 +172,12 @@ def _score_prepared_batch(
         uploaded=uploaded,
         scene_kinds=batch.policy_scene_kinds,
     )
-    critic_inputs = model._bind_critic_inputs(batch.critic, scores.context, pre_normalized=True)
+    critic_inputs = model._bind_critic_inputs(
+        batch.critic,
+        scores.context,
+        pre_normalized=True,
+        uploaded=uploaded if batch.critic.transfer is None else None,
+    )
     critic_logits = model._critic_from_prepared(critic_inputs)
     return scores.log_probs, batch.actions.root_starts, torch.sigmoid(critic_logits.float())
 

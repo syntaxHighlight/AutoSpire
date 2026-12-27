@@ -30,7 +30,6 @@ use crate::training::{
         pack_static_entities_and_gathers_into as rust_pack_static_entities_and_gathers_into,
         pack_static_scene_into as rust_pack_static_scene_into,
         plan_critic_anchors_indices as rust_plan_critic_anchors_indices,
-        plan_successor_gather_vec as rust_plan_successor_gather_vec,
         scene_capacity as rust_scene_capacity, scene_gather_vec as rust_scene_gather_vec,
         write_static_expert_routing, CriticAnchorEntry, CriticBatchEntry, DirectActionItem,
         PackedCriticBatchData, CRITIC_KIND_ELITE, CRITIC_KIND_EMPTY_DRAW, CRITIC_KIND_MOVES,
@@ -2201,7 +2200,7 @@ fn training_catalog() -> &'static str {
 }
 
 /// Construct a real `Published(Frame)` for tests so test frames execute the exact
-/// same `Layout::new` / `Storage::root` / `settle_step` / `plan_successor_pack_native`
+/// same `Layout::new` / `Storage::root` / `settle_step`
 /// / `plan_critic_anchors_native` code paths as production frames.
 #[pyfunction]
 #[pyo3(signature = (
@@ -2686,125 +2685,6 @@ fn pack_dynamic_scene<'py>(
         packed.cold_spec,
         packed.cold_kv_starts,
     )))
-}
-
-#[pyfunction]
-#[allow(clippy::type_complexity)]
-fn plan_successor_pack_native<'py>(
-    py: Python<'py>,
-    specs: Vec<(PyRef<'py, PyFrame>, PyRef<'py, PySceneLayout>, usize, i32, i32)>,
-    op_id_map: Vec<i32>,
-    role_id_map: Vec<i32>,
-    entity_offset: i32,
-    base_length: i32,
-) -> PyResult<(
-    Vec<i32>,
-    Vec<i32>,
-    Vec<i32>,
-    Vec<i32>,
-    Vec<i32>,
-    Vec<i32>,
-    Bound<'py, PyArray1<i32>>,
-)> {
-    let n = specs.len();
-    let mut op_ids = Vec::with_capacity(n);
-    let mut row_roles = Vec::with_capacity(n * 2);
-    let mut row_base_idx = Vec::with_capacity(n * 2);
-    let mut scalar_roles = Vec::with_capacity(n);
-    let mut scalar_vals = Vec::with_capacity(n);
-    let mut starts = Vec::with_capacity(n + 1);
-    starts.push(0i32);
-    let mut total_rows = 0usize;
-    let mut per_dec: Vec<(i32, i32, Vec<i32>, Vec<i32>)> = Vec::with_capacity(n);
-
-    for (py_frame, py_scene, ord, lo, hi) in &specs {
-        let published = &py_frame.inner;
-        let layout = py_scene.layout_ref();
-        let frame = &published.frame;
-        let raw_op = *frame
-            .operations
-            .get(*ord)
-            .ok_or_else(|| PyValueError::new_err("Command ordinal out of range"))?
-            as usize;
-        let mapped_op = *op_id_map
-            .get(raw_op)
-            .ok_or_else(|| PyValueError::new_err("Operation ID out of range"))?;
-
-        let mut kinds = Vec::with_capacity(4);
-        let mut locals = Vec::with_capacity(4);
-        kinds.push(1);
-        locals.push(op_ids.len() as i32);
-        op_ids.push(mapped_op);
-
-        let preview_role = published.scene_policy.target_preview_role;
-        let full = layout.retained.is_none();
-        let positions = &layout.positions;
-
-        let op_lo = frame.operands.partition_point(|r| (r[0] as usize) < *ord);
-        for &[op_ord, role, is_scalar, value] in &frame.operands[op_lo..] {
-            if op_ord as usize != *ord {
-                break;
-            }
-            if role == preview_role {
-                continue;
-            }
-            let mapped_role = *role_id_map
-                .get(role as usize)
-                .ok_or_else(|| PyValueError::new_err("Role ID out of range"))?;
-            if is_scalar == 0 {
-                let scene_pos = if full {
-                    value
-                } else {
-                    *positions
-                        .get(value as usize)
-                        .ok_or_else(|| PyValueError::new_err("Operand row out of range"))?
-                        as i32
-                };
-                if scene_pos < 0 {
-                    return Err(PyValueError::new_err("Operand row is not retained in scene"));
-                }
-                kinds.push(2);
-                locals.push(row_roles.len() as i32);
-                row_roles.push(mapped_role);
-                row_base_idx.push(*lo + entity_offset + scene_pos);
-            } else {
-                kinds.push(3);
-                locals.push(scalar_roles.len() as i32);
-                scalar_roles.push(mapped_role);
-                scalar_vals.push(value);
-            }
-        }
-        let n_extras = kinds.len();
-        total_rows += (*hi - *lo) as usize + n_extras;
-        starts.push(total_rows as i32);
-        per_dec.push((*lo, *hi, kinds, locals));
-    }
-
-    let mut cursor = base_length;
-    let mut pool_offsets = [0i32; 4];
-    for (idx, len) in [(1usize, op_ids.len()), (2, row_roles.len()), (3, scalar_roles.len())] {
-        if len > 0 {
-            pool_offsets[idx] = cursor;
-            cursor += len as i32;
-        }
-    }
-    let zero_idx = cursor;
-    let cap = rust_scene_capacity(total_rows);
-    let refs: Vec<(i32, i32, &[i32], &[i32])> = per_dec
-        .iter()
-        .map(|(lo, hi, k, l)| (*lo, *hi, k.as_slice(), l.as_slice()))
-        .collect();
-    let gather = rust_plan_successor_gather_vec(&refs, pool_offsets, zero_idx, cap)
-        .map_err(PyValueError::new_err)?;
-    Ok((
-        op_ids,
-        row_roles,
-        row_base_idx,
-        scalar_roles,
-        scalar_vals,
-        starts,
-        gather.into_pyarray(py),
-    ))
 }
 
 #[pyfunction]
@@ -3317,7 +3197,6 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plan_critic_anchors_native, m)?)?;
     m.add_function(wrap_pyfunction!(pack_critic_batch_native, m)?)?;
     m.add_function(wrap_pyfunction!(pack_actor_critic_batches_native, m)?)?;
-    m.add_function(wrap_pyfunction!(plan_successor_pack_native, m)?)?;
     m.add_function(wrap_pyfunction!(scene_capacity, m)?)?;
     m.add(
         "STATIC_SCENE_BUCKETS",

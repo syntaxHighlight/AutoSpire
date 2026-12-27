@@ -39,10 +39,8 @@ def _attend(
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
 ])
 def test_packed_training_weights_accumulate_fp32_gradients_across_repeated_layers(
-    critic: bool, device: str, monkeypatch: pytest.MonkeyPatch,
+    critic: bool, device: str,
 ) -> None:
-    # Isolate the projection VJPs from fused vs separate skip-gradient rounding.
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
     torch.manual_seed(548)
     stack = TransformerStack(
         16, 2, 2, 32, expert_layers=(0,), shared_hidden=16, expert_hidden=8, characters=("A", "B"),

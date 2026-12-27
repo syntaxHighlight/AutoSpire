@@ -435,7 +435,6 @@
       "scene_expert_width": "场景专家宽度",
       "scene_experts": "场景专家",
       "active_feed_forward_width": "总活跃前馈宽度",
-      "scene_action_heads": "分场景动作头",
       "domain_readouts": "分域价值读出头",
       "noncombat_map_depth": "地图前瞻深度",
       "query": "查询 Token",

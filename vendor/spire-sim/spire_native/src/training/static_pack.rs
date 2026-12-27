@@ -1384,38 +1384,6 @@ pub(crate) fn pack_critic_batch_rust(
     })
 }
 
-pub(crate) fn plan_successor_gather_vec(
-    specs: &[(i32, i32, &[i32], &[i32])],
-    pool_offsets: [i32; 4],
-    zero_idx: i32,
-    capacity: usize,
-) -> Result<Vec<i32>, &'static str> {
-    let mut gather = vec![zero_idx; capacity];
-    let mut out_cursor = 0usize;
-    for &(lo, hi, kinds, locals) in specs {
-        if hi < lo || kinds.len() != locals.len() {
-            return Err("Invalid successor gather spec");
-        }
-        let n_base = (hi - lo) as usize;
-        if out_cursor + n_base + kinds.len() > capacity {
-            return Err("Successor gather capacity exceeded");
-        }
-        for k in 0..n_base {
-            gather[out_cursor + k] = lo + (k as i32);
-        }
-        out_cursor += n_base;
-        for (&kind, &local) in kinds.iter().zip(locals) {
-            let k_idx = kind as usize;
-            if k_idx >= 4 {
-                return Err("Invalid successor extra kind");
-            }
-            gather[out_cursor] = pool_offsets[k_idx] + local;
-            out_cursor += 1;
-        }
-    }
-    Ok(gather)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1448,7 +1416,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_critic_anchors_and_successor_gather_basic() {
+    fn plan_critic_anchors_basic() {
         let pos = [0, 1, -1, 2, -1];
         let out = plan_critic_anchors_indices(
             &[(0, 6)],
@@ -1475,9 +1443,6 @@ mod tests {
         assert_eq!(out.hidden_map_counts, vec![1]);
         assert_eq!(out.hidden_map_local_rows, vec![2]);
         assert_eq!(out.hidden_map_nodes, vec![(0, vec![2, 4])]);
-
-        let g = plan_successor_gather_vec(&[(0, 3, &[1, 2], &[0, 1])], [0, 10, 20, 30], 99, 6).unwrap();
-        assert_eq!(g, vec![0, 1, 2, 10, 21, 99]);
     }
 
     #[test]

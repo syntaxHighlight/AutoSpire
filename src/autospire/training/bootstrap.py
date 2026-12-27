@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any
 
 import numpy as np
 import torch
@@ -49,8 +48,7 @@ from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend
-from autospire.torch_model import action_head as _action_head
-from autospire.torch_model.action_head import _root_segment_log_softmax
+from autospire.torch_model.action_head import _root_segment_log_softmax, score_packed_actions
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.training._support import (
@@ -73,7 +71,8 @@ from autospire.training.online_runtime import _write_model_graph_preview
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.publication import CheckpointMirror
 from autospire.training.rloo_update import GradientStepStats, _zero_all_grads, commit_gradient_step
-from kernels.torch_device import DeviceColumns, default_device, to_device
+from kernels.actor import use_scene_kernels
+from kernels.torch_device import default_device, to_device
 
 _CANONICAL_CHARACTERS = {normalize_character_name(n): n for n in DEFAULT_CHARACTER_EXPERT_CHARACTERS}
 
@@ -259,42 +258,6 @@ def _replay_shard_frames(
     return steps, critic_inputs, dual_boss
 
 
-def _score_actions(
-    model: RecipePolicy, batch: PreparedTrainingBatch, *,
-    encoded_entities: torch.Tensor, packed_output: torch.Tensor, uploaded: DeviceColumns | None,
-) -> Any:
-    """Single seam for full-action log_probs scoring across V3 multi-head and V4 conditional ActionHead."""
-    assert batch.actions is not None and batch.policy_scene_kinds is not None
-    if callable(score_fn := getattr(model, "score_packed_actions", None)):
-        return score_fn(
-            batch.actions, packed_keys=encoded_entities, packed_output=packed_output,
-            compute_entropy=False, uploaded=uploaded, scene_kinds=batch.policy_scene_kinds,
-        )
-    common: dict[str, Any] = {
-        "device": model.device,
-        "compute_dtype": model.entities.compute_dtype,
-        "final_norm": model.scene.final_norm,
-        "operation_embeddings": model.operation_embeddings,
-        "role_embeddings": model.role_embeddings,
-        "scalar_weight": model.scalar_weight,
-        "position_weight": model.position_weight,
-        "packed_keys": encoded_entities,
-        "packed_output": packed_output,
-        "compute_entropy": False,
-        "uploaded": uploaded,
-        "scene_kinds": batch.policy_scene_kinds,
-    }
-    if (single_head := getattr(model, "action_head", None)) is not None and callable(
-        fn := getattr(_action_head, "score_packed_actions", None)
-    ):
-        return fn(single_head, batch.actions, **common)
-    score_heads_fn = getattr(_action_head, "score_packed_with_heads", None)
-    scene_heads = getattr(model, "scene_action_heads", None)
-    if callable(score_heads_fn) and scene_heads is not None:
-        return score_heads_fn(scene_heads, batch.actions, **common)
-    raise BootstrapError("Policy model exposes neither V4 action_head nor V3 scene_action_heads scoring API")
-
-
 def _forward_packed_batch(
     model: RecipePolicy, batch: PreparedTrainingBatch, *, critic_trunk_grad_scale: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -302,23 +265,52 @@ def _forward_packed_batch(
     assert (
         batch.scene is not None and batch.plan is not None and batch.entities is not None
         and batch.actions is not None and batch.critic is not None
+        and batch.policy_scene_kinds is not None
     )
     uploaded = (
         batch.uploaded if batch.uploaded is not None else (None if batch.transfer is None else batch.transfer.bind(device))
     )
+    if device.type == "cuda" and torch.is_grad_enabled():
+        if model.entities.compute_dtype != torch.bfloat16:
+            raise RuntimeError(
+                f"CUDA training requires bfloat16 compute precision, got {model.entities.compute_dtype}",
+            )
+        if not use_scene_kernels(device):
+            raise RuntimeError("CUDA training requires fused Triton scene kernels")
+        if uploaded is None:
+            raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
     entities = model.entities.encode_prepared(batch.entities, uploaded)
     encoded_entities, cold_tokens, _ = model.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
     pack = model._gather_scene(
         batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention, pad=False, scene_slices=batch.scene_slices,
     )
     packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
-    scores = _score_actions(model, batch, encoded_entities=encoded_entities, packed_output=packed_output, uploaded=uploaded)
+    scores = score_packed_actions(
+        model.action_head,
+        batch.actions,
+        device=device,
+        compute_dtype=model.entities.compute_dtype,
+        final_norm=model.scene.final_norm,
+        operation_embeddings=model.operation_embeddings,
+        role_embeddings=model.role_embeddings,
+        scalar_weight=model.scalar_weight,
+        position_weight=model.position_weight,
+        packed_keys=encoded_entities,
+        packed_output=packed_output,
+        compute_entropy=False,
+        uploaded=uploaded,
+        scene_kinds=batch.policy_scene_kinds,
+    )
     owners = (
         uploaded[batch.actions.root_owners] if uploaded is not None
         else to_device(batch.actions.root_owners, device, dtype=torch.long)
     )
     critic_inputs = model._bind_critic_inputs(
-        batch.critic, scores.context, trunk_grad_scale=critic_trunk_grad_scale, pre_normalized=True,
+        batch.critic,
+        scores.context,
+        trunk_grad_scale=critic_trunk_grad_scale,
+        pre_normalized=True,
+        uploaded=uploaded if batch.critic.transfer is None else None,
     )
     return scores.log_probs, owners, model._critic_from_prepared(critic_inputs)
 
@@ -460,6 +452,8 @@ def _train_update_batch(
             if did_backward else None
         )
     finally:
+        while pending:
+            pending.popleft().cancel()
         _zero_all_grads(model, optimizer)
 
     c_kl, b_kl, c_bce = (float(v) for v in torch.stack((combat_kl_acc, between_kl_acc, critic_bce_acc)).cpu().tolist())
@@ -643,11 +637,21 @@ def bootstrap_online(
             })
 
         checkpoints.mkdir(parents=True, exist_ok=True)
+        weights = _cpu_snapshot(model.state_dict())
+        optimizer_state = _training_optimizer_state(model, optimizer)
+        for group_name, tensors in (("model weights", weights), ("optimizer state", optimizer_state)):
+            for key, tensor in tensors.items():
+                if (
+                    tensor.numel()
+                    and (tensor.is_floating_point() or tensor.is_complex())
+                    and not bool(torch.isfinite(tensor).all().item())
+                ):
+                    raise BootstrapError(f"Refusing to publish checkpoint with non-finite {group_name} ({key})")
         write_json(checkpoints / "model.json", model_configuration, durable=True, overwrite=True, sort_keys=True)
         metadata = save_checkpoint(
             checkpoints, cfg.epochs, model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,
-            optimizer_configuration=optimizer_config.to_json(), weights=_cpu_snapshot(model.state_dict()),
-            optimizer_state=_training_optimizer_state(model, optimizer), optimizer_updates=optimizer.step_count,
+            optimizer_configuration=optimizer_config.to_json(), weights=weights,
+            optimizer_state=optimizer_state, optimizer_updates=optimizer.step_count,
             curriculum_state=curriculum_state, online_policy_id=f"bootstrap:{cfg.epochs}:{optimizer.step_count}",
             experiment_kind="bootstrap", archived=True, training_configuration=cfg.to_json(),
         )

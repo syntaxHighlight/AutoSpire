@@ -215,6 +215,12 @@ def _experiment(args: argparse.Namespace) -> None:
             metadata = latest_complete_checkpoint(store)
             model, training = store / "model.json", store / "training.json"
 
+        if args.command == "resume" and metadata is not None and metadata.experiment_kind == "bootstrap":
+            raise ValueError(
+                f"Cannot resume bootstrap experiment '{name}'. "
+                "Start RL from this checkpoint with `autospire train <new-experiment> --init-from <source>`."
+            )
+
         sync_training = False
         override_training = getattr(args, "training", None) if args.command == "resume" else None
         override_rounds = getattr(args, "rounds", None) if args.command == "resume" else None
@@ -565,7 +571,7 @@ def register(subparsers: Any) -> None:
     export_bs.add_argument("--output", type=Path, help="override local output directory")
     export_bs.add_argument("--character", action="append", help="repeat for specific characters (default: all 6)")
     export_bs.add_argument("--min-ascension", type=int, choices=range(11), default=0)
-    export_bs.add_argument("--max-ascension", type=int, choices=range(10), default=9)
+    export_bs.add_argument("--max-ascension", type=int, choices=range(11), default=9)
     export_bs.add_argument("--episodes-per-pair", type=int, default=60, help="episodes per (character, ascension) pair (default: 60)")
     export_bs.add_argument("--shard-size", type=int, default=256, help="episodes per shard (default: 256)")
     export_bs.add_argument("--concurrency", type=int, default=128, help="concurrent Rust episodes (default: 128)")

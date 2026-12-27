@@ -328,7 +328,7 @@ class StaticRoot:
         keys, cold, _ = model.scene_encoder.encode_scene_prepared(
             self.scene, entities, uploaded, static_pad_sentinel=True,
         )
-        source = torch.cat((model.scene_summary.to(keys.dtype), keys, cold))
+        source = torch.cat((model._summary_token(keys.dtype), keys, cold))
         tokens = source.index_select(0, gather)
         context = run_backbone(model, tokens, columns[7:self.backbone_end])
         draws = sample_actions(model, context, keys, columns[self.backbone_end:])

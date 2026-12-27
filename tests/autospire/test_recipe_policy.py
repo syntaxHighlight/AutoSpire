@@ -319,6 +319,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     from autospire.config import ModelConfig, scene_feed_forward_width
     from autospire.critic_inputs import CriticDrawOrder
     from autospire.torch_model.recipe_runtime import recipe_policy
+    from kernels.torch_device import default_device
 
     torch.manual_seed(62)
     config = ModelConfig.from_json({
@@ -326,7 +327,9 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
         "precision": precision,
         "critic": {"layers": 2, "readoutLayers": 2},
     })
-    model = recipe_policy(8, config, critic_move_count=3)
+    # V4 CUDA training enforces BF16; FP32 training is CPU-only.
+    target_device = torch.device("cpu") if precision == "float32" else default_device()
+    model = recipe_policy(8, config, critic_move_count=3, device=target_device)
     assert model.entities.embedding.weight.shape == (8, 16)
     assert isinstance(model.scene.final_norm, nn.RMSNorm)
     first_scene_block = model.scene.blocks[0]

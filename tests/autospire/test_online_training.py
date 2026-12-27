@@ -98,8 +98,11 @@ def _base_fields(**overrides: JSONValue) -> JSONObject:
     return fields
 
 
-def _default_model_config() -> ModelConfig:
-    return ModelConfig(16, 2, "A", critic=CriticConfig(layers=1))
+def _default_model_config(*, schedule: str = "A") -> ModelConfig:
+    from kernels.torch_device import default_device
+
+    precision = "bfloat16" if default_device().type == "cuda" else "float32"
+    return ModelConfig(16, 2, schedule, precision=precision, critic=CriticConfig(layers=1))
 
 
 def _write_configs(
@@ -2624,7 +2627,7 @@ def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_
                 {"everyRounds": 1, "seeds": ["E1"]} if mode == "eval_drain" else None
             ),
         )
-        model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1))
+        model_cfg = _default_model_config(schedule="AB")
         ev1: list[JSONValue] = []
         asyncio.run(train_configured_online(model_cfg, TrainingConfig.from_json(base), exp, emit=ev1.append))
         commits = _events_of_type(ev1, "rloo_round_committed")
@@ -2662,7 +2665,7 @@ def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_
         criticLambda=0.8, combatLambda=0.75,
     ))
     ev_exp: list[JSONValue] = []
-    model_cfg = ModelConfig(16, 2, "AB", critic=CriticConfig(layers=1))
+    model_cfg = _default_model_config(schedule="AB")
     asyncio.run(train_configured_online(model_cfg, explicit_cfg, exp_explicit, emit=ev_exp.append))
     r1_summary = json_object(_events_of_type(ev_exp, "rloo_round_committed")[0]["summary"], "summary")
     assert r1_summary["effective_critic_lambda"] == pytest.approx(0.8)

@@ -451,3 +451,44 @@ def test_bootstrap_cli_wires_s3_mirror_dashboard_publisher_and_live_events(
     # Under AUTOSPIRE_REVISION, live_event still emits all bootstrap lifecycle events.
     emitted = [json.loads(line)["type"] for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert emitted == ["bootstrap_started", "bootstrap_epoch_committed", "bootstrap_completed"]
+
+
+def test_resume_rejects_bootstrap_checkpoint_even_with_training_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.cli import experiment as exp_cli
+
+    monkeypatch.setattr(exp_cli, "require_free_threaded_runtime", lambda: None)
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    exp_dir = tmp_path / "bs-no-resume"
+    ckpt_dir = exp_dir / "checkpoints"
+    model_cfg = ModelConfig(width=16, heads=2, scene_schedule="A", precision="float32", critic=CriticConfig(layers=1))
+    vocab_meta = {
+        "recipeVocabularyID": "v",
+        "tableSize": 8,
+        "criticMoveVocabularyID": "m",
+        "criticMoveCount": 1,
+        "symbols": ["a"],
+        "moves": ["m0"],
+    }
+    save_checkpoint(
+        ckpt_dir, 2,
+        model_configuration=model_cfg.to_json(),
+        vocabulary=vocab_meta,
+        optimizer_configuration=OptimizerConfig(learning_rate=1e-3, weight_decay=0.0).to_json(),
+        weights={"w": torch.zeros(1)},
+        optimizer_state={},
+        online_policy_id="bootstrap:2:4",
+        experiment_kind="bootstrap",
+        training_configuration=BootstrapConfig(epochs=2).to_json(),
+    )
+    (ckpt_dir / "model.json").write_text(json.dumps(model_cfg.to_json()), encoding="utf-8")
+    override_training = Path("configs/training/rloo-64x4-g4-v4.yaml")
+
+    assert main(["resume", str(exp_dir)]) != 0
+    err1 = capsys.readouterr().err
+    assert "Cannot resume bootstrap experiment" in err1 and "--init-from" in err1
+
+    assert main(["resume", str(exp_dir), "--training", str(override_training)]) != 0
+    err2 = capsys.readouterr().err
+    assert "Cannot resume bootstrap experiment" in err2 and "--init-from" in err2
