@@ -166,13 +166,14 @@ def _decode_critic_credit_step(
     prog_before = _build_native_milestones(floors_before, bosses_before)
     score_before = native_progress_score(prog_before, ascension)
     floor_fracs = act_floor_fractions(prog_before)
-    act_idx = min(max(int(act_before), 0), 2)
+    base_act = min(max(int(act_before), 0), 2)
+    act_idx = 3 if ascension >= 10 and int(bosses_before[2]) >= 1 else base_act
     return CriticCreditStep(
         score_before,
         bool(in_combat),
         int(battle_before),
         act=act_idx,
-        act_floor_fraction=floor_fracs[act_idx],
+        act_floor_fraction=floor_fracs[base_act],
         decisions_so_far=decisions_so_far,
     )
 

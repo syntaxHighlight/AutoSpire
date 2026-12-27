@@ -298,3 +298,44 @@ def test_step_scale_ema_json_roundtrip_and_legacy_compat() -> None:
         AdaptiveScheduleState.from_json({**encoded, "actMacroStepsEma": {"Ironclad": 40.0}})
     with pytest.raises(ValueError, match="must be positive"):
         AdaptiveScheduleState.from_json({**encoded, "battleStepsEma": {"Ironclad:10": 0.0}})
+
+
+def test_a10_dual_boss_credit_step_advances_act_to_3_and_excludes_act3_from_macro_scale() -> None:
+    from autospire.rollouts.native_steps import _decode_critic_credit_step
+
+    # At A10 before first Act-3 boss: act == 2.
+    before_boss1 = _decode_critic_credit_step(
+        (False, 20, 2, (16, 16, 15), (1, 1, 0), 0.7),
+        ascension=10,
+        decisions_so_far=400,
+    )
+    assert before_boss1.act == 2
+
+    # At A10 after beating first Act-3 boss (bosses_before[2] >= 1): act advances to 3 so q3 is masked & p3=1.
+    after_boss1 = _decode_critic_credit_step(
+        (True, 21, 2, (16, 16, 16), (1, 1, 1), 0.6),
+        ascension=10,
+        decisions_so_far=440,
+    )
+    assert after_boss1.act == 3
+    assert after_boss1.act_floor_fraction == pytest.approx(before_boss1.act_floor_fraction, abs=0.2)
+
+    # At A9, act stays capped at 2 even if bosses_before[2] >= 1.
+    a9_step = _decode_critic_credit_step(
+        (False, 20, 2, (16, 16, 16), (1, 1, 1), 0.7),
+        ascension=9,
+        decisions_so_far=400,
+    )
+    assert a9_step.act == 2
+
+    # Non-combat reward screen between A10 double bosses (act == 3) must not drag down act_macro_steps_ema.
+    steps = [
+        *(CriticCreditStep(0.1, False, 0, act=0) for _ in range(40)),
+        *(CriticCreditStep(0.4, False, 10, act=1) for _ in range(44)),
+        *(CriticCreditStep(0.7, False, 20, act=2) for _ in range(42)),
+        CriticCreditStep(0.85, False, 25, act=3),  # inter-boss screen
+        *(CriticCreditStep(0.9, True, 26, act=3) for _ in range(20)),
+    ]
+    obs = observe_episode_step_scales("Ironclad", 10, steps, boss_cleared=(True, True, True, True))
+    assert obs.act_macro_steps == pytest.approx((40 + 44 + 42) / 3)
+    assert obs.battle_steps == pytest.approx(20.0)

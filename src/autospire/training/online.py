@@ -440,7 +440,9 @@ async def train_configured_online(
                             efficiency_penalty=options.efficiency_penalty,
                             pure_victory=options.pure_victory,
                             adaptive_schedules=raw.behavior.adaptive_schedules,
-                            explicit_critic_lambda=options.critic_lambda,
+                            explicit_critic_lambda=(
+                                raw.plan_options.critic_lambda if options.critic_lambda is not None else None
+                            ),
                             explicit_combat_lambda=options.combat_lambda,
                         )
                         step_scale_obs = extract_round_step_scales(groups)

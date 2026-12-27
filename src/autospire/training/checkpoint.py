@@ -112,6 +112,7 @@ class CheckpointMetadata:
     adaptive_entropy_state: JSONObject | None = None
     adaptive_schedule_state: JSONObject | None = None
     adaptive_lr_state: JSONObject | None = None
+    experiment_kind: str | None = None
     archived: bool = False
     format: str = _FORMAT
 
@@ -318,6 +319,9 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     adaptive_lr_state = manifest.get("adaptiveLrState")
     if adaptive_lr_state is not None and not isinstance(adaptive_lr_state, dict):
         raise malformed()
+    experiment_kind = manifest.get("experimentKind")
+    if experiment_kind is not None and (not isinstance(experiment_kind, str) or not experiment_kind):
+        raise malformed()
     archived = manifest.get("archived", False)
     if type(archived) is not bool:
         raise malformed()
@@ -326,7 +330,7 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
         act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
         adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
-        archived=archived, format=fmt,
+        experiment_kind=experiment_kind, archived=archived, format=fmt,
     )
 
 
@@ -357,6 +361,8 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["adaptiveScheduleState"] = metadata.adaptive_schedule_state
     if metadata.adaptive_lr_state is not None:
         manifest["adaptiveLrState"] = metadata.adaptive_lr_state
+    if metadata.experiment_kind is not None:
+        manifest["experimentKind"] = metadata.experiment_kind
     if metadata.archived:
         manifest["archived"] = True
     return manifest
@@ -491,6 +497,7 @@ def save_checkpoint(
     adaptive_entropy_state: JSONObject | None = None,
     adaptive_schedule_state: JSONObject | None = None,
     adaptive_lr_state: JSONObject | None = None,
+    experiment_kind: str | None = None,
     archived: bool = False,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
@@ -503,6 +510,8 @@ def save_checkpoint(
         raise CheckpointError("Checkpoint optimizer updates must be a non-negative integer (and zero at round 0)")
     if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
         raise CheckpointError("Invalid online policy identifier")
+    if experiment_kind is not None and (not isinstance(experiment_kind, str) or not experiment_kind):
+        raise CheckpointError("Invalid checkpoint experiment kind")
     if type(archived) is not bool:
         raise CheckpointError("Checkpoint archived flag must be a boolean")
     _validate_progress(completed_rounds, curriculum_state, evaluated_round)
@@ -512,7 +521,7 @@ def save_checkpoint(
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
         act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
         adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
-        archived=archived,
+        experiment_kind=experiment_kind, archived=archived,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     with stage_checkpoint(directory) as stage:

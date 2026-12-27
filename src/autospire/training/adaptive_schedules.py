@@ -181,7 +181,7 @@ def observe_episode_step_scales(
     for step in credit_steps:
         if step.in_combat:
             battle_counts[step.battle] += 1
-        else:
+        elif 0 <= step.act <= 2:
             act_counts[step.act] += 1
 
     act_macro_steps: float | None = None

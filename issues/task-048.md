@@ -1,7 +1,7 @@
 ---
 id: task-048
 title: 同步 V3 仪表盘指标、文档、ADR 与全仓集成验收
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-047]
@@ -24,9 +24,9 @@ V3 新增了场景 MoE、4 套 ActionHead、4 头 A10 Critic、双环自适应 L
 
 ## 验收条件
 
-- [ ] `run_metrics.py` 与 `configs/dashboard.json` 完整提取并翻译新增 V3 指标与配置字段（`opt/lr_scale`、`opt/lr_cap`、`opt/desired_kl`、`signal/combat_entropy_target`、`signal/between_combat_entropy_target`、`critic/critic_q4_ev`、`critic/critic_q4_mc_ev`、`critic/effective_combat_lambda`、`distill/policy_kl`、`distill/critic_bce` 等），`sync-ui.sh` 产物与源文件字节一致。
-- [ ] 同步 `docs/architecture.md`、`docs/training-guide.md`，新建 `docs/adr/0004-v3-scene-moe-and-distillation.md` 并在 ADR-0003 中标注演进链接。
-- [ ] 全仓校验（`ruff`、`ty`、Rust `build_campaign.py --test --offline`、`pytest tests/autospire tests/kernels`、`node --test deploy/dashboard-worker/test/*.test.mjs`、C# `Sts2Bridge.Tests`）全部通过。
+- [x] `run_metrics.py` 与 `configs/dashboard.json` 完整提取并翻译新增 V3 指标与配置字段（`opt/lr_scale`、`opt/lr_cap`、`opt/desired_kl`、`signal/combat_entropy_target`、`signal/between_combat_entropy_target`、`critic/critic_q4_ev`、`critic/critic_q4_mc_ev`、`critic/effective_combat_lambda`、`distill/policy_kl`、`distill/critic_bce` 等），`sync-ui.sh` 产物与源文件字节一致。
+- [x] 同步 `docs/architecture.md`、`docs/training-guide.md`，新建 `docs/adr/0004-v3-scene-moe-and-distillation.md` 并在 ADR-0003 中标注演进链接。
+- [x] 全仓校验（`ruff`、`ty`、Rust `build_campaign.py --test --offline`、`pytest tests/autospire tests/kernels`、`node --test deploy/dashboard-worker/test/*.test.mjs`、C# `Sts2Bridge.Tests`）全部通过。
 
 ## 验证入口
 

@@ -96,6 +96,7 @@ class CheckpointPublisher:
     confirmed: CheckpointMetadata | None
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 512
+    experiment_kind: str | None = None
     _mirror_executor: ThreadPoolExecutor | None = field(default=None, init=False)
     _mirror_task: asyncio.Task[None] | None = field(default=None, init=False)
     _save_task: asyncio.Task[None] | None = field(default=None, init=False)
@@ -193,6 +194,7 @@ class CheckpointPublisher:
             adaptive_entropy_state=snapshot.adaptive_entropy_state,
             adaptive_schedule_state=snapshot.adaptive_schedule_state,
             adaptive_lr_state=snapshot.adaptive_lr_state,
+            experiment_kind=self.experiment_kind,
             archived=snapshot.archived,
         )
         if snapshot.write_config:

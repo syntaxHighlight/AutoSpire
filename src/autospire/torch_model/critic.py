@@ -491,7 +491,7 @@ class CriticHead(nn.Module):
                         event_emb = self._lookup_definitions(
                             definition_embedding, room_event_ids.index_select(0, nz), definition_grad_scale,
                         )
-                        room_rec = room_rec.index_add(0, nz, event_emb)
+                        room_rec = room_rec.index_add(0, nz, event_emb.to(room_rec.dtype))
                 records.append(room_rec)
             if packed.hidden_map_local_rows is not None:
                 assert packed_hidden_map_anchors is not None

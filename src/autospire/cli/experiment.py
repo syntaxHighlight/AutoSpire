@@ -294,6 +294,12 @@ def _experiment(args: argparse.Namespace) -> None:
             metadata = latest_complete_checkpoint(store)
             model, training = store / "model.json", store / "training.json"
 
+        if args.command == "resume" and metadata is not None and metadata.experiment_kind == "distill":
+            raise ValueError(
+                "Cannot resume a distillation experiment with 'autospire resume'; "
+                "use 'autospire train <new-experiment> --init-from <source>' to launch RL from its weights."
+            )
+
         sync_training = False
         override_training = getattr(args, "training", None) if args.command == "resume" else None
         override_rounds = getattr(args, "rounds", None) if args.command == "resume" else None

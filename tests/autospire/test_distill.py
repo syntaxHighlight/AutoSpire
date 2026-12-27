@@ -680,3 +680,96 @@ def test_end_to_end_v2_teacher_distill_to_v3_rl_init_from_and_resume(tmp_path: P
     assert (rl_exp / "checkpoints" / "round-2" / "checkpoint.json").is_file()
     raw_manifest = json.loads((rl_exp / "checkpoints" / "round-2" / "checkpoint.json").read_text())
     assert "adaptiveLrState" in raw_manifest
+
+
+def test_inherit_curriculum_clears_eval_history_observations_and_role_counters(tmp_path: Path) -> None:
+    from autospire.training.online_runtime import _inherit_curriculum
+
+    cfg = TrainingConfig.from_json({
+        "rounds": 4,
+        "groupsPerRound": 2,
+        "groupSize": 2,
+        "trainingSeed": 1,
+        "learningRate": 0.0005,
+        "rolloutCharacters": ["Ironclad", "Silent"],
+        "curriculum": {
+            "maxAscension": 10,
+            "promotionWinRate": 0.5,
+            "consecutivePasses": 2,
+            "frontierMinFraction": 0.5,
+            "retentionFraction": 0.25,
+            "roleExplorationFraction": 0.25,
+        },
+        "engine": {"fork": str(_FORK), "character": "Ironclad", "ascension": 0, "decisionBudget": 400, "timeoutSeconds": 60},
+        "evaluation": {"everyRounds": 2, "greedy": True, "seeds": {"prefix": "CURR", "count": 2}},
+    })
+    source = CheckpointMetadata(
+        directory=tmp_path / "round-8192",
+        completed_rounds=8192,
+        model_configuration={},
+        vocabulary={},
+        optimizer_configuration={},
+        optimizer_updates=8192,
+        curriculum_state={
+            "progress": {
+                "Ironclad": {"ascension": 9, "evalHistory": [[140, 256]]},
+                "Silent": {"ascension": 8, "evalHistory": [[130, 256]]},
+            },
+            "observations": {
+                "Ironclad": {"9": [[1, 1], [1, 0]]},
+                "Silent": {"8": [[1, 1]]},
+            },
+            "roleSampling": {
+                "Ironclad": {"assignedGroups": 5000, "lastGroup": 9999, "decisionHistory": {"9": [420.0]}},
+                "Silent": {"assignedGroups": 4999, "lastGroup": 9998, "decisionHistory": {"8": [380.0]}},
+            },
+            "previewVisits": {"Ironclad": 40, "Silent": 12},
+        },
+    )
+
+    inherited = _inherit_curriculum(source, cfg)
+    data = inherited.to_json()
+    assert data["progress"] == {
+        "Ironclad": {"ascension": 9, "evalHistory": []},
+        "Silent": {"ascension": 8, "evalHistory": []},
+    }
+    assert data["observations"] == {"Ironclad": {}, "Silent": {}}
+    rs = data["roleSampling"]
+    assert isinstance(rs, dict)
+    assert rs["Ironclad"] == {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+    assert rs["Silent"] == {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+
+
+def test_resume_cli_rejects_distillation_checkpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.cli import main as cli_main
+    from autospire.training.checkpoint import save_checkpoint
+    from autospire.training.checkpoint_store import save_configuration
+
+    storage_root = tmp_path / "storage"
+    exp_dir = storage_root / "my-distill"
+    ckpts = exp_dir / "checkpoints"
+    model_cfg = {"width": 32, "heads": 2, "sceneLayers": "[A]"}
+    train_cfg = {
+        "rounds": 4,
+        "groupsPerRound": 2,
+        "groupSize": 2,
+        "engine": {"fork": str(_FORK), "character": "Ironclad", "ascension": 0, "decisionBudget": 400, "timeoutSeconds": 60},
+    }
+    save_configuration(ckpts, model_cfg, train_cfg)
+    save_checkpoint(
+        ckpts,
+        2,
+        model_configuration=model_cfg,
+        vocabulary={"id": "v", "symbols": ["a"], "operations": ["END_TURN"], "roles": ["source"]},
+        optimizer_configuration={"learning_rate": 1e-3},
+        weights={"w": torch.zeros(1)},
+        optimizer_state={"optimizer.step": torch.tensor(2, dtype=torch.int64)},
+        optimizer_updates=2,
+        online_policy_id="p:2",
+        experiment_kind="distill",
+    )
+    rc = cli_main(["resume", "my-distill", "--storage", str(storage_root)])
+    assert rc == 1
+    assert "Cannot resume a distillation experiment" in capsys.readouterr().err

@@ -507,21 +507,16 @@ def _inherit_curriculum(
     source: CheckpointMetadata,
     configuration: TrainingConfig,
 ) -> CurriculumState:
-    """Inherit curriculum ascensions (and compatible observations) from a source checkpoint."""
+    """Inherit only per-character ascensions with fresh eval history, observations, and role-sampling state."""
     settings = configuration.curriculum
     raw_state = source.curriculum_state
     if settings is None or raw_state is None:
         return CurriculumState.initial(configuration)
-    try:
-        return CurriculumState.from_json(configuration, raw_state)
-    except ValueError:
-        pass
     raw_progress = raw_state.get("progress")
     if not isinstance(raw_progress, dict):
         return CurriculumState.initial(configuration)
     initial_asc = configuration.engine_ascension or 0
     max_asc = settings.max_ascension
-    raw_observations = raw_state.get("observations")
     progress_out: JSONObject = {}
     observations_out: JSONObject = {}
     role_sampling_out: JSONObject = {}
@@ -534,16 +529,12 @@ def _inherit_curriculum(
             if type(raw_asc) is int:
                 asc = min(max(raw_asc, initial_asc), max_asc)
         progress_out[character] = {"ascension": asc, "evalHistory": []}
-        char_obs: JSONObject = {}
-        if isinstance(raw_observations, dict) and isinstance(raw_observations.get(character), dict):
-            valid_levels = {str(level) for level in range(initial_asc, asc + 1)}
-            raw_char_obs = raw_observations[character]
-            assert isinstance(raw_char_obs, dict)
-            for lvl, items in raw_char_obs.items():
-                if lvl in valid_levels and isinstance(items, list):
-                    char_obs[lvl] = items
-        observations_out[character] = char_obs
-        role_sampling_out[character] = {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+        observations_out[character] = {}
+        role_sampling_out[character] = {
+            "assignedGroups": 0,
+            "lastGroup": 0,
+            "decisionHistory": {},
+        }
         preview_out[character] = 0
     normalized: JSONObject = {
         "progress": progress_out,

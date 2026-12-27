@@ -64,7 +64,7 @@
 - [x] (`task-045`) 4 条件头 A10 奖励与 `state_value` 严格同构（零 `efficiency_penalty`）、支持 `pureVictory` 模式，按 `(character, ascension)` 因果步数自适应计算 $\lambda_{\text{critic}}$ 与 $\lambda_{\text{combat}}$ 且支持显式覆盖。
 - [x] (`task-046`, 关闭 `task-033`) 双环自适应 LR（KL 内环 + 评估平台外环，课程晋升重置）、联动动态熵地板、按 `(branch, group, name)` 精确校验的专家优化器状态与精简配置全部通过单元测试与跨轮检查点恢复测试。
 - [x] (`task-047`) `autospire distill` 能以 V2 `L8·D384` 检查点为冻结教师对 V3 `L8·D256` 学生完成教师引导 + DAgger 蒸馏（跨词表/跨特征免二次模拟），保存标准检查点；`autospire train --init-from` 能载入该蒸馏检查点权重与课程并以全新优化器执行正常 RL 回合。
-- [ ] (`task-048`) 仪表盘配置、指标提取、文档与 ADR 同步完成；端到端集成测试（V2 教师 → `distill` → `--init-from` V3 RL + 跨轮恢复）与独立空白上下文 `reviewer` 审查通过。
+- [x] (`task-048`) 仪表盘配置、指标提取、文档与 ADR 同步完成；端到端集成测试（V2 教师 → `distill` → `--init-from` V3 RL + 跨轮恢复）与独立空白上下文 `reviewer` 审查通过。
 
 ## 范围之外
 

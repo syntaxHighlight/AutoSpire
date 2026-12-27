@@ -1514,6 +1514,7 @@ async def distill_configured_online(
                 confirmed=None,
                 checkpoint_every_rounds=resolved_checkpoint_every,
                 checkpoint_archive_every_rounds=resolved_checkpoint_archive,
+                experiment_kind="distill",
             )
             await publisher.publish(training_state, "initial")
 
