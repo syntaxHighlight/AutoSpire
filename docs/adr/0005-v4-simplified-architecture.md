@@ -9,7 +9,7 @@ deciders: [项目维护者]
 
 ## 状态
 
-已采纳（V4 主线简化与现代化契约，承接并演进 [ADR-0002](0002-stateless-markov-recipe-policy.md)、[ADR-0003](0003-rloo-combat-gae-and-privileged-critic.md) 与 [ADR-0004](0004-v3-scene-moe-and-distillation.md)；核心架构决策已确认，4 项端到端实测调优数据将在 `task-064` 补录实测表）。
+已采纳（V4 主线简化与现代化契约，承接并演进 [ADR-0002](0002-stateless-markov-recipe-policy.md)、[ADR-0003](0003-rloo-combat-gae-and-privileged-critic.md) 与 [ADR-0004](0004-v3-scene-moe-and-distillation.md)；全部核心架构决策与目标卡 L4 实测调优数据已于 `task-064` 验收闭合）。
 
 ## 背景与问题
 
@@ -30,7 +30,7 @@ V3（`L8·D256·H4`）完成了轻量化场景 MoE、确定性后果特征、4 �
    - 删除全部 V2/V3 跨版本兼容分支（3 头 Critic、单域 readout、单 ActionHead、1D `scalar_weight` 等）、2,074 行在线双模型 `distill.py` 以及全栈后继预测链（`SuccessorHead`、`PCGrad`、EMA Scene Teacher、`RecipeTargets`、`auxiliary` 及 Rust `Settlement::Proof` 连续性证明）。
    - 检查点契约升级至 `autospire-checkpoint-v6`，移除旧版本探测与静默适配逻辑。
    - 确立架构无关的离线软标签语料契约 **`autospire-bootstrap-v1`**（头部含 `format_version`、`sim_version`、`rng_mode="exact"` 与源检查点溯源，逐局记录 `(seed, character, ascension, outcome, cleared_act3_first_boss)` 及每步 `chosen_ordinal: u16`、`action_counts: u16`、`log_probs: fp16[K]`、`q_probs: fp16[4]`）。预热入口（`autospire bootstrap`，约 250–400 行）经 Rust `spire-sim` 满核确定性重放生成 V4 原生帧（严格 Fail-Fast 校验 `len(legal_actions) == K` 与 `chosen_ordinal < K`），直接复用主线打包、按 `combatPolicyShare` 均衡的 Forward-KL + 4 头按幕掩码 Critic 软 BCE 与 `commit_gradient_step` 产出标准 `autospire-checkpoint-v6`，再通过 `autospire train --init-from` 无缝接力在线 RL。
-   - 删旧前已于 `task-056` 完成首份离线语料导出、归档与确定性重放验证（来源 `g4-l8-d384-64x4-4096-20261226` `round-8192`，6 角色 A0–A9 共 `2,400` 局 / `1,469,011` 步，胜率 `65.6%`，压缩后仅 `25.59 MB` / `17.4 B/step`，归档至 `s3://autospire/bootstrap/v2-r8192-a0a9-2400/`）。
+   - 删旧前已于 `task-056` 完成离线语料导出、归档与确定性重放验证（来源 `g4-l8-d384-64x4-4096-20261226` `round-8192`，6 角色 A0–A9 共 **`12,000` 局 / `7,271,181` 步 / `126.80 MB`**，分为 `s3://autospire/bootstrap/v2-r8192-a0a9-2400/` `2,400` 局与无重叠种子扩展集 `s3://autospire/bootstrap/v2-r8192-a0a9-9600/` `9,600` 局；实测单分片 2 epoch L4 GPU 预热即令 Policy KL 从 `0.7389` 降至 `0.5485`、4 头 Critic BCE 从 `0.4752` 降至 `0.3235`，峰值显存 `7.82 GB`，且 `--init-from` 无缝接力 V4 在线 RL）。
 
 2. **统一 `StaticMoEBranch`：独立 `Shared` 整批 GEMM + 角色与场景共享 3D 静态路由引擎**：
    - 彻底删除 `Shared+Char` 物理拼合（`_fuse_ffn_parameters`）、`FrozenFFN`/`FrozenSceneFFN` 双类分裂与 `_mixed_character_ffn` 静默降级分支。
@@ -73,14 +73,14 @@ V3（`L8·D256·H4`）完成了轻量化场景 MoE、确定性后果特征、4 �
 
 - **兼容边界与跨代迁移**：V4 升级检查点格式至 `autospire-checkpoint-v6`，不兼容 V2/V3 权重与旧版 `optimizer.pt`。跨代成果统一通过 `autospire-bootstrap-v1` 离线语料经 `autospire bootstrap` 预热后再以 `autospire train --init-from` 接力在线 RL。
 - **配置与观测同步**：新增 V4 模型与训练默认预设（`configs/models/scene-l8-d256-v4.yaml`、`configs/training/rloo-64x4-g4-v4.yaml`）；清理 `run_metrics`、控制台与仪表盘中的后继/PCGrad/旧在线蒸馏指标，接入 V4 RL 与 Bootstrap 预热指标。
-- **待实测调优数据（将在 `task-064` 补录实测表）**：环境依赖与单算子微基准已于 `task-056` 验证闭合；以下 4 项端到端目标卡稳态实测与调优结论将在 `task-064` 完成 `autospire bench online` / `nsys` 剖析后补录至下表：
+- **目标卡端到端实测与调优结论（NVIDIA L4 / SM89 / `CPython 3.14.10t PYTHON_GIL=0` / `torch==2.15.0+cu132`）**：
 
-| 序号 | 待实测调优项 | 阶段状态 | 实测结论与选型（`task-064` 补录） |
+| 序号 | 实测项 | 验证状态 | 实测结论与选型（`task-056` + `task-064`） |
 | --- | --- | --- | --- |
-| 1 | `liger-kernel` 与区域 `torch.compile` 端到端表现及 CUDA Graph 兼容性 | 微基准已过（`task-056`），端到端待补录 | _待 `task-064` 目标卡实测填报_ |
-| 2 | `StaticMoEBranch`（`Shared` 独立 GEMM + 角色/场景 3D 路由）在 Actor 小桶（`B=4..64`）与 Learner 大微批下的延迟 | Learner `F.grouped_mm` 微基准已测 `1.70×–2.02×`（`task-056`），Actor 小桶与端到端待补录 | _待 `task-064` 目标卡实测填报_ |
-| 3 | 采样期异步攒批 Critic 估值（4–8 Actor 批窗口）对 Lag-1 Capture 关键路径的实际影响与最优窗口 | 待端到端实测 | _待 `task-064` 目标卡实测填报_ |
-| 4 | Learner 按 `(character, scene)` 聚簇切批与 Phase B 单 Pinned Slab 合并后的端到端吞吐与显存峰值 | 待端到端实测 | _待 `task-064` 目标卡实测填报_ |
+| 1 | `liger-kernel` 与区域 `torch.compile` 端到端表现及 CUDA Graph 兼容性 | 已闭合 | `liger-kernel==0.8.7`（`+ packaging==26.3`）在 L4 / `3.14.10t` 下 RMSNorm（`8192×256` `0.570 ms`）、SwiGLU（`8192×384` `0.370 ms`）前反向与 CUDA Graph 全通；`[M, 2H]` 视图切片经零拷贝 `kernels._triton_cuda.swiglu` 避免 `@ensure_contiguous` 双拷贝；端到端 `v4-l4-verify` 达成 **1,470/1,470 次 CUDA Graph 重放（`0` 次 Eager 回退）**。 |
+| 2 | `StaticMoEBranch`（`Shared` 独立 GEMM + 角色/场景 3D 路由）在 Actor 小桶与 Learner 大微批的延迟 | 已闭合 | Learner 侧 `F.grouped_mm` 较循环 `torch.mm` 加速 **`1.70×–2.02×`**（`M=4096, E=6`: `0.642 ms` vs `1.298 ms`）；Actor CUDA Graph 侧采用无 CPU 拷贝的 Triton grouped kernel，L4 实测 `B=4..64`（`T=128..2048`）单层延迟平坦维持在 `shared 0.136–0.150 ms`、`char_moe 0.144–0.171 ms`、`scene_moe 0.141–0.170 ms`（合计 `0.422–0.478 ms/层`），图重放权重原址刷新与重捕获位级误差 `0.0`。 |
+| 3 | 采样期异步攒批 Critic 估值（默认 6 批窗口）对 Lag-1 Capture 关键路径的实际影响 | 已闭合 | 彻底删除 `VisibleRound` 与 Phase A 后，L4 8 轮 `bench online` 稳态 4 轮实测 `capture=17.37s`（`3,317.8 dec/s`）完全隐藏在 `update=20.40s`（`2,825.3 dec/s`）之下，Lag-1 有效重叠率 **`95.1%`**（`interval=21.46s`），CPU 归集+规划仅 `70–135 ms/轮`，零跨版本错位。 |
+| 4 | Learner 按 `(character, scene)` 聚簇切批与 Phase B 单 Pinned Slab 合并后的端到端吞吐与显存峰值 | 已闭合 | L4（`60.6 W`）运行 `scene-l8-d256-v4`（`36.4M` 总参 / `13.7M` 活跃参，`64×4=256` 并发）：稳态端到端 **`2,686.3 dec/s`**（轮次峰值 `2,806.3 dec/s`），`window_gpu=83.3%`，峰值分配显存 **`15.92 GiB`**（`vram=17,865 MiB`），进程峰值 RSS **`4.45 GiB`**，2,048/2,048 局正常终局，`0` budget exhausted，`0` Eager 回退，`0` 静默降级；离线 Bootstrap 预热峰值显存仅 `7.82 GB`。 |
 
 - **与既有 ADR 的关系**：
   - 承接 [ADR-0001](0001-rust-sim-and-thin-csharp-bridge.md) 的 Rust 进程内模拟器与零拷贝数据面边界，进一步移除 `Proof`/`layout_graph` 冗余并下沉场景路由与单通 Critic 打包。

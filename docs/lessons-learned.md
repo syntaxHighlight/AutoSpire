@@ -23,8 +23,11 @@
 - **实长打包布局远优于固定槽位**：早期固定槽位原型在样本上仅占 `18.62%` 有效槽，稠密注意力位置对数量是实长布局的 **`23.75×`**。现行变长打包 + 配方驱动结构彻底消除了无效填充。
 - **单一权威源（Rust SSOT）**：词表索引、字段变换、实体行配方、动作路由与场景布局统一由 Rust 生成并只读借给 Python，避免双端推算错位与重复 JSON 解析；实机推理路径（`encode_public_frame`）同样复用 Rust 词表。
 - **词表不变量是跨版本续训的生命线**：在线检查点强依赖 `table_size == 4302` 与 `critic_move_count == 330` 等形状。游戏版本升级（如 `v0.114.0 -> v0.115.0`）时，仅更新数值/机制实现而保持词表 ID 与槽位稳定，才能支持长跑实验无缝续训。
-- **检查点校验做减法**：采用显式格式版本号（`autospire-checkpoint-v4`）配合张量级形状/dtype/有限值校验（`verify_checkpoint_tensors`）即可可靠拦截错配，不再维护脆弱的深层 JSON 结构 diff。
-- **后继预测与特权 Critic 隔离**（[ADR-0003](adr/0003-rloo-combat-gae-and-privileged-critic.md)）：后继预测置于主干外独立薄块（`sceneLayers` 两侧不共享权重），出口经非对称 PCGrad + `differenceGradCap` 截断以防辅助梯度压倒策略梯度；Critic 特权列（真实抽牌序、遭遇前缀、确定敌招、合法问号房预览）严格禁止泄漏到策略输入。
+- **检查点校验做减法**：采用显式格式版本号（现行 `autospire-checkpoint-v6`）配合张量级形状/dtype/有限值校验（`verify_checkpoint_tensors`）即可可靠拦截错配，不再维护脆弱的深层 JSON 结构 diff 或跨代旧权重适配分支；跨代成果统一经架构无关的 `autospire-bootstrap-v1` 离线软标签语料与 `autospire bootstrap` → `--init-from` 传递（[ADR-0005](adr/0005-v4-simplified-architecture.md)）。
+- **特权 Critic 单向隔离与采样期同版本估值**（[ADR-0003](adr/0003-rloo-combat-gae-and-privileged-critic.md)、[ADR-0005](adr/0005-v4-simplified-architecture.md)）：V4 已彻底移除 `SuccessorHead` / PCGrad / EMA / `VisibleRound` 与 Phase A 冻结估值循环；训练采样在回传公开 `action_ordinal` 给 Rust 后异步攒批复用同款 Critic 产出 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 严格同版本 `q1..q4`，`eval`/`play` 永不读取特权列。
+- **CUDA 训练单栈 Fail-Fast，消灭静默降级**：V3 曾因 `CriticHead.plan_batch` 键序与第 3 层 `readout` 漏传路由元数据导致单测全绿却线上静默跌回 `_mixed_character_ffn`。V4 统一 `StaticMoEBranch`、共享条件化 `ActionHead` 并强制 CUDA 训练 BF16 + Pinned Slab + 融合内核单栈，缺失前置条件立即抛错；同时 `scene_summary` 与 `ActionHead.scene_embed` 必须纳入 `ComputeBuffer` 冻结缓存，避免每次前向触发隐性 FP32→BF16 重转。
+- **`F.grouped_mm` 在 SM89 上的实测边界**：Learner 侧 `F.grouped_mm`（BF16 fwd+bwd）较循环 `torch.mm` 加速 `1.70×–2.02×`，但反向要求 contiguous `grad_out`（否则在 broadcast 梯度上报 stride 错误）且 SM89 下不支持 CUDA Graph 捕获（内部触发 CPU→GPU 拷贝）；因此统一 `StaticMoEBranch` 内采用“Learner `F.grouped_mm` + Actor CUDA Graph Triton grouped”双路径共享同一 3D `[E, ...]` 权重。
+- **`LigerSiLUMulFunction` 与视图切片**：`liger-kernel==0.8.7` 的 `LigerSiLUMulFunction` 使用 `@ensure_contiguous`，对 `[M, 2H]` 投影结果的 `.chunk(2, dim=-1)` 会触发双份拷贝；对 `[M, 2H]` 布局继续派发零拷贝 `kernels._triton_cuda.swiglu`，独立 `(gate, up)` 张量再走 `LigerSiLUMulFunction`。
 
 ---
 
@@ -44,6 +47,9 @@
 | 真实课程稳态长跑（无 `--fixed-openings`） | A100-40GB（4.7–4.9 min） | `Default` `6,291.7 dec/s`；`L16-D384` `4,948.3 dec/s`（`window_gpu 78.8%`） | 双流重叠有效（`nsys` `376–1,898 ms`），0 retries/OOM |
 | `PackedSceneAttention` vs `varlen_attn` | L4 微基准（`64×256` BF16 fwd+bwd） | `0.9779 ms` vs `1.2232 ms`（`varlen_attn` 慢 **20.1%**） | 放弃替换，保留自定义 Triton 核 |
 | `_triton_learner.scatter_add_settled` vs `index_add_` | L4 微基准（`4096×256` BF16 fwd+bwd） | `0.4639 ms` vs `0.4362 ms`（自定义核慢 `0.94×`） | 安全删除（`-162` LOC） |
+| `F.grouped_mm` vs 循环 `torch.mm` | L4 微基准（`M=4096/16384, E=4/6` BF16 fwd+bwd） | `0.642 ms` vs `1.298 ms`（**1.70×–2.02×**） | Learner 3D MoE 采用 `F.grouped_mm`；Actor CUDA Graph 沿用 Triton grouped（`0.422–0.478 ms/层`） |
+| V4 单栈在线训练稳态（`scene-l8-d256-v4`） | L4（60.6 W，8r/3w，`--fixed-openings`） | **`2,686.3 dec/s`**（`upd 2,825.3/s`, `cap 3,317.8/s`），`GPU 83.3%`，`VRAM 15.92 GiB`，`RSS 4.45 GiB` | 1,470/1,470 CUDA Graph 命中（0 回退），95.1% Lag-1 重叠，2,048/2,048 终局 |
+| V4 离线软标签 Bootstrap 预热（单分片 240 局 / 147k 步） | L4（CUDA BF16 单 Slab，2 epochs） | Policy KL `0.7389 → 0.5485`，Critic BCE `0.4752 → 0.3235`，`VRAM 7.82 GB` | 12,000 局（7.27M 步 / 126.8 MB）已归档 S3，`--init-from` 接力 RL 验证通过 |
 
 ---
 

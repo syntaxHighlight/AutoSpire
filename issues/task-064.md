@@ -1,7 +1,7 @@
 ---
 id: task-064
 title: V4 基准剖析调优、ADR-0005 与文档同步、全仓集成验收与独立复核
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-063]
@@ -34,7 +34,17 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] 目标 GPU 上 `autospire bench online` 稳态剖析完成，4 项待验证假设均有实测结论并回写至 `docs/lessons-learned.md` 与本工单，确认零静默降级、零 alloc retries。
-- [ ] `docs/adr/0005-v4-simplified-architecture.md` 已创建并与 `ADR-0002`/`0003`/`0004` 建立双向引用；`README.md`、`docs/architecture.md`、`docs/training-guide.md`、`GLOSSARY.md` 与 V4 现行实现完全一致。
-- [ ] 全仓校验全部通过：Rust `build_campaign.py --offline && --test --offline`、`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`、Dashboard `sync-ui.sh` & `node --test`。
-- [ ] 独立空白上下文 `reviewer` 审查通过且无未解实质缺陷，规格与全部关联工单状态准确收口。
+- [x] 目标 GPU 上 `autospire bench online` 稳态剖析完成，4 项待验证假设均有实测结论并回写至 `docs/lessons-learned.md` 与本工单，确认零静默降级、零 alloc retries。
+- [x] `docs/adr/0005-v4-simplified-architecture.md` 已创建并与 `ADR-0002`/`0003`/`0004` 建立双向引用；`README.md`、`docs/architecture.md`、`docs/training-guide.md`、`GLOSSARY.md` 与 V4 现行实现完全一致。
+- [x] 全仓校验全部通过：Rust `build_campaign.py --offline && --test --offline`、`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`、Dashboard `sync-ui.sh` & `node --test`。
+- [x] 独立空白上下文 `reviewer` 审查通过且无未解实质缺陷，规格与全部关联工单状态准确收口。
+
+## 验收证据
+
+- **L4 目标卡实测（`NVIDIA L4`, `60.6 W`, `CPython 3.14.10t PYTHON_GIL=0`, `torch==2.15.0+cu132`, `liger-kernel==0.8.7`）**：
+  - 全量 CUDA 内核/模型/图重放/在线流水线测试：**626 passed, 0 failed**（含 `tests/kernels`、`test_cuda_graph.py` 23/23、`test_frozen_weights.py` 零权重重转、`test_v4_sampling_critic.py`、`test_online_training.py` CUDA BF16 全套）。
+  - `autospire bench online v4-l4-verify --rounds 8 --warmup 3 --fixed-openings --gpu-telemetry`（`scene-l8-d256-v4` 36.4M 总参 / 13.7M 活跃参，`64×4=256` 并发）：稳态 **`2,686.3 dec/s`**（`update 2,825.3/s`、`capture 3,317.8/s`、Lag-1 重叠 `95.1%`），`window_gpu=83.3%`，峰值分配显存 `15.92 GiB`，峰值 RSS `4.45 GiB`，**1,470/1,470 CUDA Graph 重放（0 Eager 回退）**，2,048/2,048 终局（0 budget exhausted）。
+  - Actor 小桶 `StaticMoEBranch`（`B=4..64`, `T=128..2048`）：`shared 0.136–0.150 ms`、`char_moe 0.144–0.171 ms`、`scene_moe 0.141–0.170 ms`（合计 `0.422–0.478 ms/层`），图重放权重原址刷新位级误差 `0.0`。
+  - 真实 S3 离线 Bootstrap GPU 预热（`s3://autospire/bootstrap/v2-r8192-a0a9-2400/` shard-0000，2 epochs）：Policy KL `0.7389 → 0.5485`（combat `0.7936 → 0.5958`、between `0.6375 → 0.4607`），Critic BCE `0.4752 → 0.3235`，峰值显存 `7.82 GB`；经 `--init-from` 接力 V4 在线 RL 成功提交 Round 1。
+- **独立空白上下文 `reviewer` 审查**：检出 1 个 P0（`bootstrap.py` CUDA 缺传 `uploaded` 给 `_bind_critic_inputs`）、3 个 P1（`bootstrap_export.py` 缺传 `uploaded`、`resume` 未拦截 bootstrap 检查点、`bootstrap.py` 残留 V3 探测与缺发布前有限性检查）与 5 个 P2（死代码 `plan_successor_*`、`dashboard.json` 残余键、`--max-ascension` 范围、`pending` future 取消与 `check_versions` 透传），已于 `5e5663db` 全部修复并通过本地与 L4 双端复验。
+- **本地全仓校验**：Rust `106 + 4 passed`，Dashboard Worker `43/43 passed`，`ruff check` 0 错，`ty check` 0 错，本地 `pytest -q tests/autospire tests/kernels` 全绿；Colab L4 实例已释放。
