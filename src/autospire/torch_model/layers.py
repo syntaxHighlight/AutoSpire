@@ -209,7 +209,13 @@ def _residual_norm(
 
 
 def _residual_norm_add2(
-    tokens: torch.Tensor, delta1: torch.Tensor, delta2: torch.Tensor, layer: nn.RMSNorm, *, fused: bool = False,
+    tokens: torch.Tensor,
+    delta1: torch.Tensor,
+    delta2: torch.Tensor,
+    layer: nn.RMSNorm,
+    *,
+    fused: bool = False,
+    branch2_inv: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if (
         fused
@@ -220,7 +226,14 @@ def _residual_norm_add2(
     ):
         from kernels._triton_learner import residual_norm_add2
 
-        return residual_norm_add2(tokens, delta1, delta2, layer)
+        return residual_norm_add2(tokens, delta1, delta2, layer, branch2_inv=branch2_inv)
+    if branch2_inv is not None:
+        if delta2.shape[0] == 0:
+            delta2 = torch.zeros_like(delta1)
+        else:
+            valid = branch2_inv >= 0
+            safe_idx = branch2_inv.clamp_min(0).to(torch.int64)
+            delta2 = torch.where(valid[:, None], delta2.index_select(0, safe_idx), 0.0)
     tokens = tokens + (delta1 + delta2)
     return tokens, _projection_norm(layer, tokens, delta1.dtype)
 
@@ -372,6 +385,302 @@ class _Projection:
 def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
     wi, wo = projection
     return F.linear(_swiglu(F.linear(tokens, wi)), wo)
+
+
+def _swiglu_into(pre: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
+    from kernels._triton_cuda import _launch_swiglu
+
+    _launch_swiglu(pre, y, dx)
+
+
+def _can_use_l2_hot_ffn(inputs: torch.Tensor) -> bool:
+    return inputs.is_cuda and inputs.dtype == torch.bfloat16 and use_scene_kernels(inputs.device)
+
+
+def _l2_hot_zerocat_ffn_nograd(
+    x: torch.Tensor,
+    starts: tuple[int, ...],
+    flat_weights: Sequence[torch.Tensor],
+) -> torch.Tensor:
+    total_rows, width = x.shape
+    num_experts = len(flat_weights) // 2
+    active_end = starts[-1] if starts else 0
+    out = torch.empty((total_rows, width), dtype=x.dtype, device=x.device)
+    if total_rows > active_end:
+        out[active_end:].zero_()
+    for i in range(num_experts):
+        s, e = starts[i], starts[i + 1]
+        if e == s:
+            continue
+        wi = flat_weights[2 * i]
+        wo = flat_weights[2 * i + 1]
+        pre_i = torch.mm(x[s:e], wi.T)
+        act_i = pre_i.new_empty((e - s, wo.shape[1]))
+        _swiglu_into(pre_i, act_i, None)
+        torch.mm(act_i, wo.T, out=out[s:e])
+    return out
+
+
+class _L2HotZeroCatFFN(torch.autograd.Function):
+    """Per-expert contiguous GEMM + SwiGLU + GEMM keeping pre/act L2-hot without torch.cat."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        starts: tuple[int, ...],
+        *flat_weights: torch.Tensor,
+    ) -> torch.Tensor:
+        total_rows, width = x.shape
+        num_experts = len(flat_weights) // 2
+        active_end = starts[-1] if starts else 0
+        out = torch.empty((total_rows, width), dtype=x.dtype, device=x.device)
+        if total_rows > active_end:
+            out[active_end:].zero_()
+        pres: list[torch.Tensor] = []
+        acts: list[torch.Tensor] = []
+        for i in range(num_experts):
+            s, e = starts[i], starts[i + 1]
+            wi = flat_weights[2 * i]
+            wo = flat_weights[2 * i + 1]
+            if e == s:
+                pres.append(x.new_empty((0, wi.shape[0])))
+                acts.append(x.new_empty((0, wo.shape[1])))
+                continue
+            pre_i = torch.mm(x[s:e], wi.T)
+            act_i = pre_i.new_empty((e - s, wo.shape[1]))
+            _swiglu_into(pre_i, act_i, None)
+            torch.mm(act_i, wo.T, out=out[s:e])
+            pres.append(pre_i)
+            acts.append(act_i)
+        ctx.starts = starts
+        ctx.num_experts = num_experts
+        ctx.save_for_backward(x, *flat_weights, *pres, *acts)
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, ...]:
+        (dy_raw,) = grad_outputs
+        dy = dy_raw.contiguous()
+        starts: tuple[int, ...] = ctx.starts
+        num_experts: int = ctx.num_experts
+        saved = ctx.saved_tensors
+        x = saved[0]
+        flat_weights = saved[1 : 1 + 2 * num_experts]
+        pres = saved[1 + 2 * num_experts : 1 + 3 * num_experts]
+        acts = saved[1 + 3 * num_experts :]
+
+        total_rows = x.shape[0]
+        active_end = starts[-1] if starts else 0
+        needs_grad = ctx.needs_input_grad
+        needs_dx = needs_grad[0]
+        dx = torch.empty_like(x) if needs_dx else None
+        if dx is not None and total_rows > active_end:
+            dx[active_end:].zero_()
+        w_grads: list[torch.Tensor | None] = [None] * (2 * num_experts)
+
+        for i in range(num_experts):
+            s, e = starts[i], starts[i + 1]
+            wi = flat_weights[2 * i]
+            wo = flat_weights[2 * i + 1]
+            needs_wi = needs_grad[2 + 2 * i]
+            needs_wo = needs_grad[2 + 2 * i + 1]
+            if e == s:
+                if needs_wi:
+                    w_grads[2 * i] = torch.zeros_like(wi)
+                if needs_wo:
+                    w_grads[2 * i + 1] = torch.zeros_like(wo)
+                continue
+            dy_i = dy[s:e]
+            pre_i = pres[i]
+            act_i = acts[i]
+            if needs_dx or needs_wi:
+                d_act = torch.mm(dy_i, wo)
+                if needs_wo:
+                    w_grads[2 * i + 1] = torch.mm(dy_i.T, act_i)
+                d_pre = torch.empty_like(pre_i)
+                _swiglu_into(pre_i, d_act, d_pre)
+                if dx is not None:
+                    torch.mm(d_pre, wi, out=dx[s:e])
+                if needs_wi:
+                    w_grads[2 * i] = torch.mm(d_pre.T, x[s:e])
+            elif needs_wo:
+                w_grads[2 * i + 1] = torch.mm(dy_i.T, act_i)
+        return (dx, None, *w_grads)
+
+
+def _l2_hot_zerocat_ffn(
+    x: torch.Tensor,
+    starts: tuple[int, ...],
+    weights: Sequence[tuple[torch.Tensor, torch.Tensor]],
+    *,
+    active_end: int | None = None,
+) -> torch.Tensor:
+    if len(starts) == len(weights):
+        if active_end is None:
+            raise ValueError("active_end is required when len(starts) == len(weights)")
+        bounds = (*starts, active_end)
+    elif len(starts) == len(weights) + 1:
+        if active_end is not None and active_end != starts[-1]:
+            raise ValueError(f"active_end {active_end} != starts[-1] {starts[-1]}")
+        bounds = starts
+    else:
+        raise ValueError(
+            f"Expected starts of length {len(weights)} or {len(weights) + 1}, got {len(starts)}",
+        )
+    if bounds and (bounds[0] != 0 or bounds[-1] > x.shape[0]):
+        raise ValueError(f"Invalid starts {bounds} for input rows {x.shape[0]}")
+    x_c = x.contiguous()
+    flat_weights: list[torch.Tensor] = []
+    grad_enabled = torch.is_grad_enabled()
+    needs_grad = grad_enabled and x_c.requires_grad
+    for wi, wo in weights:
+        wi_c = wi if wi.dtype == x_c.dtype else wi.to(x_c.dtype)
+        wo_c = wo if wo.dtype == x_c.dtype else wo.to(x_c.dtype)
+        flat_weights.append(wi_c)
+        flat_weights.append(wo_c)
+        if grad_enabled and (wi_c.requires_grad or wo_c.requires_grad):
+            needs_grad = True
+    if needs_grad:
+        return cast(torch.Tensor, _L2HotZeroCatFFN.apply(x_c, bounds, *flat_weights))
+    return _l2_hot_zerocat_ffn_nograd(x_c, bounds, flat_weights)
+
+
+def _contiguous_unique_runs(
+    slices: Sequence[tuple[str, int, int]],
+    total_rows: int,
+) -> tuple[tuple[str, ...], tuple[int, ...]] | None:
+    if not slices:
+        return None
+    names: list[str] = []
+    starts: list[int] = [0]
+    seen: set[str] = set()
+    prev = 0
+    for name, start, stop in slices:
+        if start != prev or stop < start or stop > total_rows or name in seen:
+            return None
+        seen.add(name)
+        names.append(name)
+        starts.append(stop)
+        prev = stop
+    return tuple(names), tuple(starts)
+
+
+@dataclass(frozen=True, slots=True)
+class _ScenePermPlan:
+    """Precomputed scene-grouping permutation shared across all layers of a packed stack pass."""
+
+    names: tuple[str, ...]
+    starts: tuple[int, ...]
+    active_rows: int
+    total_rows: int
+    perm: torch.Tensor | None
+    inv: torch.Tensor | None
+    inv_active: torch.Tensor | None
+
+
+def _build_scene_perm_plan(
+    scene_slices: Sequence[tuple[str, int, int]],
+    total_rows: int,
+    device: torch.device,
+    *,
+    allow_permute: bool = True,
+) -> _ScenePermPlan | None:
+    if not scene_slices:
+        return None
+    prev = 0
+    by_name: dict[str, list[tuple[int, int]]] = {}
+    for name, start, stop in scene_slices:
+        if start != prev or stop < start or stop > total_rows:
+            return None
+        by_name.setdefault(name, []).append((start, stop))
+        prev = stop
+    active_rows = prev
+
+    names = tuple(by_name.keys())
+    starts_list: list[int] = [0]
+    is_identity = True
+    check_pos = 0
+    for name in names:
+        total_for_scene = 0
+        for s, e in by_name[name]:
+            if s != check_pos:
+                is_identity = False
+            check_pos = e
+            total_for_scene += e - s
+        starts_list.append(starts_list[-1] + total_for_scene)
+    starts = tuple(starts_list)
+
+    if is_identity:
+        return _ScenePermPlan(names, starts, active_rows, total_rows, None, None, None)
+    if not allow_permute:
+        return None
+
+    with torch.no_grad():
+        perm = torch.empty(active_rows, dtype=torch.int64, device=device)
+        dst = 0
+        for name in names:
+            for s, e in by_name[name]:
+                length = e - s
+                if length:
+                    torch.arange(s, e, dtype=torch.int64, device=device, out=perm[dst : dst + length])
+                    dst += length
+        inv = torch.empty(total_rows, dtype=torch.int32, device=device)
+        if active_rows < total_rows:
+            inv[active_rows:].fill_(-1)
+        if active_rows:
+            inv[:active_rows].scatter_(
+                0, perm, torch.arange(active_rows, dtype=torch.int32, device=device),
+            )
+        inv_active = inv[:active_rows].to(torch.int64)
+    return _ScenePermPlan(names, starts, active_rows, total_rows, perm, inv, inv_active)
+
+
+def _unpermute_scene_delta(scene_delta: torch.Tensor, plan: _ScenePermPlan) -> torch.Tensor:
+    assert plan.inv_active is not None
+    unpermuted = scene_delta.index_select(0, plan.inv_active)
+    return pad_tokens(unpermuted, plan.total_rows) if plan.active_rows < plan.total_rows else unpermuted
+
+
+def _apply_scene_moe(
+    inputs: torch.Tensor,
+    scene: str | None,
+    scene_slices: Sequence[tuple[str, int, int]] | None,
+    get_weights: Callable[[str], tuple[torch.Tensor, torch.Tensor]],
+    *,
+    scene_perm_plan: _ScenePermPlan | None = None,
+    keep_scene_permuted: bool = False,
+) -> torch.Tensor:
+    if scene_slices is not None and len(scene_slices) > 1:
+        if _can_use_l2_hot_ffn(inputs):
+            plan = (
+                scene_perm_plan
+                if (scene_perm_plan is not None and scene_perm_plan.total_rows == len(inputs))
+                else _build_scene_perm_plan(scene_slices, len(inputs), inputs.device, allow_permute=False)
+            )
+            if plan is not None:
+                weights = [get_weights(name) for name in plan.names]
+                if plan.perm is None:
+                    return _l2_hot_zerocat_ffn(inputs, plan.starts, weights)
+                xp = inputs.index_select(0, plan.perm)
+                scene_delta = _l2_hot_zerocat_ffn(xp, plan.starts, weights)
+                return scene_delta if keep_scene_permuted else _unpermute_scene_delta(scene_delta, plan)
+        bound_by_scene: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        for name, _, _ in scene_slices:
+            if name not in bound_by_scene:
+                bound_by_scene[name] = get_weights(name)
+        return _mixed_character_ffn(
+            inputs,
+            scene_slices,
+            lambda name, chunk: _run_linear(
+                bound_by_scene[name][1], _swiglu(_run_linear(bound_by_scene[name][0], chunk)),
+            ),
+        )
+    active_scene = scene if scene is not None else (scene_slices[0][0] if scene_slices else None)
+    if active_scene is None:
+        raise ValueError("Scene expert layer requires an active scene")
+    wi, wo = get_weights(active_scene)
+    return _run_linear(wo, _swiglu(_run_linear(wi, inputs)))
 
 
 def _mixed_character_ffn(
@@ -676,6 +985,7 @@ class TransformerLayer(nn.Module):
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
         character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
         scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
+        scene_perm_plan: _ScenePermPlan | None = None, keep_scene_permuted: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         weights = self.compute_weights
         assert weights is not None
@@ -691,9 +1001,19 @@ class TransformerLayer(nn.Module):
             for name, _, _ in character_slices:
                 if name not in bound_by_char:
                     bound_by_char[name] = weights.ffns[name].bind()
-            ffn_delta = _mixed_character_ffn(
-                inputs, character_slices, lambda name, chunk: _training_ffn(chunk, bound_by_char[name]),
+            char_runs = (
+                _contiguous_unique_runs(character_slices, len(inputs))
+                if _can_use_l2_hot_ffn(inputs)
+                else None
             )
+            if char_runs is not None:
+                char_names, char_starts = char_runs
+                char_weights = [(bound_by_char[name][0], bound_by_char[name][1]) for name in char_names]
+                ffn_delta = _l2_hot_zerocat_ffn(inputs, char_starts, char_weights)
+            else:
+                ffn_delta = _mixed_character_ffn(
+                    inputs, character_slices, lambda name, chunk: _training_ffn(chunk, bound_by_char[name]),
+                )
         else:
             active = character if character is not None else (character_slices[0][0] if character_slices else None)
             if active is None:
@@ -703,19 +1023,20 @@ class TransformerLayer(nn.Module):
         scene_delta: torch.Tensor | None = None
         if self.has_scene_experts:
             assert weights.scene_ffns is not None
-            if scene_slices is not None and len(scene_slices) > 1:
-                bound_by_scene: dict[str, _Tensors] = {}
-                for name, _, _ in scene_slices:
-                    if name not in bound_by_scene:
-                        bound_by_scene[name] = weights.scene_ffns[name].bind()
-                scene_delta = _mixed_character_ffn(
-                    inputs, scene_slices, lambda name, chunk: _training_ffn(chunk, bound_by_scene[name]),
-                )
-            else:
-                active_scene = scene if scene is not None else (scene_slices[0][0] if scene_slices else None)
-                if active_scene is None:
-                    raise ValueError("Scene expert layer requires an active scene")
-                scene_delta = _training_ffn(inputs, weights.scene_ffns[active_scene].bind())
+            scene_ffns = weights.scene_ffns
+
+            def bind_scene(name: str) -> tuple[torch.Tensor, torch.Tensor]:
+                wi, wo = scene_ffns[name].bind()
+                return wi, wo
+
+            scene_delta = _apply_scene_moe(
+                inputs,
+                scene,
+                scene_slices,
+                bind_scene,
+                scene_perm_plan=scene_perm_plan,
+                keep_scene_permuted=keep_scene_permuted,
+            )
 
         return tokens, ffn_delta, scene_delta
 
@@ -779,6 +1100,8 @@ class TransformerLayer(nn.Module):
         scene: str | None = None, scene_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_scene_ffn: FrozenSceneFFN | None = None,
         grouped_scene_meta: _GraphExperts | None = None,
+        scene_perm_plan: _ScenePermPlan | None = None,
+        keep_scene_permuted: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         qkv_layer = self.self_attention.qkv_proj
         if qkv_layer.frozen and not torch.is_grad_enabled():
@@ -801,12 +1124,26 @@ class TransformerLayer(nn.Module):
             assert cached_ffn is not None
             ffn_delta = cached_ffn.grouped(ffn_in_tokens, grouped_slice_meta)
         else:
+            def character_weights(name: str) -> tuple[torch.Tensor, torch.Tensor]:
+                return cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
+
             def character_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
-                ffn_in, ffn_out = cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
+                ffn_in, ffn_out = character_weights(name)
                 return _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, inputs)))
 
             if character_slices is not None and len(character_slices) > 1:
-                ffn_delta = _mixed_character_ffn(ffn_in_tokens, character_slices, character_ffn)
+                char_runs = (
+                    _contiguous_unique_runs(character_slices, len(ffn_in_tokens))
+                    if _can_use_l2_hot_ffn(ffn_in_tokens)
+                    else None
+                )
+                if char_runs is not None:
+                    char_names, char_starts = char_runs
+                    ffn_delta = _l2_hot_zerocat_ffn(
+                        ffn_in_tokens, char_starts, [character_weights(name) for name in char_names],
+                    )
+                else:
+                    ffn_delta = _mixed_character_ffn(ffn_in_tokens, character_slices, character_ffn)
             else:
                 active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
                 if active_character is None:
@@ -819,21 +1156,20 @@ class TransformerLayer(nn.Module):
                 assert cached_scene_ffn is not None
                 scene_delta = cached_scene_ffn.grouped(ffn_in_tokens, grouped_scene_meta)
             else:
-                def scene_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
+                def scene_weights(name: str) -> tuple[torch.Tensor, torch.Tensor]:
                     if cached_scene_ffn is not None:
-                        s_in, s_out = cached_scene_ffn.for_scene(name)
-                    else:
-                        expert = self.scene_experts[name]
-                        s_in, s_out = expert.feed_forward_in.weight, expert.feed_forward_out.weight
-                    return _run_linear(s_out, _swiglu(_run_linear(s_in, inputs)))
+                        return cached_scene_ffn.for_scene(name)
+                    expert = self.scene_experts[name]
+                    return expert.feed_forward_in.weight, expert.feed_forward_out.weight
 
-                if scene_slices is not None and len(scene_slices) > 1:
-                    scene_delta = _mixed_character_ffn(ffn_in_tokens, scene_slices, scene_ffn)
-                else:
-                    active_scene = scene if scene is not None else (scene_slices[0][0] if scene_slices else None)
-                    if active_scene is None:
-                        raise ValueError("Scene expert layer requires an active scene")
-                    scene_delta = scene_ffn(active_scene, ffn_in_tokens)
+                scene_delta = _apply_scene_moe(
+                    ffn_in_tokens,
+                    scene,
+                    scene_slices,
+                    scene_weights,
+                    scene_perm_plan=scene_perm_plan,
+                    keep_scene_permuted=keep_scene_permuted,
+                )
 
         return tokens, ffn_delta, scene_delta
 
@@ -978,12 +1314,28 @@ class TransformerStack(nn.Module):
                 if scene_index is not None:
                     scene_meta = _prepare_grouped_slices(scene_slices, tokens.device, scene_index, len(tokens))
             normalized = _projection_norm(first.self_norm, tokens, compute_dtype, fused=fused_norm)
+            scene_perm_plan: _ScenePermPlan | None = None
+            if (
+                scene_meta is None
+                and scene_slices is not None
+                and len(scene_slices) > 1
+                and _can_use_l2_hot_ffn(normalized)
+                and any(self.blocks[index].has_scene_experts for index in body)
+            ):
+                scene_perm_plan = _build_scene_perm_plan(scene_slices, len(tokens), tokens.device)
             for pos, index in enumerate(body):
                 block = self.blocks[index]
+                has_next = pos + 1 < len(body)
+                keep_scene_permuted = (
+                    has_next
+                    and scene_perm_plan is not None
+                    and scene_perm_plan.perm is not None
+                )
                 if use_training:
                     tokens, delta, scene_delta = block._training_residual_branches(
                         tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
                         scene=scene, scene_slices=scene_slices,
+                        scene_perm_plan=scene_perm_plan, keep_scene_permuted=keep_scene_permuted,
                     )
                 else:
                     tokens, delta, scene_delta = block._projection_residual_branches(
@@ -995,12 +1347,19 @@ class TransformerStack(nn.Module):
                         grouped_slice_meta=grouped_meta,
                         grouped_scene_meta=scene_meta,
                         fused_norm=fused_norm,
+                        scene_perm_plan=scene_perm_plan,
+                        keep_scene_permuted=keep_scene_permuted,
                     )
-                if pos + 1 < len(body):
+                if has_next:
                     following = self.blocks[body[pos + 1]]
                     if scene_delta is not None:
+                        b2_inv = (
+                            scene_perm_plan.inv
+                            if (keep_scene_permuted and scene_perm_plan is not None)
+                            else None
+                        )
                         tokens, normalized = _residual_norm_add2(
-                            tokens, delta, scene_delta, following.self_norm, fused=fused_norm,
+                            tokens, delta, scene_delta, following.self_norm, fused=fused_norm, branch2_inv=b2_inv,
                         )
                     else:
                         tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=fused_norm)

@@ -657,3 +657,415 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
     assert stats.critic_gradient_norm is not None and stats.critic_gradient_clip_scale is not None
     assert stats.actor_gradient_clip_scale < 1.0 and stats.critic_gradient_clip_scale < 1.0
     assert opt.step_count == 1
+
+
+_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+
+
+def _sim_swiglu_into(pre: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
+    """CPU reference matching kernels._triton_cuda._swiglu_kernel BF16 roundings."""
+    with torch.no_grad():
+        gate, up = pre.float().chunk(2, dim=-1)
+        sig = torch.sigmoid(gate)
+        silu = (gate * sig).to(torch.bfloat16).float()
+        if dx is None:
+            y.copy_((silu * up).to(y.dtype))
+        else:
+            dy = y.float()
+            product = (dy * up).to(torch.bfloat16).float()
+            d_gate = product * sig * (1.0 + gate * (1.0 - sig))
+            d_up = dy * silu
+            half = pre.shape[-1] // 2
+            dx[:, :half].copy_(d_gate.to(dx.dtype))
+            dx[:, half:].copy_(d_up.to(dx.dtype))
+
+
+class _SimSwiGLU(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, inp: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(inp)
+        y = inp.new_empty((*inp.shape[:-1], inp.shape[-1] // 2))
+        _sim_swiglu_into(inp, y, None)
+        return y
+
+    @staticmethod
+    def backward(ctx, *grad_outputs: torch.Tensor) -> torch.Tensor:
+        (inp,) = ctx.saved_tensors
+        (dy,) = grad_outputs
+        dx = torch.empty_like(inp)
+        _sim_swiglu_into(inp, dy.contiguous(), dx)
+        return dx
+
+
+def _make_v3_8layer_layout(
+    *,
+    include_absent: bool = False,
+    tail_pad: int = 0,
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[tuple[str, int, int], ...],
+    tuple[tuple[str, int, int], ...],
+    int,
+]:
+    chars = ("ironclad", "silent", "defect", "watcher", "char4", "char5")
+    scenes = ("combat", "map", "shop", "event")
+    active_chars = chars[:-1] if include_absent else chars
+    active_scenes = scenes[:-1] if include_absent else scenes
+    char_slices: list[tuple[str, int, int]] = []
+    scene_slices: list[tuple[str, int, int]] = []
+    pos = 0
+    for ci, cname in enumerate(active_chars):
+        c_start = pos
+        for si, sname in enumerate(active_scenes):
+            seg_len = 2 + ((ci * 3 + si) % 4)
+            scene_slices.append((sname, pos, pos + seg_len))
+            pos += seg_len
+        char_slices.append((cname, c_start, pos))
+    return chars, scenes, tuple(char_slices), tuple(scene_slices), pos + tail_pad
+
+
+@pytest.mark.parametrize("tail_pad", [0, 5])
+def test_l2_hot_zerocat_ffn_fwd_bwd_parity_tail_padding_and_absent_experts(
+    monkeypatch: pytest.MonkeyPatch, tail_pad: int,
+) -> None:
+    monkeypatch.setattr(layers_mod, "_swiglu_into", _sim_swiglu_into)
+
+    torch.manual_seed(20261231)
+    width, hidden = 16, 12
+    active_end = 17
+    total_rows = active_end + tail_pad
+    starts = (0, 5, 5, 11, 17)  # includes an empty segment (5, 5)
+
+    x = torch.randn((total_rows, width), dtype=torch.bfloat16, requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_(True)
+
+    # 4 experts in starts + 1 absent expert whose grad must stay None.
+    wis = [torch.randn((2 * hidden, width), dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
+    wos = [torch.randn((width, hidden), dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
+    wis_ref = [w.detach().clone().requires_grad_(True) for w in wis]
+    wos_ref = [w.detach().clone().requires_grad_(True) for w in wos]
+
+    active_weights = [(wis[i], wos[i]) for i in range(4)]
+    out = layers_mod._l2_hot_zerocat_ffn(x, starts, active_weights)
+
+    # Reference using F.linear + matching BF16 SwiGLU.
+    parts: list[torch.Tensor] = []
+    for i in range(4):
+        s, e = starts[i], starts[i + 1]
+        pre = torch.nn.functional.linear(x_ref[s:e], wis_ref[i])
+        act = _SimSwiGLU.apply(pre)
+        parts.append(torch.nn.functional.linear(act, wos_ref[i]))
+    if tail_pad:
+        parts.append(torch.zeros((tail_pad, width), dtype=torch.bfloat16))
+    out_ref = torch.cat(parts, dim=0)
+
+    torch.testing.assert_close(out, out_ref, rtol=0, atol=0)
+    if tail_pad:
+        assert torch.count_nonzero(out[active_end:]) == 0
+
+    cot = torch.randn_like(out)
+    out.backward(cot)
+    out_ref.backward(cot)
+
+    assert x.grad is not None and x_ref.grad is not None
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
+    if tail_pad:
+        assert torch.count_nonzero(x.grad[active_end:]) == 0
+    for i in range(4):
+        assert wis[i].grad is not None and wis_ref[i].grad is not None
+        assert wos[i].grad is not None and wos_ref[i].grad is not None
+        torch.testing.assert_close(wis[i].grad, wis_ref[i].grad, rtol=0, atol=0)
+        torch.testing.assert_close(wos[i].grad, wos_ref[i].grad, rtol=0, atol=0)
+    # Absent expert was never passed in -> grad remains None.
+    assert wis[4].grad is None and wos[4].grad is None
+
+    # No-grad fast path and len(starts) == len(weights) with explicit active_end.
+    with torch.no_grad():
+        out_ng = layers_mod._l2_hot_zerocat_ffn(
+            x.detach(), starts[:-1], [(w.detach(), o.detach()) for w, o in active_weights], active_end=active_end,
+        )
+        torch.testing.assert_close(out_ng, out.detach(), rtol=0, atol=0)
+
+    # Partial requires_grad (frozen input x, only weights require grad).
+    x_frozen = x.detach()
+    wi0 = wis[0].detach().clone().requires_grad_(True)
+    wo0 = wos[0].detach().clone().requires_grad_(True)
+    out_p = layers_mod._l2_hot_zerocat_ffn(x_frozen, (0, 5), [(wi0, wo0)])
+    out_p.backward(cot)
+    assert wi0.grad is not None and wo0.grad is not None
+    torch.testing.assert_close(wi0.grad, wis_ref[0].grad, rtol=0, atol=0)
+    torch.testing.assert_close(wo0.grad, wos_ref[0].grad, rtol=0, atol=0)
+
+    # Validation errors.
+    with pytest.raises(ValueError, match="active_end"):
+        layers_mod._l2_hot_zerocat_ffn(x_frozen, starts[:-1], active_weights)
+    with pytest.raises(ValueError, match="active_end"):
+        layers_mod._l2_hot_zerocat_ffn(x_frozen, starts, active_weights, active_end=active_end - 1)
+
+
+@_CUDA
+@pytest.mark.parametrize("tail_pad", [0, 17])
+def test_cuda_l2_hot_zerocat_ffn_matches_eager_swiglu_fwd_and_bwd(tail_pad: int) -> None:
+    from kernels._triton_cuda import swiglu
+
+    torch.manual_seed(20261231)
+    width, hidden = 128, 192
+    starts = (0, 61, 137, 259, 403)
+    active_end = starts[-1]
+    total_rows = active_end + tail_pad
+
+    x = torch.randn((total_rows, width), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_(True)
+
+    wis = [torch.randn((2 * hidden, width), device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
+    wos = [torch.randn((width, hidden), device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(5)]
+    wis_ref = [w.detach().clone().requires_grad_(True) for w in wis]
+    wos_ref = [w.detach().clone().requires_grad_(True) for w in wos]
+
+    out = layers_mod._l2_hot_zerocat_ffn(x, starts, [(wis[i], wos[i]) for i in range(4)])
+
+    parts = [
+        torch.nn.functional.linear(
+            swiglu(torch.nn.functional.linear(x_ref[starts[i]:starts[i + 1]], wis_ref[i])),
+            wos_ref[i],
+        )
+        for i in range(4)
+    ]
+    if tail_pad:
+        parts.append(torch.zeros((tail_pad, width), device="cuda", dtype=torch.bfloat16))
+    out_ref = torch.cat(parts, dim=0)
+
+    torch.testing.assert_close(out, out_ref, rtol=0, atol=0)
+    if tail_pad:
+        assert torch.count_nonzero(out[active_end:]) == 0
+
+    cot = torch.randn_like(out)
+    out.backward(cot)
+    out_ref.backward(cot)
+    assert x.grad is not None and x_ref.grad is not None
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
+    for i in range(4):
+        assert wis[i].grad is not None and wis_ref[i].grad is not None
+        assert wos[i].grad is not None and wos_ref[i].grad is not None
+        torch.testing.assert_close(wis[i].grad, wis_ref[i].grad, rtol=0, atol=0)
+        torch.testing.assert_close(wos[i].grad, wos_ref[i].grad, rtol=0, atol=0)
+    assert wis[4].grad is None and wos[4].grad is None
+
+    with torch.no_grad():
+        out_ng = layers_mod._l2_hot_zerocat_ffn(
+            x.detach(), starts, [(wis[i].detach(), wos[i].detach()) for i in range(4)],
+        )
+        torch.testing.assert_close(out_ng, out.detach(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("use_training", [True, False])
+@pytest.mark.parametrize("with_readout", [False, True])
+@pytest.mark.parametrize("tail_pad", [0, 4])
+@pytest.mark.parametrize("include_absent", [False, True])
+def test_scene_perm_plan_and_v3_8layer_transformer_stack_packed_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    use_training: bool,
+    with_readout: bool,
+    tail_pad: int,
+    include_absent: bool,
+) -> None:
+    # 1) Verify _ScenePermPlan directly on contiguous-unique and 24-segment layouts.
+    uniq_plan = layers_mod._build_scene_perm_plan((("combat", 0, 5), ("map", 5, 11)), 13, torch.device("cpu"))
+    assert uniq_plan is not None
+    assert uniq_plan.perm is None and uniq_plan.inv is None and uniq_plan.inv_active is None
+    assert uniq_plan.names == ("combat", "map") and uniq_plan.starts == (0, 5, 11) and uniq_plan.active_rows == 11
+
+    chars, scenes, char_slices, scene_slices, total_rows = _make_v3_8layer_layout(
+        include_absent=include_absent, tail_pad=tail_pad,
+    )
+    active_rows = total_rows - tail_pad
+    if not include_absent:
+        assert len(char_slices) == 6 and len(scene_slices) == 24
+    multi_plan = layers_mod._build_scene_perm_plan(scene_slices, total_rows, torch.device("cpu"))
+    assert multi_plan is not None and multi_plan.perm is not None and multi_plan.inv is not None
+    assert multi_plan.inv_active is not None
+    assert multi_plan.perm.dtype == torch.int64 and multi_plan.perm.shape == (active_rows,)
+    assert multi_plan.inv.dtype == torch.int32 and multi_plan.inv.shape == (total_rows,)
+    assert multi_plan.inv_active.dtype == torch.int64 and multi_plan.inv_active.shape == (active_rows,)
+    # Bijection on 0..active_rows-1 and -1 sentinel on tail padding.
+    assert torch.equal(multi_plan.perm[multi_plan.inv_active], torch.arange(active_rows))
+    if tail_pad:
+        assert torch.all(multi_plan.inv[active_rows:] == -1)
+
+    # 2) End-to-end 8-layer V3 TransformerStack.packed parity (6 char experts + 4 scene experts + 24 segments).
+    torch.manual_seed(20261231)
+    stack = TransformerStack(
+        16, 2, 8, 32,
+        expert_layers=tuple(range(8)), shared_hidden=12, expert_hidden=6, characters=chars,
+        scene_expert_layers=tuple(range(8)), scene_expert_hidden=8, scenes=scenes,
+    )
+    with torch.no_grad():
+        for block in stack.blocks:
+            for exp in block.character_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.1)
+            for exp in block.scene_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.1)
+    reference = deepcopy(stack)
+    if use_training:
+        refresh_training_weights(stack)
+        refresh_training_weights(reference)
+
+    readout = (
+        PackedReadout(torch.tensor([0, 3, active_rows - 1]), lambda q, k, v: q + k.mean(0) + v.mean(0))
+        if with_readout else None
+    )
+    r_char_slices = ((char_slices[0][0], 0, 2), (char_slices[-1][0], 2, 3)) if with_readout else None
+    r_scene_slices = ((scene_slices[0][0], 0, 1), (scene_slices[-1][0], 1, 3)) if with_readout else None
+
+    x = torch.randn((total_rows, 16), requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_(True)
+
+    # Use identical BF16 SwiGLU in both paths so CPU comparison verifies exact algorithmic parity.
+    monkeypatch.setattr(layers_mod, "_swiglu_into", _sim_swiglu_into)
+    monkeypatch.setattr(
+        layers_mod,
+        "_swiglu",
+        lambda projected: _SimSwiGLU.apply(projected) if projected.dtype == torch.bfloat16 else (
+            torch.nn.functional.silu(projected.chunk(2, dim=-1)[0]) * projected.chunk(2, dim=-1)[1]
+        ),
+    )
+
+    # Reference run: _can_use_l2_hot_ffn forced False (uses _mixed_character_ffn + branch2_inv=None).
+    with patch.object(layers_mod, "_can_use_l2_hot_ffn", return_value=False):
+        expected = reference.packed(
+            x_ref, _attend, compute_dtype=torch.bfloat16,
+            character_slices=char_slices, scene_slices=scene_slices,
+            readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
+        )
+
+    # Wave 2 Part A run: enable _can_use_l2_hot_ffn for BF16 and verify plan built once + branch2_inv passed.
+    plan_calls = 0
+    l2_calls = 0
+    add2_invs: list[torch.Tensor | None] = []
+    real_build_plan = layers_mod._build_scene_perm_plan
+    real_l2 = layers_mod._l2_hot_zerocat_ffn
+    real_add2 = layers_mod._residual_norm_add2
+
+    def spy_plan(*args, **kwargs):
+        nonlocal plan_calls
+        plan_calls += 1
+        return real_build_plan(*args, **kwargs)
+
+    def spy_l2(*args, **kwargs):
+        nonlocal l2_calls
+        l2_calls += 1
+        return real_l2(*args, **kwargs)
+
+    def spy_add2(*args, **kwargs):
+        add2_invs.append(kwargs.get("branch2_inv"))
+        return real_add2(*args, **kwargs)
+
+    with (
+        patch.object(layers_mod, "_can_use_l2_hot_ffn", side_effect=lambda t: t.dtype == torch.bfloat16),
+        patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
+        patch.object(layers_mod, "_l2_hot_zerocat_ffn", side_effect=spy_l2),
+        patch.object(layers_mod, "_residual_norm_add2", side_effect=spy_add2),
+    ):
+        actual = stack.packed(
+            x, _attend, compute_dtype=torch.bfloat16,
+            character_slices=char_slices, scene_slices=scene_slices,
+            readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
+        )
+
+    body_len = 7 if with_readout else 8
+    assert plan_calls == 1
+    assert l2_calls == 2 * body_len  # char MoE + scene MoE per body layer
+    assert len(add2_invs) == body_len - 1
+    assert all(inv is not None and inv.dtype == torch.int32 and inv.shape == (total_rows,) for inv in add2_invs)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    cot = torch.randn_like(actual)
+    actual.backward(cot)
+    expected.backward(cot)
+    assert x.grad is not None and x_ref.grad is not None
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=0, atol=0)
+    for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
+        if ref_p.grad is None:
+            assert p.grad is None, f"expected None grad for absent expert {name}"
+        else:
+            assert p.grad is not None, f"missing grad for {name}"
+            torch.testing.assert_close(p.grad, ref_p.grad, rtol=0, atol=0, msg=name)
+    if include_absent:
+        assert stack.blocks[0].character_experts["char5"].feed_forward_in.weight.grad is None
+        assert stack.blocks[0].scene_experts["event"].feed_forward_in.weight.grad is None
+
+
+@_CUDA
+@pytest.mark.parametrize("use_training", [True, False])
+@pytest.mark.parametrize("tail_pad", [0, 11])
+def test_cuda_v3_8layer_transformer_stack_packed_fwd_and_bwd_parity(
+    use_training: bool, tail_pad: int,
+) -> None:
+    torch.manual_seed(20261231)
+    chars, scenes, char_slices, scene_slices, total_rows = _make_v3_8layer_layout(
+        include_absent=False, tail_pad=tail_pad,
+    )
+    assert len(char_slices) == 6 and len(scene_slices) == 24
+
+    stack = TransformerStack(
+        64, 4, 8, 128,
+        expert_layers=tuple(range(8)), shared_hidden=64, expert_hidden=32, characters=chars,
+        scene_expert_layers=tuple(range(8)), scene_expert_hidden=32, scenes=scenes,
+    ).cuda()
+    with torch.no_grad():
+        for block in stack.blocks:
+            for exp in block.character_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.05)
+            for exp in block.scene_experts.values():
+                exp.feed_forward_out.weight.normal_(std=0.05)
+    reference = deepcopy(stack)
+    if use_training:
+        refresh_training_weights(stack)
+        refresh_training_weights(reference)
+
+    x = torch.randn((total_rows, 64), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_(True)
+
+    with patch.object(layers_mod, "_can_use_l2_hot_ffn", return_value=False):
+        expected = reference.packed(
+            x_ref, _attend, compute_dtype=torch.bfloat16,
+            character_slices=char_slices, scene_slices=scene_slices,
+        )
+
+    plan_calls = 0
+    add2_invs: list[torch.Tensor | None] = []
+    real_build_plan = layers_mod._build_scene_perm_plan
+    real_add2 = layers_mod._residual_norm_add2
+
+    def spy_plan(*args, **kwargs):
+        nonlocal plan_calls
+        plan_calls += 1
+        return real_build_plan(*args, **kwargs)
+
+    def spy_add2(*args, **kwargs):
+        add2_invs.append(kwargs.get("branch2_inv"))
+        return real_add2(*args, **kwargs)
+
+    with (
+        patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
+        patch.object(layers_mod, "_residual_norm_add2", side_effect=spy_add2),
+    ):
+        actual = stack.packed(
+            x, _attend, compute_dtype=torch.bfloat16,
+            character_slices=char_slices, scene_slices=scene_slices,
+        )
+
+    assert plan_calls == 1
+    assert len(add2_invs) == 7
+    assert all(inv is not None and inv.is_cuda and inv.dtype == torch.int32 for inv in add2_invs)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    cot = torch.randn_like(actual)
+    actual.backward(cot)
+    expected.backward(cot)
+    assert x.grad is not None and x_ref.grad is not None
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-3, atol=1e-3)
+    for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
+        assert p.grad is not None and ref_p.grad is not None
+        torch.testing.assert_close(p.grad, ref_p.grad, rtol=1e-3, atol=1e-3, msg=name)

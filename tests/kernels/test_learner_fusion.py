@@ -487,6 +487,230 @@ def test_residual_norm_add2_validation_zero_rows_and_shared_branch_grad(
     assert all(torch.isfinite(g).all().item() for g in only_norm_grads)
 
 
+def test_residual_norm_add2_branch2_inv_validation_and_simulated_fwd_bwd(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = import_triton_module("kernels._triton_learner")
+    width = 32
+    layer = torch.nn.RMSNorm(width, eps=1e-5)
+    with torch.no_grad():
+        layer.weight.normal_()
+
+    valid_inv = torch.tensor([1, 0, -1, -1], dtype=torch.int32)
+    with pytest.raises(ValueError, match="branch2_inv"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width), torch.zeros(4, width), torch.zeros(5, width), layer, branch2_inv=valid_inv,
+        )
+    with pytest.raises(ValueError, match="1D branch2_inv"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width), torch.zeros(4, width), torch.zeros(2, width), layer,
+            branch2_inv=torch.zeros((4, 1), dtype=torch.int32),
+        )
+    with pytest.raises(ValueError, match="1D branch2_inv"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width), torch.zeros(4, width), torch.zeros(2, width), layer,
+            branch2_inv=torch.zeros(3, dtype=torch.int32),
+        )
+    with pytest.raises(ValueError, match="int32 or int64"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width), torch.zeros(4, width), torch.zeros(2, width), layer,
+            branch2_inv=torch.zeros(4, dtype=torch.float32),
+        )
+    with pytest.raises(ValueError, match="matching branch dtypes"):
+        learner.residual_norm_add2(
+            torch.zeros(4, width, dtype=torch.bfloat16),
+            torch.zeros(4, width, dtype=torch.bfloat16),
+            torch.zeros(2, width, dtype=torch.float32),
+            layer,
+            branch2_inv=valid_inv,
+        )
+
+    fwd_calls: list[tuple[int, bool]] = []
+    bwd_calls: list[tuple[int, bool]] = []
+
+    class _SimAdd2FwdIdx:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(
+                x: torch.Tensor, b1: torch.Tensor, b2: torch.Tensor, w: torch.Tensor,
+                res: torch.Tensor, out: torch.Tensor, eps: float, n: int,
+                _d: int, _block: int, _rows: int,
+                b2_inv: torch.Tensor | None = None, has_b2_idx: bool = False, **_kw: Any,
+            ) -> None:
+                fwd_calls.append((int(n), bool(has_b2_idx)))
+                with torch.no_grad():
+                    if has_b2_idx:
+                        assert b2_inv is not None
+                        valid = b2_inv >= 0
+                        if b2.shape[0] == 0:
+                            b2_unperm = torch.zeros_like(b1)
+                        else:
+                            gathered = b2.index_select(0, b2_inv.clamp_min(0).to(torch.int64))
+                            b2_unperm = torch.where(valid[:, None], gathered, 0.0)
+                    else:
+                        b2_unperm = b2
+                    branch = (b1.float() + b2_unperm.float()).to(b1.dtype).float()
+                    skip = (x.float() + branch).to(res.dtype)
+                    res.copy_(skip)
+                    xf = skip.float()
+                    scale = torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps)
+                    out.copy_((xf * scale * w.float()).to(out.dtype))
+            return _launch
+
+    class _SimBwdIdx:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(
+                residual: torch.Tensor, w: torch.Tensor, dr: torch.Tensor, dn: torch.Tensor,
+                dx: torch.Tensor, db: torch.Tensor | None, dw: torch.Tensor, eps: float,
+                n: int, _d: int, _block: int, _rows: int, _has_res: bool,
+                b2_inv: torch.Tensor | None = None, db2: torch.Tensor | None = None,
+                has_b2_idx: bool = False, **_kw: Any,
+            ) -> None:
+                bwd_calls.append((int(n), bool(has_b2_idx)))
+                with torch.no_grad():
+                    xf = residual.float()
+                    scale = torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps)
+                    y = xf * scale
+                    weighted = dn.float() * w.float()
+                    dot = (weighted * y).mean(-1, keepdim=True)
+                    grad_x = scale * (weighted - y * dot) + dr.float()
+                    dx.copy_(grad_x.to(dx.dtype))
+                    if db is not None:
+                        db.copy_(grad_x.to(db.dtype))
+                    if has_b2_idx:
+                        assert b2_inv is not None and db2 is not None
+                        valid = b2_inv >= 0
+                        if valid.any():
+                            db2[b2_inv[valid].to(torch.int64)] = grad_x[valid].to(db2.dtype)
+                    dw.zero_()
+                    dw[0].copy_((dn.float() * y).sum(0))
+            return _launch
+
+    monkeypatch.setattr(learner, "_rms_norm_add2_fwd", _SimAdd2FwdIdx())
+    monkeypatch.setattr(learner, "_rms_norm_bwd", _SimBwdIdx())
+
+    # Zero rows skip both kernels and produce zero weight grad + empty db2.
+    x0 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    b10 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    b20 = torch.empty((0, width), dtype=torch.bfloat16, requires_grad=True)
+    inv0 = torch.empty((0,), dtype=torch.int32)
+    r0, n0 = learner.residual_norm_add2(x0, b10, b20, layer, branch2_inv=inv0)
+    g0 = torch.autograd.grad((r0, n0), (x0, b10, b20, layer.weight), (torch.empty_like(r0), torch.empty_like(n0)))
+    assert g0[2].shape == (0, width) and torch.count_nonzero(g0[3]) == 0
+    assert not fwd_calls and not bwd_calls
+
+    # Test full bijection (active == N) and tail padding (active < N with -1 sentinel), int32 & int64,
+    # and both matching (BF16) and mixed (FP32 stream / BF16 branch) dtypes.
+    torch.manual_seed(20261230)
+    for n_rows, active_rows, inv_dtype, stream_dtype in (
+        (11, 11, torch.int32, torch.bfloat16),
+        (15, 11, torch.int32, torch.bfloat16),
+        (15, 11, torch.int64, torch.float32),
+    ):
+        fwd_calls.clear()
+        bwd_calls.clear()
+        perm = torch.randperm(active_rows)
+        inv = torch.full((n_rows,), -1, dtype=inv_dtype)
+        inv[:active_rows].scatter_(0, perm, torch.arange(active_rows, dtype=inv_dtype))
+
+        x = torch.randn((n_rows, width), dtype=stream_dtype, requires_grad=True)
+        b1 = torch.randn((n_rows, width), dtype=torch.bfloat16, requires_grad=True)
+        b2 = torch.randn((active_rows, width), dtype=torch.bfloat16, requires_grad=True)
+
+        res, normed = learner.residual_norm_add2(x, b1, b2, layer, branch2_inv=inv)
+        assert fwd_calls == [(n_rows, True)]
+
+        xr = x.detach().clone().requires_grad_(True)
+        b1r = b1.detach().clone().requires_grad_(True)
+        b2r = b2.detach().clone().requires_grad_(True)
+        wr = layer.weight.detach().clone().requires_grad_(True)
+        b2_unperm = F.pad(b2r.index_select(0, inv[:active_rows].long()), (0, 0, 0, n_rows - active_rows))
+        res_ref = (xr.float() + (b1r + b2_unperm).float()).to(stream_dtype)
+        norm_ref = F.rms_norm(res_ref.float(), (width,), wr.float(), 1e-5).to(torch.bfloat16)
+        torch.testing.assert_close(res, res_ref, rtol=0, atol=0)
+        torch.testing.assert_close(normed, norm_ref, rtol=1e-2, atol=1e-2)
+
+        dr = torch.randn_like(res)
+        dn = torch.randn_like(normed)
+        dx, db1, db2, dw = torch.autograd.grad((res, normed), (x, b1, b2, layer.weight), (dr, dn))
+        dx_r, db1_r, db2_r, dw_r = torch.autograd.grad((res_ref, norm_ref), (xr, b1r, b2r, wr), (dr, dn))
+        assert bwd_calls == [(n_rows, True)]
+        assert dx.dtype == stream_dtype and db1.dtype == torch.bfloat16 and db2.dtype == torch.bfloat16
+        torch.testing.assert_close(dx, dx_r, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(db1, db1_r, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(db2, db2_r, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(dw, dw_r, rtol=1e-3, atol=1e-3)
+
+        # When branch2 does not require grad, backward skips DB2 scatter cleanly.
+        bwd_calls.clear()
+        res_nb2, norm_nb2 = learner.residual_norm_add2(x, b1, b2.detach(), layer, branch2_inv=inv)
+        torch.autograd.grad((res_nb2, norm_nb2), (x, b1, layer.weight), (dr, dn))
+        assert bwd_calls == [(n_rows, False)]
+
+        # No-grad forward matches.
+        with torch.no_grad():
+            res_ng, norm_ng = learner.residual_norm_add2(x.detach(), b1.detach(), b2.detach(), layer, branch2_inv=inv)
+            torch.testing.assert_close(res_ng, res.detach(), rtol=0, atol=0)
+            torch.testing.assert_close(norm_ng, normed.detach(), rtol=0, atol=0)
+
+
+@_CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("inv_dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize("width", [67, 384, 512])
+@pytest.mark.parametrize("rows,active_rows", [(0, 0), (13, 13), (19, 11), (4099, 3977)])
+def test_cuda_residual_norm_add2_with_branch2_inv_matches_unfused_fwd_and_bwd(
+    dtype: torch.dtype, inv_dtype: torch.dtype, width: int, rows: int, active_rows: int,
+) -> None:
+    from kernels._triton_learner import residual_norm, residual_norm_add2
+
+    torch.manual_seed(20261231)
+    layer = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        layer.weight.normal_()
+    x = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
+    b1 = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
+    b2 = torch.randn((active_rows, width), device="cuda", dtype=dtype, requires_grad=True)
+
+    inv = torch.full((rows,), -1, device="cuda", dtype=inv_dtype)
+    if active_rows > 0:
+        perm = torch.randperm(active_rows, device="cuda")
+        inv[:active_rows].scatter_(0, perm, torch.arange(active_rows, device="cuda", dtype=inv_dtype))
+
+    res, normed = residual_norm_add2(x, b1, b2, layer, branch2_inv=inv)
+
+    xu = x.detach().clone().requires_grad_(True)
+    b1u = b1.detach().clone().requires_grad_(True)
+    b2u = b2.detach().clone().requires_grad_(True)
+    layer_u = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        layer_u.weight.copy_(layer.weight)
+    if active_rows == 0:
+        b2u_unperm = torch.zeros_like(b1u)
+    else:
+        b2u_unperm = b2u.index_select(0, inv[:active_rows].long())
+        if active_rows < rows:
+            b2u_unperm = F.pad(b2u_unperm, (0, 0, 0, rows - active_rows))
+    res_u, norm_u = residual_norm(xu, b1u + b2u_unperm, layer_u)
+
+    torch.testing.assert_close(res, res_u, rtol=0, atol=0)
+    torch.testing.assert_close(normed, norm_u, rtol=0, atol=0)
+
+    if rows > 0:
+        dr = torch.randn_like(res)
+        dn = torch.randn_like(normed)
+        grads = torch.autograd.grad((res, normed), (x, b1, b2, layer.weight), (dr, dn))
+        grads_u = torch.autograd.grad((res_u, norm_u), (xu, b1u, b2u, layer_u.weight), (dr, dn))
+        torch.testing.assert_close(grads[0], grads_u[0], rtol=0, atol=0)
+        torch.testing.assert_close(grads[1], grads_u[1], rtol=0, atol=0)
+        torch.testing.assert_close(grads[2], grads_u[2], rtol=0, atol=0)
+        torch.testing.assert_close(grads[3], grads_u[3], rtol=1e-4, atol=1e-4)
+
+    with torch.no_grad():
+        res_ng, norm_ng = residual_norm_add2(x.detach(), b1.detach(), b2.detach(), layer, branch2_inv=inv)
+        torch.testing.assert_close(res_ng, res_u.detach(), rtol=0, atol=0)
+        torch.testing.assert_close(norm_ng, norm_u.detach(), rtol=0, atol=0)
+
+
 @_CUDA
 @pytest.mark.parametrize("width", [672, 768, 1024, 1536])
 def test_cuda_swiglu_large_widths_match_eager_bf16_roundings(width: int) -> None:

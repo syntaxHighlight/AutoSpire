@@ -32,6 +32,8 @@ def _rms_norm_fwd(
 @triton.jit
 def _rms_norm_add2_fwd(
     X, Branch1, Branch2, Weight, Residual, Out, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+    B2_INV=None,
+    HAS_B2_IDX: tl.constexpr = False,
 ):
     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     col = tl.arange(0, BLOCK)
@@ -39,7 +41,13 @@ def _rms_norm_add2_fwd(
     mask = (row[:, None] < N) & (col[None, :] < D)
     x = tl.load(X + idx, mask, 0.).to(tl.float32)
     b1 = tl.load(Branch1 + idx, mask, 0.).to(tl.float32)
-    b2 = tl.load(Branch2 + idx, mask, 0.).to(tl.float32)
+    if HAS_B2_IDX:
+        b2_row = tl.load(B2_INV + row.to(tl.int64), row < N, -1).to(tl.int64)
+        b2_mask = (row[:, None] < N) & (b2_row[:, None] >= 0) & (col[None, :] < D)
+        b2_idx = tl.where(b2_row >= 0, b2_row, 0)[:, None] * D + col[None, :]
+        b2 = tl.load(Branch2 + b2_idx, b2_mask, 0.).to(tl.float32)
+    else:
+        b2 = tl.load(Branch2 + idx, mask, 0.).to(tl.float32)
     branch = (b1 + b2).to(Branch1.dtype.element_ty).to(tl.float32)
     skip = (x + branch).to(Residual.dtype.element_ty)
     tl.store(Residual + idx, skip, mask)
@@ -53,6 +61,9 @@ def _rms_norm_add2_fwd(
 def _rms_norm_bwd(
     X, Weight, DR, DN, DX, DB, DW, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
     HAS_RESIDUAL: tl.constexpr,
+    B2_INV=None,
+    DB2=None,
+    HAS_B2_IDX: tl.constexpr = False,
 ):
     col = tl.arange(0, BLOCK)
     w = tl.load(Weight + col, col < D, 0.).to(tl.float32)
@@ -73,6 +84,11 @@ def _rms_norm_bwd(
         tl.store(DX + idx, dx, mask)
         if DB is not None:
             tl.store(DB + idx, dx, mask)
+        if HAS_B2_IDX:
+            b2_row = tl.load(B2_INV + row.to(tl.int64), row < N, -1).to(tl.int64)
+            b2_mask = (row[:, None] < N) & (b2_row[:, None] >= 0) & (col[None, :] < D)
+            b2_idx = tl.where(b2_row >= 0, b2_row, 0)[:, None] * D + col[None, :]
+            tl.store(DB2 + b2_idx, dx, b2_mask)
         dw += grad * y
     tl.store(DW + tl.program_id(0).to(tl.int64) * D + col, tl.sum(dw, axis=0), col < D)
 
@@ -144,62 +160,141 @@ def residual_norm(
 class _ResidualNormAdd2(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx: Any, x: torch.Tensor, branch1: torch.Tensor, branch2: torch.Tensor, weight: torch.Tensor, eps: float,
+        ctx: Any,
+        x: torch.Tensor,
+        branch1: torch.Tensor,
+        branch2: torch.Tensor,
+        weight: torch.Tensor,
+        eps: float,
+        branch2_inv: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         residual = torch.empty_like(x)
         norm = torch.empty_like(x, dtype=branch1.dtype)
         n, width = x.shape
         block, rows, warps = _rms_norm_tile(width)
+        has_b2_idx = branch2_inv is not None
         if n:
-            _rms_norm_add2_fwd[(triton.cdiv(n, rows),)](
-                x, branch1, branch2, weight, residual, norm, eps, n, width, block, rows, num_warps=warps,
-            )
+            if has_b2_idx:
+                _rms_norm_add2_fwd[(triton.cdiv(n, rows),)](
+                    x, branch1, branch2, weight, residual, norm, eps, n, width, block, rows,
+                    branch2_inv, True, num_warps=warps,
+                )
+            else:
+                _rms_norm_add2_fwd[(triton.cdiv(n, rows),)](
+                    x, branch1, branch2, weight, residual, norm, eps, n, width, block, rows,
+                    num_warps=warps,
+                )
         if ctx is not None:
-            ctx.save_for_backward(residual, weight)
+            if has_b2_idx:
+                ctx.save_for_backward(residual, weight, branch2_inv)
+            else:
+                ctx.save_for_backward(residual, weight)
             ctx.tile = block, rows, warps
             ctx.branch_dtype = branch1.dtype
+            ctx.branch2_rows = branch2.shape[0]
+            ctx.has_b2_idx = has_b2_idx
             ctx.eps = eps
         return residual, norm
 
     @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, None]:
+    def backward(
+        ctx: Any, *grad_outputs: Any,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor, None, None]:
         dr, dn = grad_outputs
-        residual, weight = ctx.saved_tensors
+        has_b2_idx = bool(getattr(ctx, "has_b2_idx", False))
+        if has_b2_idx:
+            residual, weight, branch2_inv = ctx.saved_tensors
+        else:
+            residual, weight = ctx.saved_tensors
+            branch2_inv = None
         n, width = residual.shape
         block, rows, warps = ctx.tile
         programs = _rms_norm_bwd_programs(n, rows, residual.device)
         dx = torch.empty_like(residual)
         db = None if dx.dtype == ctx.branch_dtype else torch.empty_like(residual, dtype=ctx.branch_dtype)
+        needs_b2 = getattr(ctx, "needs_input_grad", (True, True, True))[2]
+        scatter_b2 = has_b2_idx and needs_b2
+        db2 = (
+            residual.new_empty((ctx.branch2_rows, width), dtype=ctx.branch_dtype)
+            if scatter_b2
+            else None
+        )
         dw = residual.new_empty((programs, width), dtype=torch.float32)
         if n:
             dr_c = torch.zeros_like(residual) if dr is None else dr.contiguous()
             dn_c = torch.zeros_like(residual, dtype=ctx.branch_dtype) if dn is None else dn.contiguous()
-            _rms_norm_bwd[(programs,)](
-                residual, weight, dr_c, dn_c, dx, db, dw, ctx.eps, n, width, block, rows, True,
-                num_warps=warps,
-            )
-        branch_grad = dx if db is None else db
-        return dx, branch_grad, branch_grad, dw.sum(0).to(weight.dtype), None
+            if scatter_b2:
+                _rms_norm_bwd[(programs,)](
+                    residual, weight, dr_c, dn_c, dx, db, dw, ctx.eps, n, width, block, rows, True,
+                    branch2_inv, db2, True, num_warps=warps,
+                )
+            else:
+                _rms_norm_bwd[(programs,)](
+                    residual, weight, dr_c, dn_c, dx, db, dw, ctx.eps, n, width, block, rows, True,
+                    num_warps=warps,
+                )
+        branch1_grad = dx if db is None else db
+        branch2_grad = db2 if has_b2_idx else branch1_grad
+        return dx, branch1_grad, branch2_grad, dw.sum(0).to(weight.dtype), None, None
 
 
 def residual_norm_add2(
-    x: torch.Tensor, branch1: torch.Tensor, branch2: torch.Tensor, layer: torch.nn.RMSNorm,
+    x: torch.Tensor,
+    branch1: torch.Tensor,
+    branch2: torch.Tensor,
+    layer: torch.nn.RMSNorm,
+    *,
+    branch2_inv: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Fuse (branch1 + branch2) rounded in branch dtype into residual_norm without extra DRAM traffic."""
-    if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
-        raise ValueError(
-            f"residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
-            f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
-        )
+    """Fuse (branch1 + branch2) rounded in branch dtype into residual_norm without extra DRAM traffic.
+
+    When ``branch2_inv`` is provided (1D int32/int64 of length ``x.shape[0]``), row ``r`` adds
+    ``branch2[branch2_inv[r]]`` when ``branch2_inv[r] >= 0`` and ``0`` otherwise. Non-negative
+    entries must form a bijection onto ``0..branch2.shape[0] - 1`` so backward scatters without
+    atomics.
+    """
+    if branch2_inv is None:
+        if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
+            raise ValueError(
+                f"residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
+                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+            )
+    else:
+        if (
+            x.ndim != 2
+            or branch1.shape != x.shape
+            or branch2.ndim != 2
+            or branch2.shape[1] != x.shape[1]
+            or branch2.shape[0] > x.shape[0]
+        ):
+            raise ValueError(
+                f"residual_norm_add2 with branch2_inv expects 2D shapes with matching width and "
+                f"branch2.shape[0] <= x.shape[0], got {tuple(x.shape)}, "
+                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+            )
+        if branch2_inv.ndim != 1 or branch2_inv.shape[0] != x.shape[0]:
+            raise ValueError(
+                f"residual_norm_add2 expects 1D branch2_inv of length {x.shape[0]}, "
+                f"got {tuple(branch2_inv.shape)}",
+            )
+        if branch2_inv.dtype not in (torch.int32, torch.int64):
+            raise ValueError(
+                f"residual_norm_add2 requires int32 or int64 branch2_inv, got {branch2_inv.dtype}",
+            )
+        if branch2_inv.device != x.device:
+            raise ValueError(
+                f"residual_norm_add2 requires branch2_inv on {x.device}, got {branch2_inv.device}",
+            )
     if branch1.dtype != branch2.dtype:
         raise ValueError(
             f"residual_norm_add2 requires matching branch dtypes, got {branch1.dtype} and {branch2.dtype}",
         )
     eps = torch.finfo(torch.float32).eps if layer.eps is None else layer.eps
     x_c, b1_c, b2_c, w_c = x.contiguous(), branch1.contiguous(), branch2.contiguous(), layer.weight.contiguous()
+    inv_c = None if branch2_inv is None else branch2_inv.contiguous()
     if torch.is_grad_enabled() and (x_c.requires_grad or b1_c.requires_grad or b2_c.requires_grad or w_c.requires_grad):
-        return _ResidualNormAdd2.apply(x_c, b1_c, b2_c, w_c, eps)
-    return _ResidualNormAdd2.forward(None, x_c, b1_c, b2_c, w_c, eps)
+        return _ResidualNormAdd2.apply(x_c, b1_c, b2_c, w_c, eps, inv_c)
+    return _ResidualNormAdd2.forward(None, x_c, b1_c, b2_c, w_c, eps, inv_c)
 
 
 class _FusedRMSNorm(torch.autograd.Function):
