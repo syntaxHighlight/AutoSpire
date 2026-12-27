@@ -1,3 +1,32 @@
+pub(crate) fn model_entry_into_buf<'a>(class: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+    let mut len = 0usize;
+    let mut previous_lower = false;
+    let mut chars = class.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii() {
+            return None;
+        }
+        if c.is_ascii_uppercase()
+            && len > 0
+            && buf[len - 1] != b'_'
+            && (previous_lower || chars.peek().is_some_and(char::is_ascii_lowercase))
+        {
+            if len >= buf.len() {
+                return None;
+            }
+            buf[len] = b'_';
+            len += 1;
+        }
+        if len >= buf.len() {
+            return None;
+        }
+        buf[len] = c.to_ascii_uppercase() as u8;
+        len += 1;
+        previous_lower = c.is_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..len]).ok()
+}
+
 pub(crate) fn model_entry(class: &str) -> String {
     let mut result = String::with_capacity(class.len() + 4);
     let mut previous_lower = false;
@@ -19,7 +48,11 @@ pub(crate) fn model_entry(class: &str) -> String {
 #[path = "critic_moves.rs"]
 mod critic_moves;
 
-pub(super) fn canonical_monster_class(class: &str) -> &str {
+pub(crate) fn all_declared_moves() -> &'static [(&'static str, &'static [&'static str])] {
+    critic_moves::ALL_DECLARED
+}
+
+pub(super) fn canonical_monster_class<'a>(class: &'a str) -> &'a str {
     match class {
         "DenseVegetationWriggler" => "Wriggler",
         _ => class,

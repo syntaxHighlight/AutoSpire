@@ -36,13 +36,14 @@ fn version<T>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MapVersions {
     pub(super) content: u64,
-    pub(super) identity: u64,
+    pub(super) topology: u64,
 }
 
 #[derive(Default)]
 pub(super) struct SectionCache {
     deck: Option<Entry<(Vec<Card>, Vec<SwipeStolen>)>>,
     map_identity: Option<Entry<MapIdentityInputs>>,
+    map_topology: Option<Entry<(u64, u32)>>,
     map: Option<Entry<MapInputs>>,
     future: Option<Entry<FutureInputs>>,
 }
@@ -62,11 +63,10 @@ struct MapIdentityInputs {
 }
 
 struct MapInputs {
-    identity: u64,
+    topology: u64,
     visited: Vec<MapCoord>,
     entered: bool,
     current_coord: Option<MapCoord>,
-    winged_boots_remaining: u32,
 }
 
 struct FutureInputs {
@@ -124,24 +124,27 @@ impl SectionCache {
         } else {
             0
         };
+        let topology = version(
+            &mut self.map_topology,
+            |&(id, boots)| id == identity && boots == winged_boots_remaining,
+            || (identity, winged_boots_remaining),
+        );
         let content = version(
             &mut self.map,
             |s| {
-                s.identity == identity
+                s.topology == topology
                     && s.entered == entered
                     && s.visited == run.visited_map_coords
                     && s.current_coord == current_coord
-                    && s.winged_boots_remaining == winged_boots_remaining
             },
             || MapInputs {
-                identity,
+                topology,
                 visited: run.visited_map_coords.clone(),
                 entered,
                 current_coord,
-                winged_boots_remaining,
             },
         );
-        MapVersions { content, identity }
+        MapVersions { content, topology }
     }
 
     pub(super) fn future(&mut self, run: &RunState) -> u64 {

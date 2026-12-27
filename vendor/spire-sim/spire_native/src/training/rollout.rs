@@ -63,6 +63,31 @@ pub(crate) fn root_uniform_f32(key: u64) -> f32 {
     }
 }
 
+#[inline]
+pub(crate) fn canonical_character_index(raw: &str) -> Option<u8> {
+    let trimmed = raw.trim();
+    let body = if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("CHARACTER.") {
+        &trimmed[10..]
+    } else {
+        trimmed
+    };
+    if body.eq_ignore_ascii_case("IRONCLAD") {
+        Some(0)
+    } else if body.eq_ignore_ascii_case("SILENT") {
+        Some(1)
+    } else if body.eq_ignore_ascii_case("DEFECT") {
+        Some(2)
+    } else if body.eq_ignore_ascii_case("REGENT") {
+        Some(3)
+    } else if body.eq_ignore_ascii_case("NECROBINDER") {
+        Some(4)
+    } else if body.eq_ignore_ascii_case("FOOL") {
+        Some(5)
+    } else {
+        None
+    }
+}
+
 #[allow(dead_code)]
 pub struct BatchedStart {
     pub character: String,
@@ -72,17 +97,18 @@ pub struct BatchedStart {
     pub group_slot: usize,
     pub policy_seed: u64,
     pub record_steps: bool,
-    pub need_successor: bool,
 }
 
 #[allow(dead_code)]
 pub struct RustStepRecord {
-    pub before_frame: Arc<Published>,
-    pub before_view: View,
+    /// Populated only for step index 0 (`None` for `idx > 0`, where step `idx`
+    /// reuses step `idx - 1`'s `after_frame`).
+    pub before_frame: Option<(Arc<Published>, View)>,
     pub after_frame: Arc<Published>,
     pub after_view: View,
-    pub before_layout: Arc<CompiledLayout>,
-    pub after_layout: Arc<CompiledLayout>,
+    /// Populated only for step index 0 (`None` for `idx > 0`, where step `idx`
+    /// reuses step `idx - 1`'s `settled.after_layout`).
+    pub before_layout: Option<Arc<CompiledLayout>>,
     pub settled: Option<Arc<SettledNative>>,
     pub action_ordinal: usize,
     pub logp: f64,
@@ -124,6 +150,7 @@ pub struct NativeActorBatchItem {
     pub slot: usize,
     pub run_id: String,
     pub character: String,
+    pub character_slot: Option<u8>,
     pub policy_seed: u64,
     pub draw_key: u64,
     pub visible_key: u64,
@@ -219,6 +246,71 @@ struct RoundArena {
     retired: Vec<Arc<Trajectory>>,
 }
 
+struct OwnedSimHandle(*mut SimHandle);
+
+// SAFETY: A retired SimHandle has no in-flight worker job and is never touched
+// again after being swapped out of its Slot.
+unsafe impl Send for OwnedSimHandle {}
+
+impl Drop for OwnedSimHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            sim_destroy(self.0);
+        }
+    }
+}
+
+enum ReclaimItem {
+    Arena(RoundArena),
+    Handles(Vec<OwnedSimHandle>),
+}
+
+fn reclaim_sender() -> Option<&'static SyncSender<ReclaimItem>> {
+    static RECLAIM: OnceLock<Option<SyncSender<ReclaimItem>>> = OnceLock::new();
+    RECLAIM
+        .get_or_init(|| {
+            let (tx, rx) = sync_channel::<ReclaimItem>(64);
+            std::thread::Builder::new()
+                .name("rollout-reclaim".into())
+                .spawn(move || {
+                    for item in rx {
+                        match item {
+                            ReclaimItem::Arena(arena) => arena.reclaim(),
+                            ReclaimItem::Handles(handles) => drop(handles),
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+fn reclaim_handles(handles: Vec<OwnedSimHandle>) {
+    if handles.is_empty() {
+        return;
+    }
+    if let Some(sender) = reclaim_sender() {
+        // Never block the scheduler if the background reclaim channel is full;
+        // falling back to dropping here still happens strictly outside Mutex<RolloutState>.
+        if let Err(err) = sender.try_send(ReclaimItem::Handles(handles)) {
+            drop(err);
+        }
+    } else {
+        drop(handles);
+    }
+}
+
+struct DeferReclaim(Vec<OwnedSimHandle>);
+
+impl Drop for DeferReclaim {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            reclaim_handles(std::mem::take(&mut self.0));
+        }
+    }
+}
+
 impl RoundArena {
     fn active(&mut self, id: usize) -> &mut Trajectory {
         // Only an active slot is writable. Terminal slots never re-enter the pool.
@@ -230,24 +322,12 @@ impl RoundArena {
     }
 
     fn release(self) {
-        // Keep deallocation off the last array's finalizer. Bounded backlog:
-        // only one round may wait behind the one currently being freed.
-        static RECLAIM: OnceLock<Option<SyncSender<RoundArena>>> = OnceLock::new();
-        let sender = RECLAIM.get_or_init(|| {
-            let (tx, rx) = sync_channel::<RoundArena>(1);
-            std::thread::Builder::new()
-                .name("rollout-reclaim".into())
-                .spawn(move || {
-                    for arena in rx {
-                        arena.reclaim();
-                    }
-                })
-                .ok()
-                .map(|_| tx)
-        });
-        if let Some(sender) = sender {
-            if let Err(err) = sender.send(self) {
-                err.0.reclaim();
+        // Keep deallocation off the last array's finalizer.
+        if let Some(sender) = reclaim_sender() {
+            if let Err(err) = sender.send(ReclaimItem::Arena(self)) {
+                if let ReclaimItem::Arena(arena) = err.0 {
+                    arena.reclaim();
+                }
             }
         } else {
             self.reclaim();
@@ -290,6 +370,7 @@ struct Flight {
 struct Slot {
     handle: *mut SimHandle,
     character: CString,
+    character_slot: Option<u8>,
     seed: CString,
     ascension: u8,
     flight: Flight,
@@ -303,7 +384,6 @@ struct Slot {
     group_slot: usize,
     policy_seed: u64,
     record_steps: bool,
-    need_successor: bool,
     floors: [u32; 3],
     bosses: [u32; 3],
     battles: u32,
@@ -322,6 +402,7 @@ struct Slot {
     current_layout: Option<Arc<CompiledLayout>>,
     last_settled: Option<Arc<SettledNative>>,
     current_frame: Option<(Arc<Published>, View)>,
+    cached_work: (usize, usize, usize, usize, usize),
     ready_at: Option<Instant>,
 }
 
@@ -353,6 +434,7 @@ impl Slot {
         self.current_layout = None;
         self.last_settled = None;
         self.current_frame = None;
+        self.cached_work = (0, 0, 0, 0, 0);
         self.ready_at = None;
     }
 
@@ -383,7 +465,6 @@ impl Slot {
             logp: f.logp,
             inline_scene,
             record_steps: self.record_steps,
-            need_successor: self.need_successor,
             skip_nonterminal_settle,
             scene_depth: cfg.scene_depth,
             before_layout: f.before_layout,
@@ -474,7 +555,8 @@ impl Slot {
             f.before_layout = f
                 .settled
                 .as_ref()
-                .map_or(ptr::null(), |s| ptr::from_ref(&s.after_layout.layout));
+                .and_then(|s| s.after_layout.as_ref())
+                .map_or(ptr::null(), |l| ptr::from_ref(&l.layout));
             if batched {
                 let battle_before = self.battles;
                 let act_before = self.act;
@@ -490,24 +572,21 @@ impl Slot {
                 let logp = self.flight.logp;
                 let settled_arc: Option<Arc<SettledNative>> =
                     self.flight.settled.take().map(Arc::from);
-                let after_layout = settled_arc.as_ref().map(|s| Arc::clone(&s.after_layout));
+                let after_layout = settled_arc
+                    .as_ref()
+                    .and_then(|s| s.after_layout.as_ref().map(Arc::clone));
                 let after_frame = pub_clone.unwrap();
 
                 self.update_episode_accumulators(&next);
                 self.substantive += 1;
 
-                if let (Some((bf, bv)), Some(bl), Some(al)) = (
-                    prev_frame_view,
-                    prev_layout,
-                    after_layout.as_ref(),
-                ) {
+                if let (Some(bf_bv), Some(bl)) = (prev_frame_view, prev_layout) {
+                    let is_first = self.steps.is_empty();
                     self.steps.push(RustStepRecord {
-                        before_frame: bf,
-                        before_view: bv,
+                        before_frame: is_first.then_some(bf_bv),
                         after_frame: Arc::clone(&after_frame),
                         after_view: next,
-                        before_layout: bl,
-                        after_layout: Arc::clone(al),
+                        before_layout: is_first.then_some(bl),
                         settled: settled_arc.clone(),
                         action_ordinal: route,
                         logp,
@@ -544,6 +623,11 @@ impl Slot {
             }
         }
         self.flight.before = Some(next);
+        self.cached_work = if batched && next.outcome == 0 {
+            self.compute_work_estimate()
+        } else {
+            (0, 0, 0, 0, 0)
+        };
         self.ready_at = Some(Instant::now());
         stats.boundaries += 1;
         if !confirmed {
@@ -553,6 +637,10 @@ impl Slot {
     }
 
     fn work_estimate(&self) -> (usize, usize, usize, usize, usize) {
+        self.cached_work
+    }
+
+    fn compute_work_estimate(&self) -> (usize, usize, usize, usize, usize) {
         let Some((frame, _)) = &self.current_frame else {
             return (0, 0, 0, 0, 0);
         };
@@ -716,7 +804,7 @@ impl RolloutState {
         self.dispatch(&jobs)
     }
 
-    fn drain(&mut self, width: usize) -> Result<Vec<Output>, String> {
+    fn drain(&mut self, width: usize, retired_handles: &mut Vec<OwnedSimHandle>) -> Result<Vec<Output>, String> {
         let count = width.min(self.ready.len());
         let mut drained_failure = false;
         let mut items = Vec::with_capacity(count);
@@ -729,7 +817,10 @@ impl RolloutState {
                 self.leased += 1;
             } else {
                 self.finished += 1;
-                sim_destroy(std::mem::replace(&mut slot.handle, ptr::null_mut()));
+                let handle = std::mem::replace(&mut slot.handle, ptr::null_mut());
+                if !handle.is_null() {
+                    retired_handles.push(OwnedSimHandle(handle));
+                }
             }
             let frame = view.and_then(|v| {
                 if v.owner.is_null() {
@@ -902,6 +993,7 @@ impl Rollout {
     ) -> Result<Vec<Output>, String> {
         let mut done = Vec::<pool::Done>::with_capacity(width);
         let mut deadline = None;
+        let mut retired = DeferReclaim(Vec::new());
         let mut state = self.state.lock();
         while !state.stopped && state.ready.len() < width && state.running > 0 {
             let limit = if (state.leased == 0 || wait_for_first) && state.ready.is_empty() {
@@ -928,7 +1020,7 @@ impl Rollout {
         if state.stopped {
             return Ok(Vec::new());
         }
-        state.drain(width)
+        state.drain(width, &mut retired.0)
     }
 }
 
@@ -1007,9 +1099,12 @@ impl Rollout {
             let handle = sim_create(1);
             run.ids.insert(handle as usize, id);
             run.arena.paths.push(Arc::default());
+            let character = CStr::from_ptr(start.character).to_owned();
+            let character_slot = character.to_str().ok().and_then(canonical_character_index);
             run.slots.push(Box::new(Slot {
                 handle,
-                character: CStr::from_ptr(start.character).to_owned(),
+                character,
+                character_slot,
                 seed: CStr::from_ptr(start.seed).to_owned(),
                 ascension: start.ascension,
                 flight: Flight {
@@ -1032,7 +1127,6 @@ impl Rollout {
                 group_slot: 0,
                 policy_seed: 0,
                 record_steps: true,
-                need_successor: true,
                 floors: [0; 3],
                 bosses: [0; 3],
                 battles: 0,
@@ -1051,6 +1145,7 @@ impl Rollout {
                 current_layout: None,
                 last_settled: None,
                 current_frame: None,
+                cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
             }));
         }
@@ -1105,6 +1200,7 @@ impl Rollout {
         for start in starts {
             let c_ch = CString::new(start.character.as_str())
                 .map_err(|_| "Invalid native start parameters".to_string())?;
+            let character_slot = canonical_character_index(&start.character);
             let c_seed = CString::new(start.seed.as_str())
                 .map_err(|_| "Invalid native start parameters".to_string())?;
             let id = run.slots.len();
@@ -1114,6 +1210,7 @@ impl Rollout {
             run.slots.push(Box::new(Slot {
                 handle,
                 character: c_ch,
+                character_slot,
                 seed: c_seed,
                 ascension: start.ascension,
                 flight: Flight {
@@ -1136,7 +1233,6 @@ impl Rollout {
                 group_slot: start.group_slot,
                 policy_seed: start.policy_seed,
                 record_steps: start.record_steps,
-                need_successor: start.need_successor,
                 floors: [0; 3],
                 bosses: [0; 3],
                 battles: 0,
@@ -1155,6 +1251,7 @@ impl Rollout {
                 current_layout: None,
                 last_settled: None,
                 current_frame: None,
+                cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
             }));
         }
@@ -1179,6 +1276,9 @@ impl Rollout {
         let wait = Duration::from_millis(wait_ms);
         let mut done_buf = Vec::<pool::Done>::with_capacity(max_width.max(64));
         let mut ended = Vec::<CompletedSlot>::new();
+        // Declared BEFORE `state` so Rust's reverse drop order always releases
+        // `MutexGuard<RolloutState>` before handing retired handles to `"rollout-reclaim"`.
+        let mut retired = DeferReclaim(Vec::new());
         let mut state = self.state.lock();
 
         loop {
@@ -1205,7 +1305,10 @@ impl Rollout {
                     drained_failure |= slot.failure.is_some();
                     s.finished += 1;
                     refilled = true;
-                    sim_destroy(std::mem::replace(&mut slot.handle, ptr::null_mut()));
+                    let handle = std::mem::replace(&mut slot.handle, ptr::null_mut());
+                    if !handle.is_null() {
+                        retired.0.push(OwnedSimHandle(handle));
+                    }
                     let wall_ms = slot
                         .started
                         .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
@@ -1353,6 +1456,7 @@ impl Rollout {
                             slot: id,
                             run_id: slot.run_id.clone(),
                             character: slot.character.to_string_lossy().into_owned(),
+                            character_slot: slot.character_slot,
                             policy_seed: pseed,
                             draw_key: dkey,
                             visible_key,
@@ -1415,6 +1519,9 @@ impl Rollout {
             };
             let capacity = (max_width.saturating_sub(active_len)).max(1).min(done_buf.capacity());
             drop(state);
+            if !retired.0.is_empty() {
+                reclaim_handles(std::mem::take(&mut retired.0));
+            }
             let count = unsafe { pool::take(&pool, done_buf.as_mut_ptr(), capacity, limit) };
             state = self.state.lock();
             if count > 0 {
@@ -1677,7 +1784,6 @@ mod tests {
             group_slot,
             policy_seed: 101 + group_slot as u64,
             record_steps: false,
-            need_successor: false,
         }
     }
 
@@ -1804,6 +1910,86 @@ mod tests {
         );
 
         drop(held_charge);
+        run.close();
+    }
+
+    #[test]
+    fn recorded_steps_keep_before_only_on_first_step_and_skip_terminal_after_layout() {
+        let vocab = default_test_vocab();
+        let starts = vec![BatchedStart {
+            character: "Ironclad".to_string(),
+            seed: "step-dedup-0".to_string(),
+            ascension: 0,
+            run_id: "r-dedup".to_string(),
+            group_slot: 0,
+            policy_seed: 7,
+            record_steps: true,
+        }];
+        let cfg = Config {
+            workers: 1,
+            capacity: 1,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 5000,
+            max_steps: 4,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+
+        let mut completed = Vec::new();
+        for _ in 0..8 {
+            let out = run.take_batch(1, 1, 1 << 20, 5000).unwrap();
+            completed.extend(out.ended);
+            if out.done {
+                break;
+            }
+            if let Some(batch) = out.batch {
+                let it = &batch.items[0];
+                run.submit_batch(
+                    batch.rollout_id,
+                    &[it.slot],
+                    &[it.visible_key],
+                    &[0],
+                    Some(&[-0.5]),
+                    &[None],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(completed.len(), 1);
+        let slot = &completed[0];
+        assert!(slot.steps.len() >= 2, "expected multiple recorded steps, got {}", slot.steps.len());
+        assert!(slot.steps[0].before_frame.is_some());
+        assert!(slot.steps[0].before_layout.is_some());
+        for rec in &slot.steps[1..] {
+            assert!(rec.before_frame.is_none());
+            assert!(rec.before_layout.is_none());
+        }
+        // Verify terminal settle skips building `after_layout`.
+        let last = slot.steps.last().unwrap();
+        let mut terminal_frame = crate::training::frame::Frame::default();
+        terminal_frame.outcome = 2;
+        let term_pub = Published::from_test_frame(
+            terminal_frame,
+            Arc::clone(&last.after_frame.scene_policy),
+        );
+        let first_before = slot.steps[0].before_frame.as_ref().unwrap();
+        let first_layout = slot.steps[0].before_layout.as_ref().unwrap();
+        let term_settled = unsafe {
+            super::super::settle::settle_native_step(
+                &first_before.0,
+                &term_pub,
+                &first_layout.layout,
+                5,
+                0,
+            )
+            .unwrap()
+        };
+        assert!(
+            term_settled.after_layout.is_none(),
+            "terminal step must not build after_layout"
+        );
         run.close();
     }
 }

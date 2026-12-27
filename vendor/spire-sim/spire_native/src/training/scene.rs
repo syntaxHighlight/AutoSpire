@@ -6,7 +6,7 @@ use super::{
     session::Published,
 };
 use serde::Deserialize;
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+use std::{collections::VecDeque, ops::Range, sync::{Arc, OnceLock}};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -688,21 +688,14 @@ impl CompiledEncoding {
             + self.outputs.as_ref().map_or(0, vec_bytes)
             + self.graph.heap_bytes()
     }
-
-    pub(crate) fn publish(self, frame: &Published) -> Option<Arc<Self>> {
-        let size = std::mem::size_of::<Self>() + self.heap_bytes();
-        let arc = Arc::new(self);
-        frame.retain(Arc::clone(&arc), size)?;
-        Some(arc)
-    }
 }
 
 pub(crate) struct CompiledLayout {
     pub(crate) layout: Layout,
-    pub(crate) layout_graph: CompiledGraph,
     pub(crate) actor: Arc<CompiledEncoding>,
     pub(crate) routes: Option<Arc<ActionRoutesData>>,
     pub(crate) csr: Option<Box<[u32]>>,
+    hidden_map_locals: OnceLock<Vec<u32>>,
 }
 
 impl CompiledLayout {
@@ -711,7 +704,6 @@ impl CompiledLayout {
     pub(crate) fn root(frame: &Frame, policy: &ScenePolicy, depth: usize) -> Result<Self, String> {
         let layout = Layout::new(frame, policy, depth);
         let actor_enc = layout.actor();
-        let layout_graph = CompiledGraph::from_graph(&layout.graph, None, Vec::new());
         let actor = Arc::new(CompiledEncoding::from_encoding(
             &actor_enc,
             &layout.fold_ids,
@@ -737,11 +729,19 @@ impl CompiledLayout {
         }
         Ok(Self {
             layout,
-            layout_graph,
             actor,
             routes,
             csr,
+            hidden_map_locals: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn hidden_map_locals(&self, frame: &Frame, map_nodes_section: u32) -> &[u32] {
+        self.hidden_map_locals
+            .get_or_init(|| {
+                super::static_pack::compute_hidden_map_locals(frame, &self.layout, map_nodes_section)
+            })
+            .as_slice()
     }
 
     pub(crate) fn encode(&self, targets: Option<&[i64]>) -> Result<Arc<CompiledEncoding>, String> {
@@ -778,7 +778,6 @@ impl CompiledLayout {
                 .iter()
                 .map(|(_, m)| vec_bytes(m))
                 .sum::<usize>()
-            + self.layout_graph.heap_bytes()
             + std::mem::size_of::<CompiledEncoding>()
             + self.actor.heap_bytes()
             + self.routes.as_ref().map_or(0, |r| r.heap_bytes())

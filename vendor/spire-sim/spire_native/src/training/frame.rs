@@ -2,7 +2,9 @@
 //! local row numbers, edges and legal operands have all been resolved.
 use super::pool::Charge;
 use super::{rows::Rows, Vocabulary};
-use crate::sim::engine::{classify_scene_kind, StaticDeck, StaticMap, TrainingObservation};
+use crate::sim::engine::{
+    classify_scene_kind, ActMapTopology, StaticDeck, StaticMap, TrainingObservation,
+};
 use crate::sim::public_cards::TypedCombatCard;
 use crate::sim::training_actions::{Candidate, CandidateConsequence};
 use crate::sim::typed::TypedEntity;
@@ -12,29 +14,26 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 type Entity = Map<String, Value>;
-// The simulator emits a contiguous, immutable section of map nodes. Node
-// positions and topology are local to its version, not to a decision.
+// The simulator emits a contiguous, Act-invariant section of map nodes. Node
+// positions and topology are local to `ActMapTopology`, while `current`/`visited`
+// state bits are patched differentially per room transition.
 #[derive(Default)]
 struct MapIndex {
     nodes: HashMap<String, u32, super::SymbolHasher>,
-    origins: Vec<u32>,
     edges: Vec<[i32; 4]>,
 }
 
 impl MapIndex {
-    fn build(map: &StaticMap, v: &Vocabulary) -> Result<Self, String> {
+    fn build(topo: &ActMapTopology, v: &Vocabulary) -> Result<Self, String> {
         let mut index = Self::default();
-        index.nodes.reserve(map.entities_maps.len());
-        for (i, node) in map.entities_maps.iter().enumerate() {
+        index.nodes.reserve(topo.base_entities.len());
+        for (i, node) in topo.base_entities.iter().enumerate() {
             let name = node
                 .get("ref")
                 .and_then(Value::as_str)
                 .ok_or("Missing map reference")?;
             if index.nodes.insert(name.to_owned(), i as u32).is_some() {
                 return Err(format!("Duplicate public reference {name}"));
-            }
-            if node.get("current") == Some(&Value::Bool(true)) {
-                index.origins.push(i as u32);
             }
         }
         let local = |name: &str| {
@@ -44,8 +43,8 @@ impl MapIndex {
                 .copied()
                 .ok_or_else(|| format!("Unresolved public reference {name}"))
         };
-        index.edges.reserve(map.relations.len());
-        for (src, dst, role) in &map.relations {
+        index.edges.reserve(topo.relations.len());
+        for (src, dst, role) in &topo.relations {
             let kind = if role == "map_edge" {
                 "map_child"
             } else {
@@ -65,15 +64,213 @@ impl MapIndex {
         use std::mem::size_of;
         (self.nodes.capacity() * 8).div_ceil(7) * (size_of::<(String, u32)>() + 1)
             + self.nodes.keys().map(String::capacity).sum::<usize>()
-            + self.origins.capacity() * size_of::<u32>()
             + self.edges.capacity() * size_of::<[i32; 4]>()
+    }
+}
+
+/// Act-invariant encoded map node rows (`current: false, visited: false`) plus
+/// exact per-node patch offsets for differential `current`/`visited` updates.
+struct StaticMapBase {
+    map_index: MapIndex,
+    source: Weak<ActMapTopology>,
+    vocabulary: Arc<()>,
+    rows: Rows,
+    current_patch: Option<(Vec<usize>, u32)>,
+    visited_patch: Option<(Vec<usize>, u32)>,
+    asymmetric_current: bool,
+    asymmetric_visited: bool,
+    charge: Option<Charge>,
+}
+
+impl StaticMapBase {
+    fn prepare(
+        source: Option<&Arc<ActMapTopology>>,
+        previous: Option<&Arc<Self>>,
+        vocabulary: &Vocabulary,
+    ) -> Result<Option<Arc<Self>>, String> {
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let version = Arc::downgrade(source);
+        if let Some(old) = previous.filter(|old| {
+            old.source.ptr_eq(&version) && Arc::ptr_eq(&old.vocabulary, &vocabulary.identity)
+        }) {
+            return Ok(Some(old.clone()));
+        }
+        let map_index = MapIndex::build(source, vocabulary)?;
+        let p = vocabulary.projection();
+        let cur_false = p.category_id(vocabulary, "current", "false");
+        let cur_true = p.category_id(vocabulary, "current", "true");
+        let vis_false = p.category_id(vocabulary, "visited", "false");
+        let vis_true = p.category_id(vocabulary, "visited", "true");
+        let mut asymmetric_current = cur_false.is_some() != cur_true.is_some();
+        let mut asymmetric_visited = vis_false.is_some() != vis_true.is_some();
+
+        let n = source.base_entities.len();
+        let mut rows = Rows::default();
+        let mut cur_slots = if !asymmetric_current && cur_false.is_some() && cur_false != cur_true {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
+        let mut vis_slots = if !asymmetric_visited && vis_false.is_some() && vis_false != vis_true {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
+
+        for e in &source.base_entities {
+            let idx_start = rows.indices.len();
+            rows.entity(vocabulary, e)?;
+            let idx_end = rows.indices.len();
+            if !asymmetric_current {
+                if let (Some(cf), Some(ct)) = (cur_false, cur_true) {
+                    if cf != ct {
+                        let slice = &rows.indices[idx_start..idx_end];
+                        if let Some(pos) = slice.iter().position(|&sym| sym == cf) {
+                            cur_slots.push(idx_start + pos);
+                        } else {
+                            asymmetric_current = true;
+                            cur_slots.clear();
+                        }
+                    }
+                }
+            }
+            if !asymmetric_visited {
+                if let (Some(vf), Some(vt)) = (vis_false, vis_true) {
+                    if vf != vt {
+                        let slice = &rows.indices[idx_start..idx_end];
+                        if let Some(pos) = slice.iter().position(|&sym| sym == vf) {
+                            vis_slots.push(idx_start + pos);
+                        } else {
+                            asymmetric_visited = true;
+                            vis_slots.clear();
+                        }
+                    }
+                }
+            }
+        }
+
+        let current_patch = if !asymmetric_current && !cur_slots.is_empty() {
+            Some((cur_slots, cur_true.unwrap()))
+        } else {
+            None
+        };
+        let visited_patch = if !asymmetric_visited && !vis_slots.is_empty() {
+            Some((vis_slots, vis_true.unwrap()))
+        } else {
+            None
+        };
+
+        Ok(Some(Arc::new(Self {
+            map_index,
+            source: version,
+            vocabulary: vocabulary.identity.clone(),
+            rows,
+            current_patch,
+            visited_patch,
+            asymmetric_current,
+            asymmetric_visited,
+            charge: None,
+        })))
+    }
+
+    fn emit_into(
+        &self,
+        out: &mut Rows,
+        v: &Vocabulary,
+        static_map: &StaticMap,
+    ) -> Result<(), String> {
+        let n = static_map.len();
+        if n == 0 {
+            return Ok(());
+        }
+        if !self.asymmetric_current && !self.asymmetric_visited {
+            let idx_base = out.indices.len();
+            out.append(&self.rows, 0, n)?;
+            if let (Some((slots, true_id)), Some(cur)) = (&self.current_patch, static_map.current_idx)
+            {
+                if let Some(&slot) = slots.get(cur) {
+                    out.indices[idx_base + slot] = *true_id;
+                }
+            }
+            if let Some((slots, true_id)) = &self.visited_patch {
+                for (u, &is_vis) in static_map.visited.iter().enumerate() {
+                    if is_vis {
+                        if let Some(&slot) = slots.get(u) {
+                            out.indices[idx_base + slot] = *true_id;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        // Fallback for asymmetric partial test vocabularies where `true`/`false`
+        // emit different feature counts: only re-encode nodes whose bool is true.
+        for u in 0..n {
+            let is_cur = static_map.current_idx == Some(u);
+            let is_vis = static_map.visited.get(u).copied().unwrap_or(false);
+            if (is_cur && self.asymmetric_current) || (is_vis && self.asymmetric_visited) {
+                let mut patched = static_map.topology.base_entities[u].clone();
+                if is_cur {
+                    patched.insert("current".into(), Value::from(true));
+                }
+                if is_vis {
+                    patched.insert("visited".into(), Value::from(true));
+                }
+                out.entity(v, &patched)?;
+            } else {
+                let row_idx_base = out.indices.len();
+                let base_start = self.rows.offsets[u] as usize;
+                out.append(&self.rows, u, u + 1)?;
+                if is_cur {
+                    if let Some((slots, true_id)) = &self.current_patch {
+                        out.indices[row_idx_base + (slots[u] - base_start)] = *true_id;
+                    }
+                }
+                if is_vis {
+                    if let Some((slots, true_id)) = &self.visited_patch {
+                        out.indices[row_idx_base + (slots[u] - base_start)] = *true_id;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn new_bytes(cache: &Option<Arc<Self>>) -> usize {
+        use std::mem::size_of;
+        let Some(new) = cache.as_ref().filter(|rows| rows.charge.is_none()) else {
+            return 0;
+        };
+        size_of::<Self>()
+            + new.map_index.heap_bytes()
+            + 2 * size_of::<usize>()
+            + new
+                .current_patch
+                .as_ref()
+                .map_or(0, |(s, _)| s.capacity() * size_of::<usize>())
+            + new
+                .visited_patch
+                .as_ref()
+                .map_or(0, |(s, _)| s.capacity() * size_of::<usize>())
+            + (new.rows.offsets.capacity()
+                + new.rows.indices.capacity()
+                + new.rows.weights.capacity())
+                * 4
+    }
+
+    fn assign(cache: &mut Option<Arc<Self>>, charge: &mut Charge) {
+        let bytes = Self::new_bytes(cache);
+        if bytes != 0 {
+            Arc::get_mut(cache.as_mut().unwrap()).unwrap().charge = Some(charge.split(bytes));
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct MapSpan {
     pub version: u64,
-    pub identity: u64,
     pub first: u32,
     pub count: u32,
 }
@@ -121,7 +318,6 @@ impl Refs<'_> {
 // Keep transformed rows only, never the engine's snapshots or dynamic records.
 // Weak identity survives address recycling and follows the engine version gate.
 struct StaticRows<T> {
-    map_index: Option<MapIndex>,
     source: Weak<T>,
     vocabulary: Arc<()>,
     rows: Rows,
@@ -135,7 +331,6 @@ impl<T> StaticRows<T> {
         previous: Option<&Arc<Self>>,
         vocabulary: &Vocabulary,
         entities: impl FnOnce(&T) -> &[Entity],
-        index: impl FnOnce(&T) -> Result<Option<MapIndex>, String>,
     ) -> Result<Option<Arc<Self>>, String> {
         let Some(source) = source else {
             return Ok(None);
@@ -154,7 +349,6 @@ impl<T> StaticRows<T> {
             starts.push(rows.offsets.len() - 1);
         }
         Ok(Some(Arc::new(Self {
-            map_index: index(source)?,
             source: version,
             vocabulary: vocabulary.identity.clone(),
             rows,
@@ -169,7 +363,6 @@ impl<T> StaticRows<T> {
             return 0;
         };
         size_of::<Self>()
-            + new.map_index.as_ref().map_or(0, MapIndex::heap_bytes)
             + (2 + new.starts.capacity()) * size_of::<usize>()
             + (new.rows.offsets.capacity()
                 + new.rows.indices.capacity()
@@ -190,25 +383,17 @@ impl<T> StaticRows<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum StableKey {
-    Player,
-    Enemy { encounter: u64, uid: u32 },
-}
-
 #[derive(Default)]
 pub struct Frame {
     deck: Option<Arc<StaticRows<StaticDeck>>>,
-    map: Option<Arc<StaticRows<StaticMap>>>,
+    map: Option<Arc<StaticMapBase>>,
     pub(crate) map_reachable: Option<Arc<Vec<bool>>>,
     pub rows: Rows,
     pub sections: Vec<[u32; 2]>,
     pub edges: Vec<[i32; 4]>,
     pub operations: Vec<u32>,
     pub operands: Vec<[i32; 4]>,
-    pub(super) stable: HashMap<StableKey, u32>,
     pub(super) map_span: Option<MapSpan>,
-    pub(super) removed: Vec<StableKey>,
     pub critic: Vec<[u32; 4]>,
     pub in_combat: bool,
     pub scene_kind: u8,
@@ -292,12 +477,12 @@ impl Frame {
     }
 
     pub(super) fn new_static_bytes(&self) -> usize {
-        StaticRows::new_bytes(&self.deck) + StaticRows::new_bytes(&self.map)
+        StaticRows::new_bytes(&self.deck) + StaticMapBase::new_bytes(&self.map)
     }
 
     pub(super) fn charge_static(&mut self, charge: &mut Charge) {
         StaticRows::assign(&mut self.deck, charge);
-        StaticRows::assign(&mut self.map, charge);
+        StaticMapBase::assign(&mut self.map, charge);
     }
 
     fn emit_combat_marker(
@@ -606,11 +791,11 @@ fn critic_rows(
             ],
             CriticRow::Normal(id) => [1, p.encounter_defs.get(*id).copied().unwrap_or(0), 0, 0],
             CriticRow::Elite(id) => [2, p.encounter_defs.get(*id).copied().unwrap_or(0), 0, 0],
-            CriticRow::Move { enemy, symbol } => {
+            CriticRow::Move { enemy, class, state } => {
                 if *enemy >= enemies {
                     return Err("Critic move has no public enemy row".into());
                 }
-                let Some(&index) = v.moves.get(symbol) else {
+                let Some(index) = p.lookup_move(*class, *state) else {
                     continue;
                 };
                 [3, *enemy as u32, index, 0]
@@ -893,11 +1078,7 @@ fn grouped_records<'a>(
                 }
             }
             if i == split.map_insert_pos {
-                if split
-                    .map
-                    .as_ref()
-                    .is_some_and(|m| !m.entities_maps.is_empty())
-                {
+                if split.map.as_ref().is_some_and(|m| !m.is_empty()) {
                     slot[section_index("map_nodes")] = groups.len() as u8;
                     groups.push(("map_nodes", Vec::new()));
                 }
@@ -929,12 +1110,7 @@ fn grouped_records<'a>(
                 push_rec(&mut groups, &mut slot, Record::PileSummary(zone, count, ordered))?;
             }
         }
-        if i == split.map_insert_pos
-            && split
-                .map
-                .as_ref()
-                .is_some_and(|m| !m.entities_maps.is_empty())
-        {
+        if i == split.map_insert_pos && split.map.as_ref().is_some_and(|m| !m.is_empty()) {
             slot[section_index("map_nodes")] = groups.len() as u8;
             groups.push(("map_nodes", Vec::new()));
         }
@@ -992,37 +1168,27 @@ pub(super) fn encode_after(
         previous.and_then(|f| f.deck.as_ref()),
         v,
         |d| &d.entities_maps,
-        |_| Ok(None),
     )?;
-    let map = StaticRows::prepare(
-        split.map.as_ref(),
+    let map = StaticMapBase::prepare(
+        split.map.as_ref().map(|m| &m.topology),
         previous.and_then(|f| f.map.as_ref()),
         v,
-        |m| &m.entities_maps,
-        |m| MapIndex::build(m, v).map(Some),
     )?;
     let mut records = Vec::new();
     let mut refs = Refs {
-        map: map.as_ref().and_then(|m| m.map_index.as_ref()),
+        map: map.as_ref().map(|m| &m.map_index),
         nodes: split
             .map
             .as_deref()
-            .map_or(&[], |m| m.entities_maps.as_slice()),
+            .map_or(&[], |m| m.base_entities()),
         ..Default::default()
     };
     out.map_span = split.map.as_ref().map(|m| MapSpan {
         version: m.unique_id,
-        identity: m.identity_id,
         first: 0,
-        count: m.entities_maps.len() as u32,
+        count: m.len() as u32,
     });
     let mut enemies = 0;
-    let enemy_key = |&uid: &u32| StableKey::Enemy {
-        encounter: split.enemies.encounter,
-        uid,
-    };
-    out.removed
-        .extend(split.enemies.removed.iter().map(enemy_key));
     let policy = v.scene_policy();
     let pinned_refs = if policy.count_fold_sections.is_empty() {
         HashSet::default()
@@ -1034,9 +1200,10 @@ pub(super) fn encode_after(
         let start = out.count();
         if name == "map_nodes" {
             let cache = map.as_ref().ok_or("Missing static map")?;
+            let static_map = split.map.as_deref().ok_or("Missing static map")?;
             refs.first = start as usize;
             out.map_span.as_mut().unwrap().first = start;
-            out.rows.append(&cache.rows, 0, refs.nodes.len())?;
+            cache.emit_into(&mut out.rows, v, static_map)?;
             out.section(v, name, start)?;
             continue;
         }
@@ -1241,12 +1408,6 @@ pub(super) fn encode_after(
                 let row = out.count();
                 match rec {
                     Record::Json(e, cached) => {
-                        if name == "enemies" && e.get("known") == Some(&Value::Bool(true)) {
-                            let pos = number(e, "position")? as usize;
-                            if let Some(uid) = split.enemies.active.get(pos) {
-                                out.stable.insert(enemy_key(uid), row);
-                            }
-                        }
                         if let Some(key) = e.get("ref").and_then(Value::as_str) {
                             if refs.dynamic.insert(key, row).is_some()
                                 || refs.map.is_some_and(|m| m.nodes.contains_key(key))
@@ -1270,13 +1431,6 @@ pub(super) fn encode_after(
                         out.rows.combat_card(v, c)?;
                     }
                     Record::Typed(e) => {
-                        if let TypedEntity::Enemy(enemy) = e {
-                            if enemy.known {
-                                if let Some(uid) = split.enemies.active.get(enemy.position) {
-                                    out.stable.insert(enemy_key(uid), row);
-                                }
-                            }
-                        }
                         if let Some(key) = e.reference() {
                             if refs.dynamic.insert(key, row).is_some()
                                 || refs.map.is_some_and(|m| m.nodes.contains_key(key))
@@ -1295,7 +1449,6 @@ pub(super) fn encode_after(
         }
         out.section(v, name, start)?;
         if name == "player" {
-            out.stable.insert(StableKey::Player, start);
             match first {
                 Record::Typed(TypedEntity::Player(pl)) => {
                     out.act = u32::from(pl.act);
@@ -1338,10 +1491,8 @@ pub(super) fn encode_after(
     let base = records.len();
     for i in 0..=base {
         if i == refs.first {
-            if let Some(index) = refs.map {
-                for &node in &index.origins {
-                    out.edge(v, player, i as u32 + node, "map_origin", -1)?;
-                }
+            if let Some(cur) = split.map.as_ref().and_then(|m| m.current_idx) {
+                out.edge(v, player, i as u32 + cur as u32, "map_origin", -1)?;
             }
         }
         if i == base {
@@ -2392,7 +2543,6 @@ pub(super) mod tests {
             ]),
         );
         let out = encode(&s, &v).unwrap();
-        assert_eq!(out.stable, HashMap::from([(StableKey::Player, 0)]));
         assert_eq!(
             out.operands,
             [
@@ -2497,11 +2647,13 @@ pub(super) mod tests {
             },
             CriticRow::Move {
                 enemy: 0,
-                symbol: "MOVE:TEST.UNKNOWN".into(),
+                class: "Test",
+                state: "UNKNOWN",
             },
             CriticRow::Move {
                 enemy: 1,
-                symbol: "MOVE:TEST.NEXT".into(),
+                class: "Test",
+                state: "NEXT",
             },
         ];
         assert_eq!(
@@ -2530,47 +2682,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn enemy_identity_survives_reordering_but_not_concealment_or_a_new_encounter() {
-        let v = vocab();
-        let mut s = split(
-            json!([
-                {"entity_type":"enemy","ref":"creature:1","known":true,"position":0},
-                {"entity_type":"enemy","ref":"creature:2","known":true,"position":1}
-            ]),
-            json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]),
-        );
-        s.enemies.encounter = 1;
-        s.enemies.active = vec![13, 18];
-        let first = encode(&s, &v).unwrap();
-        s.enemies.active.swap(0, 1);
-        let next = encode(&s, &v).unwrap();
-        let key = StableKey::Enemy {
-            encounter: 1,
-            uid: 13,
-        };
-        assert_eq!(first.stable[&key], 1);
-        assert_eq!(next.stable[&key], 2);
-        s.entities[2]["known"] = json!(false);
-        let hidden = encode(&s, &v).unwrap();
-        assert!(!hidden.stable.contains_key(&key));
-        assert!(hidden.removed.is_empty());
-        s.entities.pop();
-        s.enemies.active.pop();
-        s.enemies.removed.push(13);
-        let gone = encode(&s, &v).unwrap();
-        assert_eq!(gone.removed, [key]);
-        s.enemies.encounter = 2;
-        s.enemies.removed.clear();
-        assert!(!encode(&s, &v)
-            .unwrap()
-            .stable
-            .contains_key(&StableKey::Enemy {
-                encounter: 1,
-                uid: 18
-            }));
-    }
-
-    #[test]
     fn map_origin_and_legal_coordinates_come_from_the_borrowed_snapshot() {
         use crate::sim::engine::StaticMap;
         use std::sync::Arc;
@@ -2581,18 +2692,21 @@ pub(super) mod tests {
             json!([{"verb":"MOVE_TO_NODE","source_refs":["b"],"target_refs":[]}]),
         );
         let map = |unique_id| {
-            Arc::new(StaticMap {
-            unique_id,
-            identity_id: 1,
-            entities_maps: vec![
-                json!({"entity_type":"map_node","ref":"a","current":true,"visited":true,"col":1,"floor":2}),
-                json!({"entity_type":"map_node","ref":"b","current":false,"visited":false,"col":4,"floor":3})
-            ].into_iter().map(|e|e.as_object().unwrap().clone()).collect(),
-            relations: vec![("a".into(),"b".into(),"map_edge".into())],
-            summary: None,
-            reachable: Arc::new(vec![false, true]),
-            macro_summary: (1, 0, 0, 0),
-        })
+            StaticMap::from_test_nodes(
+                unique_id,
+                1,
+                vec![
+                    json!({"entity_type":"map_node","ref":"a","current":true,"visited":true,"col":1,"floor":2}),
+                    json!({"entity_type":"map_node","ref":"b","current":false,"visited":false,"col":4,"floor":3}),
+                ]
+                .into_iter()
+                .map(|e| e.as_object().unwrap().clone())
+                .collect(),
+                vec![("a".into(), "b".into(), "map_edge".into())],
+                None,
+                Arc::new(vec![false, true]),
+                (1, 0, 0, 0),
+            )
         };
         s.map = Some(map(5));
         s.critic = vec![CriticRow::Room {
@@ -2620,13 +2734,19 @@ pub(super) mod tests {
         assert_eq!(moved.operands[0], [0, 4, 0, 3]);
         // The global action operand moved, but its local map row did not.
         assert_eq!(moved.critic, old.critic);
-        let mut next = map(6);
-        let nodes = &mut Arc::get_mut(&mut next).unwrap().entities_maps;
-        nodes[0].insert("current".into(), json!(false));
-        nodes[1].insert("current".into(), json!(true));
-        s.map = Some(next);
+        // Moving to node "b" on the same ActMapTopology reuses StaticMapBase without rebuilding.
+        let same_topo_next = Arc::new(StaticMap {
+            unique_id: 6,
+            topology: Arc::clone(&s.map.as_ref().unwrap().topology),
+            current_idx: Some(1),
+            visited: vec![true, true],
+            summary: None,
+            reachable: Arc::new(vec![false, false]),
+            macro_summary: (0, 0, 0, 0),
+        });
+        s.map = Some(same_topo_next);
         let new = encode_after(&s, &v, Some(&moved)).unwrap();
-        assert!(!Arc::ptr_eq(
+        assert!(Arc::ptr_eq(
             new.map.as_ref().unwrap(),
             moved.map.as_ref().unwrap()
         ));
@@ -2634,7 +2754,7 @@ pub(super) mod tests {
         let span = old.map_span.unwrap();
         assert_eq!(span.version, 5);
         assert_eq!(
-            span.first + old.map.as_ref().unwrap().map_index.as_ref().unwrap().nodes["b"],
+            span.first + old.map.as_ref().unwrap().map_index.nodes["b"],
             2
         );
         assert_ne!(new.map_span.unwrap().version, span.version);
@@ -2779,29 +2899,174 @@ pub(super) mod tests {
             json!([]),
             json!([{"verb":"SELECT_ONE","source_refs":["player"],"target_refs":[]}]),
         );
-        s.map = Some(Arc::new(StaticMap {
-            unique_id: 1,
-            identity_id: 1,
-            entities_maps: vec![
+        s.map = Some(StaticMap::from_test_nodes(
+            1,
+            1,
+            vec![
                 json!({"entity_type":"map_node","ref":"m0","row":0,"col":0})
                     .as_object()
                     .unwrap()
                     .clone(),
             ],
-            relations: Vec::new(),
-            summary: Some(
+            Vec::new(),
+            Some(
                 json!({"entity_type":"map_summary","ref":"map_summary"})
                     .as_object()
                     .unwrap()
                     .clone(),
             ),
-            reachable: Arc::new(vec![true]),
-            macro_summary: (0, 0, 0, 0),
-        }));
+            Arc::new(vec![true]),
+            (0, 0, 0, 0),
+        ));
         let out = encode(&s, &v).unwrap();
         // player (row 0), map_nodes (row 1), map_summary (row 2)
         assert_eq!(out.count(), 3);
         assert!(out.sections.iter().any(|&[sec, cnt]| sec == 25 && cnt == 1));
+    }
+
+    #[test]
+    fn room_transition_reuses_act_map_topology_and_matches_fresh_encoding_byte_for_byte() {
+        use crate::sim::engine::{NativeTrainingEngine, TrainingStep};
+
+        let mut v = vocab();
+        for (idx, key) in [
+            (70, "cat:current:false"),
+            (71, "cat:current:true"),
+            (72, "cat:visited:false"),
+            (73, "cat:visited:true"),
+            (74, "cat:quest_marker:false"),
+            (75, "cat:quest_marker:true"),
+            (76, "cat:room_type:?"),
+            (77, "kind:map_summary"),
+            (78, "num:floor"),
+            (79, "state:floor:zero"),
+            (80, "num:col"),
+            (81, "state:col:zero"),
+            (82, "num:floors_to_boss"),
+            (83, "state:floors_to_boss:zero"),
+        ] {
+            v.ids.insert(key.into(), idx);
+        }
+        for cat in ["current", "visited", "quest_marker", "room_type"] {
+            v.categories.insert(cat.into());
+        }
+        for num in ["floor", "col", "floors_to_boss"] {
+            v.transforms.insert(num.into(), "linear".into());
+        }
+        v.sections.insert("map_summary".into(), 25);
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+
+        // Capture a real Act 1 map topology and simulate moving across 3 consecutive rooms.
+        let run_base = engine.current.as_ref().unwrap().game.run_state.clone();
+        let boss_id = run_base.generated_rooms[0].boss_id;
+        v.ids.insert(format!("def:ENCOUNTER.{boss_id}"), 84);
+        if let Some(second) = run_base.generated_rooms[0].second_boss_id {
+            v.ids.insert(format!("def:ENCOUNTER.{second}"), 85);
+        }
+        let act_map = run_base.current_act_map.as_ref().unwrap().clone();
+        let start_id = act_map.start.unwrap();
+        let first_hop_id = act_map.points[usize::from(start_id)].children[0];
+        let second_hop_id = act_map.points[usize::from(first_hop_id)].children[0];
+        let c0 = act_map.points[usize::from(start_id)].coord;
+        let c1 = act_map.points[usize::from(first_hop_id)].coord;
+        let c2 = act_map.points[usize::from(second_hop_id)].coord;
+
+        let make_obs = |eng: &mut NativeTrainingEngine, coord, visited: Vec<sts2_core::map::MapCoord>| {
+            let game = &mut eng.current.as_mut().unwrap().game;
+            game.run_state.visited_map_coords = visited;
+            game.run_state.current_room = Some(sts2_core::runstate::Room::at(
+                coord,
+                sts2_core::map::MapPointType::Monster,
+                sts2_core::runstate::RoomType::Monster,
+            ));
+            let versions = eng.current.as_ref().unwrap().training_versions(false);
+            let TrainingStep::Observed(obs) = eng
+                .training_observation(crate::sim::campaign::training::StepProgress::default())
+                .unwrap()
+            else {
+                // Force an Observed snapshot even if only 1 candidate exists.
+                let topo = crate::sim::engine::ActMapTopology::build(
+                    &eng.current.as_ref().unwrap().game.run_state,
+                );
+                let mut s = split(
+                    json!([]),
+                    json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]),
+                );
+                s.map = Some(Arc::new(StaticMap {
+                    unique_id: versions.map,
+                    topology: topo,
+                    current_idx: None,
+                    visited: Vec::new(),
+                    summary: None,
+                    reachable: Arc::new(Vec::new()),
+                    macro_summary: (0, 0, 0, 0),
+                }));
+                return (versions.map_topology, s);
+            };
+            (versions.map_topology, obs)
+        };
+
+        // Helper: materialize full node JSON with live current/visited and encode from scratch.
+        let encode_materialized_fresh = |sm: &StaticMap| -> Rows {
+            let mut rows = Rows::default();
+            for (u, base_node) in sm.base_entities().iter().enumerate() {
+                let mut node = base_node.clone();
+                node.insert("current".into(), Value::from(sm.current_idx == Some(u)));
+                node.insert("visited".into(), Value::from(sm.visited[u]));
+                rows.entity(&v, &node).unwrap();
+            }
+            rows
+        };
+
+        // Step through rooms c0 -> c1 -> c2 using the engine's SectionCache + ActMapTopology cache.
+        let (topo_v0, obs0) = make_obs(&mut engine, c0, vec![c0]);
+        let sm0 = obs0.map.as_ref().unwrap().clone();
+        let mut s0 = split(json!([]), json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]));
+        s0.map = Some(sm0.clone());
+        let f0 = encode(&s0, &v).unwrap();
+
+        let (topo_v1, obs1) = make_obs(&mut engine, c1, vec![c0, c1]);
+        let sm1 = obs1.map.as_ref().unwrap().clone();
+        assert_eq!(topo_v0, topo_v1, "same Act room transition must preserve map_topology version");
+        assert!(
+            Arc::ptr_eq(&sm0.topology, &sm1.topology),
+            "same Act room transition must reuse cached ActMapTopology without rebuilding DP"
+        );
+        let mut s1 = split(json!([]), json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]));
+        s1.map = Some(sm1.clone());
+        let f1 = encode_after(&s1, &v, Some(&f0)).unwrap();
+        assert!(
+            Arc::ptr_eq(f0.map.as_ref().unwrap(), f1.map.as_ref().unwrap()),
+            "same Act room transition must reuse StaticMapBase"
+        );
+
+        let (topo_v2, obs2) = make_obs(&mut engine, c2, vec![c0, c1, c2]);
+        let sm2 = obs2.map.as_ref().unwrap().clone();
+        assert_eq!(topo_v0, topo_v2);
+        assert!(Arc::ptr_eq(&sm0.topology, &sm2.topology));
+        let mut s2 = split(json!([]), json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]));
+        s2.map = Some(sm2.clone());
+        let f2 = encode_after(&s2, &v, Some(&f1)).unwrap();
+        assert!(Arc::ptr_eq(f0.map.as_ref().unwrap(), f2.map.as_ref().unwrap()));
+
+        // Verify byte-for-byte equivalence against fresh materialized encoding on every step.
+        for (sm, frame) in [(&sm0, &f0), (&sm1, &f1), (&sm2, &f2)] {
+            let expected_map_rows = encode_materialized_fresh(sm);
+            let span = frame.map_span.unwrap();
+            let first = span.first as usize;
+            let count = span.count as usize;
+            let idx_lo = frame.rows.offsets[first] as usize;
+            let idx_hi = frame.rows.offsets[first + count] as usize;
+            let actual_offsets: Vec<u32> = frame.rows.offsets[first..=first + count]
+                .iter()
+                .map(|&o| o - frame.rows.offsets[first])
+                .collect();
+            assert_eq!(actual_offsets, expected_map_rows.offsets);
+            assert_eq!(&frame.rows.indices[idx_lo..idx_hi], expected_map_rows.indices.as_slice());
+            assert_eq!(&frame.rows.weights[idx_lo..idx_hi], expected_map_rows.weights.as_slice());
+        }
     }
 
     #[test]

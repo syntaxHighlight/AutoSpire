@@ -21,7 +21,11 @@ pub enum CriticRow {
     EmptyDraw,
     Normal(&'static str),
     Elite(&'static str),
-    Move { enemy: usize, symbol: String },
+    Move {
+        enemy: usize,
+        class: &'static str,
+        state: &'static str,
+    },
     Room {
         action: usize,
         kind: RoomType,
@@ -148,52 +152,168 @@ fn retained_hand_count(combat: &CombatState) -> usize {
 
 const MAX_HAND_SIZE: usize = 10;
 
+/// Returns true iff any unmelted relic's `ModifyHandDraw` handler can produce a
+/// different result on next turn (`round + 1`, shifted Pocketwatch counter) than
+/// on the current `combat` snapshot.
+fn needs_relic_next_turn_projection(combat: &CombatState) -> bool {
+    let turn = combat.turn_number();
+    combat.relics.iter().any(|r| {
+        if r.is_melted {
+            return false;
+        }
+        match r.kind {
+            sts2_core::RelicKind::RingOfTheSnake
+            | sts2_core::RelicKind::BagOfPreparation
+            | sts2_core::RelicKind::BigMushroom => turn <= 1,
+            sts2_core::RelicKind::BoomingConch => turn <= 1 && combat.is_elite,
+            sts2_core::RelicKind::RingOfTheDrake => turn == 3,
+            sts2_core::RelicKind::Pocketwatch => true,
+            _ => false,
+        }
+    })
+}
+
+/// Zero-clone equip-order fold matching `sts2_core::relic_effects::dispatch_modify_hand_draw`
+/// evaluated on the next-turn state (`round + 1`, shifted Pocketwatch counter).
+fn project_relic_hand_draw_next_turn(combat: &CombatState, base: i32) -> i32 {
+    use sts2_core::{GameVersion, RelicId, RelicKind};
+    // Respect uninitialized registries in isolated unit tests without `init_registries()`.
+    if sts2_core::relic_effects::lookup_modify_hand_draw(RelicId::RingOfTheSnake).is_none() {
+        return base;
+    }
+    let next_turn = combat
+        .round
+        .saturating_add(1)
+        .saturating_add(combat.combat_log.extra_turns_taken_this_combat);
+    let mut current = base;
+    let mut seen: u16 = 0;
+    for r in combat.relics.iter() {
+        if r.is_melted {
+            continue;
+        }
+        let bit: u16 = match r.kind {
+            RelicKind::RingOfTheSnake => 1 << 0,
+            RelicKind::BagOfPreparation => 1 << 1,
+            RelicKind::BoomingConch => 1 << 2,
+            RelicKind::BigMushroom => 1 << 3,
+            RelicKind::RingOfTheDrake => 1 << 4,
+            RelicKind::Pocketwatch => 1 << 5,
+            RelicKind::Fiddle => 1 << 6,
+            RelicKind::PaelsBlood => 1 << 7,
+            RelicKind::SneckoEye => 1 << 8,
+            RelicKind::Pendulum => 1 << 9,
+            RelicKind::PollinousCore => 1 << 10,
+            _ => continue,
+        };
+        if seen & bit != 0 {
+            continue;
+        }
+        seen |= bit;
+        match r.kind {
+            RelicKind::RingOfTheSnake | RelicKind::BagOfPreparation => {
+                if next_turn == 1 {
+                    current += 2;
+                }
+            }
+            RelicKind::BoomingConch => {
+                if next_turn == 1 && combat.is_elite {
+                    current += 2;
+                }
+            }
+            RelicKind::BigMushroom => {
+                if next_turn == 1 {
+                    current = (current - 2).max(0);
+                }
+            }
+            RelicKind::RingOfTheDrake => {
+                if next_turn <= 3 {
+                    current += 2;
+                }
+            }
+            RelicKind::Pocketwatch => {
+                if next_turn > 1 && (r.counter & 0xff) <= 3 {
+                    current += 3;
+                }
+            }
+            RelicKind::Fiddle => {
+                current += 2;
+            }
+            RelicKind::PaelsBlood => {
+                current += 1;
+            }
+            RelicKind::SneckoEye => {
+                current += 2;
+            }
+            RelicKind::Pendulum => {
+                if combat.game_version >= GameVersion::V0_111_0
+                    && r.counter.saturating_add(1) % 3 == 0
+                {
+                    current += 1;
+                }
+            }
+            RelicKind::PollinousCore => {
+                if combat.game_version >= GameVersion::V0_111_0 {
+                    if r.counter.saturating_add(1) >= 4 {
+                        current += 2;
+                    }
+                } else if r.counter == 4 {
+                    current += 2;
+                }
+            }
+            _ => {}
+        }
+    }
+    current
+}
+
 fn next_turn_draw_count(combat: &CombatState) -> usize {
     let hand_capacity = MAX_HAND_SIZE.saturating_sub(retained_hand_count(combat));
     if hand_capacity == 0 {
         return 0;
     }
-    let needs_projection = !combat.relics.is_empty()
-        || combat.player_power_amount(sts2_core::PowerKind::PaleBlueDot) > 0;
-    let total = if needs_projection {
-        let mut next = combat.clone();
-        next.round = combat.round.saturating_add(1);
-        next.combat_log.card_plays_finished_last_player_turn = combat
-            .combat_log
-            .card_plays_finished_player_side
-            .saturating_add(combat.combat_log.card_plays_finished_this_turn);
-        for relic in next.relics.iter_mut() {
-            if !relic.is_melted && relic.kind == sts2_core::RelicKind::Pocketwatch {
-                let this_turn = relic.counter & 0xff;
-                relic.counter = (this_turn & 0xff) << 8;
+    let mut delta = sts2_core::hooks::dispatch_modify_hand_draw(
+        combat,
+        &sts2_core::hooks::HandDrawCtx::default(),
+    );
+    if combat.game_version < sts2_core::GameVersion::V0_111_0 {
+        let pbd = combat.player_power_amount(sts2_core::PowerKind::PaleBlueDot);
+        if pbd > 0 {
+            let old_triggered = combat.combat_log.card_plays_finished_last_player_turn >= 5;
+            let next_last = combat
+                .combat_log
+                .card_plays_finished_player_side
+                .saturating_add(combat.combat_log.card_plays_finished_this_turn);
+            let new_triggered = next_last >= 5;
+            if new_triggered && !old_triggered {
+                delta = delta.saturating_add(pbd);
+            } else if old_triggered && !new_triggered {
+                delta = delta.saturating_sub(pbd);
             }
         }
-        let delta = sts2_core::hooks::dispatch_modify_hand_draw(
-            &next,
-            &sts2_core::hooks::HandDrawCtx::default(),
-        );
-        let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
-        sts2_core::relic_effects::dispatch_modify_hand_draw(&next, base)
+    }
+    let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
+    let total = if combat.relics.is_empty() {
+        base
+    } else if needs_relic_next_turn_projection(combat) {
+        project_relic_hand_draw_next_turn(combat, base)
     } else {
-        let delta = sts2_core::hooks::dispatch_modify_hand_draw(
-            combat,
-            &sts2_core::hooks::HandDrawCtx::default(),
-        );
-        sts2_core::combat_loop::BASE_DRAW.saturating_add(delta)
+        sts2_core::relic_effects::dispatch_modify_hand_draw(combat, base)
     };
     (total.max(0) as usize).min(hand_capacity)
 }
 
 fn combat_rows(combat: &CombatState, rows: &mut Vec<CriticRow>) {
-    let cards_per_turn = next_turn_draw_count(combat);
-    for (pos, &uid) in combat.player.draw.iter().take(8).enumerate() {
-        let card =
-            sts2_core::card_by_uid(&combat.cards, uid).expect("draw pile contains live card");
-        rows.push(CriticRow::Draw {
-            card: card_model_entry(card.card_id),
-            level: card.upgrade_level(),
-            next_turn: pos < cards_per_turn,
-        });
+    if !combat.player.draw.is_empty() {
+        let cards_per_turn = next_turn_draw_count(combat);
+        for (pos, &uid) in combat.player.draw.iter().take(8).enumerate() {
+            let card =
+                sts2_core::card_by_uid(&combat.cards, uid).expect("draw pile contains live card");
+            rows.push(CriticRow::Draw {
+                card: card_model_entry(card.card_id),
+                level: card.upgrade_level(),
+                next_turn: pos < cards_per_turn,
+            });
+        }
     }
     // A later roll depends on the number of ticks spent on earlier enemies.
     // An unsupported transition cuts this prefix. A missing vocabulary entry
@@ -217,7 +337,8 @@ fn combat_rows(combat: &CombatState, rows: &mut Vec<CriticRow>) {
         if let Some(id) = state_symbol(class, state) {
             rows.push(CriticRow::Move {
                 enemy,
-                symbol: format!("MOVE:{}.{id}", model_entry(class)),
+                class,
+                state: id,
             });
         }
     }
@@ -344,11 +465,13 @@ mod tests {
             [
                 CriticRow::Move {
                     enemy: 0,
-                    symbol: "MOVE:NIBBIT.SLICE_MOVE".into()
+                    class: "Nibbit",
+                    state: "SLICE_MOVE",
                 },
                 CriticRow::Move {
                     enemy: 1,
-                    symbol: "MOVE:NIBBIT.HISS_MOVE".into()
+                    class: "Nibbit",
+                    state: "HISS_MOVE",
                 },
                 CriticRow::EmptyDraw,
             ]
@@ -367,9 +490,11 @@ mod tests {
             combat.set_creature_ai(uid, ai.clone());
             ai.on_move_performed();
             let next = ai.roll_move_with_combat(&mut rng, &combat);
+            let state = state_symbol("Flyconid", next.id).unwrap();
             expected.push(CriticRow::Move {
                 enemy,
-                symbol: format!("MOVE:FLYCONID.{}_MOVE", next.id),
+                class: "Flyconid",
+                state,
             });
         }
         assert_eq!(rng.counter(), before.counter() + 3);
@@ -582,5 +707,203 @@ mod tests {
         let _ = sts2_core::combat_loop::start_player_turn(&mut sim_retained);
         assert_eq!(sim_retained.player.hand.len(), 10);
         assert_eq!(sim_retained.player.draw.len(), 4);
+    }
+
+    /// Reference implementation using full `CombatState::clone()` + core dispatch.
+    fn next_turn_draw_count_reference(combat: &CombatState) -> usize {
+        let hand_capacity = MAX_HAND_SIZE.saturating_sub(retained_hand_count(combat));
+        if hand_capacity == 0 {
+            return 0;
+        }
+        let mut next = combat.clone();
+        next.round = combat.round.saturating_add(1);
+        next.combat_log.card_plays_finished_last_player_turn = combat
+            .combat_log
+            .card_plays_finished_player_side
+            .saturating_add(combat.combat_log.card_plays_finished_this_turn);
+        for relic in next.relics.iter_mut() {
+            if !relic.is_melted && relic.kind == sts2_core::RelicKind::Pocketwatch {
+                let this_turn = relic.counter & 0xff;
+                relic.counter = (this_turn & 0xff) << 8;
+            }
+        }
+        let delta = sts2_core::hooks::dispatch_modify_hand_draw(
+            &next,
+            &sts2_core::hooks::HandDrawCtx::default(),
+        );
+        let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
+        let total = sts2_core::relic_effects::dispatch_modify_hand_draw(&next, base);
+        (total.max(0) as usize).min(hand_capacity)
+    }
+
+    #[test]
+    fn registered_modify_hand_draw_relics_match_handled_set() {
+        crate::sim::campaign::init_registries();
+        let handled = [
+            RelicId::RingOfTheSnake,
+            RelicId::BagOfPreparation,
+            RelicId::BoomingConch,
+            RelicId::BigMushroom,
+            RelicId::RingOfTheDrake,
+            RelicId::Pocketwatch,
+            RelicId::Fiddle,
+            RelicId::PaelsBlood,
+            RelicId::SneckoEye,
+            RelicId::Pendulum,
+            RelicId::PollinousCore,
+        ];
+        let mut actual: Vec<RelicId> = RelicId::all()
+            .iter()
+            .copied()
+            .filter(|&id| sts2_core::relic_effects::lookup_modify_hand_draw(id).is_some())
+            .collect();
+        let mut expected = handled.to_vec();
+        actual.sort_by_key(|r| *r as u32);
+        expected.sort_by_key(|r| *r as u32);
+        assert_eq!(
+            actual, expected,
+            "sts2_core ModifyHandDraw listeners changed; update project_relic_hand_draw_next_turn"
+        );
+    }
+
+    #[test]
+    fn next_turn_draw_count_matches_full_clone_reference_across_all_relics_and_powers() {
+        use std::num::NonZeroU32;
+        use sts2_core::{GameVersion, PowerKind, Relic, RelicKind};
+
+        crate::sim::campaign::init_registries();
+        let all_draw_relics = [
+            RelicKind::RingOfTheSnake,
+            RelicKind::BagOfPreparation,
+            RelicKind::BoomingConch,
+            RelicKind::BigMushroom,
+            RelicKind::RingOfTheDrake,
+            RelicKind::Pocketwatch,
+            RelicKind::Fiddle,
+            RelicKind::PaelsBlood,
+            RelicKind::SneckoEye,
+            RelicKind::Pendulum,
+            RelicKind::PollinousCore,
+        ];
+
+        // 1. Every single ModifyHandDraw relic across versions, rounds, counters, elite/melted flags.
+        for &version in &[GameVersion::V0_107_1, GameVersion::V0_115_0] {
+            for &kind in &all_draw_relics {
+                for round in 0u16..=4 {
+                    for &is_elite in &[false, true] {
+                        for &is_melted in &[false, true] {
+                            let counters: &[i32] = match kind {
+                                RelicKind::Pocketwatch => {
+                                    &[0, 2, 3, 4, (2 << 8) | 4, (5 << 8) | 2, (5 << 8) | 3]
+                                }
+                                RelicKind::Pendulum | RelicKind::PollinousCore => &[0, 1, 2, 3, 4],
+                                _ => &[0],
+                            };
+                            for &counter in counters {
+                                let mut combat = CombatState::default();
+                                combat.game_version = version;
+                                combat.round = round;
+                                combat.is_elite = is_elite;
+                                combat.relics.push(Relic {
+                                    id: NonZeroU32::new(1).unwrap(),
+                                    kind,
+                                    counter,
+                                    is_wax: false,
+                                    is_melted,
+                                });
+                                assert_eq!(
+                                    next_turn_draw_count(&combat),
+                                    next_turn_draw_count_reference(&combat),
+                                    "mismatch for kind={kind:?} version={version:?} round={round} elite={is_elite} melted={is_melted} counter={counter}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Combinations including BigMushroom clamp order, MindRot, Amnesia, PaleBlueDot, and Pocketwatch.
+        for &version in &[GameVersion::V0_107_1, GameVersion::V0_115_0] {
+            for last_plays in [0u32, 4, 5, 6] {
+                for cur_plays in [0u32, 2, 4, 5, 6] {
+                    let mut combat = CombatState::default();
+                    combat.game_version = version;
+                    combat.round = 1;
+                    combat.is_elite = true;
+                    combat.combat_log.card_plays_finished_last_player_turn = last_plays;
+                    combat.combat_log.card_plays_finished_this_turn = cur_plays;
+                    let player_uid = combat.init_player_creature();
+                    sts2_core::card_effects::apply_power_to_creature(
+                        &mut combat,
+                        player_uid,
+                        PowerKind::PaleBlueDot,
+                        2,
+                    );
+                    sts2_core::card_effects::apply_power_to_creature(
+                        &mut combat,
+                        player_uid,
+                        PowerKind::MindRot,
+                        3,
+                    );
+                    sts2_core::card_effects::apply_power_to_creature(
+                        &mut combat,
+                        player_uid,
+                        PowerKind::DrawCardsNextTurn,
+                        1,
+                    );
+                    combat.relics.push(Relic {
+                        id: NonZeroU32::new(1).unwrap(),
+                        kind: RelicKind::BigMushroom,
+                        counter: 0,
+                        is_wax: false,
+                        is_melted: false,
+                    });
+                    combat.relics.push(Relic {
+                        id: NonZeroU32::new(2).unwrap(),
+                        kind: RelicKind::Pocketwatch,
+                        counter: (cur_plays as i32) & 0xff,
+                        is_wax: false,
+                        is_melted: false,
+                    });
+                    combat.relics.push(Relic {
+                        id: NonZeroU32::new(3).unwrap(),
+                        kind: RelicKind::SneckoEye,
+                        counter: 0,
+                        is_wax: false,
+                        is_melted: false,
+                    });
+                    assert_eq!(
+                        next_turn_draw_count(&combat),
+                        next_turn_draw_count_reference(&combat),
+                        "combo mismatch version={version:?} last={last_plays} cur={cur_plays}"
+                    );
+                }
+            }
+        }
+
+        // 3. Verify regular non-turn-1 combat with non-draw relics skips projection completely.
+        let mut regular = CombatState::default();
+        regular.game_version = GameVersion::V0_115_0;
+        regular.round = 2;
+        regular.relics.push(Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: RelicKind::RingOfTheSnake,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        regular.relics.push(Relic {
+            id: NonZeroU32::new(2).unwrap(),
+            kind: RelicKind::Vajra,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        assert!(!needs_relic_next_turn_projection(&regular));
+        assert_eq!(
+            next_turn_draw_count(&regular),
+            next_turn_draw_count_reference(&regular)
+        );
     }
 }

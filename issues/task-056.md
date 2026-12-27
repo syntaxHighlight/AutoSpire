@@ -1,7 +1,7 @@
 ---
 id: task-056
 title: 落地离线软标签 Bootstrap 导出器并完成 V4 算子环境实测
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: []
@@ -31,8 +31,26 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] 离线语料读写模块与导出入口完成，导出文件包含完整头部元数据（`format_version="autospire-bootstrap-v1"`、`sim_version`、`rng_mode="exact"`、源检查点溯源）与逐局 `(seed, character, ascension, outcome, cleared_act3_first_boss, chosen_ordinal, action_counts, log_probs_f16, q_probs_f16)`。
-- [ ] 单测验证：用随机/现行模型导出多角色对局语料后，经 `spire-sim` 确定性重放，100% 决策步满足 `len(legal_actions) == K`、`chosen_ordinal < K` 且终局 `outcome` / `cleared_act3_first_boss` 与导出记录完全一致；损坏动作数或版本不匹配时 Fail-Fast 报错。
-- [ ] 记录 `liger-kernel`、`torch._grouped_mm` 与区域 `torch.compile` 在锁定环境下的清晰实测结论，明确 `task-059` 与 `task-060` 的落地方案。
-- [ ] 提醒并支持用户在切入 `task-058` 删旧代码前，用该导出器从目标强 V3/V2 检查点完成正式语料存档（如适用）。
-- [ ] 公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+- [x] 离线语料读写模块与导出入口完成，导出文件包含完整头部元数据（`format_version="autospire-bootstrap-v1"`、`sim_version`、`rng_mode="exact"`、源检查点溯源）与逐局 `(seed, character, ascension, outcome, cleared_act3_first_boss, chosen_ordinal, action_counts, log_probs_f16, q_probs_f16)`。
+- [x] 单测验证：用随机/现行模型导出多角色对局语料后，经 `spire-sim` 确定性重放，100% 决策步满足 `len(legal_actions) == K`、`chosen_ordinal < K` 且终局 `outcome` / `cleared_act3_first_boss` 与导出记录完全一致；损坏动作数或版本不匹配时 Fail-Fast 报错。
+- [x] 记录 `liger-kernel`、`torch._grouped_mm` 与区域 `torch.compile` 在锁定环境下的清晰实测结论，明确 `task-059` 与 `task-060` 的落地方案。
+- [x] 提醒并支持用户在切入 `task-058` 删旧代码前，用该导出器从目标强 V3/V2 检查点完成正式语料存档（如适用）。
+- [x] 公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+
+## 验证证据与实测结论
+
+- **本机校验**：`ruff check`、`ty check`、`pytest -q tests/autospire/test_bootstrap_data.py`（3 passed in 1.93s），已提交 `4f21d518`。
+- **L4（SM89, Python 3.14.10t `PYTHON_GIL=0`, `torch==2.15.0+cu132`）算子实测**：
+  1. `torch.compile`：前反向编译与执行正常通过。
+  2. `torch.nn.functional.grouped_mm` vs loop `torch.mm`（BF16 fwd+bwd，contiguous `grad_out`）：
+     - `M=4096, E=6, 256→768`：`0.642 ms` vs `1.298 ms`（**2.02×**）
+     - `M=4096, E=4, 256→512`：`0.559 ms` vs `0.951 ms`（**1.70×**）
+     - `M=16384, E=6, 256→768`：`0.693 ms` vs `1.353 ms`（**1.95×**）
+     - `M=16384, E=4, 256→512`：`0.563 ms` vs `0.967 ms`（**1.72×**）
+     - `M=1024, E=6, 256→768`：`0.693 ms` vs `1.340 ms`（**1.93×**）
+     - 约束：SM89 下 `F.grouped_mm` 在 CUDA Graph 捕获期触发内部 CPU→GPU 拷贝报错，且 backward 要求 `grad_out` 连续（非 stride `(0,0)`）；因此 **Learner 训练前反向采用原生 `F.grouped_mm`，Actor CUDA Graph 沿用无 CPU 拷贝的 Triton grouped kernel**。
+  3. `liger-kernel`（附带纯 Python 包 `packaging==26.4`）：导入、前反向（`RMSNorm 8192×256 = 0.570 ms`、`SwiGLU 8192×384 = 0.370 ms`）及 **CUDA Graph 捕获均正常通过**。
+- **正式离线软标签语料已存档 S3**：
+  - 来源：`g4-l8-d384-64x4-4096-20261226`（`round-8192`，6 角色 A0–A9）
+  - 目标：`s3://autospire/bootstrap/v2-r8192-a0a9-2400/`（10 个 sha256 校验分片 + `manifest.json`）
+  - 规模：`2,400` 局（`skipped=0`，胜场 `1,574` / 胜率 `65.6%`），`1,469,011` 步，压缩后总计 **`25.59 MB`**（`17.4 B/step`），首片已通过 Rust 确定性重放验证。

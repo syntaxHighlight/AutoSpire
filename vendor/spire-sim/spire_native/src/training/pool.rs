@@ -32,7 +32,6 @@ pub struct Job {
     pub(super) logp: f64,
     pub(super) inline_scene: bool,
     pub(super) record_steps: bool,
-    pub(super) need_successor: bool,
     pub(super) skip_nonterminal_settle: bool,
     pub(super) scene_depth: usize,
     pub(super) before_layout: *const super::scene::Layout,
@@ -242,7 +241,6 @@ impl Job {
                     &*self.before_layout,
                     self.scene_depth,
                     self.route,
-                    self.need_successor,
                 )
                 .map(|settled| {
                     *self.out_settled = Some(Box::new(settled));
@@ -639,7 +637,6 @@ mod tests {
                 logp: 0.0,
                 inline_scene: false,
                 record_steps: true,
-                need_successor: true,
                 skip_nonterminal_settle: false,
                 scene_depth: 0,
                 before_layout: std::ptr::null(),

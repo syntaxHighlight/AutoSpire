@@ -33,7 +33,7 @@ pub struct Decision {
 pub struct Versions {
     pub deck: u64,
     pub map: u64,
-    pub map_identity: u64,
+    pub map_topology: u64,
     pub future: Option<u64>,
 }
 
@@ -69,7 +69,7 @@ impl Campaign {
         Versions {
             deck: cache.deck(&self.game),
             map: map.content,
-            map_identity: map.identity,
+            map_topology: map.topology,
             future: privileged.then(|| cache.future(&self.game.run_state)),
         }
     }

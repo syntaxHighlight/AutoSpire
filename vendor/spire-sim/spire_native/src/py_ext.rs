@@ -24,6 +24,7 @@ use crate::training::{
     settle::{settle_native_step, SettledNative},
     slab::{pack_slab, pack_slab_csr, Column as SlabColumn},
     static_pack::{
+        count_rle_groups, pack_critic_batch_rust,
         pack_dynamic_scene as rust_pack_dynamic_scene,
         pack_static_actions_direct_into as rust_pack_static_actions_direct_into,
         pack_static_entities_and_gathers_into as rust_pack_static_entities_and_gathers_into,
@@ -31,8 +32,9 @@ use crate::training::{
         plan_critic_anchors_indices as rust_plan_critic_anchors_indices,
         plan_successor_gather_vec as rust_plan_successor_gather_vec,
         scene_capacity as rust_scene_capacity, scene_gather_vec as rust_scene_gather_vec,
-        critic_hidden_map_count, CriticAnchorEntry, DirectActionItem, CRITIC_KIND_MOVES,
-        CRITIC_KIND_ROOMS, STATIC_SCENE_BUCKETS,
+        write_static_expert_routing, CriticAnchorEntry, CriticBatchEntry, DirectActionItem,
+        PackedCriticBatchData, CRITIC_KIND_ELITE, CRITIC_KIND_EMPTY_DRAW, CRITIC_KIND_MOVES,
+        CRITIC_KIND_NORMAL, CRITIC_KIND_ROOMS, STATIC_SCENE_BUCKETS,
     },
     trajectory::Trajectory,
     Vocabulary,
@@ -42,34 +44,60 @@ use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1}
 use parking_lot::Mutex;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::PyTuple;
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CRITIC_KIND_NORMAL: u32 = 1;
-const CRITIC_KIND_ELITE: u32 = 2;
-const CRITIC_KIND_EMPTY_DRAW: u32 = 5;
-
-fn empty_i64_array<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    static EMPTY_I64: PyOnceLock<Py<PyArray1<i64>>> = PyOnceLock::new();
-    let shared = EMPTY_I64.get_or_try_init(py, || -> PyResult<Py<PyArray1<i64>>> {
-        let arr = PyArray1::<i64>::from_slice(py, &[]);
-        arr.as_any().getattr("flags")?.setattr("writeable", false)?;
-        Ok(arr.unbind())
-    })?;
-    Ok(shared.bind(py).clone())
-}
-
-fn empty_u32_array<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyArray1<u32>>> {
-    static EMPTY_U32: PyOnceLock<Py<PyArray1<u32>>> = PyOnceLock::new();
-    let shared = EMPTY_U32.get_or_try_init(py, || -> PyResult<Py<PyArray1<u32>>> {
-        let arr = PyArray1::<u32>::from_slice(py, &[]);
-        arr.as_any().getattr("flags")?.setattr("writeable", false)?;
-        Ok(arr.unbind())
-    })?;
-    Ok(shared.bind(py).clone())
+/// Construct a zero-copy read-only 2D C-contiguous NumPy view over `rows * cols` elements of type `T`
+/// starting at `address`, anchored to `owner` via `PyArray_SetBaseObject`.
+fn borrow_2d_typed<'py, T: Element>(
+    py: Python<'py>,
+    owner: &Bound<'py, PyAny>,
+    address: usize,
+    rows: usize,
+    cols: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let count = rows
+        .checked_mul(cols)
+        .ok_or_else(|| PyValueError::new_err("Native 2D column size overflow"))?;
+    if count > 0 && address == 0 {
+        return Err(PyValueError::new_err("Null native column pointer"));
+    }
+    let d0 = npy_intp::try_from(rows)
+        .map_err(|_| PyValueError::new_err("Native column rows exceeds npy_intp"))?;
+    let d1 = npy_intp::try_from(cols)
+        .map_err(|_| PyValueError::new_err("Native column cols exceeds npy_intp"))?;
+    let mut dims: [npy_intp; 2] = [d0, d1];
+    let data_ptr = if count == 0 {
+        std::ptr::NonNull::<T>::dangling().as_ptr() as *mut std::ffi::c_void
+    } else {
+        address as *mut std::ffi::c_void
+    };
+    let descr = T::get_dtype(py).into_ptr() as *mut PyArray_Descr;
+    unsafe {
+        let subtype = get_type_object(py, NpyTypes::PyArray_Type);
+        let raw = PY_ARRAY_API.PyArray_NewFromDescr(
+            py,
+            subtype,
+            descr,
+            2,
+            dims.as_mut_ptr(),
+            std::ptr::null_mut(),
+            data_ptr,
+            0,
+            std::ptr::null_mut(),
+        );
+        if raw.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        let arr_obj = raw as *mut PyArrayObject;
+        if PY_ARRAY_API.PyArray_SetBaseObject(py, arr_obj, owner.clone().into_ptr()) != 0 {
+            pyo3::ffi::Py_DECREF(raw);
+            return Err(PyErr::fetch(py));
+        }
+        Ok(Bound::from_owned_ptr(py, raw))
+    }
 }
 
 /// Construct a zero-copy read-only 1D NumPy view over `count` elements of type `T`
@@ -117,15 +145,7 @@ fn borrow_1d_typed<'py, T: Element>(
     }
 }
 
-#[allow(clippy::type_complexity)]
-type DecodedSettled<'py> = (
-    PySceneLayout,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Option<(PySceneEncoding, Option<(Bound<'py, PyAny>, usize)>)>,
-    (u32, u32, u32, u32),
-);
+type DecodedSettled = (Option<PySceneLayout>, (u32, u32));
 
 #[pyclass(frozen, name = "PyActionRoutes")]
 pub struct PyActionRoutes {
@@ -403,8 +423,6 @@ impl PyFrame {
             + size_of_val(f.operations.as_slice())
             + size_of_val(f.operands.as_slice())
             + size_of_val(f.critic.as_slice())
-            + size_of_val(self.inner.pairs.as_slice())
-            + size_of_val(self.inner.removed.as_slice())
     }
 
     #[getter]
@@ -484,30 +502,6 @@ impl PyFrame {
                 f.critic.as_ptr() as usize,
                 f.critic.len() * 4,
             ),
-            8 => {
-                if this.inner.pairs.is_empty() {
-                    Ok(empty_u32_array(py)?.into_any())
-                } else {
-                    borrow_1d_typed::<u32>(
-                        py,
-                        owner,
-                        this.inner.pairs.as_ptr() as usize,
-                        this.inner.pairs.len() * 2,
-                    )
-                }
-            }
-            9 => {
-                if this.inner.removed.is_empty() {
-                    Ok(empty_u32_array(py)?.into_any())
-                } else {
-                    borrow_1d_typed::<u32>(
-                        py,
-                        owner,
-                        this.inner.removed.as_ptr() as usize,
-                        this.inner.removed.len(),
-                    )
-                }
-            }
             _ => Err(PyValueError::new_err("Column index out of range")),
         }
     }
@@ -600,14 +594,14 @@ impl PyFrame {
         borrow_1d_typed::<u32>(py, slf.as_any(), ptr, len)
     }
 
-    fn settle_step<'py>(
-        slf: &Bound<'py, Self>,
-        py: Python<'py>,
-        after: &Bound<'py, PyFrame>,
+    fn settle_step(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        after: &Bound<'_, PyFrame>,
         scene: &PySceneLayout,
         depth: usize,
         command_ordinal: usize,
-    ) -> PyResult<DecodedSettled<'py>> {
+    ) -> PyResult<DecodedSettled> {
         let before_arc = Arc::clone(&slf.borrow().inner);
         let after_arc = Arc::clone(&after.borrow().inner);
         let layout_arc = Arc::clone(&scene.inner);
@@ -618,11 +612,10 @@ impl PyFrame {
                 &layout_arc.layout,
                 depth,
                 command_ordinal,
-                true,
             )
         });
         let s = settled.map_err(PyValueError::new_err)?;
-        decode_settled_native(py, slf, after, &s)
+        Ok(decode_settled_native(after, &s))
     }
 }
 
@@ -790,16 +783,14 @@ impl PySceneLayout {
 
     #[getter]
     fn critic_hidden_map_count(&self) -> usize {
-        critic_hidden_map_count(
-            &self.frame.frame,
-            self.layout_ref(),
-            self.frame.scene_policy.map_nodes_section,
-        )
+        self.inner
+            .hidden_map_locals(&self.frame.frame, self.frame.scene_policy.map_nodes_section)
+            .len()
     }
 
     #[getter]
     fn cold_count(&self) -> usize {
-        self.inner.layout_graph.cold_piles.len()
+        self.inner.actor.graph.cold_piles.len()
     }
 
     #[getter]
@@ -873,7 +864,7 @@ impl PySceneLayout {
 
     #[allow(clippy::type_complexity)]
     fn fold_columns<'py>(
-        slf: &Bound<'py, Self>,
+        &self,
         py: Python<'py>,
     ) -> PyResult<
         Option<(
@@ -883,23 +874,32 @@ impl PySceneLayout {
             Bound<'py, PyAny>,
         )>,
     > {
-        let this = slf.borrow();
-        let g = &this.inner.layout_graph;
-        if g.fold_src.is_empty() {
+        let folds = &self.inner.layout.graph.folds;
+        if folds.is_empty() {
             return Ok(None);
         }
-        let owner = slf.as_any();
+        let n = folds.len();
+        let mut src = Vec::with_capacity(n);
+        let mut dst = Vec::with_capacity(n);
+        let mut kind = Vec::with_capacity(n);
+        let mut pos = Vec::with_capacity(n);
+        for &[s, d, k, p] in folds {
+            src.push(s);
+            dst.push(d);
+            kind.push(k);
+            pos.push(p);
+        }
         Ok(Some((
-            borrow_1d_typed::<i32>(py, owner, g.fold_src.as_ptr() as usize, g.fold_src.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.fold_dst.as_ptr() as usize, g.fold_dst.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.fold_kind.as_ptr() as usize, g.fold_kind.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.fold_pos.as_ptr() as usize, g.fold_pos.len())?,
+            src.into_pyarray(py).into_any(),
+            dst.into_pyarray(py).into_any(),
+            kind.into_pyarray(py).into_any(),
+            pos.into_pyarray(py).into_any(),
         )))
     }
 
     #[allow(clippy::type_complexity)]
     fn tag_columns<'py>(
-        slf: &Bound<'py, Self>,
+        &self,
         py: Python<'py>,
     ) -> PyResult<
         Option<(
@@ -909,40 +909,51 @@ impl PySceneLayout {
             Bound<'py, PyAny>,
         )>,
     > {
-        let this = slf.borrow();
-        let g = &this.inner.layout_graph;
-        if g.tag_rows.is_empty() {
+        let tags = &self.inner.layout.graph.tags;
+        if tags.is_empty() {
             return Ok(None);
         }
-        let owner = slf.as_any();
+        let n = tags.len();
+        let mut rows = Vec::with_capacity(n);
+        let mut values = Vec::with_capacity(n);
+        let mut slots = Vec::with_capacity(n);
+        let mut pos = Vec::with_capacity(n);
+        for &[r, v, s, p] in tags {
+            rows.push(r as i32);
+            values.push(v as i32);
+            slots.push(s as i32);
+            pos.push(p as i32);
+        }
         Ok(Some((
-            borrow_1d_typed::<i32>(py, owner, g.tag_rows.as_ptr() as usize, g.tag_rows.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.tag_values.as_ptr() as usize, g.tag_values.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.tag_slots.as_ptr() as usize, g.tag_slots.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.tag_pos.as_ptr() as usize, g.tag_pos.len())?,
+            rows.into_pyarray(py).into_any(),
+            values.into_pyarray(py).into_any(),
+            slots.into_pyarray(py).into_any(),
+            pos.into_pyarray(py).into_any(),
         )))
     }
 
     #[allow(clippy::type_complexity)]
     fn cold_columns<'py>(
-        slf: &Bound<'py, Self>,
+        &self,
         py: Python<'py>,
     ) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
-        let this = slf.borrow();
-        let g = &this.inner.layout_graph;
-        if g.cold_piles.is_empty() {
+        let groups = &self.inner.layout.graph.cold_groups;
+        if groups.is_empty() {
             return Ok(None);
         }
-        let owner = slf.as_any();
+        let mut piles = Vec::with_capacity(groups.len());
+        let mut lens = Vec::with_capacity(groups.len());
+        let total_members: usize = groups.iter().map(|(_, m)| m.len()).sum();
+        let mut members = Vec::with_capacity(total_members);
+        for (pile_id, ms) in groups {
+            piles.push(*pile_id);
+            lens.push(ms.len() as i32);
+            members.extend(ms.iter().map(|&r| r as i32));
+        }
         Ok(Some((
-            borrow_1d_typed::<i32>(py, owner, g.cold_piles.as_ptr() as usize, g.cold_piles.len())?,
-            borrow_1d_typed::<i32>(py, owner, g.cold_lens.as_ptr() as usize, g.cold_lens.len())?,
-            borrow_1d_typed::<i32>(
-                py,
-                owner,
-                g.cold_members.as_ptr() as usize,
-                g.cold_members.len(),
-            )?,
+            piles.into_pyarray(py).into_any(),
+            lens.into_pyarray(py).into_any(),
+            members.into_pyarray(py).into_any(),
         )))
     }
 }
@@ -954,68 +965,18 @@ pub struct PySettled {
 
 #[pymethods]
 impl PySettled {
-    fn decode<'py>(
-        &self,
-        py: Python<'py>,
-        before: &Bound<'py, PyFrame>,
-        after: &Bound<'py, PyFrame>,
-    ) -> PyResult<DecodedSettled<'py>> {
-        decode_settled_native(py, before, after, &self.inner)
+    fn decode(&self, after: &Bound<'_, PyFrame>) -> DecodedSettled {
+        decode_settled_native(after, &self.inner)
     }
 }
 
-fn decode_settled_native<'py>(
-    py: Python<'py>,
-    _before: &Bound<'py, PyFrame>,
-    after: &Bound<'py, PyFrame>,
-    s: &SettledNative,
-) -> PyResult<DecodedSettled<'py>> {
-    let after_owner = after.as_any();
-    let after_frame = Arc::clone(&after.borrow().inner);
-    let after_scene = PySceneLayout {
-        inner: Arc::clone(&s.after_layout),
-        frame: Arc::clone(&after_frame),
-    };
-
-    let target_out = if let Some(target_enc) = &s.target_encoding {
-        let py_enc = PySceneEncoding {
-            inner: Arc::clone(target_enc),
-            _frame: after_frame,
-        };
-        let target_csr = if s.target_csr_full {
-            None
-        } else {
-            Some((
-                borrow_1d_typed::<u32>(py, after_owner, s.target_csr_ptr, s.target_csr_len)?,
-                s.target_csr_count,
-            ))
-        };
-        Some((py_enc, target_csr))
-    } else {
-        None
-    };
-
-    let to_i64_array = |rows: &[i64]| -> PyResult<Bound<'py, PyArray1<i64>>> {
-        if rows.is_empty() {
-            empty_i64_array(py)
-        } else {
-            Ok(PyArray1::from_slice(py, rows))
-        }
-    };
+fn decode_settled_native(after: &Bound<'_, PyFrame>, s: &SettledNative) -> DecodedSettled {
+    let after_scene = s.after_layout.as_ref().map(|layout| PySceneLayout {
+        inner: Arc::clone(layout),
+        frame: Arc::clone(&after.borrow().inner),
+    });
     let p = s.planning;
-    Ok((
-        after_scene,
-        to_i64_array(&s.visible_before_rows)?,
-        to_i64_array(&s.visible_target_rows)?,
-        to_i64_array(&s.visible_removed_rows)?,
-        target_out,
-        (
-            p.public_rows,
-            p.roots,
-            p.successor_suffix_rows,
-            p.successor_readout_rows,
-        ),
-    ))
+    (after_scene, (p.public_rows, p.roots))
 }
 
 #[pyclass(frozen, name = "PyTrajectory")]
@@ -1196,7 +1157,6 @@ impl PyRollout {
         retries: usize,
         privileged: bool,
         scene_depth: usize,
-        need_successor: bool,
     ) -> PyResult<Self> {
         let cfg = RolloutConfig {
             workers,
@@ -1220,7 +1180,6 @@ impl PyRollout {
                         group_slot,
                         policy_seed,
                         record_steps: audit || record_steps,
-                        need_successor: audit || (record_steps && need_successor),
                     }
                 },
             )
@@ -1283,6 +1242,111 @@ impl PyRollout {
             )
             .map_err(PyRuntimeError::new_err)
     }
+}
+
+#[derive(FromPyObject)]
+enum CharIndexArg {
+    /// Fixed 6-element expert table ordered by canonical character slot:
+    /// `[Ironclad, Silent, Defect, Regent, Necrobinder, Fool]`.
+    Table([i32; 6]),
+    /// Name-keyed mapping (converted once per call into a fixed 6-slot table).
+    Map(std::collections::HashMap<String, i32>),
+}
+
+#[derive(FromPyObject)]
+enum SceneIndexArg {
+    /// Fixed 4-element expert table ordered by `scene_kind`:
+    /// `[combat, card_select, map, meta]`.
+    Table([i32; 4]),
+    /// Name-keyed mapping (converted once per call into a fixed 4-slot table).
+    Map(std::collections::HashMap<String, i32>),
+}
+
+fn resolve_char_ids(
+    arg: &CharIndexArg,
+    items: &[crate::training::rollout::NativeActorBatchItem],
+) -> PyResult<Vec<i32>> {
+    match arg {
+        CharIndexArg::Table(table) => {
+            let mut ids = Vec::with_capacity(items.len());
+            for it in items {
+                let slot = it.character_slot.ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "Unknown character expert for rollout character {:?}",
+                        it.character
+                    ))
+                })?;
+                ids.push(table[slot as usize]);
+            }
+            Ok(ids)
+        }
+        CharIndexArg::Map(cmap) => {
+            let mut table = [None::<i32>; 6];
+            let mut extra: Option<std::collections::HashMap<String, i32>> = None;
+            for (k, &v) in cmap {
+                if let Some(slot) = crate::training::rollout::canonical_character_index(k) {
+                    table[slot as usize] = Some(v);
+                } else {
+                    let up = k.trim().to_ascii_uppercase();
+                    let norm = up.strip_prefix("CHARACTER.").unwrap_or(&up).to_string();
+                    extra.get_or_insert_with(Default::default).insert(norm, v);
+                }
+            }
+            let mut ids = Vec::with_capacity(items.len());
+            for it in items {
+                let cid = it
+                    .character_slot
+                    .and_then(|s| table[s as usize])
+                    .or_else(|| {
+                        let up = it.character.trim().to_ascii_uppercase();
+                        let norm = up.strip_prefix("CHARACTER.").unwrap_or(&up);
+                        extra.as_ref()?.get(norm).copied()
+                    })
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "Unknown character expert for rollout character {:?}",
+                            it.character
+                        ))
+                    })?;
+                ids.push(cid);
+            }
+            Ok(ids)
+        }
+    }
+}
+
+fn resolve_scene_ids(
+    arg: &SceneIndexArg,
+    items: &[crate::training::rollout::NativeActorBatchItem],
+) -> PyResult<Vec<i32>> {
+    let table: [Option<i32>; 4] = match arg {
+        SceneIndexArg::Table(t) => [Some(t[0]), Some(t[1]), Some(t[2]), Some(t[3])],
+        SceneIndexArg::Map(smap) => {
+            let mut t = [None; 4];
+            for (k, &v) in smap {
+                let idx = match k.trim() {
+                    "combat" => Some(0),
+                    "card_select" => Some(1),
+                    "map" => Some(2),
+                    "meta" => Some(3),
+                    _ => None,
+                };
+                if let Some(i) = idx {
+                    t[i] = Some(v);
+                }
+            }
+            t
+        }
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for it in items {
+        let sk = it.view.scene_kind as usize;
+        let sid = table.get(sk).copied().flatten().ok_or_else(|| {
+            PyValueError::new_err(format!("Unknown scene expert for scene_kind {sk}"))
+        })?;
+        ids.push(sid);
+    }
+    Ok(ids)
 }
 
 #[pyclass(frozen, name = "PyActorBatch")]
@@ -1393,7 +1457,20 @@ impl PyActorBatch {
     /// in ONE Rust call, matching `actor_graph.py:_prepare_bucket` exact column layout.
     /// `views` layout:
     /// `[entity_indices, entity_offsets, entity_weights, scene_edges, scene_weights, gather, visible, backbone..., actions...]`
-    /// Returns `True` on success, `False` on bucket overflow.
+    /// where `backbone...` is `[cu_seq, (char_groups, char_experts)?, (scene_groups, scene_experts)?]`.
+    /// Performs a single O(N) upfront precheck over ALL static bucket capacities before any write;
+    /// returns `True` on success, `False` on bucket overflow (zero partial writes).
+    #[pyo3(signature = (
+        batch,
+        entity_offset,
+        scene_shape,
+        action_caps,
+        char_index,
+        greedy,
+        views,
+        backbone_end,
+        scene_index = None,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn pack_static_into<'py>(
         &self,
@@ -1401,10 +1478,11 @@ impl PyActorBatch {
         entity_offset: i64,
         scene_shape: (usize, usize, usize, i32, usize, usize),
         action_caps: (usize, usize),
-        char_index: Option<std::collections::HashMap<String, i32>>,
+        char_index: Option<CharIndexArg>,
         greedy: bool,
         views: Vec<Bound<'py, PyAny>>,
         backbone_end: usize,
+        scene_index: Option<SceneIndexArg>,
     ) -> PyResult<bool> {
         let items = &self.inner.items;
         let n = items.len();
@@ -1416,66 +1494,191 @@ impl PyActorBatch {
         }
         let (rows, f_cap, o_cap, owner_tags, cold_group_cap, cold_member_cap) = scene_shape;
         let (action_cap, operand_cap) = action_caps;
-        let capacity = views[5]
-            .extract::<PyReadonlyArray1<'py, i32>>()?
-            .as_slice()?
-            .len();
 
-        let normalize_char = |s: &str| -> String {
-            let up = s.trim().to_ascii_uppercase();
-            up.strip_prefix("CHARACTER.").unwrap_or(&up).to_string()
+        let resolved_char_ids = match &char_index {
+            Some(arg) => Some(resolve_char_ids(arg, items)?),
+            None => None,
         };
-
-        let resolved_char_ids: Option<Vec<i32>> = match &char_index {
-            Some(cmap) => {
-                let normalized: std::collections::HashMap<String, i32> = cmap
-                    .iter()
-                    .map(|(k, &v)| (normalize_char(k), v))
-                    .collect();
-                let mut ids = Vec::with_capacity(n);
-                for it in items {
-                    let norm = normalize_char(&it.character);
-                    let cid = normalized.get(&norm).copied().ok_or_else(|| {
-                        PyValueError::new_err(format!(
-                            "Unknown character expert for rollout character {:?}",
-                            it.character
-                        ))
-                    })?;
-                    ids.push(cid);
-                }
-                Some(ids)
-            }
+        let resolved_scene_ids = match &scene_index {
+            Some(arg) => Some(resolve_scene_ids(arg, items)?),
             None => None,
         };
 
-        // 1. Compute entity starts, cold starts, and scene ordering (optionally grouped by character).
+        // 0. Extract output slices / capacities and run ONE O(N) upfront precheck BEFORE any write.
+        let mut out_indices = views[0].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_offsets = views[1].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_weights = views[2].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_edges = views[3].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_scene_weights = views[4].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_gather = views[5].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_visible = views[6].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut cu_seq = views[7].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_pairs = views[backbone_end].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_args = views[backbone_end + 1].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_starts = views[backbone_end + 2].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_draws = views[backbone_end + 3].extract::<PyReadwriteArray1<'py, f32>>()?;
+
+        let indices_slice = out_indices.as_slice_mut()?;
+        let offsets_slice = out_offsets.as_slice_mut()?;
+        let weights_slice = out_weights.as_slice_mut()?;
+        let edges_slice = out_edges.as_slice_mut()?;
+        let scene_weights_slice = out_scene_weights.as_slice_mut()?;
+        let gather_slice = out_gather.as_slice_mut()?;
+        let visible_slice = out_visible.as_slice_mut()?;
+        let cu_slice = cu_seq.as_slice_mut()?;
+        let pairs_slice = out_pairs.as_slice_mut()?;
+        let args_slice = out_args.as_slice_mut()?;
+        let starts_slice = out_starts.as_slice_mut()?;
+        let draws_slice = out_draws.as_slice_mut()?;
+
+        let backbone_cap = gather_slice.len();
+        let need_scene_i = 3 * f_cap
+            + 3 * o_cap
+            + cold_member_cap
+            + cold_group_cap
+            + (cold_group_cap + 1)
+            + cold_group_cap
+            + rows;
+        let need_scene_f = 2 * f_cap + o_cap + rows;
+        if edges_slice.len() < need_scene_i
+            || scene_weights_slice.len() < need_scene_f
+            || pairs_slice.len() < action_cap * 4
+            || args_slice.len() < operand_cap * 3
+            || starts_slice.len() < batch + 1
+            || draws_slice.len() < batch
+            || cu_slice.len() < n + 1
+        {
+            return Ok(false);
+        }
+
+        // Single O(N) capacity scan over all items.
         let mut scene_starts = Vec::with_capacity(n + 1);
         scene_starts.push(0usize);
         let mut cold_starts = Vec::with_capacity(n + 1);
         cold_starts.push(0usize);
+        let mut total_terms = 0usize;
+        let mut total_scene_tokens = 0usize;
+        let mut max_scene_len = 0usize;
+        let mut total_folds = 0usize;
+        let mut total_owners = 0usize;
+        let mut max_tag: i32 = -1;
+        let mut total_cold_groups = 0usize;
+        let mut total_cold_members = 0usize;
+        let mut total_actions = 0usize;
+        let mut total_operands = 0usize;
+
         for it in items {
-            let rc = it.layout.actor.row_count;
-            let cc = it.layout.actor.graph.cold_piles.len() * it.layout.layout.cold_pool_slots;
+            let actor = &it.layout.actor;
+            let g = &actor.graph;
+            let rc = actor.row_count;
+            let cc = g.cold_piles.len() * it.layout.layout.cold_pool_slots;
             scene_starts.push(scene_starts.last().unwrap() + rc);
             cold_starts.push(cold_starts.last().unwrap() + cc);
+
+            let terms = if let Some(csr) = &it.layout.csr {
+                csr.get(rc).copied().unwrap_or(0) as usize
+            } else {
+                it.frame.frame.rows.indices.len()
+            };
+            total_terms += terms;
+
+            let output_rows = actor.outputs.as_ref().map_or(rc, Vec::len);
+            let seg_len = 1 + output_rows + cc;
+            if seg_len > max_scene_len {
+                max_scene_len = seg_len;
+            }
+            total_scene_tokens += seg_len;
+
+            total_folds += g.fold_src.len();
+            if !g.tag_rows.is_empty() {
+                total_owners += g.tag_rows.len();
+                if g.max_tag > max_tag {
+                    max_tag = g.max_tag;
+                }
+            }
+            total_cold_groups += g.cold_piles.len();
+            total_cold_members += g.cold_members.len();
+
+            let routes = it
+                .layout
+                .routes
+                .as_ref()
+                .ok_or_else(|| PyValueError::new_err("Missing compiled routes in actor batch"))?;
+            total_actions += routes.operations.len();
+            for grp in &routes.groups {
+                total_operands += grp.owners.len();
+            }
         }
+
         let total_entity_rows = *scene_starts.last().unwrap();
-        if total_entity_rows >= rows {
+        if total_entity_rows >= rows
+            || total_entity_rows + 1 > offsets_slice.len()
+            || total_terms > indices_slice.len()
+            || total_terms > weights_slice.len()
+            || total_scene_tokens > backbone_cap
+            || total_scene_tokens > visible_slice.len()
+            || max_scene_len > backbone_cap.min(256)
+            || total_folds > f_cap
+            || total_owners > o_cap
+            || max_tag >= owner_tags
+            || total_cold_groups > cold_group_cap
+            || total_cold_members > cold_member_cap
+            || total_actions + (batch - n) > action_cap
+            || total_operands > operand_cap
+        {
             return Ok(false);
         }
-        let entity_offset_base = 1usize;
-        let cold_offset_base = entity_offset_base + total_entity_rows;
 
+        // Compute deterministic decision ordering and precheck character/scene expert buffers.
         let mut order: Vec<usize> = (0..n).collect();
         if let Some(ref cids) = resolved_char_ids {
             order.sort_by_key(|&i| (cids[i], items[i].view.scene_kind));
+        } else if resolved_scene_ids.is_some() {
+            order.sort_by_key(|&i| items[i].view.scene_kind);
         }
+
+        let has_char_views = resolved_char_ids.is_some() && backbone_end - 7 >= 3;
+        let scene_off = if has_char_views { 10 } else { 8 };
+        let has_scene_views = resolved_scene_ids.is_some() && backbone_end >= scene_off + 2;
+
+        let mut char_views = if has_char_views {
+            let g = views[8].extract::<PyReadwriteArray1<'py, i32>>()?;
+            let e = views[9].extract::<PyReadwriteArray1<'py, i32>>()?;
+            Some((g, e))
+        } else {
+            None
+        };
+        let mut scene_views = if has_scene_views {
+            let g = views[scene_off].extract::<PyReadwriteArray1<'py, i32>>()?;
+            let e = views[scene_off + 1].extract::<PyReadwriteArray1<'py, i32>>()?;
+            Some((g, e))
+        } else {
+            None
+        };
+
+        if let (Some(ref cids), Some((ref mut cg, ref mut ce))) = (&resolved_char_ids, &mut char_views) {
+            let g_len = cg.as_slice_mut()?.len();
+            let e_len = ce.as_slice_mut()?.len();
+            if total_scene_tokens > g_len || count_rle_groups(&order, cids) > e_len {
+                return Ok(false);
+            }
+        }
+        if let (Some(ref sids), Some((ref mut sg, ref mut se))) = (&resolved_scene_ids, &mut scene_views) {
+            let g_len = sg.as_slice_mut()?.len();
+            let e_len = se.as_slice_mut()?.len();
+            if total_scene_tokens > g_len || count_rle_groups(&order, sids) > e_len {
+                return Ok(false);
+            }
+        }
+
+        // All capacity checks passed — proceed to write every host slab column in one pass.
+        let entity_offset_base = 1usize;
+        let cold_offset_base = entity_offset_base + total_entity_rows;
 
         let mut plan_starts = Vec::with_capacity(n + 1);
         plan_starts.push(0i32);
         let mut output_spans = vec![(0i32, 0i32); n];
         let mut gather_spans = Vec::with_capacity(n);
-        let mut max_scene_len = 0usize;
         let mut cursor = 0usize;
         for &orig_idx in &order {
             let it = &items[orig_idx];
@@ -1483,9 +1686,6 @@ impl PyActorBatch {
             let output_rows = actor.outputs.as_ref().map_or(actor.row_count, Vec::len);
             let cold_count = actor.graph.cold_piles.len() * it.layout.layout.cold_pool_slots;
             let seg_len = 1 + output_rows + cold_count;
-            if seg_len > max_scene_len {
-                max_scene_len = seg_len;
-            }
             let start = cursor;
             let stop = cursor + seg_len;
             output_spans[orig_idx] = (start as i32, stop as i32);
@@ -1500,9 +1700,6 @@ impl PyActorBatch {
             ));
             cursor = stop;
         }
-        if cursor > capacity || max_scene_len > capacity.min(256) {
-            return Ok(false);
-        }
         let plan_gather = rust_scene_gather_vec(&gather_spans, 0, cursor).map_err(|failed| {
             PyValueError::new_err(format!("Scene row outside local span {}", failed - 1))
         })?;
@@ -1512,23 +1709,19 @@ impl PyActorBatch {
             .iter()
             .map(|it| (it.layout.actor.row_count, &it.layout.actor.graph))
             .collect();
-        {
-            let mut out_edges = views[3].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_weights = views[4].extract::<PyReadwriteArray1<'py, f32>>()?;
-            match rust_pack_static_scene_into(
-                rows,
-                f_cap,
-                o_cap,
-                owner_tags,
-                cold_group_cap,
-                cold_member_cap,
-                &graphs,
-                out_edges.as_slice_mut()?,
-                out_weights.as_slice_mut()?,
-            ) {
-                Some(true) => {}
-                _ => return Ok(false),
-            }
+        match rust_pack_static_scene_into(
+            rows,
+            f_cap,
+            o_cap,
+            owner_tags,
+            cold_group_cap,
+            cold_member_cap,
+            &graphs,
+            edges_slice,
+            scene_weights_slice,
+        ) {
+            Some(true) => {}
+            _ => return Ok(false),
         }
 
         // 3. Pack static actions into views[backbone_end..backbone_end+4].
@@ -1544,11 +1737,7 @@ impl PyActorBatch {
             .collect();
         let mut action_items = Vec::with_capacity(n);
         for (i, it) in items.iter().enumerate() {
-            let routes = it
-                .layout
-                .routes
-                .as_ref()
-                .ok_or_else(|| PyValueError::new_err("Missing compiled routes in actor batch"))?;
+            let routes = it.layout.routes.as_ref().unwrap();
             let (out_start, out_stop) = output_spans[i];
             action_items.push(DirectActionItem {
                 operations: &routes.operations,
@@ -1559,74 +1748,45 @@ impl PyActorBatch {
                 out_stop: i64::from(out_stop),
             });
         }
-        {
-            let mut out_pairs = views[backbone_end].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_args = views[backbone_end + 1].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_starts =
-                views[backbone_end + 2].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_draws = views[backbone_end + 3].extract::<PyReadwriteArray1<'py, f32>>()?;
-            match rust_pack_static_actions_direct_into(
-                &action_items,
-                entity_offset,
-                &uniforms,
-                batch,
-                action_cap,
-                operand_cap,
-                out_pairs.as_slice_mut()?,
-                out_args.as_slice_mut()?,
-                out_starts.as_slice_mut()?,
-                out_draws.as_slice_mut()?,
-            ) {
-                Ok(true) => {}
-                Ok(false) => return Ok(false),
-                Err(msg) => return Err(PyValueError::new_err(msg)),
-            }
+        match rust_pack_static_actions_direct_into(
+            &action_items,
+            entity_offset,
+            &uniforms,
+            batch,
+            action_cap,
+            operand_cap,
+            pairs_slice,
+            args_slice,
+            starts_slice,
+            draws_slice,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(msg) => return Err(PyValueError::new_err(msg)),
         }
 
-        // 4. Pack backbone cu_seq (and optional character expert routing) into views[7..backbone_end].
-        {
-            let mut cu_seq = views[7].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let cu_slice = cu_seq.as_slice_mut()?;
-            let n_starts = plan_starts.len();
-            if cu_slice.len() < n_starts {
-                return Ok(false);
-            }
-            let last_start = *plan_starts.last().unwrap();
-            cu_slice[..n_starts].copy_from_slice(&plan_starts);
-            cu_slice[n_starts..].fill(last_start);
-            if let Some(ref cids) = resolved_char_ids {
-                if backbone_end - 7 >= 3 {
-                    let mut groups = views[8].extract::<PyReadwriteArray1<'py, i32>>()?;
-                    let mut experts = views[9].extract::<PyReadwriteArray1<'py, i32>>()?;
-                    let g_slice = groups.as_slice_mut()?;
-                    let e_slice = experts.as_slice_mut()?;
-                    e_slice.fill(0);
-                    let mut tok_cursor = 0usize;
-                    let mut group: i32 = -1;
-                    let mut prev_cid: Option<i32> = None;
-                    for &orig_idx in &order {
-                        let (st, sp) = output_spans[orig_idx];
-                        let len = (sp - st) as usize;
-                        if tok_cursor + len > g_slice.len() {
-                            return Ok(false);
-                        }
-                        let cid = cids[orig_idx];
-                        if prev_cid != Some(cid) {
-                            group += 1;
-                            prev_cid = Some(cid);
-                            if (group as usize) < e_slice.len() {
-                                e_slice[group as usize] = cid;
-                            }
-                        }
-                        g_slice[tok_cursor..tok_cursor + len].fill(group);
-                        tok_cursor += len;
-                    }
-                    let last_group = group.max(0);
-                    if tok_cursor < g_slice.len() {
-                        g_slice[tok_cursor..].fill(last_group);
-                    }
-                }
-            }
+        // 4. Pack backbone cu_seq, character expert routing, and scene expert routing into views[7..backbone_end].
+        let n_starts = plan_starts.len();
+        let last_start = *plan_starts.last().unwrap();
+        cu_slice[..n_starts].copy_from_slice(&plan_starts);
+        cu_slice[n_starts..].fill(last_start);
+        if let (Some(ref cids), Some((ref mut cg, ref mut ce))) = (&resolved_char_ids, &mut char_views) {
+            write_static_expert_routing(
+                &order,
+                &output_spans,
+                cids,
+                cg.as_slice_mut()?,
+                ce.as_slice_mut()?,
+            );
+        }
+        if let (Some(ref sids), Some((ref mut sg, ref mut se))) = (&resolved_scene_ids, &mut scene_views) {
+            write_static_expert_routing(
+                &order,
+                &output_spans,
+                sids,
+                sg.as_slice_mut()?,
+                se.as_slice_mut()?,
+            );
         }
 
         // 5. Pack entities & gathers into views[0], views[1], views[2], views[5], views[6].
@@ -1654,26 +1814,19 @@ impl PyActorBatch {
                 ));
             }
         }
-        {
-            let mut out_indices = views[0].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_offsets = views[1].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_weights = views[2].extract::<PyReadwriteArray1<'py, f32>>()?;
-            let mut out_gather = views[5].extract::<PyReadwriteArray1<'py, i32>>()?;
-            let mut out_visible = views[6].extract::<PyReadwriteArray1<'py, i32>>()?;
-            if !rust_pack_static_entities_and_gathers_into(
-                &parts_ref,
-                &plan_gather,
-                &output_spans,
-                total_entity_rows as i32,
-                rows as i32,
-                out_indices.as_slice_mut()?,
-                out_offsets.as_slice_mut()?,
-                out_weights.as_slice_mut()?,
-                out_gather.as_slice_mut()?,
-                out_visible.as_slice_mut()?,
-            ) {
-                return Ok(false);
-            }
+        if !rust_pack_static_entities_and_gathers_into(
+            &parts_ref,
+            &plan_gather,
+            &output_spans,
+            total_entity_rows as i32,
+            rows as i32,
+            indices_slice,
+            offsets_slice,
+            weights_slice,
+            gather_slice,
+            visible_slice,
+        ) {
+            return Ok(false);
         }
 
         Ok(true)
@@ -1945,15 +2098,16 @@ impl PyCompletedSlot {
     }
 
     /// Materialize the episode's settled steps ONCE at episode end.
+    /// `before_frame` and `before_layout` are `Some(...)` ONLY for `idx == 0` (`None` for `idx > 0`);
+    /// redundant `after_layout` is omitted (non-terminal `after_layout` lives on `settled`).
     #[allow(clippy::type_complexity)]
     fn materialize_steps(
         &self,
     ) -> PyResult<
         Vec<(
+            Option<PyFrame>,
             PyFrame,
-            PyFrame,
-            PySceneLayout,
-            PySceneLayout,
+            Option<PySceneLayout>,
             Option<PySettled>,
             usize,
             f64,
@@ -1968,23 +2122,29 @@ impl PyCompletedSlot {
         let steps = std::mem::take(&mut slot.steps);
         Ok(steps
             .into_iter()
-            .map(|rec| {
-                let before_frame = PyFrame::from_view(Arc::clone(&rec.before_frame), &rec.before_view);
-                let after_frame = PyFrame::from_view(Arc::clone(&rec.after_frame), &rec.after_view);
-                let before_layout = PySceneLayout {
-                    inner: rec.before_layout,
-                    frame: rec.before_frame,
+            .enumerate()
+            .map(|(idx, rec)| {
+                let (before_frame, before_layout) = if idx == 0 {
+                    let bf = rec.before_frame.as_ref().map(|(f, v)| {
+                        PyFrame::from_view(Arc::clone(f), v)
+                    });
+                    let bl = match (rec.before_frame, rec.before_layout) {
+                        (Some((f, _)), Some(layout)) => Some(PySceneLayout {
+                            inner: layout,
+                            frame: f,
+                        }),
+                        _ => None,
+                    };
+                    (bf, bl)
+                } else {
+                    (None, None)
                 };
-                let after_layout = PySceneLayout {
-                    inner: rec.after_layout,
-                    frame: rec.after_frame,
-                };
+                let after_frame = PyFrame::from_view(rec.after_frame, &rec.after_view);
                 let settled = rec.settled.map(|s| PySettled { inner: s });
                 (
                     before_frame,
                     after_frame,
                     before_layout,
-                    after_layout,
                     settled,
                     rec.action_ordinal,
                     rec.logp,
@@ -2059,9 +2219,6 @@ fn training_catalog() -> &'static str {
     outcome = 0,
     in_combat = 0,
     player_hp_fraction = -1.0,
-    previous = None,
-    pairs = None,
-    removed = None,
     scene_kind = None,
     cleared_act3_first_boss = None,
     map_reachable = None,
@@ -2082,9 +2239,6 @@ fn make_test_frame(
     outcome: u32,
     in_combat: u32,
     player_hp_fraction: f32,
-    previous: Option<&PyFrame>,
-    pairs: Option<Vec<(u32, u32)>>,
-    removed: Option<Vec<u32>>,
     scene_kind: Option<u8>,
     cleared_act3_first_boss: Option<bool>,
     map_reachable: Option<Vec<bool>>,
@@ -2162,14 +2316,7 @@ fn make_test_frame(
     frame.scene_kind = resolved_scene_kind;
     frame.cleared_act3_first_boss = resolved_cleared_act3;
     frame.map_reachable = map_reachable.map(Arc::new);
-    let prev_frame = previous.map(|p| &p.inner.frame);
-    let pair_rows = pairs
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(a, b)| [a, b])
-        .collect();
-    let removed_rows = removed.unwrap_or_default();
-    let published = Published::from_test_frame(frame, policy, prev_frame, pair_rows, removed_rows);
+    let published = Published::from_test_frame(frame, policy);
     Ok(PyFrame {
         inner: published,
         act,
@@ -2202,7 +2349,7 @@ fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyF
     let scene_kind = frame.scene_kind;
     let cleared_act3_first_boss = frame.cleared_act3_first_boss;
     let player_hp_fraction = frame.player_hp_fraction;
-    let published = Published::from_test_frame(frame, v.scene_policy(), None, Vec::new(), Vec::new());
+    let published = Published::from_test_frame(frame, v.scene_policy());
     Ok(PyFrame {
         inner: published,
         act,
@@ -2714,6 +2861,429 @@ fn plan_critic_anchors_native<'py>(
     ))
 }
 
+#[pyclass(frozen, name = "PyPackedCriticBatch")]
+pub struct PyPackedCriticBatch {
+    inner: PackedCriticBatchData,
+}
+
+#[pymethods]
+impl PyPackedCriticBatch {
+    #[getter]
+    fn visible_gather<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.visible_gather;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn visible_starts(&self) -> Vec<i32> {
+        self.inner.visible_starts.clone()
+    }
+
+    #[getter]
+    fn enemy_indices<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.enemy_indices;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn room_visible_src<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.room_visible_src;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn room_order<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.room_order;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn hidden_room_count(&self) -> usize {
+        self.inner.hidden_room_count
+    }
+
+    #[getter]
+    fn hidden_gather<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.hidden_gather;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn hidden_map_counts<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.hidden_map_counts;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn hidden_map_local_rows<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        let v = &this.inner.hidden_map_local_rows;
+        if v.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?))
+        }
+    }
+
+    /// Directly assembled flat CSR `(offsets_u32, indices_u32, weights_f32, row_count)`,
+    /// or `None` when there are no hidden map nodes/rooms in this batch.
+    #[getter]
+    #[allow(clippy::type_complexity)]
+    fn hidden_map_csr<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>, usize)>> {
+        let this = slf.borrow();
+        let rc = this.inner.hidden_map_csr_row_count;
+        if rc == 0 {
+            return Ok(None);
+        }
+        let owner = slf.as_any();
+        let offsets = borrow_1d_typed::<u32>(
+            py,
+            owner,
+            this.inner.hidden_map_csr_offsets.as_ptr() as usize,
+            this.inner.hidden_map_csr_offsets.len(),
+        )?;
+        let indices = borrow_1d_typed::<u32>(
+            py,
+            owner,
+            this.inner.hidden_map_csr_indices.as_ptr() as usize,
+            this.inner.hidden_map_csr_indices.len(),
+        )?;
+        let weights = borrow_1d_typed::<f32>(
+            py,
+            owner,
+            this.inner.hidden_map_csr_weights.as_ptr() as usize,
+            this.inner.hidden_map_csr_weights.len(),
+        )?;
+        Ok(Some((offsets, indices, weights, rc)))
+    }
+
+    #[getter]
+    fn lengths<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.lengths;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn starts<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.starts;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn availability<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        let n = this.inner.lengths.len();
+        borrow_2d_typed::<f32>(
+            py,
+            slf.as_any(),
+            this.inner.availability.as_ptr() as usize,
+            n,
+            12,
+        )
+    }
+
+    #[getter]
+    fn public_slots<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.public_slots {
+            Some(v) => Ok(Some(borrow_1d_typed::<i32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn draw_cards<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.draw_cards {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn draw_levels<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.draw_levels {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn draw_positions<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.draw_positions {
+            Some(v) => Ok(Some(borrow_1d_typed::<i32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn draw_next_turn<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.draw_next_turn {
+            Some(v) => Ok(Some(borrow_1d_typed::<u8>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn encounter_ids<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.encounter_ids {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn encounter_positions<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.encounter_positions {
+            Some(v) => Ok(Some(borrow_1d_typed::<i32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn enemy_local_rows<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.enemy_local_rows {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn enemy_moves<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.enemy_moves {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn room_local_rows<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.room_local_rows {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn room_kinds<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.room_kinds {
+            Some(v) => Ok(Some(borrow_1d_typed::<u8>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn room_event_ids<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let this = slf.borrow();
+        match &this.inner.room_event_ids {
+            Some(v) => Ok(Some(borrow_1d_typed::<u32>(
+                py,
+                slf.as_any(),
+                v.as_ptr() as usize,
+                v.len(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn private_slots<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.private_slots;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn private_kinds<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.private_kinds;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+}
+
+/// Single-pass Rust Critic anchors + private batch + direct hidden-map CSR packer.
+#[pyfunction]
+fn pack_critic_batch_native<'py>(
+    output_spans: Vec<(i32, i32)>,
+    entity_offset: i32,
+    entries: Vec<Option<(PyRef<'py, PyFrame>, PyRef<'py, PySceneLayout>)>>,
+    enemies_section_id: u32,
+    map_nodes_section_id: u32,
+) -> PyResult<PyPackedCriticBatch> {
+    let entry_refs: Vec<Option<CriticBatchEntry<'_>>> = entries
+        .iter()
+        .map(|entry| {
+            entry.as_ref().map(|(frame, scene)| {
+                let f = &frame.inner.frame;
+                let hm_locals = scene.inner.hidden_map_locals(f, map_nodes_section_id);
+                CriticBatchEntry {
+                    frame: f,
+                    layout: scene.layout_ref(),
+                    hidden_map_locals: hm_locals,
+                }
+            })
+        })
+        .collect();
+    let inner = pack_critic_batch_rust(
+        &output_spans,
+        entity_offset,
+        &entry_refs,
+        enemies_section_id,
+        map_nodes_section_id,
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(PyPackedCriticBatch { inner })
+}
+
+/// Single-pass Rust Critic packer directly over one or more `PyActorBatch`es
+/// (zero `PyFrame`/`PySceneLayout` wrapper allocation for sampling-time batched Critic).
+#[pyfunction]
+fn pack_actor_critic_batches_native<'py>(
+    batches: Vec<PyRef<'py, PyActorBatch>>,
+    output_spans: Vec<(i32, i32)>,
+    entity_offset: i32,
+    enemies_section_id: u32,
+    map_nodes_section_id: u32,
+) -> PyResult<PyPackedCriticBatch> {
+    let total: usize = batches.iter().map(|b| b.inner.items.len()).sum();
+    let mut entry_refs: Vec<Option<CriticBatchEntry<'_>>> = Vec::with_capacity(total);
+    for batch in &batches {
+        for it in &batch.inner.items {
+            let f = &it.frame.frame;
+            let hm_locals = it.layout.hidden_map_locals(f, map_nodes_section_id);
+            entry_refs.push(Some(CriticBatchEntry {
+                frame: f,
+                layout: &it.layout.layout,
+                hidden_map_locals: hm_locals,
+            }));
+        }
+    }
+    let inner = pack_critic_batch_rust(
+        &output_spans,
+        entity_offset,
+        &entry_refs,
+        enemies_section_id,
+        map_nodes_section_id,
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(PyPackedCriticBatch { inner })
+}
+
 #[pymodule(gil_used = false)]
 fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVocabulary>()?;
@@ -2727,6 +3297,7 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyActorBatch>()?;
     m.add_class::<PyCompletedSlot>()?;
     m.add_class::<PyReadyQueue>()?;
+    m.add_class::<PyPackedCriticBatch>()?;
 
     m.add_function(wrap_pyfunction!(abi_info, m)?)?;
     m.add_function(wrap_pyfunction!(schema_metadata, m)?)?;
@@ -2744,6 +3315,8 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pack_static_entities_and_gathers_into, m)?)?;
     m.add_function(wrap_pyfunction!(scene_gather, m)?)?;
     m.add_function(wrap_pyfunction!(plan_critic_anchors_native, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_critic_batch_native, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_actor_critic_batches_native, m)?)?;
     m.add_function(wrap_pyfunction!(plan_successor_pack_native, m)?)?;
     m.add_function(wrap_pyfunction!(scene_capacity, m)?)?;
     m.add(

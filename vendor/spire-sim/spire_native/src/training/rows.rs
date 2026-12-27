@@ -82,6 +82,8 @@ pub(super) struct Projection {
     pub(super) definitions: Table<u32>,
     pub(super) card_defs: Table<u32>,
     pub(super) encounter_defs: Table<u32>,
+    moves: std::collections::HashMap<(&'static str, &'static str), u32, super::SymbolHasher>,
+    moves_by_upper: Table<Table<u32>>,
     characters: Table<u32>,
     categories: Table<Table<u32>>,
     numbers: Table<Number>,
@@ -90,6 +92,30 @@ pub(super) struct Projection {
     cards: Table<[CompiledCardFace; 2]>,
     items: Table<CompiledItemFace>,
     powers: Table<CompiledPowerFace>,
+}
+
+impl Projection {
+    pub(super) fn category_id(&self, v: &Vocabulary, field: &str, value: &str) -> Option<u32> {
+        if !v.categories.contains(field) {
+            return None;
+        }
+        self.categories
+            .get(field)
+            .and_then(|ids| ids.get(value).or_else(|| ids.get("?")))
+            .copied()
+    }
+
+    pub(super) fn lookup_move(&self, class: &'static str, state: &'static str) -> Option<u32> {
+        if let Some(&idx) = self.moves.get(&(class, state)) {
+            return Some(idx);
+        }
+        if self.moves_by_upper.is_empty() {
+            return None;
+        }
+        let mut buf = [0u8; 96];
+        let upper = crate::sim::campaign::privileged::model_entry_into_buf(class, &mut buf)?;
+        self.moves_by_upper.get(upper)?.get(state).copied()
+    }
 }
 
 impl Vocabulary {
@@ -472,6 +498,34 @@ impl Projection {
                             effects: compiled_effects,
                         },
                     );
+                }
+            }
+        }
+        // Precompile `(canonical_monster_class, state_symbol) -> u32` move lookup table
+        // so `critic_rows` never heap-allocates `format!("MOVE:{}.{id}", ...)`.
+        if !v.moves.is_empty() {
+            for (key, &idx) in &v.moves {
+                if let Some((upper_class, state)) = key
+                    .strip_prefix("MOVE:")
+                    .and_then(|rest| rest.split_once('.'))
+                {
+                    p.moves_by_upper
+                        .entry(upper_class.to_owned())
+                        .or_default()
+                        .insert(state.to_owned(), idx);
+                }
+            }
+            for &(class, states) in crate::sim::campaign::privileged::all_declared_moves() {
+                let upper = crate::sim::campaign::privileged::model_entry(class);
+                if let Some(table) = p.moves_by_upper.get(&upper) {
+                    for &state in states {
+                        if let Some(&idx) = table.get(state) {
+                            p.moves.insert((class, state), idx);
+                        }
+                    }
+                    if let Some(&idx) = table.get("STUNNED") {
+                        p.moves.insert((class, "STUNNED"), idx);
+                    }
                 }
             }
         }

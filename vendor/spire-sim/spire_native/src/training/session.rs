@@ -1,13 +1,13 @@
 //! Buffers are immutable after publication. Their lifetime is independent of the simulator.
 use super::{
     fail,
-    frame::{Frame, MapSpan, StableKey},
+    frame::Frame,
     pool::{Budget, Charge},
     Vocabulary,
 };
-use crate::sim::engine::{ForcedStep, NativeTrainingEngine, TrainingStep};
-use crate::{ClearActiveGuard, SimHandle};
 use crate::sim::campaign::training::StepProgress;
+use crate::sim::engine::{NativeTrainingEngine, TrainingStep};
+use crate::{ClearActiveGuard, SimHandle};
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,8 +17,6 @@ pub(crate) struct Published {
     pub(crate) frame: Frame,
     episode: String,
     version: u64,
-    pub(crate) pairs: Vec<[u32; 2]>,
-    pub(crate) removed: Vec<u32>,
     pub(crate) scene_policy: Arc<super::scene::ScenePolicy>,
     retained: parking_lot::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _charge: Option<Charge>,
@@ -28,16 +26,11 @@ impl Published {
     pub(crate) fn from_test_frame(
         frame: Frame,
         scene_policy: Arc<super::scene::ScenePolicy>,
-        _previous: Option<&Frame>,
-        pairs: Vec<[u32; 2]>,
-        removed: Vec<u32>,
     ) -> Arc<Self> {
         Arc::new(Self {
             frame,
             episode: String::new(),
             version: 0,
-            pairs,
-            removed,
             scene_policy,
             retained: parking_lot::Mutex::new(Vec::new()),
             _charge: None,
@@ -64,21 +57,17 @@ impl Published {
     }
 
     // Estimated retained allocation, including spare vector capacity and
-    // both Arc counters. HashMap exposes usable capacity only, so estimate
-    // bucket slack at a 7/8 load factor with one control byte per bucket.
-    // Excludes allocator overhead, temporary encoding and caller-owned View.
+    // both Arc counters. Excludes allocator overhead, temporary encoding and
+    // caller-owned View.
     fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         fn bytes<T>(values: &Vec<T>) -> usize {
             values.capacity() * size_of::<T>()
         }
         let f = &self.frame;
-        let buckets = (f.stable.capacity() * 8).div_ceil(7);
         size_of::<Self>()
             + 2 * size_of::<usize>()
             + self.episode.capacity()
-            + bytes(&self.pairs)
-            + bytes(&self.removed)
             + bytes(&f.rows.offsets)
             + bytes(&f.rows.indices)
             + bytes(&f.rows.weights)
@@ -87,8 +76,6 @@ impl Published {
             + bytes(&f.operations)
             + bytes(&f.operands)
             + bytes(&f.critic)
-            + buckets * (size_of::<(StableKey, u32)>() + 1)
-            + bytes(&f.removed)
     }
 }
 
@@ -151,7 +138,7 @@ pub struct View {
     pub(crate) cleared_act3_first_boss: bool,
     pub(crate) advance_ns: u64,
     pub(crate) encode_ns: u64,
-    pub(crate) columns: [Column; 10],
+    pub(crate) columns: [Column; 8],
     pub(crate) native_steps: u64,
     pub(crate) forced_steps: u64,
     pub(crate) floors: [u32; 3],
@@ -179,75 +166,6 @@ impl Progress {
     }
 }
 
-// Track only keys visible without interruption since the sampled root. A key
-// that disappears without removal evidence cannot later be resurrected.
-#[derive(Default)]
-struct Proof {
-    visible: Vec<(StableKey, u32)>,
-    map: Option<MapSpan>,
-    removed: Vec<u32>,
-}
-
-impl Proof {
-    fn from_before(old: &Published) -> Self {
-        Self {
-            map: old
-                .frame
-                .map_span
-                .filter(|m| !old.frame.in_combat && m.count > 0),
-            visible: old
-                .frame
-                .stable
-                .iter()
-                .map(|(&key, &row)| (key, row))
-                .collect(),
-            removed: Vec::new(),
-        }
-    }
-
-    fn observe_map(&mut self, identity: Option<u64>, count: Option<u32>) {
-        if self.map.is_some_and(|m| {
-            Some(m.identity) != identity || count.is_some_and(|c| c != m.count)
-        }) {
-            self.map = None;
-        }
-    }
-
-    fn observe_forced(&mut self, step: &ForcedStep) {
-        self.observe_map(step.map_identity, None);
-        let enemies = &step.enemies;
-        self.visible.retain(|&(key, row)| match key {
-            StableKey::Player => true,
-            StableKey::Enemy { encounter, uid } => {
-                if encounter != enemies.encounter {
-                    return false;
-                }
-                if enemies.removed.contains(&uid) {
-                    self.removed.push(row);
-                }
-                enemies.active.contains(&uid)
-            }
-        });
-    }
-
-    fn observe(&mut self, frame: &Frame) {
-        let visible_map = frame.map_span.filter(|m| !frame.in_combat && m.count > 0);
-        self.observe_map(
-            visible_map.map(|m| m.identity),
-            visible_map.map(|m| m.count),
-        );
-        self.visible.retain(|&(key, row)| {
-            if frame.stable.contains_key(&key) {
-                return true;
-            }
-            if frame.removed.contains(&key) {
-                self.removed.push(row);
-            }
-            false
-        });
-    }
-}
-
 struct Settlement<'a> {
     started: Instant,
     advance: Duration,
@@ -256,7 +174,6 @@ struct Settlement<'a> {
     native_steps: u64,
     forced_steps: u64,
     previous: Option<&'a Published>,
-    proof: Proof,
     progress: Progress,
 }
 
@@ -270,7 +187,6 @@ impl<'a> Settlement<'a> {
             native_steps: 0,
             forced_steps: 0,
             previous: before,
-            proof: before.map(Proof::from_before).unwrap_or_default(),
             progress: Progress::default(),
         }
     }
@@ -305,14 +221,12 @@ impl<'a> Settlement<'a> {
                         v,
                         self.previous.map(|old| &old.frame),
                     )?;
-                    self.proof.observe(&frame);
                     self.progress.add(&observation.progress);
                     self.check()?;
                     return Ok(frame);
                 }
                 TrainingStep::Forced(forced) => forced,
             };
-            self.proof.observe_forced(&forced);
             self.progress.add(&forced.progress);
             self.check()?;
             let verb = forced.candidates[0].verb.as_str();
@@ -330,27 +244,11 @@ impl<'a> Settlement<'a> {
     }
 
     fn publish_with_policy(
-        mut self,
+        self,
         frame: Frame,
         engine: &NativeTrainingEngine,
         scene_policy: Arc<super::scene::ScenePolicy>,
     ) -> View {
-        let mut pairs: Vec<_> = self
-            .proof
-            .visible
-            .iter()
-            .map(|&(k, row)| [row, frame.stable[&k]])
-            .collect();
-        if let (Some(old), Some(new)) = (
-            self.proof.map,
-            frame.map_span.filter(|m| !frame.in_combat && m.count > 0),
-        ) {
-            debug_assert_eq!(old.identity, new.identity);
-            debug_assert_eq!(old.count, new.count);
-            pairs.extend((0..old.count).map(|i| [old.first + i, new.first + i]));
-        }
-        pairs.sort_unstable();
-        self.proof.removed.sort_unstable();
         let columns = [
             Column::from(&frame.rows.offsets),
             Column::from(&frame.rows.indices),
@@ -360,8 +258,6 @@ impl<'a> Settlement<'a> {
             Column::from(&frame.operations),
             Column::from(&frame.operands),
             Column::from(&frame.critic),
-            Column::from(&pairs),
-            Column::from(&self.proof.removed),
         ];
         let (act, floor, outcome, in_combat, scene_kind, cleared_act3_first_boss, player_hp_fraction) = (
             frame.act,
@@ -379,8 +275,6 @@ impl<'a> Settlement<'a> {
             frame,
             episode: engine.episode_id.clone(),
             version: engine.version,
-            pairs,
-            removed: self.proof.removed,
             scene_policy,
         }));
         View {

@@ -14,24 +14,429 @@ pub struct StaticDeck {
     pub entities_maps: Vec<Map<String, Value>>,
 }
 
+/// Act-invariant map topology, base node attributes (`current: false, visited: false`)
+/// and reverse DP tables cached by `(map_identity, winged_boots_remaining)`.
+pub struct ActMapTopology {
+    pub boots_remaining: usize,
+    pub base_entities: Vec<Map<String, Value>>,
+    pub relations: Vec<(String, String, String)>,
+    ordered: Vec<u16>,
+    coords: Vec<sts2_core::map::MapCoord>,
+    coord_to_u: HashMap<sts2_core::map::MapCoord, usize>,
+    point_types: Vec<sts2_core::map::MapPointType>,
+    children: Vec<Vec<usize>>,
+    in_deg: Vec<usize>,
+    self_flags: Vec<[u32; 5]>,
+    is_grid_live: Vec<bool>,
+    row_nodes: HashMap<i32, Vec<usize>>,
+    start_id: Option<u16>,
+    start_coord: Option<sts2_core::map::MapCoord>,
+    dp_floors: Vec<Vec<u32>>,
+    dp_min: Vec<Vec<[u32; 5]>>,
+    dp_max: Vec<Vec<[u32; 5]>>,
+    dp_boss: Vec<Vec<Option<String>>>,
+}
+
+impl ActMapTopology {
+    fn empty(boots_remaining: usize) -> Arc<Self> {
+        Arc::new(Self {
+            boots_remaining,
+            base_entities: Vec::new(),
+            relations: Vec::new(),
+            ordered: Vec::new(),
+            coords: Vec::new(),
+            coord_to_u: HashMap::new(),
+            point_types: Vec::new(),
+            children: Vec::new(),
+            in_deg: Vec::new(),
+            self_flags: Vec::new(),
+            is_grid_live: Vec::new(),
+            row_nodes: HashMap::new(),
+            start_id: None,
+            start_coord: None,
+            dp_floors: Vec::new(),
+            dp_min: Vec::new(),
+            dp_max: Vec::new(),
+            dp_boss: Vec::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_nodes(
+        base_entities: Vec<Map<String, Value>>,
+        relations: Vec<(String, String, String)>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            boots_remaining: 0,
+            base_entities,
+            relations,
+            ordered: Vec::new(),
+            coords: Vec::new(),
+            coord_to_u: HashMap::new(),
+            point_types: Vec::new(),
+            children: Vec::new(),
+            in_deg: Vec::new(),
+            self_flags: Vec::new(),
+            is_grid_live: Vec::new(),
+            row_nodes: HashMap::new(),
+            start_id: None,
+            start_coord: None,
+            dp_floors: Vec::new(),
+            dp_min: Vec::new(),
+            dp_max: Vec::new(),
+            dp_boss: Vec::new(),
+        })
+    }
+
+    #[inline]
+    fn can_fly_from(&self, u: usize) -> bool {
+        Some(self.ordered[u]) != self.start_id
+            && self.is_grid_live[u]
+            && self.row_nodes.contains_key(&(self.coords[u].row + 1))
+    }
+
+    pub(crate) fn build(run: &sts2_core::runstate::RunState) -> Arc<Self> {
+        let boots_remaining: usize = if run.owns_active_relic(sts2_core::RelicId::WingedBoots) {
+            sts2_core::runstate::RunState::WINGED_BOOTS_MAX_USES
+                .saturating_sub(run.winged_boots_off_path_used) as usize
+        } else {
+            0
+        };
+        let Some(map) = run.current_act_map.as_ref() else {
+            return Self::empty(boots_remaining);
+        };
+        let special = [map.start, map.boss, map.second_boss];
+        let ordered: Vec<u16> = map
+            .grid
+            .values()
+            .copied()
+            .filter(|id| !special.contains(&Some(*id)))
+            .chain(special.into_iter().flatten())
+            .collect();
+        let n = ordered.len();
+        if n == 0 {
+            return Self::empty(boots_remaining);
+        }
+
+        let mut id_to_idx: HashMap<u16, usize> = HashMap::with_capacity(n);
+        for (i, &id) in ordered.iter().enumerate() {
+            id_to_idx.insert(id, i);
+        }
+
+        let rooms = run.generated_rooms.get(usize::from(run.act_index) - 1);
+        let fur_coat = map.marked_coords_for(sts2_core::RelicId::FurCoat);
+        let has_spoils = run
+            .master_deck
+            .iter()
+            .any(|c| c.card_id == sts2_core::cards::CardId::SpoilsMap);
+        let start_id = map.start;
+        let start_coord = map.start.map(|id| map.points[usize::from(id)].coord);
+
+        let mut refs: Vec<String> = Vec::with_capacity(n);
+        for &id in &ordered {
+            let coord = map.points[usize::from(id)].coord;
+            refs.push(format!("map:{}:{}", coord.col, coord.row));
+        }
+
+        let mut base_entities = Vec::with_capacity(n);
+        let mut relations = Vec::new();
+        let mut children = vec![Vec::<usize>::new(); n];
+        let mut parents = vec![Vec::<usize>::new(); n];
+        let mut in_deg = vec![0usize; n];
+        let mut out_deg = vec![0usize; n];
+        let mut self_flags = Vec::with_capacity(n);
+        let mut point_types = Vec::with_capacity(n);
+        let mut act_boss: Vec<Option<String>> = vec![None; n];
+
+        for (u, &id) in ordered.iter().enumerate() {
+            let point = &map.points[usize::from(id)];
+            let coord = point.coord;
+            let mut node = Map::with_capacity(16);
+            node.insert("ref".into(), Value::from(refs[u].clone()));
+            node.insert("entity_type".into(), Value::from("map_node"));
+            node.insert("content_id".into(), Value::from(format!("{:?}", point.point_type)));
+            node.insert("floor".into(), Value::from(coord.row));
+            node.insert("col".into(), Value::from(coord.col));
+            node.insert("current".into(), Value::from(false));
+            node.insert("visited".into(), Value::from(false));
+            node.insert(
+                "quest_marker".into(),
+                Value::from(
+                    !map.restored
+                        && (fur_coat.contains(&coord)
+                            || has_spoils && run.spoils_quest_coord == Some(coord)),
+                ),
+            );
+            let boss = if Some(id) == map.boss {
+                rooms.map(|r| r.boss_id)
+            } else if Some(id) == map.second_boss {
+                rooms.and_then(|r| r.second_boss_id)
+            } else {
+                None
+            };
+            if let Some(encounter) = boss {
+                let enc = format!("ENCOUNTER.{encounter}");
+                if point.point_type == sts2_core::map::MapPointType::Boss {
+                    act_boss[u] = Some(enc.clone());
+                }
+                node.insert("encounter".into(), Value::from(enc));
+            }
+            base_entities.push(node);
+            point_types.push(point.point_type);
+            self_flags.push(point_type_flags(point.point_type));
+
+            for &child in &point.children {
+                let dest = map.points[usize::from(child)].coord;
+                if special.contains(&Some(child)) || map.grid.get(&dest) == Some(&child) {
+                    if let Some(&v) = id_to_idx.get(&child) {
+                        relations.push((refs[u].clone(), refs[v].clone(), "map_edge".to_owned()));
+                        if u != v {
+                            children[u].push(v);
+                            parents[v].push(u);
+                            out_deg[u] += 1;
+                            in_deg[v] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut queue = std::collections::VecDeque::new();
+        for u in 0..n {
+            if out_deg[u] == 0 {
+                queue.push_back(u);
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        while let Some(u) = queue.pop_front() {
+            order.push(u);
+            for &p in &parents[u] {
+                out_deg[p] -= 1;
+                if out_deg[p] == 0 {
+                    queue.push_back(p);
+                }
+            }
+        }
+        if order.len() < n {
+            let mut seen = vec![false; n];
+            for &u in &order {
+                seen[u] = true;
+            }
+            for u in 0..n {
+                if !seen[u] {
+                    order.push(u);
+                }
+            }
+        }
+
+        let mut floors_to_boss = vec![0u32; n];
+        let mut min_counts = vec![[0u32; 5]; n];
+        let mut max_counts = vec![[0u32; 5]; n];
+
+        for &u in &order {
+            if children[u].is_empty() {
+                continue;
+            }
+            let mut best_floors = 0u32;
+            let mut lo = [u32::MAX; 5];
+            let mut hi = [0u32; 5];
+            for &v in &children[u] {
+                best_floors = best_floors.max(1 + floors_to_boss[v]);
+                for k in 0..5 {
+                    lo[k] = lo[k].min(self_flags[v][k] + min_counts[v][k]);
+                    hi[k] = hi[k].max(self_flags[v][k] + max_counts[v][k]);
+                }
+                if act_boss[u].is_none() {
+                    act_boss[u] = act_boss[v].clone();
+                }
+            }
+            floors_to_boss[u] = best_floors;
+            min_counts[u] = lo;
+            max_counts[u] = hi;
+        }
+
+        for u in 0..n {
+            insert_dp_fields(
+                &mut base_entities[u],
+                floors_to_boss[u],
+                min_counts[u],
+                max_counts[u],
+            );
+        }
+
+        let mut coord_to_u: HashMap<sts2_core::map::MapCoord, usize> = HashMap::with_capacity(n);
+        let mut row_nodes: HashMap<i32, Vec<usize>> = HashMap::new();
+        let mut is_grid_live = vec![false; n];
+        let mut coords = Vec::with_capacity(n);
+        for (u, &id) in ordered.iter().enumerate() {
+            let coord = map.points[usize::from(id)].coord;
+            coords.push(coord);
+            coord_to_u.insert(coord, u);
+            let live = map.grid.get(&coord) == Some(&id);
+            is_grid_live[u] = live;
+            if live {
+                row_nodes.entry(coord.row).or_default().push(u);
+            }
+        }
+        let can_fly_from = |u: usize| -> bool {
+            Some(ordered[u]) != start_id
+                && is_grid_live[u]
+                && row_nodes.contains_key(&(coords[u].row + 1))
+        };
+
+        // Multi-layer reverse DP over remaining WingedBoots uses (layer 0 reuses the base DAG DP).
+        let mut dp_floors: Vec<Vec<u32>> = Vec::with_capacity(boots_remaining + 1);
+        let mut dp_min: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
+        let mut dp_max: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
+        let mut dp_boss: Vec<Vec<Option<String>>> = Vec::with_capacity(boots_remaining + 1);
+        dp_floors.push(floors_to_boss);
+        dp_min.push(min_counts);
+        dp_max.push(max_counts);
+        dp_boss.push(act_boss);
+
+        if boots_remaining > 0 {
+            let mut row_desc: Vec<usize> = (0..n).collect();
+            row_desc.sort_by(|&a, &b| coords[b].row.cmp(&coords[a].row).then(a.cmp(&b)));
+            for b in 1..=boots_remaining {
+                let mut f_layer = dp_floors[b - 1].clone();
+                let mut lo_layer = dp_min[b - 1].clone();
+                let mut hi_layer = dp_max[b - 1].clone();
+                let mut boss_layer = dp_boss[b - 1].clone();
+                for &u in &row_desc {
+                    let mut best_floors = 0u32;
+                    let mut lo = [u32::MAX; 5];
+                    let mut hi = [0u32; 5];
+                    let mut boss = boss_layer[u].clone();
+                    let mut has_edge = false;
+                    for &v in &children[u] {
+                        has_edge = true;
+                        best_floors = best_floors.max(1 + f_layer[v]);
+                        for k in 0..5 {
+                            lo[k] = lo[k].min(self_flags[v][k] + lo_layer[v][k]);
+                            hi[k] = hi[k].max(self_flags[v][k] + hi_layer[v][k]);
+                        }
+                        if boss.is_none() {
+                            boss = boss_layer[v].clone();
+                        }
+                    }
+                    if can_fly_from(u) {
+                        if let Some(next_row) = row_nodes.get(&(coords[u].row + 1)) {
+                            for &v in next_row {
+                                if children[u].contains(&v) {
+                                    continue;
+                                }
+                                has_edge = true;
+                                best_floors = best_floors.max(1 + dp_floors[b - 1][v]);
+                                for k in 0..5 {
+                                    lo[k] = lo[k].min(self_flags[v][k] + dp_min[b - 1][v][k]);
+                                    hi[k] = hi[k].max(self_flags[v][k] + dp_max[b - 1][v][k]);
+                                }
+                                if boss.is_none() {
+                                    boss = dp_boss[b - 1][v].clone();
+                                }
+                            }
+                        }
+                    }
+                    if has_edge {
+                        f_layer[u] = best_floors;
+                        lo_layer[u] = lo;
+                        hi_layer[u] = hi;
+                        boss_layer[u] = boss;
+                    }
+                }
+                dp_floors.push(f_layer);
+                dp_min.push(lo_layer);
+                dp_max.push(hi_layer);
+                dp_boss.push(boss_layer);
+            }
+        }
+
+        Arc::new(Self {
+            boots_remaining,
+            base_entities,
+            relations,
+            ordered,
+            coords,
+            coord_to_u,
+            point_types,
+            children,
+            in_deg,
+            self_flags,
+            is_grid_live,
+            row_nodes,
+            start_id,
+            start_coord,
+            dp_floors,
+            dp_min,
+            dp_max,
+            dp_boss,
+        })
+    }
+}
+
 pub struct StaticMap {
     pub unique_id: u64,
-    pub identity_id: u64,
-    pub entities_maps: Vec<Map<String, Value>>,
-    pub relations: Vec<(String, String, String)>,
+    pub topology: Arc<ActMapTopology>,
+    pub current_idx: Option<usize>,
+    pub visited: Vec<bool>,
     pub summary: Option<Map<String, Value>>,
     pub reachable: Arc<Vec<bool>>,
     pub macro_summary: (u32, u32, u32, u32),
 }
 
-/// Training supervision only. Keep instance IDs outside the public observation.
-#[derive(Default)]
-pub struct EnemyEvidence {
-    pub encounter: u64,
-    pub active: Vec<u32>,
-    pub removed: Vec<u32>,
-}
+impl StaticMap {
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.topology.base_entities.len()
+    }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.topology.base_entities.is_empty()
+    }
+
+    #[inline]
+    pub fn base_entities(&self) -> &[Map<String, Value>] {
+        &self.topology.base_entities
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_nodes(
+        unique_id: u64,
+        _identity_id: u64,
+        mut entities_maps: Vec<Map<String, Value>>,
+        relations: Vec<(String, String, String)>,
+        summary: Option<Map<String, Value>>,
+        reachable: Arc<Vec<bool>>,
+        macro_summary: (u32, u32, u32, u32),
+    ) -> Arc<Self> {
+        let mut current_idx = None;
+        let mut visited = Vec::with_capacity(entities_maps.len());
+        for (i, node) in entities_maps.iter_mut().enumerate() {
+            if node.get("current") == Some(&Value::Bool(true)) {
+                if current_idx.is_none() {
+                    current_idx = Some(i);
+                }
+                node.insert("current".into(), Value::from(false));
+            }
+            let is_vis = node.get("visited") == Some(&Value::Bool(true));
+            visited.push(is_vis);
+            if is_vis {
+                node.insert("visited".into(), Value::from(false));
+            }
+        }
+        let topology = ActMapTopology::from_test_nodes(entities_maps, relations);
+        Arc::new(Self {
+            unique_id,
+            topology,
+            current_idx,
+            visited,
+            summary,
+            reachable,
+            macro_summary,
+        })
+    }
+}
 
 fn static_entities(entities: &[Value]) -> Vec<Map<String, Value>> {
     entities
@@ -89,303 +494,54 @@ fn insert_dp_fields(
 #[cfg(test)]
 fn build_static_map_from_run(
     run: &sts2_core::runstate::RunState,
-    identity_id: u64,
+    _identity_id: u64,
 ) -> Arc<StaticMap> {
-    build_static_map_from_run_with_legal(run, identity_id, None)
+    let topo = ActMapTopology::build(run);
+    build_static_map_from_topology(&topo, run, None)
 }
 
-fn build_static_map_from_run_with_legal(
+fn build_static_map_from_topology(
+    topo: &Arc<ActMapTopology>,
     run: &sts2_core::runstate::RunState,
-    identity_id: u64,
     legal_first_hop: Option<&[sts2_core::map::MapCoord]>,
 ) -> Arc<StaticMap> {
-    let Some(map) = run.current_act_map.as_ref() else {
-        let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
-        return Arc::new(StaticMap {
-            unique_id,
-            identity_id,
-            entities_maps: Vec::new(),
-            relations: Vec::new(),
-            summary: None,
-            reachable: Arc::new(Vec::new()),
-            macro_summary: (0, 0, 0, 0),
-        });
-    };
-    let special = [map.start, map.boss, map.second_boss];
-    let ordered: Vec<u16> = map
-        .grid
-        .values()
-        .copied()
-        .filter(|id| !special.contains(&Some(*id)))
-        .chain(special.into_iter().flatten())
-        .collect();
-    let n = ordered.len();
+    let n = topo.base_entities.len();
     if n == 0 {
         let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
         return Arc::new(StaticMap {
             unique_id,
-            identity_id,
-            entities_maps: Vec::new(),
-            relations: Vec::new(),
+            topology: Arc::clone(topo),
+            current_idx: None,
+            visited: Vec::new(),
             summary: None,
             reachable: Arc::new(Vec::new()),
             macro_summary: (0, 0, 0, 0),
         });
     }
 
-    let mut id_to_idx: HashMap<u16, usize> = HashMap::with_capacity(n);
-    for (i, &id) in ordered.iter().enumerate() {
-        id_to_idx.insert(id, i);
-    }
-
-    let rooms = run.generated_rooms.get(usize::from(run.act_index) - 1);
-    let fur_coat = map.marked_coords_for(sts2_core::RelicId::FurCoat);
-    let has_spoils = run
-        .master_deck
-        .iter()
-        .any(|c| c.card_id == sts2_core::cards::CardId::SpoilsMap);
-    let start = map.start.map(|id| map.points[usize::from(id)].coord);
     let entered = run.act_index == 1 || run.act_floor > 0;
     let current = run
         .current_room
         .and_then(|r| r.map_coord)
         .or_else(|| run.visited_map_coords.last().copied())
-        .or_else(|| entered.then_some(start).flatten());
+        .or_else(|| entered.then_some(topo.start_coord).flatten());
+    let origin_idx = current.and_then(|coord| topo.coord_to_u.get(&coord).copied());
 
-    let mut refs: Vec<String> = Vec::with_capacity(n);
-    for &id in &ordered {
-        let coord = map.points[usize::from(id)].coord;
-        refs.push(format!("map:{}:{}", coord.col, coord.row));
-    }
-
-    let mut entities_maps = Vec::with_capacity(n);
-    let mut relations = Vec::new();
-    let mut children = vec![Vec::<usize>::new(); n];
-    let mut parents = vec![Vec::<usize>::new(); n];
-    let mut in_deg = vec![0usize; n];
-    let mut out_deg = vec![0usize; n];
-    let mut self_flags = Vec::with_capacity(n);
-    let mut act_boss: Vec<Option<String>> = vec![None; n];
-    let mut origin_idx: Option<usize> = None;
-
-    for (u, &id) in ordered.iter().enumerate() {
-        let point = &map.points[usize::from(id)];
-        let coord = point.coord;
-        let is_current = current == Some(coord);
-        if is_current && origin_idx.is_none() {
-            origin_idx = Some(u);
-        }
-        let mut node = Map::with_capacity(16);
-        node.insert("ref".into(), Value::from(refs[u].clone()));
-        node.insert("entity_type".into(), Value::from("map_node"));
-        node.insert("content_id".into(), Value::from(format!("{:?}", point.point_type)));
-        node.insert("floor".into(), Value::from(coord.row));
-        node.insert("col".into(), Value::from(coord.col));
-        node.insert("current".into(), Value::from(is_current));
-        node.insert(
-            "visited".into(),
-            Value::from((entered && start == Some(coord)) || run.visited_map_coords.contains(&coord)),
-        );
-        node.insert(
-            "quest_marker".into(),
-            Value::from(
-                !map.restored
-                    && (fur_coat.contains(&coord)
-                        || has_spoils && run.spoils_quest_coord == Some(coord)),
-            ),
-        );
-        let boss = if Some(id) == map.boss {
-            rooms.map(|r| r.boss_id)
-        } else if Some(id) == map.second_boss {
-            rooms.and_then(|r| r.second_boss_id)
-        } else {
-            None
-        };
-        if let Some(encounter) = boss {
-            let enc = format!("ENCOUNTER.{encounter}");
-            if point.point_type == sts2_core::map::MapPointType::Boss {
-                act_boss[u] = Some(enc.clone());
-            }
-            node.insert("encounter".into(), Value::from(enc));
-        }
-        entities_maps.push(node);
-        self_flags.push(point_type_flags(point.point_type));
-
-        for &child in &point.children {
-            let dest = map.points[usize::from(child)].coord;
-            if special.contains(&Some(child)) || map.grid.get(&dest) == Some(&child) {
-                if let Some(&v) = id_to_idx.get(&child) {
-                    relations.push((refs[u].clone(), refs[v].clone(), "map_edge".to_owned()));
-                    if u != v {
-                        children[u].push(v);
-                        parents[v].push(u);
-                        out_deg[u] += 1;
-                        in_deg[v] += 1;
-                    }
-                }
+    let mut visited = vec![false; n];
+    if entered {
+        if let Some(sc) = topo.start_coord {
+            if let Some(&u) = topo.coord_to_u.get(&sc) {
+                visited[u] = true;
             }
         }
     }
-
-    let mut queue = std::collections::VecDeque::new();
-    for u in 0..n {
-        if out_deg[u] == 0 {
-            queue.push_back(u);
-        }
-    }
-    let mut order = Vec::with_capacity(n);
-    while let Some(u) = queue.pop_front() {
-        order.push(u);
-        for &p in &parents[u] {
-            out_deg[p] -= 1;
-            if out_deg[p] == 0 {
-                queue.push_back(p);
-            }
-        }
-    }
-    if order.len() < n {
-        let mut seen = vec![false; n];
-        for &u in &order {
-            seen[u] = true;
-        }
-        for u in 0..n {
-            if !seen[u] {
-                order.push(u);
-            }
+    for &coord in &run.visited_map_coords {
+        if let Some(&u) = topo.coord_to_u.get(&coord) {
+            visited[u] = true;
         }
     }
 
-    let mut floors_to_boss = vec![0u32; n];
-    let mut min_counts = vec![[0u32; 5]; n];
-    let mut max_counts = vec![[0u32; 5]; n];
-
-    for &u in &order {
-        if children[u].is_empty() {
-            continue;
-        }
-        let mut best_floors = 0u32;
-        let mut lo = [u32::MAX; 5];
-        let mut hi = [0u32; 5];
-        for &v in &children[u] {
-            best_floors = best_floors.max(1 + floors_to_boss[v]);
-            for k in 0..5 {
-                lo[k] = lo[k].min(self_flags[v][k] + min_counts[v][k]);
-                hi[k] = hi[k].max(self_flags[v][k] + max_counts[v][k]);
-            }
-            if act_boss[u].is_none() {
-                act_boss[u] = act_boss[v].clone();
-            }
-        }
-        floors_to_boss[u] = best_floors;
-        min_counts[u] = lo;
-        max_counts[u] = hi;
-    }
-
-    for u in 0..n {
-        insert_dp_fields(
-            &mut entities_maps[u],
-            floors_to_boss[u],
-            min_counts[u],
-            max_counts[u],
-        );
-    }
-
-    // WingedBoots off-path travel: while uses remain, any mid-map grid-live node can jump to any
-    // grid-live node in row + 1 (consuming 1 use if not a connected child).
-    let boots_remaining: usize = if run.owns_active_relic(sts2_core::RelicId::WingedBoots) {
-        sts2_core::runstate::RunState::WINGED_BOOTS_MAX_USES
-            .saturating_sub(run.winged_boots_off_path_used) as usize
-    } else {
-        0
-    };
-    let mut coord_to_u: HashMap<sts2_core::map::MapCoord, usize> = HashMap::with_capacity(n);
-    let mut row_nodes: HashMap<i32, Vec<usize>> = HashMap::new();
-    let mut is_grid_live = vec![false; n];
-    let mut coords = Vec::with_capacity(n);
-    for (u, &id) in ordered.iter().enumerate() {
-        let coord = map.points[usize::from(id)].coord;
-        coords.push(coord);
-        coord_to_u.insert(coord, u);
-        let live = map.grid.get(&coord) == Some(&id);
-        is_grid_live[u] = live;
-        if live {
-            row_nodes.entry(coord.row).or_default().push(u);
-        }
-    }
-    let can_fly_from = |u: usize| -> bool {
-        Some(ordered[u]) != map.start
-            && is_grid_live[u]
-            && row_nodes.contains_key(&(coords[u].row + 1))
-    };
-
-    // Multi-layer reverse DP over remaining WingedBoots uses (layer 0 reuses the base DAG DP).
-    let mut dp_floors: Vec<Vec<u32>> = Vec::with_capacity(boots_remaining + 1);
-    let mut dp_min: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
-    let mut dp_max: Vec<Vec<[u32; 5]>> = Vec::with_capacity(boots_remaining + 1);
-    let mut dp_boss: Vec<Vec<Option<String>>> = Vec::with_capacity(boots_remaining + 1);
-    dp_floors.push(floors_to_boss);
-    dp_min.push(min_counts);
-    dp_max.push(max_counts);
-    dp_boss.push(act_boss);
-
-    if boots_remaining > 0 {
-        // Order nodes by descending floor so row + 1 is always resolved before row.
-        let mut row_desc: Vec<usize> = (0..n).collect();
-        row_desc.sort_by(|&a, &b| coords[b].row.cmp(&coords[a].row).then(a.cmp(&b)));
-        for b in 1..=boots_remaining {
-            let mut f_layer = dp_floors[b - 1].clone();
-            let mut lo_layer = dp_min[b - 1].clone();
-            let mut hi_layer = dp_max[b - 1].clone();
-            let mut boss_layer = dp_boss[b - 1].clone();
-            for &u in &row_desc {
-                let mut best_floors = 0u32;
-                let mut lo = [u32::MAX; 5];
-                let mut hi = [0u32; 5];
-                let mut boss = boss_layer[u].clone();
-                let mut has_edge = false;
-                for &v in &children[u] {
-                    has_edge = true;
-                    best_floors = best_floors.max(1 + f_layer[v]);
-                    for k in 0..5 {
-                        lo[k] = lo[k].min(self_flags[v][k] + lo_layer[v][k]);
-                        hi[k] = hi[k].max(self_flags[v][k] + hi_layer[v][k]);
-                    }
-                    if boss.is_none() {
-                        boss = boss_layer[v].clone();
-                    }
-                }
-                if can_fly_from(u) {
-                    if let Some(next_row) = row_nodes.get(&(coords[u].row + 1)) {
-                        for &v in next_row {
-                            if children[u].contains(&v) {
-                                continue;
-                            }
-                            has_edge = true;
-                            best_floors = best_floors.max(1 + dp_floors[b - 1][v]);
-                            for k in 0..5 {
-                                lo[k] = lo[k].min(self_flags[v][k] + dp_min[b - 1][v][k]);
-                                hi[k] = hi[k].max(self_flags[v][k] + dp_max[b - 1][v][k]);
-                            }
-                            if boss.is_none() {
-                                boss = dp_boss[b - 1][v].clone();
-                            }
-                        }
-                    }
-                }
-                if has_edge {
-                    f_layer[u] = best_floors;
-                    lo_layer[u] = lo;
-                    hi_layer[u] = hi;
-                    boss_layer[u] = boss;
-                }
-            }
-            dp_floors.push(f_layer);
-            dp_min.push(lo_layer);
-            dp_max.push(hi_layer);
-            dp_boss.push(boss_layer);
-        }
-    }
-
+    let boots_remaining = topo.boots_remaining;
     let mut summary = Map::new();
     summary.insert("entity_type".into(), Value::from("map_summary"));
     summary.insert("ref".into(), Value::from("map_summary"));
@@ -397,10 +553,10 @@ fn build_static_map_from_run_with_legal(
         let mut first_hops: Vec<(usize, usize)> = Vec::new();
         if let Some(legal_coords) = legal_first_hop {
             for &coord in legal_coords {
-                let Some(&v) = coord_to_u.get(&coord) else {
+                let Some(&v) = topo.coord_to_u.get(&coord) else {
                     continue;
                 };
-                let rem_after = if children[origin].contains(&v) {
+                let rem_after = if topo.children[origin].contains(&v) {
                     boots_remaining
                 } else {
                     boots_remaining.saturating_sub(1)
@@ -410,13 +566,13 @@ fn build_static_map_from_run_with_legal(
                 }
             }
         } else {
-            for &v in &children[origin] {
+            for &v in &topo.children[origin] {
                 first_hops.push((v, boots_remaining));
             }
-            if boots_remaining > 0 && can_fly_from(origin) {
-                if let Some(next_row) = row_nodes.get(&(coords[origin].row + 1)) {
+            if boots_remaining > 0 && topo.can_fly_from(origin) {
+                if let Some(next_row) = topo.row_nodes.get(&(topo.coords[origin].row + 1)) {
                     for &v in next_row {
-                        if !children[origin].contains(&v) {
+                        if !topo.children[origin].contains(&v) {
                             first_hops.push((v, boots_remaining - 1));
                         }
                     }
@@ -425,29 +581,29 @@ fn build_static_map_from_run_with_legal(
         }
 
         if first_hops.is_empty() {
-            summary_floors_to_boss = dp_floors[boots_remaining][origin];
+            summary_floors_to_boss = topo.dp_floors[boots_remaining][origin];
             insert_dp_fields(
                 &mut summary,
-                dp_floors[boots_remaining][origin],
-                dp_min[boots_remaining][origin],
-                dp_max[boots_remaining][origin],
+                topo.dp_floors[boots_remaining][origin],
+                topo.dp_min[boots_remaining][origin],
+                topo.dp_max[boots_remaining][origin],
             );
-            if let Some(boss) = &dp_boss[boots_remaining][origin] {
+            if let Some(boss) = &topo.dp_boss[boots_remaining][origin] {
                 summary.insert("encounter".into(), Value::from(boss.as_str()));
             }
         } else {
             let mut best_floors = 0u32;
             let mut lo = [u32::MAX; 5];
             let mut hi = [0u32; 5];
-            let mut boss_id = dp_boss[boots_remaining][origin].clone();
+            let mut boss_id = topo.dp_boss[boots_remaining][origin].clone();
             for &(v, rem_after) in &first_hops {
-                best_floors = best_floors.max(1 + dp_floors[rem_after][v]);
+                best_floors = best_floors.max(1 + topo.dp_floors[rem_after][v]);
                 for k in 0..5 {
-                    lo[k] = lo[k].min(self_flags[v][k] + dp_min[rem_after][v][k]);
-                    hi[k] = hi[k].max(self_flags[v][k] + dp_max[rem_after][v][k]);
+                    lo[k] = lo[k].min(topo.self_flags[v][k] + topo.dp_min[rem_after][v][k]);
+                    hi[k] = hi[k].max(topo.self_flags[v][k] + topo.dp_max[rem_after][v][k]);
                 }
                 if boss_id.is_none() {
-                    boss_id = dp_boss[rem_after][v].clone();
+                    boss_id = topo.dp_boss[rem_after][v].clone();
                 }
                 if !visited_state[v][rem_after] {
                     visited_state[v][rem_after] = true;
@@ -460,11 +616,11 @@ fn build_static_map_from_run_with_legal(
                 summary.insert("encounter".into(), Value::from(boss));
             }
         }
-        if let Some(floor) = entities_maps[origin].get("floor") {
+        if let Some(floor) = topo.base_entities[origin].get("floor") {
             summary.insert("floor".into(), floor.clone());
         }
     } else {
-        let roots: Vec<usize> = (0..n).filter(|&u| in_deg[u] == 0).collect();
+        let roots: Vec<usize> = (0..n).filter(|&u| topo.in_deg[u] == 0).collect();
         let candidates: Vec<usize> = if roots.is_empty() {
             (0..n).collect()
         } else {
@@ -475,13 +631,13 @@ fn build_static_map_from_run_with_legal(
         let mut hi = [0u32; 5];
         let mut boss_id: Option<String> = None;
         for &r in &candidates {
-            best_floors = best_floors.max(dp_floors[boots_remaining][r]);
+            best_floors = best_floors.max(topo.dp_floors[boots_remaining][r]);
             for k in 0..5 {
-                lo[k] = lo[k].min(self_flags[r][k] + dp_min[boots_remaining][r][k]);
-                hi[k] = hi[k].max(self_flags[r][k] + dp_max[boots_remaining][r][k]);
+                lo[k] = lo[k].min(topo.self_flags[r][k] + topo.dp_min[boots_remaining][r][k]);
+                hi[k] = hi[k].max(topo.self_flags[r][k] + topo.dp_max[boots_remaining][r][k]);
             }
             if boss_id.is_none() {
-                boss_id = dp_boss[boots_remaining][r].clone();
+                boss_id = topo.dp_boss[boots_remaining][r].clone();
             }
             if !visited_state[r][boots_remaining] {
                 visited_state[r][boots_remaining] = true;
@@ -495,16 +651,16 @@ fn build_static_map_from_run_with_legal(
         }
     }
     while let Some((u, rem)) = bfs.pop_front() {
-        for &v in &children[u] {
+        for &v in &topo.children[u] {
             if !visited_state[v][rem] {
                 visited_state[v][rem] = true;
                 bfs.push_back((v, rem));
             }
         }
-        if rem > 0 && can_fly_from(u) {
-            if let Some(next_row) = row_nodes.get(&(coords[u].row + 1)) {
+        if rem > 0 && topo.can_fly_from(u) {
+            if let Some(next_row) = topo.row_nodes.get(&(topo.coords[u].row + 1)) {
                 for &v in next_row {
-                    if !children[u].contains(&v) && !visited_state[v][rem - 1] {
+                    if !topo.children[u].contains(&v) && !visited_state[v][rem - 1] {
                         visited_state[v][rem - 1] = true;
                         bfs.push_back((v, rem - 1));
                     }
@@ -519,16 +675,15 @@ fn build_static_map_from_run_with_legal(
     let mut reachable_elites = 0u32;
     let mut reachable_rests = 0u32;
     let mut reachable_shops = 0u32;
-    for (u, &id) in ordered.iter().enumerate() {
+    for u in 0..n {
         if !reachable[u] {
             continue;
         }
-        let coord = map.points[usize::from(id)].coord;
-        if run.visited_map_coords.contains(&coord) {
+        if run.visited_map_coords.contains(&topo.coords[u]) {
             reachable[u] = false;
             continue;
         }
-        match map.points[usize::from(id)].point_type {
+        match topo.point_types[u] {
             sts2_core::map::MapPointType::Elite => reachable_elites += 1,
             sts2_core::map::MapPointType::RestSite => reachable_rests += 1,
             sts2_core::map::MapPointType::Shop => reachable_shops += 1,
@@ -538,9 +693,9 @@ fn build_static_map_from_run_with_legal(
 
     Arc::new(StaticMap {
         unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
-        identity_id,
-        entities_maps,
-        relations,
+        topology: Arc::clone(topo),
+        current_idx: origin_idx,
+        visited,
         summary: Some(summary),
         reachable: Arc::new(reachable),
         macro_summary: (
@@ -560,8 +715,6 @@ pub struct NativeTrainingEngine {
     // DecisionGate fields
     pub version: u64,
     pub decisions: u64,
-    pub encounters: u64,
-    pub encounter_base: u64,
     pub initialization: Option<String>,
     pub ascension: u8,
     pub episode_id: String,
@@ -572,6 +725,8 @@ pub struct NativeTrainingEngine {
     deck_ver: Option<u64>,
     deck_cache: Option<DeckSnapshot>,
     deck_static: Option<Arc<StaticDeck>>,
+    map_topo_ver: Option<u64>,
+    map_topo: Option<Arc<ActMapTopology>>,
     map_ver: Option<u64>,
     map_static: Option<Arc<StaticMap>>,
     future_ver: Option<u64>,
@@ -586,8 +741,6 @@ impl NativeTrainingEngine {
             privileged,
             version: 0,
             decisions: 0,
-            encounters: 0,
-            encounter_base: 0,
             initialization: None,
             ascension: 10,
             episode_id: String::new(),
@@ -597,6 +750,8 @@ impl NativeTrainingEngine {
             deck_ver: None,
             deck_cache: None,
             deck_static: None,
+            map_topo_ver: None,
+            map_topo: None,
             map_ver: None,
             map_static: None,
             future_ver: None,
@@ -608,34 +763,10 @@ impl NativeTrainingEngine {
         self.ascension = ascension;
         let n = EPISODE_COUNTER.fetch_add(1, Ordering::Relaxed);
         self.episode_id = format!("nativeep{n:024x}");
-        self.encounter_base = self.encounters;
         self.version += 1;
         self.cleared_act3_first_boss = false;
         self.training_candidates = None;
     }
-
-    fn enemy_evidence(&self) -> EnemyEvidence {
-        // Exactly the projection used by actors_public::public_creatures.
-        // A retained corpse (e.g. Illusion) still occupies a public position.
-        let mut enemies = EnemyEvidence::default();
-        if let Some(combat) = self
-            .current
-            .as_ref()
-            .filter(|c| c.game.phase() == sts2_core::Phase::Combat)
-            .and_then(|c| c.game.combat.as_ref())
-        {
-            enemies.encounter = self.encounters;
-            for &uid in &combat.enemy_uids {
-                if combat.is_removed_corpse(uid) {
-                    enemies.removed.push(uid.0.get());
-                } else {
-                    enemies.active.push(uid.0.get());
-                }
-            }
-        }
-        enemies
-    }
-
 }
 
 pub(crate) fn automatic(candidates: &[Candidate]) -> bool {
@@ -647,12 +778,9 @@ pub(crate) enum TrainingStep {
     Observed(TrainingObservation),
 }
 
-/// Only uninterrupted visibility, progress and execution evidence cross an
-/// automatic boundary. Moving on the same Act map preserves `map_identity`.
+/// Only progress and execution evidence cross an automatic boundary.
 pub(crate) struct ForcedStep {
     pub progress: StepProgress,
-    pub map_identity: Option<u64>,
-    pub enemies: EnemyEvidence,
     pub candidates: Arc<Vec<Candidate>>,
 }
 
@@ -693,7 +821,6 @@ pub(crate) struct TrainingObservation {
     pub relations: Vec<TypedRelation>,
     pub selection: Value,
     pub candidates: Arc<Vec<Candidate>>,
-    pub enemies: EnemyEvidence,
     pub deck: Option<Arc<StaticDeck>>,
     pub map: Option<Arc<StaticMap>>,
     pub deck_insert_pos: usize,
@@ -742,19 +869,10 @@ impl NativeTrainingEngine {
         self.training_observation(progress)
     }
 
-    fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
+    pub(crate) fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
         if progress.boss_act == Some(3) || campaign.game.run_state.at_second_boss_point() {
             self.cleared_act3_first_boss = true;
-        }
-        for m in &campaign.game.emitted_milestones {
-            match *m {
-                sts2_core::run_manager::RunMilestone::Begin { number, .. }
-                | sts2_core::run_manager::RunMilestone::Win { number, .. } => {
-                    self.encounters = self.encounters.max(self.encounter_base + u64::from(number));
-                }
-                sts2_core::run_manager::RunMilestone::Terminal { .. } => {}
-            }
         }
         if campaign.game.phase() == sts2_core::Phase::RunOver {
             let victory = campaign.game.run_state.player_won;
@@ -802,30 +920,18 @@ impl NativeTrainingEngine {
         let (candidates, selection, index) =
             training_candidates(&decision, deck, &piles, active_combat)?;
         let candidates = Arc::new(candidates);
-        let mut enemies = self.enemy_evidence();
         if automatic(&candidates) {
-            if let Some(combat) = &campaign.game.combat {
-                // public_rows skips a dangling uid even if not marked removed.
-                enemies
-                    .active
-                    .retain(|&uid| combat.creatures.iter().any(|e| e.id.get() == uid));
-            }
-            let map_identity = (!in_combat
-                && campaign
-                    .game
-                    .run_state
-                    .current_act_map
-                    .as_ref()
-                    .is_some_and(|m| !m.points.is_empty()))
-            .then_some(versions.map_identity);
             self.decisions += 1;
             self.training_candidates = Some(candidates.clone());
             return Ok(TrainingStep::Forced(ForcedStep {
                 progress,
-                map_identity,
-                enemies,
                 candidates,
             }));
+        }
+        if self.map_topo_ver != Some(versions.map_topology) {
+            self.map_topo = Some(ActMapTopology::build(&campaign.game.run_state));
+            self.map_topo_ver = Some(versions.map_topology);
+            self.map_ver = None;
         }
         if self.map_ver != Some(versions.map) {
             let legal_hops: Vec<sts2_core::map::MapCoord> = if decision.phase == "map" {
@@ -842,9 +948,9 @@ impl NativeTrainingEngine {
             } else {
                 Vec::new()
             };
-            self.map_static = Some(build_static_map_from_run_with_legal(
+            self.map_static = Some(build_static_map_from_topology(
+                self.map_topo.as_ref().unwrap(),
                 &campaign.game.run_state,
-                versions.map_identity,
                 (!legal_hops.is_empty()).then_some(legal_hops.as_slice()),
             ));
             self.map_ver = Some(versions.map);
@@ -857,7 +963,6 @@ impl NativeTrainingEngine {
             cleared_act3_first_boss,
             in_combat,
             scene_kind,
-            enemies,
             deck: self.deck_static.clone(),
             map: self.map_static.clone(),
             deck_insert_pos: 1,
@@ -1084,7 +1189,7 @@ mod training_tests {
             coord_to_idx.insert((coord.col, coord.row), idx);
         }
         let mut memo = HashMap::new();
-        for node in &sm.entities_maps {
+        for node in sm.base_entities() {
             let col = node["col"].as_i64().unwrap() as i32;
             let floor = node["floor"].as_i64().unwrap() as i32;
             let idx = coord_to_idx[&(col, floor)];
@@ -1138,14 +1243,16 @@ mod training_tests {
 
         let sm = build_static_map_from_run(run, 1);
         let by_ref = |r: &str| {
-            sm.entities_maps
+            sm.base_entities()
                 .iter()
-                .find(|e| e.get("ref").and_then(Value::as_str) == Some(r))
+                .enumerate()
+                .find(|(_, e)| e.get("ref").and_then(Value::as_str) == Some(r))
                 .unwrap_or_else(|| panic!("missing map node {r}"))
         };
 
-        let root_node = by_ref("map:0:1");
-        assert_eq!(root_node["current"], true);
+        let (root_idx, root_node) = by_ref("map:0:1");
+        assert_eq!(sm.current_idx, Some(root_idx));
+        assert!(sm.visited[root_idx]);
         assert_eq!(root_node["floors_to_boss"], 4);
         assert_eq!(root_node["min_elites"], 0);
         assert_eq!(root_node["max_elites"], 1);
@@ -1158,7 +1265,7 @@ mod training_tests {
         assert_eq!(root_node["min_treasures"], 0);
         assert_eq!(root_node["max_treasures"], 1);
 
-        let elite_node = by_ref("map:0:2");
+        let (_, elite_node) = by_ref("map:0:2");
         assert_eq!(elite_node["floors_to_boss"], 2);
         assert_eq!(elite_node["min_rests"], 1);
         assert_eq!(elite_node["max_rests"], 1);
@@ -1752,7 +1859,7 @@ mod training_tests {
             let (_, reach_elites, _, reach_shops) = sm.macro_summary;
 
             // Check Critic hidden map pruning when all map nodes are hidden (combat scene simulation).
-            let n = sm.entities_maps.len();
+            let n = sm.len();
             let mut frame = Frame::default();
             frame.sections = vec![[0, 1], [3, n as u32]];
             frame.map_reachable = Some(Arc::clone(&sm.reachable));
@@ -1778,7 +1885,7 @@ mod training_tests {
                 .hidden_map_local_rows
                 .iter()
                 .map(|&local| {
-                    sm.entities_maps[local as usize]["ref"]
+                    sm.base_entities()[local as usize]["ref"]
                         .as_str()
                         .unwrap()
                         .to_owned()

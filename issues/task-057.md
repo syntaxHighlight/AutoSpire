@@ -1,7 +1,7 @@
 ---
 id: task-057
 title: Rust 原生引擎减法与热路径优化（去 Proof/layout_graph、消克隆、下沉打包）
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: []
@@ -33,9 +33,15 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] Rust 侧 `Settlement::Proof`、`pairs`/`removed` 列与 `CompiledLayout.layout_graph` 已完全移除，相关 `Frame`/`View` 列契约同步更新。
-- [ ] `next_turn_draw_count` 单测覆盖全部影响下回合抽牌的遗物与能力（含 `Pocketwatch`、`PaleBlueDot` 等），与原全量克隆推演结果 100% 等价且常规战斗步零 `CombatState::clone()`；敌招查表零堆 `String` 拼接。
-- [ ] 同一幕内连续切房时不变地图拓扑/DP 命中缓存不重跑，且 `current`/`visited` 编码结果与原实现逐字节等价。
-- [ ] `materialize_steps` 去除冗余 `after_layout` 及 `idx > 0` 的 `before_*` 包装；`sim_destroy` 在锁外异步回收。
-- [ ] `pack_static_into` 在任何写入前完成全容量预检并直接写入 `scene_experts` 路由；Rust 单通 Critic 打包产出与原 Python `plan_critic_anchors` + `pack_critic_batch` 数值等价。
-- [ ] Rust 构建与全量测试通过：`python3 vendor/spire-sim/tools/build_campaign.py --offline && python3 vendor/spire-sim/tools/build_campaign.py --test --offline`。
+- [x] Rust 侧 `Settlement::Proof`、`pairs`/`removed` 列与 `CompiledLayout.layout_graph` 已完全移除，相关 `Frame`/`View` 列契约同步更新。
+- [x] `next_turn_draw_count` 单测覆盖全部影响下回合抽牌的遗物与能力（含 `Pocketwatch`、`PaleBlueDot` 等），与原全量克隆推演结果 100% 等价且常规战斗步零 `CombatState::clone()`；敌招查表零堆 `String` 拼接。
+- [x] 同一幕内连续切房时不变地图拓扑/DP 命中缓存不重跑，且 `current`/`visited` 编码结果与原实现逐字节等价。
+- [x] `materialize_steps` 去除冗余 `after_layout` 及 `idx > 0` 的 `before_*` 包装；`sim_destroy` 在锁外异步回收。
+- [x] `pack_static_into` 在任何写入前完成全容量预检并直接写入 `scene_experts` 路由；Rust 单通 Critic 打包产出与原 Python `plan_critic_anchors` + `pack_critic_batch` 数值等价。
+- [x] Rust 构建与全量测试通过：`python3 vendor/spire-sim/tools/build_campaign.py --offline && python3 vendor/spire-sim/tools/build_campaign.py --test --offline`。
+
+## 验证证据
+
+- `python3 vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python" --offline`：0 warnings, release 构建通过。
+- `python3 vendor/spire-sim/tools/build_campaign.py --test --offline`：`spire-native` 106 passed + `energy_cost` 4 passed（0 failed）。
+- Python FFI 24 帧端到端验证：`pack_static_into` 溢出零污染与 `scene_experts` 写入、`materialize_steps` 8 元组、`pack_critic_batch_native` 与 `pack_actor_critic_batches_native` 全字段逐元素一致。
