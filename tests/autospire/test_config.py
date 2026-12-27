@@ -439,14 +439,14 @@ def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     assert config.evaluation.every_rounds == 128
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
-    assert config.rounds == 4096
+    assert config.rounds == 8192
     assert config.groups_per_round == 64 and config.group_size == 4
     assert config.rollout.concurrency == 256
     assert config.rollout.batch_size == 64
     assert config.rollout.work_limit == 131_072
-    assert config.rloo_options.ppo_epochs == 2
+    assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.02)
-    assert config.optimizer.learning_rate == pytest.approx(0.0006)
+    assert config.optimizer.learning_rate == pytest.approx(0.0009)
     assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.0)
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
@@ -615,11 +615,11 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     g4_v3 = parsed_trainings["rloo-64x4-g4-v3.yaml"]
     assert g4_v3.groups_per_round == 64
     assert g4_v3.group_size == 4
-    assert g4_v3.optimizer.learning_rate == pytest.approx(0.0006)
+    assert g4_v3.optimizer.learning_rate == pytest.approx(0.0009)
     assert g4_v3.adaptive_lr is not None
     assert g4_v3.adaptive_lr.enabled is True
     assert g4_v3.rloo_options.adaptive_lr == g4_v3.adaptive_lr
-    assert g4_v3.rloo_options.ppo_epochs == 2
+    assert g4_v3.rloo_options.ppo_epochs == 1
     assert g4_v3.rloo_options.target_kl == pytest.approx(0.02)
     assert g4_v3.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert g4_v3.rloo_options.combat_terminal_mix == pytest.approx(0.15)

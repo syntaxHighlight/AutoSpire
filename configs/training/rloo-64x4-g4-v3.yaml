@@ -1,15 +1,15 @@
 # 六角色共用策略训练 V3 主力配置（Colab G4 RTX PRO 6000 96G：精简核心旋钮 + 双环自适应 LR + 动态熵地板 + 步数自适应 GAE）
 extends: base.yaml
 
-rounds: 4096
+rounds: 8192
 groupsPerRound: 64
 groupSize: 4
 rolloutConcurrency: 256
 rolloutBatchWorkLimit: 131072
 
-learningRate: 0.0006
+learningRate: 0.0009
 adaptiveLr: true
-ppoEpochs: 2
+ppoEpochs: 1
 targetKl: 0.02
 combatPolicyShare: 0.65
 combatTerminalMix: 0.15
