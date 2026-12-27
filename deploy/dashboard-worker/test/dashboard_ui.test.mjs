@@ -991,3 +991,62 @@ test("cross-platform shortcut labels adapt to Mac vs Windows/Linux and wheel hel
   // Regular 2D trackpad pan preserves both axes
   assert.deepEqual({ ...ctx.resolveWheelPanDelta({ deltaX: 12, deltaY: -20, deltaMode: 0, shiftKey: false }) }, { dx: 12, dy: -20 });
 });
+
+test("V3 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, and distillation charts and configs", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+
+  // V3 charts exist with non-empty Chinese titles
+  const byKey = Object.fromEntries(DASHBOARD_CFG.charts.filter((c) => c.key).map((c) => [c.key, c]));
+  for (const key of [
+    "opt/lr_scale",
+    "opt/lr_cap",
+    "opt/desired_kl",
+    "signal/combat_entropy_target",
+    "signal/between_combat_entropy_target",
+    "critic/critic_q4_loss",
+    "critic/critic_q4_ev",
+    "critic/critic_q4_mc_ev",
+    "critic/effective_combat_lambda",
+    "distill/policy_kl",
+    "distill/combat_policy_kl",
+    "distill/between_combat_policy_kl",
+    "distill/critic_bce",
+    "distill/phase",
+  ]) {
+    assert.ok(byKey[key], `Expected V3 chart spec for ${key}`);
+    assert.ok(byKey[key].title && byKey[key].title.length >= 4, `Expected readable Chinese title for ${key}`);
+  }
+
+  // V3 config formatting & model preview localization
+  assert.equal(ctx.formatConfigValue(["combat", "card_select", "map", "meta"]), "战斗、局外选牌、地图选路、商店/篝火/事件");
+  assert.equal(
+    ctx.formatConfigValue({ desiredKl: 0.004, plateauPatience: 5 }),
+    "目标 KL 散度 0.004 / 平台期耐心评估次数 5",
+  );
+  assert.equal(ctx.modelPortLabel("act3_boss1_logit"), "三幕第一首领价值");
+  assert.equal(ctx.modelPortLabel("act3_boss2_logit"), "三幕第二首领价值");
+  assert.equal(ctx.modelNodeTitle("Entity FFN"), "实体前馈变换");
+
+  // Command+K search surfaces V3 adaptive LR, Q4, and distillation charts when series are present
+  ctx.__test.state.runs = [{ id: "v3-run", name: "v3-run", active: true, completed: false, latest_round: 64, target_rounds: 192 }];
+  ctx.__test.state.selected = ["v3-run"];
+  ctx.__test.state.seriesByRun = {
+    "v3-run": {
+      round_steps: [1, 2],
+      round_metrics: {
+        "opt/lr_scale": [1.0, 0.9],
+        "critic/critic_q4_ev": [0.25, 0.35],
+        "distill/policy_kl": [0.5, 0.2],
+        "distill/critic_bce": [0.4, 0.2],
+      },
+      eval_steps: [],
+      eval_metrics: {},
+      train_chars: {},
+      eval_chars: {},
+    },
+  };
+  assert.ok(ctx.searchCommandItems("lr_scale").some((it) => it.kind === "chart" && it.spec.key === "opt/lr_scale"));
+  assert.ok(ctx.searchCommandItems("三幕第二首领").some((it) => it.kind === "chart" && it.spec.key === "critic/critic_q4_ev"));
+  assert.ok(ctx.searchCommandItems("蒸馏策略").some((it) => it.kind === "chart" && it.spec.key === "distill/policy_kl"));
+});

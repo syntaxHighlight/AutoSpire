@@ -890,14 +890,14 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
     assert "target_kl" not in resumed_cache.adjustments[1]["config"]
 
 
-def test_training_separates_native_progress_from_dynamic_return_across_clear_rates(tmp_path: Path) -> None:
+def test_training_separates_native_progress_from_stationary_and_pure_victory_return(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from autospire.engine import EffectiveStart
     from autospire.rollouts.qualification import GroupPlan, SlotReport
     from autospire.rollouts.recipe_collection import RecipeGroupResult
     from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
-    from autospire.training.critic_credit import ActClearRates
+    from autospire.training.critic_credit import ActClearRates, milestone_value_weights, terminal_return
     from autospire.training.online_outcomes import _round_objectives
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
@@ -939,44 +939,331 @@ def test_training_separates_native_progress_from_dynamic_return_across_clear_rat
         [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
         emit=lambda ev: events_zero.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
-        decision_budget=1500, act_clear_rates=rates_zero, efficiency_penalty=0.03,
+        decision_budget=1500, act_clear_rates=rates_zero,
     )
     events_half: list[dict[str, object]] = []
     _, _, _, summary_half, _, _ = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
         emit=lambda ev: events_half.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
-        decision_budget=1500, act_clear_rates=rates_half, efficiency_penalty=0.03,
+        decision_budget=1500, act_clear_rates=rates_half,
+    )
+    events_pure: list[dict[str, object]] = []
+    _, _, _, summary_pure, _, _ = _round_objectives(
+        [collection], [plan], evidence=tmp_path / "g2.json", round_index=3,
+        emit=lambda ev: events_pure.append(ev),  # type: ignore[arg-type]
+        track_curriculum=False,
+        decision_budget=1500, act_clear_rates=rates_half, pure_victory=True,
     )
 
     expected_native = 8.0 / 115.0
+    expected_stationary = terminal_return(
+        (False, False, False, False),
+        (8.0 / 16.0, 0.0, 0.0),
+        150,
+        1500,
+        milestone_value_weights(pure_victory=False, dual_boss=False),
+        efficiency_penalty=0.0,
+    )
     assert summary_zero["mean_native_progress"] == pytest.approx(expected_native)
     assert summary_half["mean_native_progress"] == pytest.approx(expected_native)
+    assert summary_pure["mean_native_progress"] == pytest.approx(expected_native)
     assert events_zero[0]["mean_native_progress"] == pytest.approx(expected_native)
     assert events_half[0]["mean_native_progress"] == pytest.approx(expected_native)
+    assert events_pure[0]["mean_native_progress"] == pytest.approx(expected_native)
 
-    # Dynamic training return shifts with act clear rates while native progress stays invariant.
-    assert isinstance(summary_zero["mean_return"], float) and summary_zero["mean_return"] > 0.04
-    assert summary_half["mean_return"] == pytest.approx(0.0)
-    assert summary_zero["mean_return"] != pytest.approx(summary_half["mean_return"])
+    # Stationary milestone return stays invariant across ActClearRates, while pure_victory zeroes defeats.
+    assert summary_zero["mean_return"] == pytest.approx(expected_stationary)
+    assert summary_half["mean_return"] == pytest.approx(expected_stationary)
+    assert summary_zero["mean_return"] != pytest.approx(expected_native)
+    assert summary_pure["mean_return"] == pytest.approx(0.0)
 
     # Verify RunCache ingests both into distinct series keys and dashboard.json defines distinct charts.
     events_path = tmp_path / "progress-split" / "events.jsonl"
     _write_events(events_path, [
         {"type": "rloo_round_committed", "round": 1, "summary": summary_zero},
-        {"type": "rloo_round_committed", "round": 2, "summary": summary_half},
+        {"type": "rloo_round_committed", "round": 2, "summary": summary_pure},
     ])
     cache = RunCache(run_id="progress-split", path=events_path)
     assert cache.refresh()
     metrics = cache.series_payload(max_points=None)["round_metrics"]
     assert metrics["core/mean_native_progress"] == [pytest.approx(expected_native), pytest.approx(expected_native)]
     assert metrics["core/mean_progress"] == [
-        pytest.approx(summary_zero["mean_return"]),
-        pytest.approx(summary_half["mean_return"]),
+        pytest.approx(expected_stationary),
+        pytest.approx(0.0),
     ]
 
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
     assert charts_by_key["core/mean_native_progress"]["title"] == "训练原生进度"
-    assert charts_by_key["core/mean_progress"]["title"] == "训练动态回报"
+    assert charts_by_key["core/mean_progress"]["title"] == "训练回报"
     assert charts_by_key["eval/mean_progress"]["title"] == "评估原生进度"
+
+
+def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
+
+    # 1. V3 RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
+    rl_events = tmp_path / "v3-rl" / "events.jsonl"
+    _write_events(rl_events, [
+        {
+            "type": "rloo_started",
+            "mode": "train",
+            "run_id": "v3-rl-001",
+            "completed_rounds": 0,
+            "rounds": 4096,
+            "learning_rate": 0.0006,
+            "pure_victory": False,
+            "init_from": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+            "scene_experts": {
+                "layers": "ABCDEFGH",
+                "expertWidth": 256,
+                "scenes": ["combat", "card_select", "map", "meta"],
+            },
+            "scene_action_heads": True,
+            "critic_act_boss_heads": 4,
+            "critic_domain_readouts": True,
+            "adaptive_lr": {
+                "enabled": True,
+                "desiredKl": 0.004,
+                "minLrRatio": 0.15,
+                "maxLrRatio": 2.0,
+                "plateauPatience": 5,
+            },
+            "adaptive_entropy": {
+                "combatTarget": [0.40, 0.22],
+                "betweenCombatTarget": [0.35, 0.20],
+            },
+            "model_configuration": {
+                "width": 256,
+                "heads": 4,
+                "sceneLayers": "[A-H]",
+                "characterExperts": {"layers": "[A-H]", "sharedWidth": 256, "expertWidth": 384},
+                "sceneExperts": {"layers": "[A-H]", "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
+                "sceneActionHeads": True,
+                "critic": {"layers": 3, "actBossHeads": 4, "domainReadouts": True},
+            },
+        },
+        {
+            "type": "rloo_round_committed",
+            "round": 1,
+            "committed_policy_decisions": 4096,
+            "summary": {
+                "valid_runs": 16,
+                "wins": 4,
+                "act1_boss_wins": 12,
+                "act2_boss_wins": 8,
+                "mean_floors_reached": 32.0,
+                "lr_scale": 0.95,
+                "lr_cap": 1.0,
+                "desired_kl": 0.004,
+                "combat_entropy_target": 0.40,
+                "between_combat_entropy_target": 0.35,
+                "critic_q4_loss": 0.41,
+                "critic_q4_ev": 0.28,
+                "critic_q4_mc_ev": 0.22,
+                "effective_critic_lambda": 0.982,
+                "effective_combat_lambda": 0.974,
+            },
+        },
+        {
+            "type": "rloo_started",
+            "mode": "resume",
+            "run_id": "v3-rl-002",
+            "completed_rounds": 1,
+            "rounds": 4096,
+            "learning_rate": 0.0006,
+            "pure_victory": True,
+            "scene_experts": {
+                "layers": "ABCDEFGH",
+                "expertWidth": 256,
+                "scenes": ["combat", "card_select", "map", "meta"],
+            },
+            "scene_action_heads": True,
+            "critic_act_boss_heads": 4,
+            "critic_domain_readouts": True,
+            "adaptive_lr": {
+                "enabled": True,
+                "desiredKl": 0.003,
+                "minLrRatio": 0.15,
+                "maxLrRatio": 2.0,
+                "plateauPatience": 5,
+            },
+            "adaptive_entropy": {
+                "combatTarget": [0.35, 0.18],
+                "betweenCombatTarget": [0.30, 0.16],
+            },
+        },
+        {
+            "type": "rloo_round_committed",
+            "round": 2,
+            "committed_policy_decisions": 4200,
+            "summary": {
+                "valid_runs": 16,
+                "wins": 6,
+                "act1_boss_wins": 14,
+                "act2_boss_wins": 10,
+                "mean_floors_reached": 36.0,
+                "lr_scale": 0.70,
+                "lr_cap": 0.70,
+                "desired_kl": 0.003,
+                "combat_entropy_target": 0.34,
+                "between_combat_entropy_target": 0.29,
+                "critic_q4_loss": 0.36,
+                "critic_q4_ev": 0.35,
+                "critic_q4_mc_ev": 0.31,
+                "effective_critic_lambda": 0.985,
+                "effective_combat_lambda": 0.978,
+            },
+        },
+    ])
+
+    rl_cache = RunCache(run_id="v3-rl", path=rl_events)
+    assert rl_cache.refresh()
+    rl_cfg = rl_cache.summary_payload(now=0.0)["config"]
+    assert rl_cfg["model_spec"] == "L8·D256·H4"
+    assert rl_cfg["model_moe_layers"] == 8
+    assert rl_cfg["model_scene_moe_layers"] == 8
+    assert rl_cfg["model_critic_layers"] == 3
+    assert rl_cfg["scene_experts"] == {
+        "layers": "ABCDEFGH",
+        "expertWidth": 256,
+        "scenes": ["combat", "card_select", "map", "meta"],
+    }
+    assert rl_cfg["scene_action_heads"] is True
+    assert rl_cfg["critic_act_boss_heads"] == 4
+    assert rl_cfg["critic_domain_readouts"] is True
+    assert rl_cfg["pure_victory"] is True
+    assert rl_cfg["adaptive_lr"]["desiredKl"] == pytest.approx(0.003)
+    assert rl_cfg["adaptive_entropy"] == {"combatTarget": [0.35, 0.18], "betweenCombatTarget": [0.30, 0.16]}
+
+    rl_metrics = rl_cache.series_payload(max_points=None)["round_metrics"]
+    assert rl_metrics["opt/lr_scale"] == [pytest.approx(0.95), pytest.approx(0.70)]
+    assert rl_metrics["opt/lr_cap"] == [pytest.approx(1.0), pytest.approx(0.70)]
+    assert rl_metrics["opt/desired_kl"] == [pytest.approx(0.004), pytest.approx(0.003)]
+    assert rl_metrics["signal/combat_entropy_target"] == [pytest.approx(0.40), pytest.approx(0.34)]
+    assert rl_metrics["signal/between_combat_entropy_target"] == [pytest.approx(0.35), pytest.approx(0.29)]
+    assert rl_metrics["critic/critic_q4_loss"] == [pytest.approx(0.41), pytest.approx(0.36)]
+    assert rl_metrics["critic/critic_q4_ev"] == [pytest.approx(0.28), pytest.approx(0.35)]
+    assert rl_metrics["critic/critic_q4_mc_ev"] == [pytest.approx(0.22), pytest.approx(0.31)]
+    assert rl_metrics["critic/effective_critic_lambda"] == [pytest.approx(0.982), pytest.approx(0.985)]
+    assert rl_metrics["critic/effective_combat_lambda"] == [pytest.approx(0.974), pytest.approx(0.978)]
+    # Normal RL runs must not pollute round_metrics with empty distill series.
+    assert not any(k.startswith("distill/") for k in rl_metrics)
+
+    # Adjustment diff captures V3 config transitions cleanly.
+    assert len(rl_cache.adjustments) == 2
+    changes_by_key = {c["key"]: c for c in rl_cache.adjustments[1]["changes"]}
+    assert changes_by_key["pure_victory"] == {"key": "pure_victory", "before": False, "after": True}
+    assert changes_by_key["init_from"] == {
+        "key": "init_from",
+        "before": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+        "after": None,
+    }
+    assert changes_by_key["adaptive_entropy"]["before"] == {
+        "combatTarget": [0.40, 0.22],
+        "betweenCombatTarget": [0.35, 0.20],
+    }
+    assert changes_by_key["adaptive_entropy"]["after"] == {
+        "combatTarget": [0.35, 0.18],
+        "betweenCombatTarget": [0.30, 0.16],
+    }
+
+    # 2. Independent distillation run with teacher rollout -> student DAgger phase transition.
+    distill_events = tmp_path / "v3-distill" / "events.jsonl"
+    _write_events(distill_events, [
+        {
+            "type": "rloo_started",
+            "mode": "distill",
+            "run_id": "distill-001",
+            "completed_rounds": 0,
+            "rounds": 192,
+            "learning_rate": 0.001,
+            "teacher_source": "v2-r8192",
+            "teacher_round": 8192,
+            "teacher_rollout_rounds": 32,
+            "distill_aligned_critic_heads": 3,
+            "teacher_model_configuration": {"width": 384, "heads": 6, "sceneLayers": "[A-H] | I"},
+        },
+        {
+            "type": "rloo_round_committed",
+            "round": 1,
+            "committed_policy_decisions": 3000,
+            "summary": {
+                "valid_runs": 16,
+                "wins": 5,
+                "mean_floors_reached": 35.0,
+                "distill_phase": "teacher_rollout",
+                "distill_policy_kl": 0.62,
+                "distill_combat_policy_kl": 0.58,
+                "distill_between_combat_policy_kl": 0.70,
+                "distill_critic_bce": 0.48,
+                "distill_aligned_critic_heads": 3,
+            },
+        },
+        {
+            "type": "rloo_round_committed",
+            "round": 33,
+            "committed_policy_decisions": 3100,
+            "summary": {
+                "valid_runs": 16,
+                "wins": 4,
+                "mean_floors_reached": 33.0,
+                "distill_phase": "student_dagger",
+                "distill_policy_kl": 0.19,
+                "distill_combat_policy_kl": 0.17,
+                "distill_between_combat_policy_kl": 0.23,
+                "distill_critic_bce": 0.24,
+                "distill_aligned_critic_heads": 3,
+            },
+        },
+    ])
+    d_cache = RunCache(run_id="v3-distill", path=distill_events)
+    assert d_cache.refresh()
+    d_cfg = d_cache.summary_payload(now=0.0)["config"]
+    assert d_cfg["teacher_source"] == "v2-r8192"
+    assert d_cfg["teacher_round"] == 8192
+    assert d_cfg["teacher_rollout_rounds"] == 32
+    assert d_cfg["distill_aligned_critic_heads"] == 3
+    assert "teacher_model_configuration" not in d_cfg
+
+    d_metrics = d_cache.series_payload(max_points=None)["round_metrics"]
+    assert d_metrics["distill/policy_kl"] == [pytest.approx(0.62), pytest.approx(0.19)]
+    assert d_metrics["distill/combat_policy_kl"] == [pytest.approx(0.58), pytest.approx(0.17)]
+    assert d_metrics["distill/between_combat_policy_kl"] == [pytest.approx(0.70), pytest.approx(0.23)]
+    assert d_metrics["distill/critic_bce"] == [pytest.approx(0.48), pytest.approx(0.24)]
+    assert d_metrics["distill/aligned_critic_heads"] == [3.0, 3.0]
+    assert d_metrics["distill/phase"] == [0.0, 1.0]
+
+    # 3. Verify configs/dashboard.json declares all V3 charts and Chinese config labels.
+    cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
+    charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
+    for required_key in (
+        "opt/lr_scale",
+        "opt/lr_cap",
+        "opt/desired_kl",
+        "signal/combat_entropy_target",
+        "signal/between_combat_entropy_target",
+        "critic/critic_q4_loss",
+        "critic/critic_q4_ev",
+        "critic/critic_q4_mc_ev",
+        "critic/effective_combat_lambda",
+        "distill/policy_kl",
+        "distill/critic_bce",
+        "distill/phase",
+    ):
+        assert required_key in charts_by_key, f"Missing chart for {required_key}"
+    for required_cfg_key in (
+        "adaptive_lr",
+        "pure_victory",
+        "scene_experts",
+        "scene_action_heads",
+        "critic_act_boss_heads",
+        "critic_domain_readouts",
+        "init_from",
+        "teacher_source",
+        "teacher_round",
+        "teacher_rollout_rounds",
+        "distill_aligned_critic_heads",
+    ):
+        assert required_cfg_key in cfg["config_labels"], f"Missing config_label for {required_cfg_key}"

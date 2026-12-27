@@ -28,6 +28,11 @@ _GPU_FIELDS: tuple[str, ...] = tuple(_METRICS_CFG["gpu"])
 _OPTIMIZATION_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["optimization"])
 _CRITIC_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["critic"])
 _SIGNAL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["signal"])
+_DISTILL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG.get("distill", ()))
+_DISTILL_PHASE_CODES: dict[str, float] = {
+    "teacher_rollout": 0.0,
+    "student_dagger": 1.0,
+}
 _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
     (rule["namespace"], tuple(rule["keywords"])) for rule in _METRICS_CFG["namespace_rules"]
 )
@@ -40,12 +45,13 @@ _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_native_progress", "native_progress", "valid_runs", "planned_runs",
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
-    "did_update", "optimizer_updates", "round",
-    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS)),
+    "did_update", "optimizer_updates", "round", "distill_phase",
+    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS, *_DISTILL_FIELDS)),
 })
 
 _IGNORED_STARTED_KEYS = frozenset({
     "type", "timestamp", "experiment", "run_id", "learner_session", "model_configuration",
+    "teacher_model_configuration",
     "vocabulary", "started_at", "device", "checkpoint", "restored_from", "resumed_from",
     "completed_rounds", "completed_updates", "policy_id", "mode", "commit", "adjustment_note",
 })
@@ -106,6 +112,12 @@ def _extract_model_scale(model_cfg: object) -> dict[str, Any]:
             out["model_moe_layers"] = len(
                 _expand_layer_letters(experts["layers"], field_name="characterExperts.layers")
             )
+    scene_experts = model_cfg.get("sceneExperts")
+    if isinstance(scene_experts, dict) and isinstance(scene_experts.get("layers"), str):
+        with contextlib.suppress(ValueError):
+            out["model_scene_moe_layers"] = len(
+                _expand_layer_letters(scene_experts["layers"], field_name="sceneExperts.layers")
+            )
     critic = model_cfg.get("critic")
     if isinstance(critic, dict) and type(critic.get("layers")) is int and critic["layers"] > 0:
         out["model_critic_layers"] = critic["layers"]
@@ -127,6 +139,31 @@ def _finite(value: object) -> float | None:
     if isinstance(value, float) and isfinite(value):
         return value
     return None
+
+
+def _encode_distill_phase(value: object) -> float | None:
+    if isinstance(value, str):
+        return _DISTILL_PHASE_CODES.get(value)
+    return _finite(value)
+
+
+def _sanitize_config_scalar(value: object) -> tuple[bool, str | int | float | bool | None]:
+    if isinstance(value, (bool, str)) or type(value) is int:
+        return True, value
+    if isinstance(value, float):
+        finite_val = _finite(value)
+        return (finite_val is not None), finite_val
+    return False, None
+
+
+def _sanitize_config_list(items: list[Any]) -> list[str | int | float | bool] | None:
+    sanitized: list[str | int | float | bool] = []
+    for item in items:
+        ok, clean = _sanitize_config_scalar(item)
+        if not ok or clean is None:
+            return None
+        sanitized.append(clean)
+    return sanitized
 
 
 def _downsample_indices(length: int, max_points: int | None, values: list[float | None] | None = None) -> list[int]:
@@ -418,37 +455,24 @@ class RunCache:
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
-            if isinstance(value, (bool, str)) or type(value) is int:
-                segment_config[key] = value
-            elif isinstance(value, float):
-                if (finite_val := _finite(value)) is not None:
-                    segment_config[key] = finite_val
-            elif isinstance(value, list) and all(isinstance(item, (str, int, float, bool)) for item in value):
-                sanitized: list[str | int | float | bool] = []
-                valid_list = True
-                for item in value:
-                    if isinstance(item, (bool, str)) or type(item) is int:
-                        sanitized.append(item)
-                    elif isinstance(item, float):
-                        if (finite_item := _finite(item)) is None:
-                            valid_list = False
-                            break
-                        sanitized.append(finite_item)
-                if valid_list:
-                    segment_config[key] = sanitized
-            elif isinstance(value, dict) and value and all(
-                isinstance(k, str) and isinstance(v, (bool, str, int, float)) for k, v in value.items()
-            ):
-                sanitized_dict: dict[str, str | int | float | bool] = {}
+            ok, clean_scalar = _sanitize_config_scalar(value)
+            if ok and clean_scalar is not None:
+                segment_config[key] = clean_scalar
+            elif isinstance(value, list):
+                if (clean_list := _sanitize_config_list(value)) is not None:
+                    segment_config[key] = clean_list
+            elif isinstance(value, dict) and value and all(isinstance(k, str) for k in value):
+                sanitized_dict: dict[str, str | int | float | bool | list[str | int | float | bool]] = {}
                 valid_dict = True
                 for k, v in value.items():
-                    if isinstance(v, (bool, str)) or type(v) is int:
-                        sanitized_dict[k] = v
-                    elif isinstance(v, float):
-                        if (finite_v := _finite(v)) is None:
-                            valid_dict = False
-                            break
-                        sanitized_dict[k] = finite_v
+                    ok_v, clean_v = _sanitize_config_scalar(v)
+                    if ok_v and clean_v is not None:
+                        sanitized_dict[k] = clean_v
+                    elif isinstance(v, list) and (clean_v_list := _sanitize_config_list(v)) is not None:
+                        sanitized_dict[k] = clean_v_list
+                    else:
+                        valid_dict = False
+                        break
                 if valid_dict:
                     segment_config[key] = sanitized_dict
         self.config = dict(segment_config)
@@ -633,6 +657,11 @@ class RunCache:
 
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
             values[dst] = _finite(summary.get(src))
+        for src, dst in _DISTILL_FIELDS:
+            if (distill_val := _finite(summary.get(src))) is not None:
+                values[dst] = distill_val
+        if (phase_val := _encode_distill_phase(summary.get("distill_phase"))) is not None:
+            values["distill/phase"] = phase_val
 
         buckets = summary.get("credit_diagnostics")
         if isinstance(buckets, dict):

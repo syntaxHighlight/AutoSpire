@@ -541,6 +541,7 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     ]
     expected_all_trainings = [
         "base.yaml",
+        "distill-v3.yaml",
         "rloo-48x4-g4-v2.yaml",
         "rloo-64x4-g4-v2.yaml",
         "rloo-64x4-g4-v3.yaml",
@@ -567,6 +568,10 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     parsed_trainings: dict[str, TrainingConfig] = {}
     for name in expected_trainings:
         parsed_trainings[name] = TrainingConfig.from_json(read_config(_CONFIGS / "training" / name))
+    distill_v3 = TrainingConfig.from_json(read_config(_CONFIGS / "training" / "distill-v3.yaml"))
+    assert distill_v3.rounds == 192
+    assert distill_v3.groups_per_round == 64
+    assert distill_v3.group_size == 2
 
     g4_v2 = parsed_trainings["rloo-64x4-g4-v2.yaml"]
     assert g4_v2.rloo_options.ppo_epochs == 1
