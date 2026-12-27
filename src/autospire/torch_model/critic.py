@@ -20,7 +20,7 @@ from autospire.representation.packing import (
     PackedCriticAnchors,
     PackedCriticBatch,
     pack_critic_batch,
-    plan_critic_anchors,
+    pack_critic_native,
 )
 from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
 from autospire.representation.scene_schema import SCENE_KINDS
@@ -36,7 +36,6 @@ from kernels.v4_ops import liger_swiglu
 from .frozen_weights import ComputeBuffer, FrozenLinear
 from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
-from .visible_round import VisibleRound
 
 
 def _rle_slices(
@@ -273,16 +272,19 @@ class CriticHead(nn.Module):
         return projected + self._project(self.anchor_position, positions)
 
     def plan_batch(
-        self, visible_starts: Sequence[int], inputs: Sequence[CriticInputs],
+        self, visible_starts: Sequence[int], inputs: Sequence[CriticInputs] | None,
         *, characters: Sequence[str] | None = None,
         scene_kinds: Sequence[int] | None = None,
         hidden_map_counts: NDArray[np.int32] | Sequence[int] | None = None,
         hidden_map_local_rows: NDArray[np.uint32] | None = None,
+        packed: PackedCriticBatch | None = None,
     ) -> CriticLayout:
-        packed = pack_critic_batch(
-            visible_starts, inputs,
-            hidden_map_counts=hidden_map_counts, hidden_map_local_rows=hidden_map_local_rows,
-        )
+        if packed is None:
+            assert inputs is not None
+            packed = pack_critic_batch(
+                visible_starts, inputs,
+                hidden_map_counts=hidden_map_counts, hidden_map_local_rows=hidden_map_local_rows,
+            )
         device = self.query.device
         query_rows = packed.starts[:-1]
         slots: list[NDArray[np.int32]] = [query_rows, query_rows + 1]
@@ -571,65 +573,114 @@ class _CriticPlan:
     uploaded: DeviceColumns | None = None
 
 
-def plan_critic_batch(
-    critic: CriticHead, decisions: Sequence[RecipeStep | PreparedRecipeDecision],
-    inputs: Sequence[CriticInputs], spans: Sequence[tuple[int, int]], *,
-    entity_offset: int, device: torch.device,
+def critic_plan_slab_columns(
+    plan: _CriticPlan,
+) -> tuple[tuple[native_slab.Integer, ...], tuple[native_slab.Float, ...]]:
+    """Return all host integer and float columns needed to upload a _CriticPlan in a joint slab."""
+    anchors = plan.anchors
+    integers: list[native_slab.Integer] = [
+        *plan.layout.integers,
+        anchors.visible_gather,
+        anchors.enemy_indices,
+        anchors.room_visible_src,
+        anchors.room_order,
+        anchors.hidden_gather,
+    ]
+    values: list[native_slab.Float] = [plan.layout.packed.availability]
+    if (batch := anchors.hidden_map_batch) is not None:
+        integers.extend((batch.indices, batch.offsets))
+        values.append(batch.coefficients)
+    return tuple(integers), tuple(values)
+
+
+def plan_critic_from_native(
+    critic: CriticHead,
+    anchors: PackedCriticAnchors,
+    packed: PackedCriticBatch,
+    *,
+    device: torch.device,
     characters: Sequence[str] | None = None,
     scene_kinds: Sequence[int] | None = None,
+    stage: bool = True,
 ) -> _CriticPlan:
-    anchors = plan_critic_anchors(decisions, inputs, spans, entity_offset=entity_offset)
-    if scene_kinds is None:
-        scene_kinds = tuple(item.scene_kind for item in decisions)
     layout = critic.plan_batch(
-        anchors.visible_starts, inputs, characters=characters, scene_kinds=scene_kinds,
-        hidden_map_counts=anchors.hidden_map_counts, hidden_map_local_rows=anchors.hidden_map_local_rows,
+        anchors.visible_starts,
+        None,
+        characters=characters,
+        scene_kinds=scene_kinds,
+        hidden_map_counts=anchors.hidden_map_counts,
+        hidden_map_local_rows=anchors.hidden_map_local_rows,
+        packed=packed,
     )
-    extra_indices: list[native_slab.Integer] = [
-        anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather,
-    ]
-    extra_values: list[native_slab.Float] = []
-    if (batch := anchors.hidden_map_batch) is not None:
-        extra_indices.extend((batch.indices, batch.offsets))
-        extra_values.append(batch.coefficients)
-    transfer = layout.stage(device, extra_indices, extra_values)
+    transfer: ColumnTransfer | None = None
+    if stage:
+        extra_indices: list[native_slab.Integer] = [
+            anchors.visible_gather,
+            anchors.enemy_indices,
+            anchors.room_visible_src,
+            anchors.room_order,
+            anchors.hidden_gather,
+        ]
+        extra_values: list[native_slab.Float] = []
+        if (batch := anchors.hidden_map_batch) is not None:
+            extra_indices.extend((batch.indices, batch.offsets))
+            extra_values.append(batch.coefficients)
+        transfer = layout.stage(device, extra_indices, extra_values)
     return _CriticPlan(anchors, layout, transfer)
 
 
+def plan_critic_batch(
+    critic: CriticHead, decisions: Sequence[RecipeStep | PreparedRecipeDecision],
+    inputs: Sequence[CriticInputs] | None, spans: Sequence[tuple[int, int]], *,
+    entity_offset: int, device: torch.device,
+    characters: Sequence[str] | None = None,
+    scene_kinds: Sequence[int] | None = None,
+    stage: bool = True,
+) -> _CriticPlan:
+    anchors, packed = pack_critic_native(decisions, inputs, spans, entity_offset=entity_offset)
+    if scene_kinds is None:
+        scene_kinds = tuple(item.scene_kind for item in decisions)
+    return plan_critic_from_native(
+        critic, anchors, packed,
+        device=device, characters=characters, scene_kinds=scene_kinds, stage=stage,
+    )
+
+
 def bind_critic_inputs(
-    plan: _CriticPlan, source: torch.Tensor | VisibleRound, *,
+    plan: _CriticPlan, source: torch.Tensor, *,
     device: torch.device, final_norm: nn.RMSNorm, entities: EntityRecipeEncoder,
     trunk_grad_scale: float | None = None,
     pre_normalized: bool = False,
+    uploaded: DeviceColumns | None = None,
 ) -> PreparedCriticInputs:
     anchors = plan.anchors
     columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather)
-    uploaded = (
-        plan.uploaded
-        if plan.uploaded is not None
-        else (None if plan.transfer is None else plan.transfer.bind(device))
+    resolved_uploaded = (
+        uploaded
+        if uploaded is not None
+        else (
+            plan.uploaded
+            if plan.uploaded is not None
+            else (None if plan.transfer is None else plan.transfer.bind(device))
+        )
     )
-    if device.type == "cuda" and torch.is_grad_enabled() and uploaded is None:
+    if device.type == "cuda" and torch.is_grad_enabled() and resolved_uploaded is None:
         raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab for critic inputs")
-    if uploaded is not None:
-        visible, enemies, rooms, order, hidden_gather = (uploaded[col] for col in columns)
+    if resolved_uploaded is not None:
+        visible, enemies, rooms, order, hidden_gather = (resolved_uploaded[col] for col in columns)
     else:
         visible, enemies, rooms, order, hidden_gather = pack_indices_to_device(columns, device)
-    if isinstance(source, VisibleRound):
-        packed_visible = source.gather(visible)
-        source.reused_rows += len(packed_visible)
-    else:
-        selected = select_rows(source, visible)
-        packed_visible = selected if pre_normalized else policy_norm(final_norm, selected)
-        if trunk_grad_scale is not None:
-            packed_visible = _ScaleGrad.apply(packed_visible, trunk_grad_scale)
+    selected = select_rows(source, visible)
+    packed_visible = selected if pre_normalized else policy_norm(final_norm, selected)
+    if trunk_grad_scale is not None:
+        packed_visible = _ScaleGrad.apply(packed_visible, trunk_grad_scale)
     enemy_indices = enemies if len(enemies) else None
     room_visible_src = rooms if len(rooms) else None
     room_hidden: torch.Tensor | None = None
     hidden_map_nodes: torch.Tensor | None = None
     if (hidden_batch := anchors.hidden_map_batch) is not None:
         with torch.no_grad():
-            hidden = entities.encode_prepared(hidden_batch, uploaded)
+            hidden = entities.encode_prepared(hidden_batch, resolved_uploaded)
             if len(hidden_gather):
                 hidden = hidden.index_select(0, hidden_gather)
             if not hidden.is_cuda:
@@ -641,7 +692,7 @@ def bind_critic_inputs(
 
     return PreparedCriticInputs(
         packed_visible=packed_visible,
-        batch=plan.layout.bind(device, uploaded),
+        batch=plan.layout.bind(device, resolved_uploaded),
         enemy_indices=enemy_indices,
         room_visible_src=room_visible_src,
         room_hidden=room_hidden,

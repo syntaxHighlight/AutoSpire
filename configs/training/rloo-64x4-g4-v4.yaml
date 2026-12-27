@@ -1,4 +1,4 @@
-# 六角色共用策略训练 V3 主力配置（Colab G4 RTX PRO 6000 96G：精简核心旋钮 + 双环自适应 LR + 动态熵地板 + 步数自适应 GAE）
+# 六角色共用策略训练 V4 主力配置（Colab G4 RTX PRO 6000 96G：采样期异步 Critic 估值 + 零 Phase A + 单 Slab 聚簇联合更新）
 extends: base.yaml
 
 rounds: 8192

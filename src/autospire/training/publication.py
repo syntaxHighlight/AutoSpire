@@ -202,13 +202,27 @@ class CheckpointPublisher:
     def _snapshot_state(
         self, state: TrainingState, *, training_configuration: JSONObject | None = None,
     ) -> _CheckpointSnapshot:
-        """Clone model and optimizer tensors onto CPU on their owning learner thread."""
+        """Clone model and optimizer tensors onto CPU on their owning learner thread and verify finiteness."""
+        import torch
+
         version = state.version
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
         archived = self._is_archive_round(completed) or (
             self.local is not None and self.local.completed_rounds == completed and self.local.archived
         )
+        weights = _cpu_snapshot(self.model.state_dict())
+        optimizer_state = _training_optimizer_state(self.model, self.optimizer)
+        for group_name, tensors in (("model weights", weights), ("optimizer state", optimizer_state)):
+            for key, tensor in tensors.items():
+                if (
+                    tensor.numel()
+                    and (tensor.is_floating_point() or tensor.is_complex())
+                    and not bool(torch.isfinite(tensor).all().item())
+                ):
+                    raise CheckpointError(
+                        f"Nonfinite tensor in {group_name} ({key}) before checkpoint publication",
+                    )
         return _CheckpointSnapshot(
             completed_rounds=completed,
             online_policy_id=version.policy_id,
@@ -220,8 +234,8 @@ class CheckpointPublisher:
             adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             adaptive_schedule_state=state.adaptive_schedules.to_json(),
             adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
-            weights=_cpu_snapshot(self.model.state_dict()),
-            optimizer_state=_training_optimizer_state(self.model, self.optimizer),
+            weights=weights,
+            optimizer_state=optimizer_state,
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
             archived=archived,
             training_configuration=self._resolve_training_configuration(training_configuration),

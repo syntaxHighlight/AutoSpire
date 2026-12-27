@@ -9,22 +9,24 @@ from typing import cast
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import nn
 
 from autospire.json_types import JSONObject
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit
 from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter
-from autospire.training.rloo_credit import _PolicyReportCache, _RoundCredit
+from autospire.training.rloo_credit import CriticReportHost, _PolicyReportCache, _RoundCredit
 from autospire.training.rloo_math import (
-    PolicyScales as _PolicyScales,
-)
-from autospire.training.rloo_math import (
+    AdvantageSequence,
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
     RLOOOptions,
     TrainingBatchLosses,
+)
+from autospire.training.rloo_math import (
+    PolicyScales as _PolicyScales,
 )
 from autospire.training.rloo_plan import (
     ActorBatch as _ActorBatch,
@@ -32,7 +34,7 @@ from autospire.training.rloo_plan import (
 from autospire.training.rloo_plan import (
     Block as _Block,
 )
-from kernels.torch_device import to_device
+from kernels.torch_device import DeviceColumns, to_device
 
 type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 
@@ -44,75 +46,146 @@ class _Reports:
     policy_objective_decisions: int = 0
 
 
-def _build_policy_report_cache(
+@dataclass(frozen=True, slots=True, eq=False)
+class PolicyReportHost:
+    """Pure-CPU policy report metadata staged into the Phase B single Pinned Slab."""
+
+    num_choices: int
+    active_count: int
+    has_policy_signal: bool
+    metadata: NDArray[np.float32] | None
+
+    def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> _PolicyReportCache:
+        if self.metadata is None:
+            return _PolicyReportCache(self.num_choices, self.active_count, self.has_policy_signal, None)
+        if uploaded is not None:
+            tensor = uploaded[self.metadata].view(self.metadata.shape)
+        else:
+            tensor = to_device(self.metadata, device)
+        return _PolicyReportCache(self.num_choices, self.active_count, self.has_policy_signal, tensor)
+
+
+def _build_policy_report_host(
     blocks: tuple[_Block, ...],
     *,
-    advantages_by_episode: Mapping[int, tuple[float, ...]],
+    advantages_by_episode: Mapping[int, AdvantageSequence],
     policy_scales: _PolicyScales,
-    device: torch.device,
     include_behavior: bool,
-) -> _PolicyReportCache:
-    columns: list[tuple[float, ...]] = []
+) -> PolicyReportHost:
     has_policy_signal = False
+    block_entries: list[tuple[_Block, NDArray[np.intp]]] = []
+    total_choices = 0
     for block in blocks:
         episode = block.episode
         if episode.policy_signal:
             has_policy_signal = True
-        credit = episode.critic.credit if episode.critic is not None else None
+        chosen_pos = np.fromiter(
+            (pos for pos in block.positions if episode.choices[pos]),
+            dtype=np.intp,
+        )
+        if chosen_pos.size:
+            block_entries.append((block, chosen_pos))
+            total_choices += int(chosen_pos.size)
+    if total_choices == 0:
+        return PolicyReportHost(0, 0, has_policy_signal, None)
+
+    num_rows = 5 if include_behavior else 4
+    host = np.empty((num_rows, total_choices), dtype=np.float32)
+    cursor = 0
+    c_pol = np.float32(policy_scales.combat_policy)
+    b_pol = np.float32(policy_scales.between_policy)
+    c_ent = np.float32(policy_scales.combat_entropy)
+    b_ent = np.float32(policy_scales.between_entropy)
+    for block, chosen_pos in block_entries:
+        episode = block.episode
+        m = int(chosen_pos.size)
+        end = cursor + m
+        if episode.critic is None:
+            combat_mask = np.ones(m, dtype=np.bool_)
+        else:
+            combat_mask = episode.critic.credit_arrays().in_combat[chosen_pos]
+        host[0, cursor:end] = combat_mask
         adv = advantages_by_episode.get(episode.index)
-        for pos in block.positions:
-            if not episode.choices[pos]:
-                continue
-            combat = credit is None or credit[pos].in_combat
-            scale = policy_scales.combat_policy if combat else policy_scales.between_policy
-            entropy_scale = policy_scales.combat_entropy if combat else policy_scales.between_entropy
-            advantage = episode.advantage if adv is None else adv[pos]
-            if not episode.policy_signal:
-                scale = entropy_scale = 0.0
-            columns.append((
-                float(combat), advantage, scale, entropy_scale,
-                *((episode.behavior_logs[pos],) if include_behavior else ()),
-            ))
-    if not columns:
-        return _PolicyReportCache(0, 0, has_policy_signal, None)
-    host = np.asarray(columns, dtype=np.float32).T
+        if adv is None:
+            host[1, cursor:end] = episode.advantage
+        elif isinstance(adv, np.ndarray):
+            host[1, cursor:end] = adv[chosen_pos]
+        else:
+            host[1, cursor:end] = np.fromiter((adv[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
+        if episode.policy_signal:
+            host[2, cursor:end] = np.where(combat_mask, c_pol, b_pol)
+            host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
+        else:
+            host[2, cursor:end] = 0.0
+            host[3, cursor:end] = 0.0
+        if include_behavior:
+            b_logs = episode.behavior_logs
+            if isinstance(b_logs, np.ndarray):
+                host[4, cursor:end] = b_logs[chosen_pos]
+            else:
+                host[4, cursor:end] = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
+        cursor = end
+
     # Long lambda traces can underflow after normalization. Count actual FP32
     # coefficients before transfer, including choices with only an entropy term.
     with np.errstate(under="ignore"):
         active = (host[1] * host[2] != 0) | (host[3] != 0)
     active_count = int(np.count_nonzero(active))
-    metadata = to_device(host, device)
-    return _PolicyReportCache(
-        len(columns), active_count, has_policy_signal, metadata,
-    )
+    return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
+
+
+def _build_policy_report_cache(
+    blocks: tuple[_Block, ...],
+    *,
+    advantages_by_episode: Mapping[int, AdvantageSequence],
+    policy_scales: _PolicyScales,
+    device: torch.device,
+    include_behavior: bool,
+) -> _PolicyReportCache:
+    return _build_policy_report_host(
+        blocks,
+        advantages_by_episode=advantages_by_episode,
+        policy_scales=policy_scales,
+        include_behavior=include_behavior,
+    ).bind(device, None)
 
 
 def _batch_report(
     blocks: tuple[_Block, ...], losses: _ModelLosses, options: RLOOOptions,
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
-    advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    advantages_by_episode: Mapping[int, AdvantageSequence], policy_scales: _PolicyScales, device: torch.device,
     credit: _RoundCredit | None = None, batch_index: int | None = None,
+    prepared_policy_report: PolicyReportHost | None = None,
+    uploaded: DeviceColumns | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     # Only the audit needs original block boundaries. The optimizer and metrics
     # consume sums, with episode and phase normalizations applied per choice.
     cache_enabled = credit is not None and batch_index is not None and options.ppo_epochs > 1
     include_behavior = audit_behavior or off_policy or cache_enabled
-    cached = credit.policy_report_cache.get(batch_index) if cache_enabled else None
-    if cached is not None and cached.metadata is not None and (
-        cached.metadata.device != device or (include_behavior and cached.metadata.shape[0] < 5)
+    cached: _PolicyReportCache | None = None
+    if prepared_policy_report is not None and (
+        prepared_policy_report.metadata is None
+        or not include_behavior
+        or prepared_policy_report.metadata.shape[0] >= 5
     ):
-        cached = None
-    if cached is None:
-        cached = _build_policy_report_cache(
-            blocks,
-            advantages_by_episode=advantages_by_episode,
-            policy_scales=policy_scales,
-            device=device,
-            include_behavior=include_behavior,
-        )
-        if cache_enabled:
-            assert credit is not None and batch_index is not None
-            credit.policy_report_cache[batch_index] = cached
+        cached = prepared_policy_report.bind(device, uploaded)
+    else:
+        cached = credit.policy_report_cache.get(batch_index) if cache_enabled else None
+        if cached is not None and cached.metadata is not None and (
+            cached.metadata.device != device or (include_behavior and cached.metadata.shape[0] < 5)
+        ):
+            cached = None
+        if cached is None:
+            cached = _build_policy_report_cache(
+                blocks,
+                advantages_by_episode=advantages_by_episode,
+                policy_scales=policy_scales,
+                device=device,
+                include_behavior=include_behavior,
+            )
+            if cache_enabled:
+                assert credit is not None and batch_index is not None
+                credit.policy_report_cache[batch_index] = cached
 
     current, ent = losses.log_probs.float(), losses.entropies.float()
     if debug_validation and (
@@ -187,12 +260,25 @@ def _differentiate_device_batch(
     head_scales: Sequence[tuple[float, float]],
     credit: _RoundCredit,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
-    advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    advantages_by_episode: Mapping[int, AdvantageSequence], policy_scales: _PolicyScales, device: torch.device,
     prepared_batch: PreparedTrainingBatch | None = None,
     batch_index: int | None = None,
 ) -> tuple[bool, float | None]:
     """Phase B. All heads consume the same scene graph and contribute to one backward."""
     blocks = batch.blocks
+    if prepared_batch is not None and prepared_batch.uploaded is None and prepared_batch.transfer is not None:
+        prepared_batch = prepared_batch.bind_device(device)
+    uploaded = None if prepared_batch is None else prepared_batch.uploaded
+    prepared_policy_report = (
+        prepared_batch.policy_report
+        if prepared_batch is not None and isinstance(prepared_batch.policy_report, PolicyReportHost)
+        else None
+    )
+    prepared_critic_report = (
+        prepared_batch.critic_report
+        if prepared_batch is not None and isinstance(prepared_batch.critic_report, CriticReportHost)
+        else None
+    )
     with torch.set_grad_enabled(any(block.has_signal for block in blocks)):
         losses = model.training_batch_losses(
             batch.requests, critic_inputs=batch.private,
@@ -205,6 +291,8 @@ def _differentiate_device_batch(
             off_policy=off_policy,
             advantages_by_episode=advantages_by_episode, policy_scales=policy_scales, device=device,
             credit=credit, batch_index=batch_index,
+            prepared_policy_report=prepared_policy_report,
+            uploaded=uploaded,
         )
         reports.policy.append(values)
         if batch.private is not None:
@@ -214,6 +302,8 @@ def _differentiate_device_batch(
             value_loss, stats = rloo_credit._critic_value_report(
                 blocks, logits, head_scales, credit,
                 batch_index=batch_index,
+                prepared_report=prepared_critic_report,
+                uploaded=uploaded,
             )
             reports.critic.append(stats)
             total = total + value_loss
@@ -312,13 +402,15 @@ def _snapshot(tensors: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
 
 def _step_and_validate(
     model: RecipePolicy, optimizer: MoonlightOptimizer, *, params: Sequence[nn.Parameter] | None = None,
+    debug_validation: bool = False,
 ) -> None:
     optimizer.step()
     model.clear_compute_weights("all", release=False)
-    with torch.no_grad():
-        all_params = list(model.parameters()) if params is None else list(params)
-        if not _all_finite([*all_params, *optimizer.all_state_tensors()]):
-            raise RLOOError("Nonfinite RLOO optimizer update")
+    if debug_validation:
+        with torch.no_grad():
+            all_params = list(model.parameters()) if params is None else list(params)
+            if not _all_finite([*all_params, *optimizer.all_state_tensors()]):
+                raise RLOOError("Nonfinite RLOO optimizer update")
     model.refresh_training_weights()
 
 
@@ -326,16 +418,16 @@ def _publish_update(
     model: RecipePolicy, optimizer: MoonlightOptimizer, *, debug_validation: bool,
     params: Sequence[nn.Parameter] | None = None,
 ) -> None:
-    """A failed production update is fatal. Only debug runs retain a rollback snapshot."""
+    """Production skips full-state _all_finite() sync (gradients were validated in _clip_gradient_groups)."""
     if not debug_validation:
-        _step_and_validate(model, optimizer, params=params)
+        _step_and_validate(model, optimizer, params=params, debug_validation=False)
         return
 
     saved_params = _snapshot(dict(model.named_parameters()))
     saved_lr = optimizer.learning_rate
     saved_opt = _snapshot(optimizer.state_views())
     try:
-        _step_and_validate(model, optimizer, params=params)
+        _step_and_validate(model, optimizer, params=params, debug_validation=True)
     except BaseException:
         with torch.no_grad():
             for name, param in model.named_parameters():
@@ -344,10 +436,8 @@ def _publish_update(
         raise
 
 
-def _zero_all_grads(model: RecipePolicy, optimizer: MoonlightOptimizer) -> None:
+def _zero_all_grads(_model: RecipePolicy, optimizer: MoonlightOptimizer) -> None:
     optimizer.zero_grad(set_to_none=True)
-    for param in model.parameters():
-        param.grad = None
 
 
 def _apply_gradient_clip(grads: list[torch.Tensor], norm: float, limit: float | None) -> float:

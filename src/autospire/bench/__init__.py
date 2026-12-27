@@ -297,9 +297,6 @@ def run_benchmark(
             extras: list[str] = []
             if isinstance(summary, dict):
                 extras.append(f"terminal={summary['terminal_runs']}")
-                vis = summary.get("critic_visible")
-                if isinstance(vis, dict) and vis.get("stored_rows"):
-                    extras.append(f"vis={vis.get('reused_rows', 0)}/{vis['stored_rows']}")
             suffix = (" " + " ".join(extras)) if extras else ""
             print(
                 f"[bench] round {row['round']}/{start_round + args.rounds} "

@@ -44,11 +44,11 @@ def test_summary_graph_transfers_only_ordinals_and_releases_slab() -> None:
     cache[graphs._graph_key(bucket)] = SimpleNamespace(inputs=Mock(), graph=Mock(), outputs=(draws, None))
     host = SimpleNamespace(inputs=Mock(), results=torch.full_like(draws, 99), done=Mock(), busy=True)
     plan = SimpleNamespace(spec=bucket, batch=bucket.batch, host=host)
-    flight = graphs.launch_native(plan, [1, 2, 3], [3, 4, 5], None, read_logps=False)
+    flight = graphs.launch_native(plan, 3, read_logps=False)
     assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], None)
     assert host.results[1].tolist() == [99] * 4 and not host.busy
     host.busy = True
-    flight = graphs.launch_native(plan, [1, 2, 3], [3, 4, 5], None)
+    flight = graphs.launch_native(plan, 3)
     assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], draws[1, :3].tolist())
     assert not host.busy
 
@@ -451,7 +451,6 @@ def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.Monk
 @torch.inference_mode()
 def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
     from autospire.torch_model.actor_graph import ActorGraphs
-    from autospire.torch_model.visible_round import VisibleRound
 
     torch.manual_seed(214)
     stream = torch.cuda.Stream()
@@ -471,7 +470,6 @@ def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
         )
         choice = model.prepare_decision(frame, character="SILENT")
         ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
-        visible = VisibleRound(model.device, 64, 128)
         for i, items in enumerate(([choice], [ordinary, choice, ordinary], [ordinary] * 4)):
             keys = list(range(len(items)))
             root = model.prepare_root_batch(items, keys, resident=True)
@@ -479,7 +477,7 @@ def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
             assert static is not None
             reference = model.decisions(items)
             expected, logps = model.sample_roots_arrays(reference, keys)
-            samples = graphs.sample(static, items, visible)
+            samples = graphs.sample(static, items)
             assert samples is not None
             assert [s[0] for s in samples] == expected.tolist()
             torch.testing.assert_close(torch.tensor([s[1] for s in samples]), logps.cpu(), atol=.005, rtol=0)
@@ -495,23 +493,22 @@ def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
         assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
 
         # A second replay may overwrite the device slab before the host
-        # reads the first draw. Both results and visible rows must survive.
+        # reads the first draw. Both results and captured context must survive.
         first = model.prepare_root_batch([choice], [0], resident=True)
         second = model.prepare_root_batch([ordinary], [1], resident=True)
         a = graphs.prepare(first)
         b = graphs.prepare(second)
         assert a is not None and b is not None and a.host is not b.host
-        offset = visible.used
-        first_flight = graphs.launch(a, [choice], visible)
-        assert first_flight is not None
+        first_flight = graphs.launch(a, [choice], capture_context=True)
+        assert first_flight is not None and first_flight.context is not None
         expected_draw = first_flight.entry.outputs[0][:, 0].clone()
-        expected_rows = first_flight.entry.outputs[1][:visible.used - offset].bfloat16().clone()
-        second_flight = graphs.launch(b, [ordinary], visible)
+        expected_rows = first_flight.entry.outputs[1][:1 + choice.scene.token_count].clone()
+        second_flight = graphs.launch(b, [ordinary], capture_context=True)
         assert second_flight is not None and second_flight.entry is first_flight.entry
         saved = graphs.finish(first_flight)[0]
         assert graphs.finish(second_flight)[0][2] is ordinary
         assert saved[2] is choice and saved[:2] == tuple(expected_draw.tolist())
-        torch.testing.assert_close(visible.rows[offset:offset + len(expected_rows)], expected_rows)
+        torch.testing.assert_close(first_flight.context, expected_rows)
         assert not a.host.busy and not b.host.busy
 
 

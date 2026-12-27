@@ -15,7 +15,9 @@ from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self, cast
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.config import ModelConfig
 from autospire.engine import EngineError
@@ -35,8 +37,6 @@ from .sampling_policy import PreparedRootBatch, SamplingPolicy, draw_key
 if TYPE_CHECKING:
     from autospire.representation.scene_layout import SceneLayout
     from autospire.rollouts.recipe_collection import PreparedRoot
-
-    from .visible_round import VisibleRound
 
 type BatchItem = tuple[str, DecisionRecipes, Sequence[RecipeStep], int, str]
 type Choice = tuple[int, float, PreparedRecipeDecision]
@@ -166,6 +166,9 @@ def _never_cancelled() -> bool:
 _MIN_HOST_RING_SLOTS = 4
 _DEFAULT_MIN_BATCH = 48
 _REPLAY_DEPTH = 2
+_DEFAULT_CRITIC_FLUSH_BATCHES = 6
+_DEFAULT_CRITIC_FLUSH_STEPS = 384
+_MAX_INFLIGHT_CRITIC_FLUSHES = 2
 
 
 class RecipeActor:
@@ -174,8 +177,18 @@ class RecipeActor:
     def __init__(
         self, model: SamplingPolicy | Callable[[], SamplingPolicy], *, width: int, wait_seconds: float, work_limit: int,
         concurrency: int | None = None, min_batch: int | None = None, greedy: bool = False,
+        record_critic_values: bool = False,
+        critic_flush_batches: int = _DEFAULT_CRITIC_FLUSH_BATCHES,
+        critic_flush_steps: int = _DEFAULT_CRITIC_FLUSH_STEPS,
     ) -> None:
-        self.visible_round: VisibleRound | None = None
+        self.record_critic_values: bool = bool(record_critic_values)
+        self._critic_flush_batches = max(1, int(critic_flush_batches))
+        self._critic_flush_steps = max(1, int(critic_flush_steps))
+        self._critic_lock = threading.Lock()
+        self._critic_pending: list[tuple[Any, torch.Tensor]] = []
+        self._critic_pending_steps = 0
+        self._critic_inflight: deque[Future[tuple[list[int], NDArray[np.float32], float]]] = deque()
+        self._critic_values: dict[int, NDArray[np.float32]] = {}
         self.graphs: ActorGraphs | None = None
         self._concurrency = concurrency
         self._greedy = greedy
@@ -250,6 +263,7 @@ class RecipeActor:
                 if self._scheduler_thread is not None:
                     await asyncio.to_thread(self._scheduler_thread.join)
                     self._scheduler_thread = None
+                await asyncio.to_thread(self.stop_critic_recording)
             finally:
                 if self._restore_uncached:
                     await self.run(self.model.disable_frozen_cache)
@@ -446,6 +460,9 @@ class RecipeActor:
             "native_take_ms": self._native_take * 1000 if native else None,
             "native_wait_ms": self._native_wait * 1000 if native else None,
             "native_submit_ms": self._native_submit * 1000 if native else None,
+            "sampling_critic_batches": self._sampling_critic_batches,
+            "sampling_critic_steps": self._sampling_critic_steps,
+            "sampling_critic_service_ms": self._sampling_critic_service * 1000,
         }
 
     def _reset_metrics_locked(self) -> None:
@@ -456,6 +473,9 @@ class RecipeActor:
         self._graph_capacity.clear()
         self._native_driven = False
         self._native_take = self._native_prepare = self._native_wait = self._native_submit = 0.0
+        self._sampling_critic_batches = 0
+        self._sampling_critic_steps = 0
+        self._sampling_critic_service = 0.0
         self._resident_eager_batches = 0
         self._peak_ready = len(self._pending)
         self._root_service = self._settled_service = self._sample_service = 0.0
@@ -542,7 +562,7 @@ class RecipeActor:
                 samples = self.graphs.finish(flight)
         elif prepared.static is not None:
             assert self.graphs is not None
-            samples = self.graphs.sample(prepared.static, items, self.visible_round)
+            samples = self.graphs.sample(prepared.static, items)
         if samples is not None:
             if mark is not None:
                 mark("whole_actor")
@@ -558,10 +578,6 @@ class RecipeActor:
             with self._lock:
                 self._resident_eager_batches += 1
         decisions = self.model.decisions(items, root=packed, online=self.graphs is None)
-        if self.visible_round is not None:
-            self.visible_round.append_context(
-                items, decisions[0]._packed_context, [(d._out_start, d._out_stop) for d in decisions],
-            )
         if mark is not None:
             mark("root")
         ordinals_arr, root_logps = self.model.sample_roots_arrays(
@@ -626,7 +642,7 @@ class RecipeActor:
                 packed.launch_started = perf_counter()
                 packed.launched = self._executor.submit(
                     _timed, self.graphs.launch, packed.static,
-                    tuple(item.prepared for item in packed.roots), self.visible_round,
+                    tuple(item.prepared for item in packed.roots),
                 )
         while ready:
             batch, packed, trigger = ready[0]
@@ -769,15 +785,161 @@ class RecipeActor:
         self._wait_total += sum(perf_counter() - item.queued for item in active)
         return self._submit(self._ensure_prepare_executor(), active, self._prepare_batch), trigger
 
+    def begin_critic_recording(self) -> None:
+        """Enable sampling-time async batched Critic valuation for the upcoming training round."""
+        if not isinstance(self.model, RecipePolicy):
+            raise RuntimeError(
+                f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(self.model).__name__}",
+            )
+        self.stop_critic_recording()
+        self.record_critic_values = True
+
+    def stop_critic_recording(self) -> None:
+        """Disable sampling-time Critic valuation and drop any pending buffers."""
+        self.record_critic_values = False
+        with self._critic_lock:
+            self._critic_pending.clear()
+            self._critic_pending_steps = 0
+            inflight = list(self._critic_inflight)
+            self._critic_inflight.clear()
+            self._critic_values.clear()
+        for fut in inflight:
+            fut.cancel()
+            with suppress(BaseException):
+                fut.result()
+
+    def _harvest_critic_future(
+        self, future: Future[tuple[list[int], NDArray[np.float32], float]],
+    ) -> None:
+        visible_keys, q_probs, service = future.result()
+        with self._critic_lock:
+            for idx, key in enumerate(visible_keys):
+                self._critic_values[key] = q_probs[idx]
+        with self._lock:
+            self._sampling_critic_batches += 1
+            self._sampling_critic_steps += len(visible_keys)
+            self._sampling_critic_service += service
+
+    def _pack_and_eval_critic_batch(
+        self, items: list[tuple[Any, torch.Tensor]],
+    ) -> tuple[list[int], NDArray[np.float32], float]:
+        model = self.model
+        if not isinstance(model, RecipePolicy):
+            raise RuntimeError(
+                f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(model).__name__}",
+            )
+        batches: list[Any] = []
+        ctx_tensors: list[torch.Tensor] = []
+        output_spans: list[tuple[int, int]] = []
+        visible_keys: list[int] = []
+        characters: list[str] = []
+        scene_kinds: list[int] = []
+        cursor = 0
+        for batch_obj, ctx in items:
+            batches.append(batch_obj)
+            ctx_tensors.append(ctx)
+            t_counts = batch_obj.token_counts
+            batch_rows = 0
+            for tc in t_counts:
+                seg_len = 1 + int(tc)
+                output_spans.append((cursor, cursor + seg_len))
+                cursor += seg_len
+                batch_rows += seg_len
+            if batch_rows != int(ctx.shape[0]):
+                raise RuntimeError(
+                    f"Actor context row count mismatch: expected {batch_rows}, got {int(ctx.shape[0])}",
+                )
+            visible_keys.extend(int(k) for k in batch_obj.visible_keys)
+            characters.extend(batch_obj.characters)
+            scene_kinds.extend(int(sk) for sk in batch_obj.scene_kinds)
+
+        plan = model.plan_actor_critic_batch(
+            batches,
+            output_spans,
+            characters=characters if model.has_character_experts else None,
+            scene_kinds=scene_kinds,
+        )
+
+        @torch.no_grad()
+        def _run_on_device() -> tuple[NDArray[np.float32], float]:
+            started = perf_counter()
+            all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
+            q_probs = model.evaluate_actor_critic_batch(plan, all_ctx)
+            q_np = np.ascontiguousarray(q_probs.cpu().numpy(), dtype=np.float32)
+            return q_np, perf_counter() - started
+
+        q_np, service = self._executor.submit(_run_on_device).result()
+        return visible_keys, q_np, service
+
+    def _submit_critic_items(self, items: list[tuple[Any, torch.Tensor]]) -> None:
+        if not items:
+            return
+        to_harvest: list[Future[tuple[list[int], NDArray[np.float32], float]]] = []
+        with self._critic_lock:
+            while self._critic_inflight and self._critic_inflight[0].done():
+                to_harvest.append(self._critic_inflight.popleft())
+            while len(self._critic_inflight) >= _MAX_INFLIGHT_CRITIC_FLUSHES:
+                to_harvest.append(self._critic_inflight.popleft())
+        for fut in to_harvest:
+            self._harvest_critic_future(fut)
+        future = self._ensure_prepare_executor().submit(self._pack_and_eval_critic_batch, items)
+        with self._critic_lock:
+            self._critic_inflight.append(future)
+
+    def _enqueue_critic_native(self, batch_obj: Any, ctx: torch.Tensor | None) -> None:
+        if not self.record_critic_values or ctx is None:
+            return
+        flush_items: list[tuple[Any, torch.Tensor]] | None = None
+        done_futures: list[Future[tuple[list[int], NDArray[np.float32], float]]] = []
+        with self._critic_lock:
+            while self._critic_inflight and self._critic_inflight[0].done():
+                done_futures.append(self._critic_inflight.popleft())
+            self._critic_pending.append((batch_obj, ctx))
+            self._critic_pending_steps += len(batch_obj)
+            if (
+                len(self._critic_pending) >= self._critic_flush_batches
+                or self._critic_pending_steps >= self._critic_flush_steps
+            ):
+                flush_items = self._critic_pending
+                self._critic_pending = []
+                self._critic_pending_steps = 0
+        for fut in done_futures:
+            self._harvest_critic_future(fut)
+        if flush_items is not None:
+            self._submit_critic_items(flush_items)
+
+    def _submit_pending_critic(self) -> None:
+        with self._critic_lock:
+            if not self._critic_pending:
+                return
+            items = self._critic_pending
+            self._critic_pending = []
+            self._critic_pending_steps = 0
+        self._submit_critic_items(items)
+
+    def flush_critic_values(self) -> dict[int, NDArray[np.float32]]:
+        """Flush any buffered sampling-time Critic batches and return visible_key -> q_probs[4]."""
+        self._submit_pending_critic()
+        while True:
+            with self._critic_lock:
+                if not self._critic_inflight:
+                    values = self._critic_values
+                    self._critic_values = {}
+                    return values
+                fut = self._critic_inflight.popleft()
+            self._harvest_critic_future(fut)
+
     def _launch_native_static(
         self,
         plan: StaticRoot,
-        visible_keys: Sequence[int],
         token_counts: Sequence[int],
         read_logps: bool,
     ) -> InFlight | None:
         assert self.graphs is not None
-        flight = self.graphs.launch_native(plan, visible_keys, token_counts, self.visible_round, read_logps)
+        capture_rows = sum(1 + int(tc) for tc in token_counts) if self.record_critic_values else 0
+        flight = self.graphs.launch_native(
+            plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
+        )
         if flight is not None:
             # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
             rows = int(plan.host.views[7][-1])
@@ -794,22 +956,18 @@ class RecipeActor:
         batch_obj: Any,
         scene_depth: int,
         read_logps: bool = True,
-    ) -> tuple[list[int], list[float] | None]:
+    ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
 
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
-        visible_keys: list[int] = []
-        token_counts: list[int] = []
 
         for item in unpack_native_eager_batch(batch_obj, scene_depth=scene_depth):
             prepared = self.model.prepare_decision(item.decision, layout=item.layout, character=item.character)
             self.model.scene_encoder.precompile(prepared.encoding)
             root_items.append(prepared)
             draw_keys_list.append(item.draw_key)
-            visible_keys.append(item.visible_key)
-            token_counts.append(prepared.scene.token_count)
 
         packed = self.model.prepare_root_batch(root_items, draw_keys_list, resident=False)
         prepare = perf_counter() - started
@@ -818,26 +976,25 @@ class RecipeActor:
         packed = packed.bind(self.model.device)
 
         decisions = self.model.decisions(root_items, root=packed, online=self.graphs is None)
-        if self.visible_round is not None:
-            self.visible_round.append_context_keys(
-                visible_keys,
-                token_counts,
-                decisions[0]._packed_context,
-                [(d._out_start, d._out_stop) for d in decisions],
-            )
+        ctx_slice: torch.Tensor | None = None
+        if self.record_critic_values:
+            ctx_slice = torch.cat(
+                [decisions[0]._packed_context[d._out_start:d._out_stop] for d in decisions],
+                dim=0,
+            ).detach()
         ordinals_arr, root_logps = self.model.sample_roots_arrays(
             decisions, draw_keys_list, prepared=packed.sampling, greedy=self._greedy,
         )
         if not read_logps:
             valid = (root_logps > -torch.inf) & (root_logps <= 0)
-            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None
+            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice
         if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
             ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
         else:
             ordinal_values = ordinals_arr.cpu().tolist()
             logp_values = root_logps.cpu().tolist()
 
-        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values]
+        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice
 
     def drive_native_rollout(
         self,
@@ -881,15 +1038,21 @@ class RecipeActor:
 
         def run_eager(slots: list[int], batch: Any) -> None:
             future = self._executor.submit(_timed, self._sample_native_eager, batch, scene_depth, read_logps)
-            submit_batch(slots, resolve(future), eager=True)
+            ordinals, logps, ctx = resolve(future)
+            submit_batch(slots, (ordinals, logps), eager=True)
+            if ctx is not None:
+                self._enqueue_critic_native(batch, ctx)
 
-        def finish(slots: list[int], flight: InFlight, *, submit: bool) -> None:
+        def finish(slots: list[int], batch: Any, flight: InFlight, *, submit: bool) -> None:
             assert self.graphs is not None
             draws, elapsed = _timed(self.graphs.finish_native, flight)
             with self._lock:
                 self._native_wait += elapsed
             if submit:
                 submit_batch(slots, draws, eager=False)
+                ctx = getattr(flight, "context", None)
+                if ctx is not None:
+                    self._enqueue_critic_native(batch, ctx)
 
         def drain_prev(*, submit: bool) -> None:
             nonlocal prev_flight
@@ -899,7 +1062,7 @@ class RecipeActor:
             prev_flight = None
             flight = resolve(p_fut)
             if flight is not None:
-                finish(p_slots, flight, submit=submit)
+                finish(p_slots, p_batch, flight, submit=submit)
             elif submit:
                 run_eager(p_slots, p_batch)
 
@@ -927,19 +1090,16 @@ class RecipeActor:
                     with self._lock:
                         self._native_prepare += elapsed
                     if static is not None:
-                        visible_keys: list[int] = batch.visible_keys
                         token_counts: list[int] = batch.token_counts
 
                         def _submit_static(
                             plan: Any = static,
-                            v_keys: list[int] = visible_keys,
                             t_counts: list[int] = token_counts,
                         ) -> Future[tuple[InFlight | None, float]]:
                             return self._executor.submit(
                                 _timed,
                                 self._launch_native_static,
                                 plan,
-                                v_keys,
                                 t_counts,
                                 read_logps,
                             )
@@ -966,13 +1126,13 @@ class RecipeActor:
                             except BaseException:
                                 self.graphs.release(static)
                                 with suppress(BaseException):
-                                    finish(p_slots, flight, submit=False)
+                                    finish(p_slots, p_batch, flight, submit=False)
                                 raise
                             prev_flight = (batch_slots, batch, fut)
-                            finish(p_slots, flight, submit=True)
+                            finish(p_slots, p_batch, flight, submit=True)
                         else:
                             # Run eager fallback for prev_flight before launching the new
-                            # static batch so visible_round and execution stay in order.
+                            # static batch so execution order remains deterministic.
                             try:
                                 run_eager(p_slots, p_batch)
                                 fut = _submit_static()
@@ -984,6 +1144,8 @@ class RecipeActor:
 
                 drain_prev(submit=True)
                 run_eager(batch_slots, batch)
+            if self.record_critic_values:
+                self._submit_pending_critic()
         finally:
             with suppress(BaseException):
                 drain_prev(submit=False)

@@ -1,34 +1,23 @@
-"""Phase A: frozen Critic evaluation, round credit synthesis, and Critic report construction."""
+"""Round credit synthesis from sampling-time Critic values (or offline fallback) and Critic report packing."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
 
-from autospire.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.visible_round import VisibleRound
-from autospire.training._support import (
-    memory_active,
-    memory_alloc_retries,
-    memory_device_total,
-    sample_memory_peak,
-)
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
-from autospire.training.batching import MemoryCalibrator
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
     CreditStepArrays,
     _boss_weights_for_4heads,
     _normalize_boss_cleared_4,
-    extract_credit_step_arrays,
     macro_step_gae_targets_numpy,
     policy_advantages_v2_numpy,
     state_value_numpy,
@@ -40,7 +29,6 @@ from autospire.training.rloo_math import (
     PreparedEpisode,
     RLOOError,
     RLOOOptions,
-    TrainingLossRequest,
     explained_variance_from_moments,
 )
 from autospire.training.rloo_plan import (
@@ -49,10 +37,7 @@ from autospire.training.rloo_plan import (
 from autospire.training.rloo_plan import (
     RecipeMemoryPlan as _RecipeMemoryPlan,
 )
-from autospire.training.rloo_plan import (
-    private_inputs as _private_inputs,
-)
-from kernels.torch_device import to_device
+from kernels.torch_device import DeviceColumns, to_device
 
 _PROGRESS_EDGES = np.array(PROGRESS_BUCKET_EDGES, dtype=np.float64)
 
@@ -230,23 +215,70 @@ def _infer_num_heads(blocks: Sequence[_Block], credit: _RoundCredit) -> int:
     return 4
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class CriticReportHost:
+    """Pure-CPU Critic report columns staged into the Phase B single Pinned Slab."""
+
+    step_mat: NDArray[np.float32]   # (N, 10): targets[4], masks[4], combat[1], floor_frac[1]
+    ep_const: NDArray[np.float32]   # (B, 13): boss_w[4], floor_w[3], terminal_y[1], outcomes[4], dual_boss[1]
+    acts: NDArray[np.int64]         # (N,)
+    ep_index: NDArray[np.int64]     # (N,)
+    floor_scale: float
+
+    def slab_columns(self) -> tuple[tuple[NDArray[np.int64], ...], tuple[NDArray[np.float32], ...]]:
+        return (self.acts, self.ep_index), (self.step_mat, self.ep_const)
+
+    def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> CriticReportDevice:
+        if uploaded is not None:
+            return CriticReportDevice(
+                step_mat=uploaded[self.step_mat].view(self.step_mat.shape),
+                ep_const=uploaded[self.ep_const].view(self.ep_const.shape),
+                acts=uploaded[self.acts],
+                ep_index=uploaded[self.ep_index],
+                floor_scale=self.floor_scale,
+            )
+        return CriticReportDevice(
+            step_mat=to_device(self.step_mat, device),
+            ep_const=to_device(self.ep_const, device),
+            acts=to_device(self.acts, device),
+            ep_index=to_device(self.ep_index, device),
+            floor_scale=self.floor_scale,
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CriticReportDevice:
+    step_mat: torch.Tensor
+    ep_const: torch.Tensor
+    acts: torch.Tensor
+    ep_index: torch.Tensor
+    floor_scale: float
+
+
 def _build_critic_report_host(
     blocks: Sequence[_Block],
     credit: _RoundCredit,
-) -> tuple[NDArray[np.float32], NDArray[np.int64], float]:
+) -> CriticReportHost:
     critic_blocks = [
         block for block in blocks
-        if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None
+        if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None and block.positions
     ]
     num_heads = _infer_num_heads(critic_blocks, credit)
     total_rows = sum(len(block.positions) for block in critic_blocks)
-    # Columns: targets[H], masks[H], combat[1], floor_frac[1], boss_w[H], floor_w[3], terminal_y[1], outcomes[H], dual_boss[1]
-    col_count = 4 * num_heads + 7
-    mat_host = np.empty((total_rows, col_count), dtype=np.float32)
+    num_blocks = len(critic_blocks)
+    # Per-step columns: targets[4], masks[4], combat[1], floor_frac[1] -> 10 floats/step
+    step_mat = np.empty((total_rows, 2 * num_heads + 2), dtype=np.float32)
+    # Per-block constants: boss_w[4], floor_w[3], terminal_y[1], outcomes[4], dual_boss[1] -> 13 floats/block
+    ep_const = np.empty((max(1, num_blocks), 2 * num_heads + 5), dtype=np.float32)
     acts_host = np.empty(total_rows, dtype=np.int64)
+    ep_index = np.empty(total_rows, dtype=np.int64)
     floor_scale = 0.02
+    if num_blocks == 0:
+        ep_const.fill(0.0)
+        return CriticReportHost(step_mat, ep_const, acts_host, ep_index, floor_scale)
+
     cursor = 0
-    for block in critic_blocks:
+    for block_idx, block in enumerate(critic_blocks):
         assert isinstance(block.episode, PreparedEpisode)
         data = block.episode.critic
         assert data is not None
@@ -254,8 +286,6 @@ def _build_critic_report_host(
         positions = block.positions
         m = len(positions)
         floor_scale = data.value_weights.floor_scale
-        if m == 0:
-            continue
         ep_targets = credit.macro_targets[ep_idx]
         ep_masks = credit.macro_masks[ep_idx]
         step_arr = credit.step_arrays[ep_idx]
@@ -269,20 +299,22 @@ def _build_critic_report_host(
 
         boss_w = _boss_weights_for_4heads(data.value_weights.boss)
         outcomes = _normalize_boss_cleared_4(data.boss_cleared)
+        c_row = ep_const[block_idx]
+        c_row[0:num_heads] = boss_w
+        c_row[num_heads:num_heads + 3] = data.value_weights.floor
+        c_row[num_heads + 3] = data.terminal_y
+        c_row[num_heads + 4:2 * num_heads + 4] = outcomes
+        c_row[2 * num_heads + 4] = 1.0 if data.dual_boss else 0.0
 
-        dst = mat_host[cursor:cursor + m]
+        dst = step_mat[cursor:cursor + m]
         dst[:, 0:num_heads] = ep_targets[sel]
         dst[:, num_heads:2 * num_heads] = ep_masks[sel]
         dst[:, 2 * num_heads] = step_arr.in_combat[sel]
         dst[:, 2 * num_heads + 1] = step_arr.act_floor_fraction[sel]
-        dst[:, 2 * num_heads + 2:3 * num_heads + 2] = boss_w
-        dst[:, 3 * num_heads + 2:3 * num_heads + 5] = data.value_weights.floor
-        dst[:, 3 * num_heads + 5] = data.terminal_y
-        dst[:, 3 * num_heads + 6:4 * num_heads + 6] = outcomes
-        dst[:, 4 * num_heads + 6] = 1.0 if data.dual_boss else 0.0
         acts_host[cursor:cursor + m] = step_arr.act[sel]
+        ep_index[cursor:cursor + m] = block_idx
         cursor += m
-    return mat_host, acts_host, floor_scale
+    return CriticReportHost(step_mat, ep_const, acts_host, ep_index, floor_scale)
 
 
 def _critic_value_report(
@@ -292,6 +324,8 @@ def _critic_value_report(
     credit: _RoundCredit,
     *,
     batch_index: int | None = None,
+    prepared_report: CriticReportHost | None = None,
+    uploaded: DeviceColumns | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if logits.ndim != 2 or logits.shape[1] != 4:
         raise RLOOError(f"Invalid Critic logits shape {tuple(logits.shape)}, expected (N, 4)")
@@ -299,26 +333,33 @@ def _critic_value_report(
     if len(head_scales) < num_heads:
         raise RLOOError(f"Expected at least {num_heads} head_scales, got {len(head_scales)}")
 
-    cached = credit.batch_report_cache.get(batch_index) if batch_index is not None else None
-    if cached is not None and cached[0].device == logits.device:
-        mat, acts_t, floor_scale = cached
+    if prepared_report is not None:
+        report = prepared_report.bind(logits.device, uploaded)
     else:
-        mat_host, acts_host, floor_scale = _build_critic_report_host(blocks, credit)
-        mat = to_device(mat_host, logits.device)
-        acts_t = to_device(acts_host, logits.device)
-        if batch_index is not None:
-            credit.batch_report_cache[batch_index] = (mat, acts_t, floor_scale)
+        cached = credit.batch_report_cache.get(batch_index) if batch_index is not None else None
+        if cached is not None and cached.step_mat.device == logits.device:
+            report = cached
+        else:
+            host_report = _build_critic_report_host(blocks, credit)
+            report = host_report.bind(logits.device, None)
+            if batch_index is not None:
+                credit.batch_report_cache[batch_index] = report
 
-    targets = mat[:, 0:num_heads]
-    masks = mat[:, num_heads:2 * num_heads]
-    combat = mat[:, 2 * num_heads]
+    step_mat = report.step_mat
+    ep_c = report.ep_const.index_select(0, report.ep_index)
+    acts_t = report.acts
+    floor_scale = report.floor_scale
+
+    targets = step_mat[:, 0:num_heads]
+    masks = step_mat[:, num_heads:2 * num_heads]
+    combat = step_mat[:, 2 * num_heads]
     between = 1.0 - combat
-    floor_frac = mat[:, 2 * num_heads + 1]
-    boss_w = mat[:, 2 * num_heads + 2:3 * num_heads + 2]
-    floor_w = mat[:, 3 * num_heads + 2:3 * num_heads + 5]
-    y_t = mat[:, 3 * num_heads + 5]
-    outcomes = mat[:, 3 * num_heads + 6:4 * num_heads + 6]
-    dual_boss_t = mat[:, 4 * num_heads + 6] > 0.5
+    floor_frac = step_mat[:, 2 * num_heads + 1]
+    boss_w = ep_c[:, 0:num_heads]
+    floor_w = ep_c[:, num_heads:num_heads + 3]
+    y_t = ep_c[:, num_heads + 3]
+    outcomes = ep_c[:, num_heads + 4:2 * num_heads + 4]
+    dual_boss_t = ep_c[:, 2 * num_heads + 4] > 0.5
 
     logits_f = logits.float()
     bce = torch.nn.functional.binary_cross_entropy_with_logits(
@@ -426,15 +467,15 @@ class _PolicyReportCache:
 
 @dataclass(slots=True)
 class _RoundCredit:
-    advantages: dict[int, tuple[float, ...]] = field(default_factory=dict)
+    advantages: dict[int, NDArray[np.float64]] = field(default_factory=dict)
     macro_targets: dict[int, NDArray[np.float64]] = field(default_factory=dict)
     macro_masks: dict[int, NDArray[np.bool_]] = field(default_factory=dict)
     step_arrays: dict[int, CreditStepArrays] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
     round_stats: _RoundCriticStats | None = None
-    batch_report_cache: dict[int, tuple[torch.Tensor, torch.Tensor, float]] = field(default_factory=dict)
+    batch_report_cache: dict[int, CriticReportDevice] = field(default_factory=dict)
     policy_report_cache: dict[int, _PolicyReportCache] = field(default_factory=dict)
-    policy_advantages: dict[int, tuple[float, ...]] | None = None
+    policy_advantages: dict[int, NDArray[np.float32]] | None = None
     policy_scales: PolicyScales | None = None
 
     def clear_device_caches(self) -> None:
@@ -444,14 +485,14 @@ class _RoundCredit:
     def add(
         self,
         blocks: Sequence[_Block],
-        q_probs: torch.Tensor,
+        q_probs: NDArray[np.floating] | torch.Tensor,
         options: RLOOOptions,
         *,
         critic_lambdas: Mapping[tuple[str, int], float] | None = None,
         combat_lambdas: Mapping[tuple[str, int], float] | None = None,
         adaptive_schedules: AdaptiveScheduleState | None = None,
     ) -> None:
-        q_np = q_probs.cpu().numpy()
+        q_np = q_probs.cpu().numpy() if isinstance(q_probs, torch.Tensor) else np.asarray(q_probs)
         if not bool(np.isfinite(q_np).all()):
             nonfinite = int(np.count_nonzero(~np.isfinite(q_np)))
             raise RLOOError(
@@ -496,7 +537,7 @@ class _RoundCredit:
             assert data is not None
             n = len(episode.steps)
             end = offset + n
-            step_arr = extract_credit_step_arrays(data.credit)
+            step_arr = data.credit_arrays()
             q_ep = q_f64[offset:end]
             ep_critic_lambda, ep_combat_lambda = _resolve_episode_lambdas(
                 episode,
@@ -544,7 +585,7 @@ class _RoundCredit:
                 if outcomes[h]:
                     mc_pos[h] += cnt_h
             self.step_arrays[episode.index] = step_arr
-            self.advantages[episode.index] = tuple(adv_ep.tolist())
+            self.advantages[episode.index] = adv_ep
             self.macro_targets[episode.index] = targets_ep
             self.macro_masks[episode.index] = masks_ep
             offset = end
@@ -620,106 +661,119 @@ class _RoundCredit:
         )
 
 
-def _prefetch_critic(
+_OFFLINE_CRITIC_CHUNK_STEPS = 256
+
+
+def _assemble_sampled_critic_values(
+    critic_blocks: Sequence[_Block],
+    sampled_critic_values: Mapping[int, NDArray[np.float32]],
+) -> NDArray[np.float32]:
+    total_n = sum(len(block.episode.steps) for block in critic_blocks)
+    q_probs = np.empty((total_n, 4), dtype=np.float32)
+    cursor = 0
+    for block in critic_blocks:
+        for step in block.episode.steps:
+            vk = step.visible_key
+            if vk is None:
+                raise RLOOError("Sampled critic value lookup requires step.visible_key")
+            value = sampled_critic_values.get(vk)
+            if value is None:
+                raise RLOOError(f"Missing sampled critic value for visible_key={vk}")
+            q_probs[cursor] = value
+            cursor += 1
+    return q_probs
+
+
+@torch.no_grad()
+def _offline_critic_values(
     model: RecipePolicy,
-    visible: VisibleRound, blocks: Sequence[_Block],
-) -> tuple[tuple[TrainingLossRequest[RecipeStep], ...], tuple[CriticInputs, ...], object | None]:
-    """Pack each planned batch once."""
-    steps = tuple(block.episode.steps[i] for block in blocks for i in block.positions)
-    private = _private_inputs(blocks)
-    return tuple(block.request for block in blocks), private, model._pack_visible_critic(steps, private, visible)
+    critic_blocks: Sequence[_Block],
+) -> NDArray[np.float32]:
+    """Explicit offline/test fallback when sampling-time Critic values were not supplied."""
+    raw_logits: list[torch.Tensor] = []
+    with model.frozen_weights():
+        chunk_requests = []
+        chunk_inputs = []
+        chunk_len = 0
+        for block in critic_blocks:
+            episode = block.episode
+            data = episode.critic
+            assert data is not None
+            n = len(episode.steps)
+            for start in range(0, n, _OFFLINE_CRITIC_CHUNK_STEPS):
+                stop = min(n, start + _OFFLINE_CRITIC_CHUNK_STEPS)
+                positions = tuple(range(start, stop))
+                choices = tuple(episode.choices[p] for p in positions)
+                chunk_requests.append((episode.steps, positions, choices))
+                chunk_inputs.extend(data.inputs[start:stop])
+                chunk_len += stop - start
+                if chunk_len >= _OFFLINE_CRITIC_CHUNK_STEPS:
+                    logits = model.training_critic_values(chunk_requests, critic_inputs=chunk_inputs)
+                    if logits.ndim != 2 or logits.shape[0] != len(chunk_inputs) or logits.shape[1] != 4:
+                        raise RLOOError(
+                            f"Invalid frozen critic predictions: shape {tuple(logits.shape)}, "
+                            f"expected ({len(chunk_inputs)}, 4)"
+                        )
+                    raw_logits.append(logits.float())
+                    chunk_requests = []
+                    chunk_inputs = []
+                    chunk_len = 0
+        if chunk_requests:
+            logits = model.training_critic_values(chunk_requests, critic_inputs=chunk_inputs)
+            if logits.ndim != 2 or logits.shape[0] != len(chunk_inputs) or logits.shape[1] != 4:
+                raise RLOOError(
+                    f"Invalid frozen critic predictions: shape {tuple(logits.shape)}, "
+                    f"expected ({len(chunk_inputs)}, 4)"
+                )
+            raw_logits.append(logits.float())
+    if not raw_logits:
+        return np.empty((0, 4), dtype=np.float32)
+    all_logits = raw_logits[0] if len(raw_logits) == 1 else torch.cat(raw_logits, dim=0)
+    # Single D2H transfer; check logit finiteness on CPU to catch +/-inf before sigmoid.
+    logits_np = np.asarray(all_logits.cpu().numpy(), dtype=np.float32)
+    if not bool(np.isfinite(logits_np).all()):
+        nonfinite = int(np.count_nonzero(~np.isfinite(logits_np)))
+        raise RLOOError(
+            f"Invalid frozen critic predictions: {nonfinite} non-finite logits out of {logits_np.size}"
+        )
+    # Numerically stable FP64 sigmoid downcast to FP32.
+    logits_64 = logits_np.astype(np.float64)
+    return (1.0 / (1.0 + np.exp(-logits_64))).astype(np.float32)
 
 
 @torch.no_grad()
 def _frozen_credit(
-    model: RecipePolicy, plan: _RecipeMemoryPlan, options: RLOOOptions,
-    *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None,
-    calibrator: MemoryCalibrator | None, executor: ThreadPoolExecutor | None,
+    model: RecipePolicy,
+    plan: _RecipeMemoryPlan,
+    options: RLOOOptions,
+    *,
+    debug_validation: bool = False,
+    device: torch.device | None = None,
+    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None,
     cached_credit: _RoundCredit | None = None,
-    on_phase_a_started: Callable[[], None] | None = None,
     critic_lambdas: Mapping[tuple[str, int], float] | None = None,
     combat_lambdas: Mapping[tuple[str, int], float] | None = None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> _RoundCredit:
-    """Phase A. Gather compact frozen Critic predictions before any backward."""
+    """Synthesize round credit purely on CPU from sampling-time q_probs (or offline fallback)."""
+    del debug_validation, device
     if cached_credit is not None:
         return cached_credit
     credit = _RoundCredit()
-    if not plan.critic_batches:
+    critic_blocks = [
+        block for block in plan.episodes
+        if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None
+    ]
+    if not critic_blocks:
         return credit
-    raw_logits: list[torch.Tensor] = []
-    expected_heads: int | None = None
-    track_mem = calibrator is not None and device.type == "cuda"
-    total_vram = memory_device_total() if track_mem else 0
-    prepared_futures: (
-        list[Future[tuple[tuple[TrainingLossRequest[RecipeStep], ...], tuple[CriticInputs, ...], object | None]]] | None
-    ) = None
-    has_visible_rows = visible_round is not None and len(visible_round.rows) > 0
-    if executor is not None and has_visible_rows:
-        assert visible_round is not None
-        prepared_futures = [
-            executor.submit(_prefetch_critic, model, visible_round, blocks)
-            for blocks in plan.critic_batches
-        ]
-    critic_only = has_visible_rows and not debug_validation
-    try:
-        with model.frozen_weights(critic_only=critic_only):
-            for idx, (blocks, features) in enumerate(zip(plan.critic_batches, plan.critic_features, strict=True)):
-                base = retries = 0
-                if track_mem:
-                    base = memory_active()
-                    retries = memory_alloc_retries()
-                    sample_memory_peak()
-                if prepared_futures is None:
-                    requests, private, prepared = tuple(block.request for block in blocks), _private_inputs(blocks), None
-                else:
-                    requests, private, prepared = prepared_futures[idx].result()
-                logits = model.training_critic_values(
-                    requests, critic_inputs=private, visible_round=visible_round,
-                    compare_visible=debug_validation, prepared=prepared,
-                )
-                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] != 4:
-                    raise RLOOError(
-                        f"Invalid frozen critic predictions: shape {tuple(logits.shape)}, "
-                        f"expected ({len(private)}, 4) at critic batch {idx}"
-                    )
-                if expected_heads is None:
-                    expected_heads = int(logits.shape[1])
-                elif int(logits.shape[1]) != expected_heads:
-                    raise RLOOError(
-                        f"Inconsistent frozen critic head count at batch {idx}: "
-                        f"got {logits.shape[1]}, expected {expected_heads}"
-                    )
-                raw_logits.append(logits.float())
-                if track_mem and calibrator is not None:
-                    calibrator.observe(
-                        "critic", features, base_bytes=base, peak_bytes=sample_memory_peak(),
-                        retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
-                    )
-                if idx == 0 and on_phase_a_started is not None:
-                    on_phase_a_started()
-    finally:
-        if prepared_futures is not None:
-            for fut in prepared_futures:
-                fut.cancel()
-    if raw_logits:
-        all_logits = torch.cat(raw_logits, dim=0)
-        if not bool(torch.isfinite(all_logits).all().item()):
-            bad = [
-                f"batch {idx} (rows={len(t)}, nan={int(torch.isnan(t).sum().item())}, inf={int(torch.isinf(t).sum().item())})"
-                for idx, t in enumerate(raw_logits)
-                if not bool(torch.isfinite(t).all().item())
-            ]
-            vis_info = (
-                f"visible_used={visible_round.used}, visible_cap={len(visible_round.rows)}"
-                if visible_round is not None else "no_visible_round"
-            )
-            raise RLOOError(
-                f"Invalid frozen critic predictions: non-finite logits in {', '.join(bad)} ({vis_info})"
-            )
+    if sampled_critic_values is not None:
+        q_probs = _assemble_sampled_critic_values(critic_blocks, sampled_critic_values)
+    else:
+        q_probs = _offline_critic_values(model, critic_blocks)
+    if q_probs.shape[0]:
         credit.add(
             plan.episodes,
-            torch.sigmoid(all_logits),
+            q_probs,
             options,
             critic_lambdas=critic_lambdas,
             combat_lambdas=combat_lambdas,

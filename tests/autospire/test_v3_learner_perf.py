@@ -234,13 +234,13 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
     }
     captured_credits: list[rloo_credit._RoundCredit] = []
 
-    real_build_adv = rloo.build_policy_advantages
+    real_build_adv = rloo.build_policy_advantage_arrays
     real_compute_scales = rloo.compute_policy_scales
-    real_build_pol = rloo_update._build_policy_report_cache
+    real_build_pol = rloo_update._build_policy_report_host
     real_build_crit = rloo_credit._build_critic_report_host
     real_pol_to_dev = rloo_update.to_device
     real_crit_to_dev = rloo_credit.to_device
-    real_zero = rloo._zero_all_grads
+    real_zero = opt_cached.zero_grad
     real_frozen_credit = rloo._frozen_credit
 
     def count_adv(*a, **kw):
@@ -277,13 +277,13 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
         return credit
 
     with (
-        patch.object(rloo, "build_policy_advantages", side_effect=count_adv),
+        patch.object(rloo, "build_policy_advantage_arrays", side_effect=count_adv),
         patch.object(rloo, "compute_policy_scales", side_effect=count_scales),
-        patch.object(rloo_update, "_build_policy_report_cache", side_effect=count_pol),
+        patch.object(rloo_update, "_build_policy_report_host", side_effect=count_pol),
         patch.object(rloo_credit, "_build_critic_report_host", side_effect=count_crit),
         patch.object(rloo_update, "to_device", side_effect=count_pol_dev),
         patch.object(rloo_credit, "to_device", side_effect=count_crit_dev),
-        patch.object(rloo, "_zero_all_grads", side_effect=count_zero),
+        patch.object(opt_cached, "zero_grad", side_effect=count_zero),
         patch.object(rloo, "_frozen_credit", side_effect=spy_frozen),
     ):
         metrics_cached = train_rloo(
@@ -299,8 +299,9 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
     assert counts["compute_scales"] == 1
     assert counts["build_policy_report"] == n_batches
     assert counts["build_critic_report"] == n_batches
-    assert counts["policy_to_device"] == n_batches
-    assert counts["critic_to_device"] == 2 * n_batches
+    # Single-slab Phase B merges policy and critic reports into pack_slab: zero separate to_device calls!
+    assert counts["policy_to_device"] == 0
+    assert counts["critic_to_device"] == 0
     # 1 initial zero_grad before epoch 0 + 1 finally zero_grad per epoch (not 2 per epoch).
     assert counts["zero_grads"] == 1 + options.ppo_epochs
     # All device report caches on _RoundCredit are cleared in train_rloo's finally block.
@@ -314,10 +315,14 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
 
     def uncached_batch_report(*a, **kw):
         kw["batch_index"] = None
+        kw["prepared_policy_report"] = None
+        kw["uploaded"] = None
         return real_batch_report(*a, **kw)
 
     def uncached_critic_report(*a, **kw):
         kw["batch_index"] = None
+        kw["prepared_report"] = None
+        kw["uploaded"] = None
         return real_critic_report(*a, **kw)
 
     with (

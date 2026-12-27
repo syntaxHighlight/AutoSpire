@@ -422,7 +422,6 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
     from autospire.representation.planning import PlanningCounts
     from autospire.rollouts.native_steps import materialize_completed_slot
     from autospire.torch_model.recipe_runtime import recipe_policy
-    from autospire.torch_model.visible_round import VisibleRound
     from autospire.training._support import PolicyVersion
     from autospire.training.online_runtime import _OnlineBatch
     from autospire.training.rloo_math import RLOOOptions, Rollout, prepare_episodes
@@ -528,7 +527,6 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
             groups=[[rollout_a, rollout_b]],
             sources=["r0", "r0"],
             curriculum_observations=[],
-            visible_round=VisibleRound(model.device, 16, 8),
             precomputed=work,
         )
         batch.release()

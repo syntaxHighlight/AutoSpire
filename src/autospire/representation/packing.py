@@ -36,7 +36,6 @@ from .recipe_steps import (
     PreparedRecipeDecision,
     RecipeStep,
     scene_recipe_rows,
-    selected_rows,
 )
 from .recipe_steps import (
     action_routes as native_action_routes,
@@ -546,6 +545,161 @@ class PackedCriticAnchors:
     hidden_map_local_rows: NDArray[np.uint32] | None
 
 
+_ENEMIES_SECTION = SECTIONS.index("enemies")
+_MAP_NODES_SECTION = SECTIONS.index("map_nodes")
+
+
+def _arr_owned_by(arr: np.ndarray | None, owner: object) -> bool:
+    cur: Any = arr
+    while isinstance(cur, np.ndarray):
+        cur = cur.base
+    return cur is owner
+
+
+def _is_native_critic_inputs(raw_frame: Any, entry: CriticInputs) -> bool:
+    if not raw_frame.has_critic:
+        return (
+            entry.draw_order is None
+            and entry.normal_definition_indices is None
+            and entry.elite_definition_indices is None
+            and entry.enemy_moves is None
+            and entry.unknown_rooms is None
+        )
+    has_any = False
+    if entry.draw_order is not None:
+        has_any = True
+        if not _arr_owned_by(entry.draw_order.card_definition_index, raw_frame):
+            return False
+    if entry.normal_definition_indices is not None:
+        has_any = True
+        if not _arr_owned_by(entry.normal_definition_indices, raw_frame):
+            return False
+    if entry.elite_definition_indices is not None:
+        has_any = True
+        if not _arr_owned_by(entry.elite_definition_indices, raw_frame):
+            return False
+    if entry.enemy_moves is not None:
+        has_any = True
+        if not _arr_owned_by(entry.enemy_moves.enemy_row, raw_frame):
+            return False
+    if entry.unknown_rooms is not None:
+        has_any = True
+        if not _arr_owned_by(entry.unknown_rooms.map_node_row, raw_frame):
+            return False
+    return has_any
+
+
+def _anchors_from_native_packed(raw: Any) -> PackedCriticAnchors:
+    csr = raw.hidden_map_csr
+    if csr is None:
+        hidden_map_batch = None
+    else:
+        offsets, indices, weights, row_count = csr
+        hidden_map_batch = PreparedRecipeBatch(
+            (int(row_count),),
+            indices,
+            offsets,
+            weights if weights.size else None,
+        )
+    return PackedCriticAnchors(
+        visible_gather=raw.visible_gather,
+        visible_starts=tuple(raw.visible_starts),
+        enemy_indices=raw.enemy_indices,
+        room_order=raw.room_order,
+        room_visible_src=raw.room_visible_src,
+        hidden_room_count=int(raw.hidden_room_count),
+        hidden_gather=raw.hidden_gather,
+        hidden_map_batch=hidden_map_batch,
+        hidden_map_counts=raw.hidden_map_counts,
+        hidden_map_local_rows=raw.hidden_map_local_rows,
+    )
+
+
+def _batch_from_native_packed(raw: Any) -> PackedCriticBatch:
+    return PackedCriticBatch(
+        lengths=raw.lengths,
+        starts=raw.starts,
+        availability=raw.availability,
+        public_slots=raw.public_slots,
+        draw_cards=raw.draw_cards,
+        draw_levels=raw.draw_levels,
+        draw_positions=raw.draw_positions,
+        encounter_ids=raw.encounter_ids,
+        encounter_positions=raw.encounter_positions,
+        enemy_local_rows=raw.enemy_local_rows,
+        enemy_moves=raw.enemy_moves,
+        room_local_rows=raw.room_local_rows,
+        room_kinds=raw.room_kinds,
+        hidden_map_local_rows=raw.hidden_map_local_rows,
+        private_slots=raw.private_slots,
+        private_kinds=raw.private_kinds,
+        draw_next_turn=raw.draw_next_turn,
+        room_event_ids=raw.room_event_ids,
+    )
+
+
+def pack_critic_native(
+    steps: Sequence[RecipeStep | PreparedRecipeDecision],
+    critic_inputs: Sequence[CriticInputs] | None,
+    output_spans: Sequence[tuple[int, int]],
+    *,
+    entity_offset: int,
+) -> tuple[PackedCriticAnchors, PackedCriticBatch]:
+    """Single-pass Rust Critic anchors + private batch + direct hidden-map CSR packing."""
+    ext = load_native_extension()
+    entries: list[tuple[Any, Any] | None] = []
+    all_native = True
+    if critic_inputs is None:
+        for step in steps:
+            frame = step.decision.native_frame
+            native_scene = step.scene._native
+            if frame is None or native_scene is None:
+                raise RecipeError("pack_critic_native requires native Rust frames and scenes")
+            entries.append((frame._raw, native_scene._raw))
+    else:
+        for step, entry in zip(steps, critic_inputs, strict=True):
+            frame = step.decision.native_frame
+            native_scene = step.scene._native
+            if frame is None or native_scene is None:
+                if entry.enemy_moves is not None or entry.unknown_rooms is not None:
+                    raise RecipeError("pack_critic_native requires native Rust frames and scenes")
+                entries.append(None)
+                all_native = False
+                continue
+            raw_frame = frame._raw
+            entries.append((raw_frame, native_scene._raw))
+            if all_native and not _is_native_critic_inputs(raw_frame, entry):
+                all_native = False
+    raw = ext.pack_critic_batch_native(
+        list(output_spans), entity_offset, entries, _ENEMIES_SECTION, _MAP_NODES_SECTION,
+    )
+    anchors = _anchors_from_native_packed(raw)
+    if all_native or critic_inputs is None:
+        return anchors, _batch_from_native_packed(raw)
+    packed = pack_critic_batch(
+        anchors.visible_starts,
+        critic_inputs,
+        hidden_map_counts=anchors.hidden_map_counts,
+        hidden_map_local_rows=anchors.hidden_map_local_rows,
+    )
+    return anchors, packed
+
+
+def pack_actor_critic_batches(
+    batches: Sequence[Any],
+    output_spans: Sequence[tuple[int, int]],
+    *,
+    entity_offset: int,
+) -> tuple[PackedCriticAnchors, PackedCriticBatch]:
+    """Single-pass Rust Critic packing directly over PyActorBatches with zero PyFrame wrapping."""
+    ext = load_native_extension()
+    raw_batches = [getattr(batch, "_raw", batch) for batch in batches]
+    raw = ext.pack_actor_critic_batches_native(
+        raw_batches, list(output_spans), entity_offset, _ENEMIES_SECTION, _MAP_NODES_SECTION,
+    )
+    return _anchors_from_native_packed(raw), _batch_from_native_packed(raw)
+
+
 def plan_critic_anchors(
     steps: Sequence[RecipeStep | PreparedRecipeDecision],
     critic_inputs: Sequence[CriticInputs],
@@ -554,38 +708,5 @@ def plan_critic_anchors(
     entity_offset: int,
 ) -> PackedCriticAnchors:
     """Plan Actor-H visible gathers and enemy/room/hidden-map anchor lookups via Rust."""
-    ext = load_native_extension()
-    enemies_sec = SECTIONS.index("enemies")
-    map_nodes_sec = SECTIONS.index("map_nodes")
-    entries: list[tuple[Any, Any] | None] = []
-    for step, entry in zip(steps, critic_inputs, strict=True):
-        frame = step.decision.native_frame
-        native_scene = step.scene._native
-        if frame is None or native_scene is None:
-            if entry.enemy_moves is not None or entry.unknown_rooms is not None:
-                raise RecipeError("plan_critic_anchors requires native Rust frames and scenes")
-            entries.append(None)
-            continue
-        entries.append((frame._raw, native_scene._raw))
-    (
-        gather, v_starts, enemy_idx, room_src, room_ord, hidden_room_count, hidden_gather,
-        hidden_map_counts, hidden_map_local_rows, hidden_map_pairs,
-    ) = ext.plan_critic_anchors_native(
-        list(output_spans), entity_offset, entries, enemies_sec, map_nodes_sec,
-    )
-    hidden_map_groups = [
-        selected_rows(steps[idx].decision.entities, hidden)
-        for idx, hidden in hidden_map_pairs
-    ]
-    return PackedCriticAnchors(
-        visible_gather=gather,
-        visible_starts=tuple(v_starts),
-        enemy_indices=enemy_idx,
-        room_order=room_ord,
-        room_visible_src=room_src,
-        hidden_room_count=hidden_room_count,
-        hidden_gather=hidden_gather,
-        hidden_map_batch=prepare_recipe_batch(hidden_map_groups) if hidden_map_groups else None,
-        hidden_map_counts=hidden_map_counts,
-        hidden_map_local_rows=hidden_map_local_rows if hidden_map_local_rows.size else None,
-    )
+    anchors, _ = pack_critic_native(steps, critic_inputs, output_spans, entity_offset=entity_offset)
+    return anchors

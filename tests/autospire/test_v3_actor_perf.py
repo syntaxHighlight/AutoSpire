@@ -25,7 +25,6 @@ from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.torch_model.scene_encoder import PreparedScene, SceneEncoder
 from autospire.torch_model.static_actions import fill_static_action_scene_kinds
 from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS
-from autospire.torch_model.visible_round import VisibleRound
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -586,24 +585,22 @@ def test_replay_plan_copies_results_and_records_done_before_on_visible(read_logp
         backbone_end=7,
     )
 
-    vr = VisibleRound(torch.device("cpu"), width=8, capacity=16, dtype=torch.float32)
-    vr.begin()
-
-    def _on_visible(vis: torch.Tensor) -> None:
-        events.append("on_visible")
-        vr.append_keys([10, 20], [2, 1], vis)
-
-    result = graphs._replay_plan(plan, _on_visible, read_logps=read_logps)
-    assert result is entry
+    replayed = graphs._replay_plan(plan, capture_rows=5, read_logps=read_logps)
+    assert replayed is not None
+    result_entry, captured_ctx = replayed
+    assert result_entry is entry
 
     expected_copy = "copy:host.results" if read_logps else "copy:host.results[0]"
-    assert events == ["copy:entry.inputs", "graph.replay", expected_copy, "done.record", "on_visible"]
+    assert events == ["copy:entry.inputs", "graph.replay", expected_copy, "done.record"]
 
-    # Verify both results and VisibleRound received the exact data.
+    # Verify both results and captured context received the exact data.
     torch.testing.assert_close(host.results.data[0], draws[0])
     if read_logps:
         torch.testing.assert_close(host.results.data[1], draws[1])
     else:
         assert torch.all(host.results.data[1] == 0.0).item()
-    assert vr.used == 5  # (1+2) + (1+1)
-    torch.testing.assert_close(vr.rows[:5], visible_out[:5])
+    assert captured_ctx is not None and captured_ctx.shape == (5, 8)
+    torch.testing.assert_close(captured_ctx, visible_out[:5])
+    # Verify capture_rows=0 returns None context (eval / play isolation).
+    replayed_no_ctx = graphs._replay_plan(plan, capture_rows=0, read_logps=read_logps)
+    assert replayed_no_ctx is not None and replayed_no_ctx[1] is None

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
@@ -46,8 +46,6 @@ from .static_buckets import (
 if TYPE_CHECKING:
     from autospire.representation.packing import PackedScenePlan, PreparedRecipeBatch
     from autospire.representation.recipe_steps import PreparedRecipeDecision
-
-    from .visible_round import VisibleRound
 
 
 def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:
@@ -175,13 +173,14 @@ def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[tor
     )
 
 
-def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPolicy) -> bool:
-    if not actor._frozen_cache_valid or actor.entities.compute_dtype != torch.bfloat16:
-        return False
-    sources: list[torch.Tensor] = []
-    targets: list[torch.Tensor] = []
-    projected: set[torch.Tensor] = set()
-    for src, dst in zip(learner.scene.blocks, actor.scene.blocks, strict=True):
+def _collect_block_weight_pairs(
+    learner_blocks: Sequence[Any],
+    actor_blocks: Sequence[Any],
+    sources: list[torch.Tensor],
+    targets: list[torch.Tensor],
+    projected: set[torch.Tensor],
+) -> bool:
+    for src, dst in zip(learner_blocks, actor_blocks, strict=True):
         for s_mod, d_mod in zip(src._managed_modules(), dst._managed_modules(), strict=True):
             if isinstance(s_mod, FrozenLinear):
                 assert isinstance(d_mod, FrozenLinear)
@@ -208,6 +207,26 @@ def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPoli
                 targets.extend((d_mod.frozen_w_in, d_mod.frozen_w_out))
                 projected.add(s_mod.w_in)
                 projected.add(s_mod.w_out)
+    return True
+
+
+def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPolicy) -> bool:
+    if not actor._frozen_cache_valid or actor.entities.compute_dtype != torch.bfloat16:
+        return False
+    sources: list[torch.Tensor] = []
+    targets: list[torch.Tensor] = []
+    projected: set[torch.Tensor] = set()
+    if not _collect_block_weight_pairs(learner.scene.blocks, actor.scene.blocks, sources, targets, projected):
+        return False
+    actor_critic = getattr(actor, "critic", None)
+    learner_critic = getattr(learner, "critic", None)
+    if actor_critic is not None:
+        if learner_critic is None:
+            return False
+        if not _collect_block_weight_pairs(
+            learner_critic.transformer.blocks, actor_critic.transformer.blocks, sources, targets, projected,
+        ):
+            return False
 
     cache_key = id(learner)
     cached_remaining: tuple[int, list[torch.Tensor], list[torch.Tensor]] | None = getattr(actor, "_remaining_copy_cache", None)
@@ -229,6 +248,8 @@ def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPoli
     if targets:
         torch._foreach_copy_(targets, sources)
     actor._publish_non_scene_weights()
+    if actor_critic is not None:
+        actor_critic.publish_compute_weights(torch.bfloat16, publish_blocks=False)
     return True
 
 
@@ -238,11 +259,12 @@ def install_actor_weights(
 ) -> None:
     """Update the dedicated inference Actor after waiting for the Learner's publication event.
 
-    Graph replay and eager inference both read the frozen scene projections.
-    Their FP32 masters remain Learner-only for this Actor's lifetime.
+    Supports both pure ``SamplingPolicy`` (evaluation / play) and ``RecipePolicy``
+    (training actor with sampling-time batched Critic valuation). Graph replay and eager
+    inference both read the frozen BF16 projections; their FP32 masters remain Learner-only.
     """
-    if type(actor) is not SamplingPolicy:
-        raise TypeError(f"install_actor_weights expects a pure SamplingPolicy actor, got {type(actor).__name__}")
+    if not isinstance(actor, SamplingPolicy):
+        raise TypeError(f"install_actor_weights expects a SamplingPolicy actor, got {type(actor).__name__}")
     perm = learner.scene_encoder.owner_tag_perm if owner_tag_perm is None else owner_tag_perm
     if not _try_install_actor_weights_fast(actor, learner):
         actor.load_weights(learner.state_dict())
@@ -327,6 +349,7 @@ class InFlight:
     items: Sequence[PreparedRecipeDecision] = ()
     count: int = 0
     read_logps: bool = True
+    context: torch.Tensor | None = None
 
 
 # Keep the normal map budget at 64 roots. The dense bucket (128) is allocated
@@ -590,9 +613,8 @@ class ActorGraphs:
 
     @torch.inference_mode()
     def _replay_plan(
-        self, plan: StaticRoot, on_visible: Callable[[torch.Tensor], None] | None,
-        *, read_logps: bool = True,
-    ) -> _Captured | None:
+        self, plan: StaticRoot, *, capture_rows: int = 0, read_logps: bool = True,
+    ) -> tuple[_Captured, torch.Tensor | None] | None:
         model = self.model
         cache = model.scene._cuda_graphs
         key = self._graph_key(plan.spec)
@@ -619,21 +641,25 @@ class ActorGraphs:
                 # The sampler marks invalid probabilities with a negative ordinal.
                 host.results[0].copy_(draws[0], non_blocking=True)
             host.done.record()
-            if on_visible is not None:
-                on_visible(visible)
+            # Clone valid normalized context AFTER recording host.done so Rust draw
+            # submission never waits on context capture or downstream Critic valuation.
+            context = visible[:capture_rows].detach().clone() if capture_rows > 0 else None
         except BaseException:
             self._release_host(host)
             raise
-        return entry
+        return entry, context
 
     @torch.inference_mode()
     def launch(
         self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
-        visible_round: VisibleRound | None,
+        *, capture_context: bool = False,
     ) -> InFlight | None:
-        on_visible = None if visible_round is None else lambda visible: visible_round.append(items, visible)
-        entry = self._replay_plan(plan, on_visible)
-        return None if entry is None else InFlight(host=plan.host, entry=entry, items=items)
+        capture_rows = sum(1 + item.scene.token_count for item in items) if capture_context else 0
+        replayed = self._replay_plan(plan, capture_rows=capture_rows)
+        if replayed is None:
+            return None
+        entry, context = replayed
+        return InFlight(host=plan.host, entry=entry, items=items, context=context)
 
     def finish(self, in_flight: InFlight) -> list[tuple[int, float, PreparedRecipeDecision]]:
         try:
@@ -646,25 +672,24 @@ class ActorGraphs:
 
     def sample(
         self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
-        visible_round: VisibleRound | None,
+        *, capture_context: bool = False,
     ) -> list[tuple[int, float, PreparedRecipeDecision]] | None:
-        in_flight = self.launch(plan, items, visible_round)
+        in_flight = self.launch(plan, items, capture_context=capture_context)
         if in_flight is None:
             return None
         return self.finish(in_flight)
 
     @torch.inference_mode()
     def launch_native(
-        self, plan: StaticRoot, visible_keys: Sequence[int], token_counts: Sequence[int],
-        visible_round: VisibleRound | None, read_logps: bool = True,
+        self, plan: StaticRoot, count: int,
+        *, capture_rows: int = 0, read_logps: bool = True,
     ) -> InFlight | None:
-        on_visible = (
-            None if visible_round is None
-            else lambda visible: visible_round.append_keys(visible_keys, token_counts, visible)
-        )
-        entry = self._replay_plan(plan, on_visible, read_logps=read_logps)
-        return None if entry is None else InFlight(
-            host=plan.host, entry=entry, count=len(visible_keys), read_logps=read_logps,
+        replayed = self._replay_plan(plan, capture_rows=capture_rows, read_logps=read_logps)
+        if replayed is None:
+            return None
+        entry, context = replayed
+        return InFlight(
+            host=plan.host, entry=entry, count=count, read_logps=read_logps, context=context,
         )
 
     def finish_native(self, in_flight: InFlight) -> tuple[list[int], list[float] | None]:

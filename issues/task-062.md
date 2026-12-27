@@ -1,7 +1,7 @@
 ---
 id: task-062
 title: Learner 联合更新、批规划聚簇、Muon 3D 适配与热路径去阻塞
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-061]
@@ -36,8 +36,13 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] Phase B 每个 microbatch 的 Actor、Critic 及策略/价值报告元数据全部在 `host_executor` 合并为单次 Pinned Slab H2D，Learner GPU 主线程无同步造报或非 Pinned `to_device`。
-- [ ] `rloo_plan.py` 按 `(character, scene)` 聚簇切批；单测覆盖边界微批切分与显存预算约束。
-- [ ] 生产模式（`debug_validation=False`）单步提交不再执行全量 `_all_finite([*all_params, *optimizer.all_state_tensors()]).item()`；开启 `debug_validation=True` 或检查点保存时仍严格校验有限性。
-- [ ] `MoonlightOptimizer`、`_cpu_snapshot` 与 `autospire-checkpoint-v6` 跨轮保存/恢复/续训测试全部通过（含稀疏激活专家场景）。
-- [ ] `configs/autospire.yaml` 与 `configs/training/rloo-64x4-g4-v4.yaml` 配置就绪，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+- [x] Phase B 每个 microbatch 的 Actor、Critic 及策略/价值报告元数据全部在 `host_executor` 合并为单次 Pinned Slab H2D，Learner GPU 主线程无同步造报或非 Pinned `to_device`。
+- [x] `rloo_plan.py` 按 `(character, scene)` 聚簇切批；单测覆盖边界微批切分与显存预算约束。
+- [x] 生产模式（`debug_validation=False`）单步提交不再执行全量 `_all_finite([*all_params, *optimizer.all_state_tensors()]).item()`；开启 `debug_validation=True` 或检查点保存时仍严格校验有限性。
+- [x] `MoonlightOptimizer`、`_cpu_snapshot` 与 `autospire-checkpoint-v6` 跨轮保存/恢复/续训测试全部通过（含稀疏激活专家场景）。
+- [x] `configs/autospire.yaml` 与 `configs/training/rloo-64x4-g4-v4.yaml` 配置就绪，公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire`。
+
+## 验证证据
+
+- `test_single_pass_rust_critic_packing_and_phase_b_single_slab`、`test_actor_groups_clusters_by_character_and_scene_under_budget_cuts`、`test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state` 全部通过。
+- `ruff check`、`ty check` 与全仓 `pytest -q tests/autospire tests/kernels`（1,285 passed, 0 failed）全部通过。

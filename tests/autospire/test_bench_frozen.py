@@ -288,7 +288,7 @@ def test_frozen_replay_consumes_final_native_draw_key_without_rederiving(monkeyp
     async def exercise() -> None:
         async with ProbeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
             actor.begin(8, 1)
-            online_ordinals, online_logps = await actor.run(
+            online_ordinals, online_logps, _ = await actor.run(
                 lambda: actor._sample_native_eager(native_batch, depth, read_logps=True),
             )
             assert online_logps is not None

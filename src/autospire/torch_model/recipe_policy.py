@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 import torch
@@ -19,15 +19,16 @@ from autospire.config import (
     SceneExpertsConfig,
 )
 from autospire.critic_inputs import CriticInputs
+from autospire.engine import packing as native_slab
 from autospire.recipes import RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedScenePlan,
     PreparedRecipeBatch,
     concat_prepared_recipe_batches,
+    pack_actor_critic_batches,
     pack_decision_actions,
     pack_slab,
-    plan_critic_anchors,
     plan_scene_gather,
 )
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns
@@ -39,7 +40,7 @@ from autospire.representation.recipe_steps import (
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 from kernels.actor import use_scene_kernels
-from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
+from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
@@ -59,12 +60,12 @@ from .critic import (
     _ScaleGrad,
     bind_critic_inputs,
     critic_from_prepared,
+    critic_plan_slab_columns,
     plan_critic_batch,
+    plan_critic_from_native,
 )
-from .layers import policy_norm, select_rows
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene
-from .visible_round import VisibleRound
 
 __all__ = [
     "PreparedCriticInputs",
@@ -106,15 +107,20 @@ class PreparedTrainingBatch:
     scene_slices: tuple[tuple[str, int, int], ...] = ()
     policy_scene_kinds: tuple[int, ...] | None = None
     uploaded: DeviceColumns | None = None
+    policy_report: Any | None = None
+    critic_report: Any | None = None
 
     def bind_device(self, device: torch.device) -> PreparedTrainingBatch:
-        """Upload static index/weight transfer slabs once for multi-epoch PPO reuse."""
+        """Upload the single merged Actor + Critic + Report Pinned Slab once."""
         uploaded = self.uploaded
         if uploaded is None and self.transfer is not None:
             uploaded = self.transfer.bind(device)
         critic = self.critic
-        if critic is not None and critic.uploaded is None and critic.transfer is not None:
-            critic = replace(critic, uploaded=critic.transfer.bind(device))
+        if critic is not None and critic.uploaded is None:
+            if uploaded is not None and critic.transfer is None:
+                critic = replace(critic, uploaded=uploaded)
+            elif critic.transfer is not None:
+                critic = replace(critic, uploaded=critic.transfer.bind(device))
         if uploaded is self.uploaded and critic is self.critic:
             return self
         return replace(self, uploaded=uploaded, critic=critic)
@@ -244,9 +250,9 @@ class RecipePolicy(SamplingPolicy):
         ]
 
     def _critic_plan(
-        self, decisions: Sequence[RecipeStep | PreparedRecipeDecision], inputs: Sequence[CriticInputs],
+        self, decisions: Sequence[RecipeStep | PreparedRecipeDecision], inputs: Sequence[CriticInputs] | None,
         spans: Sequence[tuple[int, int]], *, entity_offset: int, characters: Sequence[str] | None = None,
-        scene_kinds: Sequence[int] | None = None,
+        scene_kinds: Sequence[int] | None = None, stage: bool = True,
     ) -> _CriticPlan:
         if self.has_character_experts and characters is None:
             characters = tuple(self.resolve_character(item.character) for item in decisions)
@@ -255,25 +261,51 @@ class RecipePolicy(SamplingPolicy):
         return plan_critic_batch(
             self.critic, decisions, inputs, spans,
             entity_offset=entity_offset, device=self.device, characters=characters, scene_kinds=scene_kinds,
+            stage=stage,
         )
 
-    def _pack_visible_critic(
-        self, steps: Sequence[RecipeStep], inputs: Sequence[CriticInputs], visible: VisibleRound,
+    def plan_actor_critic_batch(
+        self,
+        batches: Sequence[Any],
+        output_spans: Sequence[tuple[int, int]],
+        *,
+        characters: Sequence[str] | None = None,
+        scene_kinds: Sequence[int] | None = None,
     ) -> _CriticPlan:
-        """Prepare host columns for one frozen batch, including partial episodes."""
-        return self._critic_plan(steps, inputs, visible.spans(steps), entity_offset=1)
+        """Pure-CPU single-pass Rust Critic plan directly over PyActorBatches."""
+        anchors, packed = pack_actor_critic_batches(
+            batches, output_spans, entity_offset=self._entity_offset,
+        )
+        resolved_chars = (
+            tuple(self.resolve_character(name) for name in characters)
+            if self.has_character_experts and characters is not None
+            else None
+        )
+        return plan_critic_from_native(
+            self.critic,
+            anchors,
+            packed,
+            device=self.device,
+            characters=resolved_chars,
+            scene_kinds=scene_kinds,
+            stage=True,
+        )
+
+    @torch.no_grad()
+    def evaluate_actor_critic_batch(
+        self,
+        plan: _CriticPlan,
+        context: torch.Tensor,
+    ) -> torch.Tensor:
+        """Evaluate the frozen Critic head over pre-normalized Actor context; returns FP32 q_probs[N, 4]."""
+        prepared = self._bind_critic_inputs(plan, context, pre_normalized=True)
+        return torch.sigmoid(self._critic_from_prepared(prepared).float())
 
     @torch.no_grad()
     def _prepare_critic_inputs(
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs],
-        *, visible_round: VisibleRound | None = None, compare_visible: bool = False,
-        prepared: _CriticPlan | None = None,
     ) -> PreparedCriticInputs:
-        """Gather the frozen Actor rows. Offline training can compute them from the decisions."""
-        if visible_round is not None and not compare_visible:
-            plan = prepared or self._pack_visible_critic(steps, critic_inputs, visible_round)
-            return self._bind_critic_inputs(plan, visible_round)
-
+        """Offline/test fallback: compute normalized trunk rows and bind privileged inputs."""
         decisions = [
             step.prepared or self.prepare_decision(
                 step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
@@ -282,25 +314,18 @@ class RecipePolicy(SamplingPolicy):
         ]
         pack, _, _ = self._scene_pack_encoded(decisions, None)
         output = self._scene_forward_packed(pack, count=len(decisions), online=False)
-        if visible_round is not None:
-            # Audit the visible rows only. Private anchors and layouts are bound once for the actual prediction.
-            plan = prepared or self._pack_visible_critic(steps, critic_inputs, visible_round)
-            result = self._bind_critic_inputs(plan, visible_round)
-            check = plan_critic_anchors(decisions, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
-            rows = to_device(check.visible_gather, self.device, dtype=torch.int32)
-            visible_round.compare(result.packed_visible, policy_norm(self.scene.final_norm, select_rows(output, rows)))
-            return result
         plan = self._critic_plan(decisions, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
         return self._bind_critic_inputs(plan, output)
 
     def _bind_critic_inputs(
-        self, plan: _CriticPlan, source: torch.Tensor | VisibleRound, *,
+        self, plan: _CriticPlan, source: torch.Tensor, *,
         trunk_grad_scale: float | None = None, pre_normalized: bool = False,
+        uploaded: DeviceColumns | None = None,
     ) -> PreparedCriticInputs:
         return bind_critic_inputs(
             plan, source, device=self.device, final_norm=self.scene.final_norm,
             entities=self.entities, trunk_grad_scale=trunk_grad_scale,
-            pre_normalized=pre_normalized,
+            pre_normalized=pre_normalized, uploaded=uploaded,
         )
 
     def _critic_from_prepared(self, prepared: PreparedCriticInputs) -> torch.Tensor:
@@ -312,16 +337,26 @@ class RecipePolicy(SamplingPolicy):
         ).prepare()
 
     def prepare_training_batch(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, critic_inputs: Sequence[CriticInputs] | None = None,
+        self,
+        requests: Sequence[TrainingLossRequest[RecipeStep]],
+        *,
+        critic_inputs: Sequence[CriticInputs] | None = None,
+        extra_integers: Sequence[native_slab.Integer] = (),
+        extra_floats: Sequence[native_slab.Float] = (),
+        policy_report: Any | None = None,
+        critic_report: Any | None = None,
     ) -> PreparedTrainingBatch:
-        """Pure-CPU microbatch packing for training_batch_losses (safe to run on a background thread)."""
+        """Pure-CPU microbatch packing into one merged Pinned Slab (safe on background thread)."""
         device = self.device
         metadata = self._training_plan(requests)
         actor = tuple(
             i for i, (_, policy) in enumerate(metadata) if policy or critic_inputs is not None
         )
         if not actor:
-            return PreparedTrainingBatch((), None, None, None, None, None, None, None, None)
+            return PreparedTrainingBatch(
+                (), None, None, None, None, None, None, None, None,
+                policy_report=policy_report, critic_report=critic_report,
+            )
 
         prepared_decisions: dict[int, PreparedRecipeDecision] = {}
         for i in actor:
@@ -346,12 +381,16 @@ class RecipePolicy(SamplingPolicy):
         )
         attention = self._training_attention(plan)
         critic = None
+        critic_integers: tuple[native_slab.Integer, ...] = ()
+        critic_floats: tuple[native_slab.Float, ...] = ()
         if critic_inputs is not None:
             scene_kinds = tuple(item.scene_kind for item in actor_items)
             critic = self._critic_plan(
                 actor_items, critic_inputs, plan.output_spans,
                 entity_offset=self._entity_offset, characters=characters, scene_kinds=scene_kinds,
+                stage=False,
             )
+            critic_integers, critic_floats = critic_plan_slab_columns(critic)
 
         policy_items: list[PreparedRecipeDecision] = []
         policy_key_spans: list[tuple[int, int]] = []
@@ -377,7 +416,7 @@ class RecipePolicy(SamplingPolicy):
             if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
                 raise RecipeError("Recipe command is outside the decision routes")
             root_indices = starts[:-1] + ordinals
-        integers = (
+        integers: tuple[native_slab.Integer, ...] = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
             actions.root_owners if actions is not None else None,
@@ -385,9 +424,16 @@ class RecipePolicy(SamplingPolicy):
             actions.routes.packed if actions is not None else None,
             root_indices,
             actions.action_scene_kinds if actions is not None else None,
+            *critic_integers,
+            *extra_integers,
+        )
+        floats: tuple[native_slab.Float, ...] = (
+            scene.weights,
+            *critic_floats,
+            *extra_floats,
         )
         slab = pack_slab(
-            device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in actor_items],
+            device, integers, floats, rows=[item.entities.as_rows() for item in actor_items],
         )
         if slab is not None:
             transfer, entities_batch = slab.transfer, slab.recipes
@@ -399,6 +445,7 @@ class RecipePolicy(SamplingPolicy):
         return PreparedTrainingBatch(
             actor, scene, plan, entities_batch, attention, actions, transfer, root_indices, critic,
             scene_slices=scene_slices, policy_scene_kinds=policy_scene_kinds,
+            policy_report=policy_report, critic_report=critic_report,
         )
 
     def training_batch_losses(
@@ -471,6 +518,7 @@ class RecipePolicy(SamplingPolicy):
                 batch.critic, critic_source,
                 trunk_grad_scale=critic_trunk_grad_scale,
                 pre_normalized=shared_context is not None,
+                uploaded=uploaded if batch.critic.transfer is None else None,
             )
             critic_logits = self._critic_from_prepared(inputs)
 
@@ -479,18 +527,13 @@ class RecipePolicy(SamplingPolicy):
     @torch.no_grad()
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
-        critic_inputs: Sequence[CriticInputs], visible_round: VisibleRound | None = None,
-        compare_visible: bool = False, prepared: object | None = None,
+        critic_inputs: Sequence[CriticInputs],
     ) -> torch.Tensor:
-        """Return an [N, 4] matrix of FP32 conditional act-boss logits."""
+        """Offline/test fallback: return an [N, 4] matrix of FP32 conditional act-boss logits."""
         steps = [steps[position] for steps, positions, _ in requests for position in positions]
         if not steps:
             return torch.empty((0, self.critic.act_boss_heads), dtype=torch.float32, device=self.device)
-        assert prepared is None or isinstance(prepared, _CriticPlan)
-        inputs = self._prepare_critic_inputs(
-            steps, critic_inputs, visible_round=visible_round,
-            compare_visible=compare_visible, prepared=prepared,
-        )
+        inputs = self._prepare_critic_inputs(steps, critic_inputs)
         return self._critic_from_prepared(inputs)
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:

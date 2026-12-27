@@ -134,7 +134,7 @@ def test_resident_actor_splits_travel_burst_to_fit_static_map_columns(monkeypatc
                 return list(range(len(plan.sampling.uniforms)))
 
             graphs = SimpleNamespace(
-                prepare=prepare, launch=lambda slots, items, visible: (slots, items),
+                prepare=prepare, launch=lambda slots, items: (slots, items),
                 finish=lambda flight: [(0, float(-slot), root) for slot, root in zip(*flight, strict=True)],
             )
             monkeypatch.setattr(actor, "graphs", graphs)

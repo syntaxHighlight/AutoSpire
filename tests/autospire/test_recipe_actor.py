@@ -67,16 +67,12 @@ def _selection() -> DecisionRecipes:
     )
 
 
-def test_actor_selection_steps_use_independent_draws_and_visible_rows() -> None:
-    from autospire.torch_model.visible_round import VisibleRound
-
+def test_actor_selection_steps_use_independent_draws() -> None:
     model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     first, second = _selection(), _selection()
 
     async def exercise() -> None:
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
-            visible = VisibleRound(model.device, 16, 8)
-            actor.visible_round = visible
             ordinal, logp, prepared = await actor("run", first, (), 7)
             settled = _step(first, second, ordinal, prepared=prepared)
             next_ordinal, next_logp, next_prepared = await actor("run", second, (settled,), 8)
@@ -86,12 +82,6 @@ def test_actor_selection_steps_use_independent_draws_and_visible_rows() -> None:
                 expected, probs = model.sample_roots_arrays(states, [draw_key(i) for i in (7, 8)])
             assert [ordinal, next_ordinal] == expected.tolist()
             assert [logp, next_logp] == pytest.approx(probs.tolist(), abs=1e-6)
-            assert visible.has_step(settled)
-            assert visible.used == 4
-            assert visible.rows.dtype == torch.bfloat16
-            for i, state in enumerate(states):
-                expected_rows = state._packed_context[[state._out_start, state._out_start + 1]]
-                torch.testing.assert_close(visible.rows[i * 2:i * 2 + 2].float(), expected_rows.float(), atol=0.015, rtol=0.01)
 
     asyncio.run(exercise())
 
@@ -281,7 +271,8 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
             host=host, slots=batch.slots,
         )
 
-    def launch(plan, keys, counts, visible, read_logps):
+    def launch(plan, count, *, capture_rows=0, read_logps=True):
+        del count, capture_rows
         assert read_logps
         nonlocal now
         now += 3
@@ -301,7 +292,7 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         nonlocal now
         now += 5
         events.append(("eager", batch.slots[0]))
-        return batch.slots, [-0.5] * len(batch.slots)
+        return batch.slots, [-0.5] * len(batch.slots), None
 
     def dispatch(work, *args):
         value = work(*args)
@@ -1004,7 +995,7 @@ def test_busy_actor_prefetches_only_one_timeout_batch(monkeypatch: pytest.Monkey
             assert release.wait(5)
             return [(0, -0.5, item) for item in items]
 
-        graphs = SimpleNamespace(prepare=prepare, launch=lambda slots, items, visible: items, finish=finish)
+        graphs = SimpleNamespace(prepare=prepare, launch=lambda slots, items: items, finish=finish)
         async with asyncio.timeout(5), RecipeActor(model, width=4, concurrency=12, wait_seconds=wait_seconds, work_limit=128) as actor:
             actor.set_producers(12)
             monkeypatch.setattr(actor, "graphs", graphs)
@@ -1062,7 +1053,7 @@ def test_recipe_actor_submits_second_replay_before_first_readback_and_drains_bef
             self.turn = 1 - self.turn
             return (slot, len(root_plan.sampling.uniforms))
 
-        def launch(self, plan, items, visible_round):
+        def launch(self, plan, items):
             tag = "A" if plan[0] == 0 else "B"
             events.append(f"launch:{tag}")
             return tag, items
@@ -1190,7 +1181,7 @@ def test_prepare_drawn_batch_matches_native_eager_without_rederiving_key() -> No
 
     async def exercise() -> None:
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=65536) as actor:
-            ordinals, logps = await actor.run(
+            ordinals, logps, _ = await actor.run(
                 lambda: actor._sample_native_eager(native_batch, depth, read_logps=True),
             )
             assert logps is not None
@@ -1274,7 +1265,10 @@ def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failu
             tag=slot,
         )
 
-    def launch(plan: SimpleNamespace, _keys: object, _counts: object, _visible: object, _read_logps: bool) -> object:
+    def launch(
+        plan: SimpleNamespace, _count: int, *, capture_rows: int = 0, read_logps: bool = True,
+    ) -> object:
+        del capture_rows, read_logps
         if failure_mode == "launch_error" and plan.tag == 1:
             raise RuntimeError("launch boom on batch 1")
         if failure_mode == "eager_fallback_error" and plan.tag == 0:
@@ -1288,10 +1282,10 @@ def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failu
     def release(plan: SimpleNamespace) -> None:
         released.append(plan.tag)
 
-    def eager(batch: SimpleNamespace, _depth: int, _read_logps: bool) -> tuple[list[int], list[float]]:
+    def eager(batch: SimpleNamespace, _depth: int, _read_logps: bool) -> tuple[list[int], list[float], None]:
         if failure_mode == "eager_fallback_error":
             raise RuntimeError("eager fallback boom")
-        return batch.slots, [-0.5]
+        return batch.slots, [-0.5], None
 
     async def exercise() -> None:
         async with RecipeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:

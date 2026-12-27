@@ -78,7 +78,7 @@ def test_parallel_host_packing_keeps_only_two_device_replays_in_flight(monkeypat
             self._next += 1
             return slot
 
-        def launch(self, slot, items, visible):
+        def launch(self, slot, items):
             events.append(("launch", slot))
             return slot, items
 

@@ -497,11 +497,13 @@ def test_critic_value_report_caches_host_metadata_across_ppo_epochs_and_matches_
     # Epoch 1 populates the cache once per device batch; Epoch 2 reuses it with zero rebuilds.
     assert build_calls == metrics_cached.device_batch_count
 
-    # Compare against an uncached _critic_value_report path (batch_index=None).
+    # Compare against an uncached _critic_value_report path (no pre-staged slab report).
     real_report = rloo_credit._critic_value_report
 
     def uncached_report(*args, **kwargs):
         kwargs["batch_index"] = None
+        kwargs["prepared_report"] = None
+        kwargs["uploaded"] = None
         return real_report(*args, **kwargs)
 
     with patch.object(rloo_credit, "_critic_value_report", side_effect=uncached_report):
@@ -592,10 +594,11 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     from dataclasses import replace as dc_replace
 
     noncontig_block = dc_replace(plan.episodes[0], positions=(3, 0, 2))
-    mat_nc, acts_nc, _ = rloo_credit._build_critic_report_host((noncontig_block,), credit)
-    mat_full, acts_full, _ = rloo_credit._build_critic_report_host((plan.episodes[0],), credit)
-    assert acts_nc.tolist() == [acts_full[3], acts_full[0], acts_full[2]]
-    assert torch.equal(torch.from_numpy(mat_nc), torch.from_numpy(mat_full[[3, 0, 2]]))
+    rep_nc = rloo_credit._build_critic_report_host((noncontig_block,), credit)
+    rep_full = rloo_credit._build_critic_report_host((plan.episodes[0],), credit)
+    assert rep_nc.acts.tolist() == [rep_full.acts[3], rep_full.acts[0], rep_full.acts[2]]
+    assert torch.equal(torch.from_numpy(rep_nc.step_mat), torch.from_numpy(rep_full.step_mat[[3, 0, 2]]))
+    assert torch.equal(torch.from_numpy(rep_nc.ep_const), torch.from_numpy(rep_full.ep_const))
 
 
 def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() -> None:
@@ -711,7 +714,7 @@ def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() 
         adaptive_schedules=schedules,
     )
     assert not np.allclose(credit_override.macro_targets[2], credit.macro_targets[2])
-    assert credit_override.advantages[2] != credit.advantages[2]
+    assert not np.allclose(credit_override.advantages[2], credit.advantages[2])
 
     # _critic_value_report computes 4-head loss + 26-element stats row; A9 rows have zero q4 grad!
     loss, report_row = rloo_credit._critic_value_report(

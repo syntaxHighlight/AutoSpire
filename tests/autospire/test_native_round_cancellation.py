@@ -221,7 +221,7 @@ def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_w
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
             actor.graphs = SimpleNamespace(
                 prepare_native_batch=prepare,
-                launch_native=lambda plan, *_args: plan,
+                launch_native=lambda plan, *_args, **_kwargs: plan,
                 finish_native=finish,
                 release=lambda _plan: None,
             )  # type: ignore[assignment]

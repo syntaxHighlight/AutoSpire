@@ -1,19 +1,16 @@
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 import torch
-from test_recipe_critic import _decode, _moves, _rooms, _rows, _self_step
-from test_visible_round import _model, _step
+from test_recipe_critic import _decode, _rows, _self_step
 
 from autospire.config import CharacterExpertsConfig, CriticConfig, OptimizerConfig
 from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
-from autospire.torch_model.visible_round import VisibleRound
-from autospire.training import rloo, rloo_credit
+from autospire.training import rloo
 from autospire.training._support import memory_active
 from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.optimizing import make_optimizer
@@ -128,45 +125,6 @@ def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> No
     assert split.device_batch_count > 1
     assert split.loss == pytest.approx(merged.loss, abs=1e-6)
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=5e-4)
-
-
-def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> None:
-    model = _model()
-    steps = (_step(model, combat=False), _step(model, combat=True))
-    private = (CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),) * 2
-    visible = VisibleRound(model.device, model.entities.width, 16)
-    visible.begin()
-    with torch.no_grad():
-        for step in reversed(steps):
-            assert step.prepared is not None
-            decision, = model.decisions((step.prepared,))
-            visible.append_context((step.prepared,), decision._packed_context, [(decision._out_start, decision._out_stop)])
-    visible.seal()
-    visible.wait()
-    groups = ((rloo.Rollout(
-        steps, 0.7, (0., 0.), private, (CriticCreditStep(0., False), CriticCreditStep(0.1, True, 1)),
-    ),) * 2,)
-    options = rloo.RLOOOptions()
-    episodes, *_ = rloo._prepare(groups, options, debug_validation=False)
-    plan = rloo._plan_recipe_update(
-        model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
-    )
-    frozen, = plan.critic_batches
-    with ThreadPoolExecutor(max_workers=1) as worker, patch.object(visible, "gather", side_effect=AssertionError):
-        requests, inputs, packed = worker.submit(rloo_credit._prefetch_critic, model, visible, frozen).result()
-    assert packed is not None and visible.reused_rows == 0
-    assert requests == tuple(block.request for block in frozen)
-    assert inputs == private * 2
-    expected = model.training_critic_values(
-        requests, critic_inputs=private * 2, visible_round=visible,
-    )
-    with patch.object(model, "_pack_visible_critic", side_effect=AssertionError("Repacked a prefetched batch")):
-        actual = model.training_critic_values(
-            requests, critic_inputs=private * 2, visible_round=visible, prepared=packed,
-        )
-    assert visible.reused_rows == 4 * visible.used
-    assert not actual.requires_grad
-    torch.testing.assert_close(actual, expected)
 
 
 def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:

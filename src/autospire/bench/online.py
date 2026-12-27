@@ -167,7 +167,6 @@ def _round(
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_return",
             "actor_gradient_norm", "actor_gradient_clip_scale", "critic_gradient_norm", "critic_gradient_clip_scale",
         )},
-        "critic_visible": summary.get("critic_visible"),
         **({"memory_calibrator": summary["memory_calibrator"]} if "memory_calibrator" in summary else {}),
     }
 
@@ -301,17 +300,6 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     )}
     decisions = totals["committed_policy_decisions"]
     updates = sum(row["did_update"] for row in measured)
-    visible_rows = [row["critic_visible"] for row in measured if isinstance(row.get("critic_visible"), dict)]
-    critic_visible_summary = (
-        {
-            "reused_rows": sum(int(v["reused_rows"]) for v in visible_rows),
-            "compared_rows": sum(int(v["compared_rows"]) for v in visible_rows),
-            "max_stored_rows": max(int(v["stored_rows"]) for v in visible_rows),
-            "max_capacity": max(int(v["capacity"]) for v in visible_rows),
-            "rounds_with_reuse": sum(int(v["reused_rows"]) > 0 for v in visible_rows),
-        }
-        if visible_rows else None
-    )
     return {
         "opening_sha256": hashlib.sha256(json.dumps(ordered).encode()).hexdigest(),
         "verification": {
@@ -320,7 +308,6 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         },
         "configuration": config, "warmup_rounds": warmup, "drain_rounds": drain, "rounds": rows, "measured_rounds": len(measured),
         "updates": updates, "no_update_rounds": len(measured) - updates, **totals,
-        "critic_visible": critic_visible_summary,
         "committed_policy_decisions_per_second": decisions / totals["commit_interval_seconds"],
         "update_decisions_per_second": decisions / totals["update_seconds"],
         "capture_decisions_per_second": totals["substantive_decisions"] / totals["capture_seconds"],
@@ -354,7 +341,6 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
     hardware = env.get("accelerator") or env.get("architecture")
     description = f"{device} ({hardware})" if hardware else device
     mem = bench.get("memory") or {}
-    vis = bench.get("critic_visible")
     win = _gpu_window(bench, gpu_summary)
     upd_gpu = (gpu_summary or {}).get("updates") or {}
     gib = 1024**3
@@ -372,11 +358,6 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
     lines.append(
         f"  Verified runs: terminal={verified['terminal_runs']} budget_exhausted={verified['budget_exhausted']}"
     )
-    if isinstance(vis, dict):
-        lines.append(
-            f"  VisibleRound: reused_rows={vis.get('reused_rows', 0)} "
-            f"max_stored={vis.get('max_stored_rows', 0)} rounds_with_reuse={vis.get('rounds_with_reuse', 0)}"
-        )
     if win:
         parts = []
         if win.get("utilization.gpu") is not None:

@@ -1721,7 +1721,7 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     assert started["max_grad_norm"] == 1.2
     assert started["critic_max_grad_norm"] == 1.5
     assert started["critic_lambda"] == 0.985
-    assert summary["critic_visible"]["reused_rows"] > 0
+    assert "critic_visible" not in summary
     assert "selection_action_counts" not in summary
     assert summary["max_behavior_log_probability_error"] is None
     assert summary["credit_diagnostics"]["combat"]["advantage_rms"] > 0
@@ -1742,7 +1742,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
     fields.update(
         trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], curriculum=None,
@@ -1781,8 +1781,8 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
         summary = report["summary"]
         assert summary["terminal_runs"] == summary["valid_runs"] == 2
         assert summary["credit_diagnostics"]["by_progress"]
-        visible = summary["critic_visible"]
-        assert visible["stored_rows"] == visible["reused_rows"] == visible["compared_rows"] > 0
+        assert "critic_visible" not in summary
+        assert report["onlineRecipeBatching"]["sampling_critic_steps"] > 0
         assert summary["max_behavior_log_probability_error"] <= config.rloo_options.behavior_log_probability_tolerance
         assert set(summary["selection_action_counts"]) == {"select_one", "finish_selection", "cancel"}
         selections += summary["selection_action_counts"]["select_one"]
@@ -1803,7 +1803,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
@@ -1848,7 +1848,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v3.yaml")
+    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
     fields.update(
         rounds=3,
         trainingSeed=20261220,
@@ -1915,14 +1915,14 @@ def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resu
 
     # End-to-end resume regression guard: resuming at round 2 uses round 2's perm, never replaying round 1.
     from autospire.torch_model.recipe_policy import RecipePolicy
-    from autospire.torch_model.sampling_policy import SamplingPolicy
 
     seen_perms: list[torch.Tensor] = []
     real_install = online.install_actor_weights
 
     def record_install(actor_model, learner_model, *, owner_tag_perm=None):
-        assert type(actor_model) is SamplingPolicy
-        assert not hasattr(actor_model, "critic")
+        # V4 training actor carries RecipePolicy (with Critic) for sampling-time async Critic valuation.
+        assert isinstance(actor_model, RecipePolicy)
+        assert hasattr(actor_model, "critic")
         assert not hasattr(actor_model, "successor_head")
         assert isinstance(learner_model, RecipePolicy)
         if owner_tag_perm is not None:

@@ -3,7 +3,7 @@
 import asyncio
 import gc
 from collections import Counter, deque
-from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -15,7 +15,9 @@ from threading import Lock
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.config import ModelConfig, TrainingConfig
 from autospire.engine.training_vocabulary import vocabulary_symbols
@@ -25,7 +27,6 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
 from autospire.training.adaptive_lr import AdaptiveLrState
@@ -140,7 +141,7 @@ class _CaptureOutput:
     groups: Sequence[RecipeGroupResult]
     round_plans: list[GroupPlan]
     plan_options: RLOOOptions
-    visible_round: VisibleRound
+    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None
     owner_tag_perm: torch.Tensor | None = None
 
 
@@ -156,7 +157,7 @@ class _OnlineBatch:
     groups: list[list[Rollout[RecipeStep]]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
-    visible_round: VisibleRound
+    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None
     precomputed: object | None = None
     owner_tag_perm: torch.Tensor | None = None
 
@@ -222,6 +223,7 @@ class _OnlineBatch:
         # retain the batch, and free-threaded Python can defer its finalizer.
         self.groups.clear()
         self.precomputed = None
+        self.sampled_critic_values = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +259,7 @@ class _RoundExecutor:
             metrics = self.train_step(
                 self.model, self.optimizer, batch.groups, options=active_options,
                 debug_validation=self.debug_validation, training_memory_budget_bytes=self.memory_budget_bytes,
-                visible_round=batch.visible_round, calibrator=self.calibrator, off_policy=off_policy,
+                sampled_critic_values=batch.sampled_critic_values, calibrator=self.calibrator, off_policy=off_policy,
                 precomputed=batch.precomputed,
                 host_executor=self.host_executor,
                 adaptive_schedules=adaptive_schedules,
@@ -271,7 +273,6 @@ class _RoundExecutor:
                 "tolerance": error.tolerance, "batch_context": error.batch_context,
             })
             raise
-        batch.summary["critic_visible"] = batch.visible_round.metrics()
         seconds = perf_counter() - started
         rates = optimizer_learning_rates(self.optimizer) if self.scheduled and metrics.did_update else {}
         return _RoundUpdate(metrics, seconds, self.model.scene_compile_metrics(), rates)

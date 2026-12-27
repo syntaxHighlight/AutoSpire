@@ -29,7 +29,6 @@ from autospire.torch_model.static_actions import (
     static_actions_layout,
 )
 from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS
-from autospire.torch_model.visible_round import VisibleRound
 from kernels.torch_device import DeviceColumns, cuda_graph_capture
 from kernels.torch_scene_attention import PackedSceneAttention
 
@@ -268,8 +267,7 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
     tokens = torch.randn((256, 64), device=model.device)
     context = run_backbone(model, tokens, tuple(torch.as_tensor(c, device=model.device) for c in columns))
     visible_ids = [idx for start, stop in plan.output_spans for idx in range(start, stop)]
-    actual = VisibleRound(model.device, 64, 256)
-    actual.append(items, context.index_select(0, torch.as_tensor(visible_ids, device=model.device)))
+    actual = context.index_select(0, torch.as_tensor(visible_ids, device=model.device))
 
     # Recompute with the learner's per-character linear projections, without
     # the frozen weight table, static tile grid or actor gather indices.
@@ -279,10 +277,9 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
     expected_context = model.scene.packed(
         tokens, layout.bind(), compute_dtype=torch.bfloat16, character_slices=plan.character_slices,
     )
-    expected = VisibleRound(model.device, 64, 256)
-    expected.append_context(items, expected_context, plan.output_spans)
-    assert actual.used == expected.used == plan.starts[-1]
-    torch.testing.assert_close(actual.rows[:actual.used], expected.rows[:expected.used], atol=2e-2, rtol=2e-2)
+    expected = torch.cat([expected_context[start:stop] for start, stop in plan.output_spans])
+    assert len(actual) == len(expected) == plan.starts[-1]
+    torch.testing.assert_close(actual, expected, atol=2e-2, rtol=2e-2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

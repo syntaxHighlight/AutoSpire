@@ -76,9 +76,9 @@
 - [x] (`task-058`, US-1/US-2) 彻底移除 `successor.py`、`PCGrad`、EMA Teacher、`auxiliary`、`RecipeTargets`、全部 V2 兼容分支与在线 `distill.py`；检查点格式升级至 `autospire-checkpoint-v6`，无遗留死路径。
 - [x] (`task-059`, US-2/US-4) 完成算子栈现代化：集成 `liger-kernel`（及实测通过的区域 `torch.compile`）接管 SwiGLU/RMSNorm/残差融合，保留 `PackedSceneAttention` 与 `DualEmbeddingBag`，消除 `EntityRecipeEncoder`（含 `hidden_map`）与外围 `FrozenLinear` 每微批重复 FP32↔BF16 cast、`_gather_scene` 多余 FP32 往返与 `cold_pool_k/v` 双次 GEMM；CUDA 训练强制 BF16 + Pinned Slab + Fail-Fast，CPU 仅保留单测与 `autospire play` 推理。
 - [x] (`task-060`, US-2) 落地 V4 模型架构：统一 `StaticMoEBranch`（`Shared` 独立整批 GEMM + 角色/场景共享 3D 静态路由引擎，彻底删除 `_mixed_character_ffn` 并修复 Critic 键序与第 3 层 `readout`）、共享条件化 `ActionHead`（单 `CrossActionAttention` + 场景调制 + 4 路轻量输出头，彻底消除 `fill(0)` padding 浪费）、精简 Critic 单 MLP + 2 路域输出头，并新增 `configs/models/scene-l8-d256-v4.yaml` 与同步 `model-info`/`preview`。
-- [ ] (`task-061`, US-3) 落地采样期异步攒批 Critic 估值（复用 Learner 同款 Critic，单向只读无特权泄露），彻底删除 `visible_round.py` 与整个 Phase A GPU 循环，实现列式 NumPy 信用分配贯穿与 3 层 Critic 权重快速刷新。
-- [ ] (`task-062`, US-3/US-4) Phase B 报告张量下沉 `host_executor` 并合并入单次 Pinned Slab H2D，`_actor_groups` 按 `(character, scene)` 聚簇切分，生产期跳过 `_step_and_validate` 全量 `_all_finite().item()` 阻塞同步，Muon 优化器与 `_cpu_snapshot` 适配 3D MoE 权重与连续 pinned D2H，新增默认 `configs/training/rloo-64x4-g4-v4.yaml`。
-- [ ] (`task-063`, US-1) 落地极简 V4 离线软标签 Bootstrap 预热入口（复用主线打包、Forward-KL + 4 头 Critic 软 BCE 与 `commit_gradient_step`），产出标准 `autospire-checkpoint-v6` 并验证 `--init-from` 无缝接力 V4 在线 RL；同步 `run_metrics` / 控制台 / Dashboard 指标。
+- [x] (`task-061`, US-3) 落地采样期异步攒批 Critic 估值（复用 Learner 同款 Critic，单向只读无特权泄露），彻底删除 `visible_round.py` 与整个 Phase A GPU 循环，实现列式 NumPy 信用分配贯穿与 3 层 Critic 权重快速刷新。
+- [x] (`task-062`, US-3/US-4) Phase B 报告张量下沉 `host_executor` 并合并入单次 Pinned Slab H2D，`_actor_groups` 按 `(character, scene)` 聚簇切分，生产期跳过 `_step_and_validate` 全量 `_all_finite().item()` 阻塞同步，Muon 优化器与 `_cpu_snapshot` 适配 3D MoE 权重与连续 pinned D2H，新增默认 `configs/training/rloo-64x4-g4-v4.yaml`。
+- [x] (`task-063`, US-1) 落地极简 V4 离线软标签 Bootstrap 预热入口（复用主线打包、Forward-KL + 4 头 Critic 软 BCE 与 `commit_gradient_step`），产出标准 `autospire-checkpoint-v6` 并验证 `--init-from` 无缝接力 V4 在线 RL；同步 `run_metrics` / 控制台 / Dashboard 指标。
 - [ ] (`task-064`, US-5) 在目标卡运行 `autospire bench online` / `nsys` 验证吞吐、显存与零静默降级并完成定向调优；新增 `docs/adr/0005-v4-simplified-architecture.md` 并同步 `README.md`、`docs/architecture.md`、`docs/training-guide.md`、`docs/lessons-learned.md`、`GLOSSARY.md`；全仓校验与独立空白上下文 `reviewer` 审查通过。
 
 ## 范围之外

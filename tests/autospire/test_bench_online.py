@@ -422,21 +422,10 @@ def test_bench_online_diagnostics_requires_gpu_telemetry(tmp_path: Path, monkeyp
     assert "--diagnostics requires --gpu-telemetry" in capsys.readouterr().err
 
 
-def test_visible_summary_and_nonoverlapping_update_clock(tmp_path: Path) -> None:
+def test_nonoverlapping_update_clock(tmp_path: Path) -> None:
     events = _run(tmp_path)
-    for event in (e for e in events if e["type"] == "rloo_round_committed"):
-        n = event["round"]
-        path = Path(event["metrics"])
-        data = json.loads(path.read_text())
-        event["summary"]["critic_visible"] = {
-            "stored_rows": 40 * n, "capacity": 200, "reused_rows": 30 * n, "compared_rows": 0,
-        }
-        data["summary"] = event["summary"]
-        path.write_text(json.dumps(data))
     _write(tmp_path, events)
-    assert summarize_online(tmp_path, 1)["critic_visible"] == {
-        "reused_rows": 150, "compared_rows": 0, "max_stored_rows": 120, "max_capacity": 200, "rounds_with_reuse": 2,
-    }
+    assert "critic_visible" not in summarize_online(tmp_path, 1)
     events[6]["round_wall_seconds"] = 2.9
     _write(tmp_path, events)
     with pytest.raises(ValueError, match="commit clock"):

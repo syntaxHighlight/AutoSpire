@@ -10,6 +10,9 @@ DASHBOARD_EVENT_TYPES = (
     "rloo_evaluation_restored",
     "rloo_checkpoint_synced",
     "rloo_completed",
+    "bootstrap_started",
+    "bootstrap_epoch_committed",
+    "bootstrap_completed",
 )
 
 _CHARACTERS = {

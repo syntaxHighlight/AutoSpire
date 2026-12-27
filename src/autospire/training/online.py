@@ -24,8 +24,7 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy, sampling_policy
-from autospire.torch_model.visible_round import VisibleRound
+from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
     _MIB,
@@ -226,10 +225,11 @@ async def train_configured_online(
                     numeric_symbol_ids=vocab_numeric_ids,
                 )
 
-            def make_actor_model():
+            def make_actor_model() -> RecipePolicy:
                 torch.manual_seed(training_seed)
-                return sampling_policy(
-                    vocabulary.table_size, model_config, numeric_symbol_ids=vocab_numeric_ids,
+                return recipe_policy(
+                    vocabulary.table_size, model_config, critic_move_count=critic_move_count,
+                    numeric_symbol_ids=vocab_numeric_ids,
                 )
 
             def policy_id(optimizer_updates: int) -> str:
@@ -280,10 +280,6 @@ async def train_configured_online(
                     from autospire.runtime import require_free_threaded_runtime
 
                     require_free_threaded_runtime()
-                visible_slots = tuple([
-                    await actor.run(lambda: VisibleRound(model.device, model.entities.width, planned_runs * 4096))
-                    for _ in range(2)
-                ])
                 memory_calibrator: MemoryCalibrator | None = None
                 plan_grad_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
                 if model.device.type == "cuda":
@@ -308,10 +304,12 @@ async def train_configured_online(
                 ))
                 installed: str | None = None
                 installed_event: torch.cuda.Event | None = None
+                installed_perm: torch.Tensor | None = None
                 owner_tag_size = model.scene_encoder.owner_tag_perm.numel()
+                identity_perm = torch.arange(owner_tag_size, dtype=torch.long)
 
                 async def install(behavior: TrainingState, *, perm_round: int | None = None) -> None:
-                    nonlocal installed, installed_event
+                    nonlocal installed, installed_event, installed_perm
                     perm = (
                         _derive_owner_tag_perm(training_seed, perm_round, owner_tag_size)
                         if perm_round is not None else None
@@ -327,6 +325,8 @@ async def train_configured_online(
 
                         installed_event = await actor.run(load)
                         installed = behavior.version.policy_id
+                        if perm is not None:
+                            installed_perm = perm
 
                 async def evaluate() -> None:
                     nonlocal training_state
@@ -340,14 +340,9 @@ async def train_configured_online(
                     receipts = dict(current.evaluation_receipts or {})
                     try:
                         await install(current)
-                        saved_perm = await actor.run(
-                            lambda: actor.model.scene_encoder.owner_tag_perm.detach().cpu().clone(),
-                        )
-                        await actor.run(
-                            lambda: actor.model.scene_encoder.set_owner_tag_perm(
-                                torch.arange(actor.model.scene_encoder.owner_tag_perm.numel(), dtype=torch.long)
-                            )
-                        )
+                        actor.stop_critic_recording()
+                        saved_perm = installed_perm if installed_perm is not None else identity_perm
+                        await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(identity_perm))
                         try:
                             reports = await evaluate_recipes(
                                 experiment, current.version, actor, vocabulary, configuration, emit,
@@ -365,7 +360,6 @@ async def train_configured_online(
                             )
                             next_lr = training_state.adaptive_lr.observe_evaluation(mean_eval_wr, promoted=promoted)
                             if next_lr != training_state.adaptive_lr:
-                                await run_learner(partial(optimizer.set_lr_scale, next_lr.lr_scale))
                                 training_state = replace(training_state, adaptive_lr=next_lr)
                     except (Exception, asyncio.CancelledError) as error:
                         training_state = replace(current, evaluation_receipts=receipts or None)
@@ -380,7 +374,7 @@ async def train_configured_online(
                 preview_quota = PreviewQuotaTracker()
 
                 async def capture_rollouts(
-                    round_index: int, behavior: TrainingState, slot_visible: VisibleRound,
+                    round_index: int, behavior: TrainingState,
                 ) -> _CaptureOutput:
                     capture_start = perf_counter()
                     actor.reset_metrics()
@@ -392,8 +386,8 @@ async def train_configured_online(
                         "behavior_optimizer_updates": behavior.version.optimizer_updates,
                     })
                     emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
-                    await actor.run(slot_visible.begin)
-                    actor.visible_round = slot_visible
+                    captured_perm = installed_perm if installed_perm is not None else identity_perm
+                    actor.begin_critic_recording()
                     targets = (
                         preview_quota.plan(
                             behavior.curriculum, round_index, groups_per_round,
@@ -428,21 +422,25 @@ async def train_configured_online(
                         if not curriculum_enabled:
                             _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
 
-                        def _seal_and_metrics() -> tuple[JSONObject, torch.Tensor]:
-                            slot_visible.seal()
-                            perm = actor.model.scene_encoder.owner_tag_perm.detach().cpu().clone()
-                            return actor.model.scene_compile_metrics(), perm
-
-                        capture_compile, captured_perm = await actor.run(_seal_and_metrics)
+                        sampled_values = await asyncio.to_thread(actor.flush_critic_values)
+                        capture_compile = await actor.run(actor.model.scene_compile_metrics)
                     except BaseException:
+                        actor.stop_critic_recording()
                         preview_quota.rollback(round_index)
                         raise
-                    actor.visible_round = None
+                    finally:
+                        actor.record_critic_values = False
                     batch_stats = actor.metrics()
                     batch_stats["native_pool_cumulative"] = collection.native_stats
+                    sampled_critic_values = (
+                        sampled_values
+                        if batch_stats.get("native_take_ms") is not None
+                        else None
+                    )
                     return _CaptureOutput(
                         round_index, behavior, attempt, capture_start, perf_counter(),
-                        batch_stats, capture_compile, collection.groups, plans, plan_options, slot_visible,
+                        batch_stats, capture_compile, collection.groups, plans, plan_options,
+                        sampled_critic_values=sampled_critic_values,
                         owner_tag_perm=captured_perm,
                     )
 
@@ -483,7 +481,9 @@ async def train_configured_online(
                     return _OnlineBatch(
                         raw.behavior.version, raw.attempt, raw.started, ready,
                         summary, raw.batching, raw.scene_compile, groups, sources,
-                        observations, raw.visible_round, precomputed=precomputed,
+                        observations,
+                        sampled_critic_values=raw.sampled_critic_values,
+                        precomputed=precomputed,
                         owner_tag_perm=raw.owner_tag_perm,
                     )
 
@@ -510,12 +510,15 @@ async def train_configured_online(
                     wait_event = installed_event
                     installed_event = None
                     commit_schedules = state.adaptive_schedules
+                    lr_scale_for_round = state.adaptive_lr.lr_scale if state.adaptive_lr is not None else None
 
                     def _run_update() -> _RoundUpdate:
                         if wait_event is not None:
                             torch.cuda.current_stream().wait_event(wait_event)
                         if batch.owner_tag_perm is not None:
                             model.scene_encoder.set_owner_tag_perm(batch.owner_tag_perm)
+                        if lr_scale_for_round is not None:
+                            optimizer.set_lr_scale(lr_scale_for_round)
                         return executor.update(
                             round_index, batch, off_policy=off_policy, round_options=round_opts,
                             adaptive_schedules=commit_schedules,
@@ -538,7 +541,6 @@ async def train_configured_online(
                         summary["desired_kl"] = used_adaptive_lr.desired_kl
                         if metrics.did_update:
                             next_adaptive_lr = used_adaptive_lr.observe_round(metrics.approx_kl)
-                            await run_learner(partial(optimizer.set_lr_scale, next_adaptive_lr.lr_scale))
                     cooldown_progress = next_adaptive_lr.cooldown_progress if next_adaptive_lr is not None else 0.0
                     if state.adaptive_entropy is not None:
                         combat_target, between_target = state.adaptive_entropy.config.effective_targets(
@@ -586,10 +588,6 @@ async def train_configured_online(
                         "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
                         "metrics": str(metrics_path), "summary": summary,
                     })
-                    # Clear the double-buffered VisibleRound synchronously before
-                    # releasing CPU trajectories asynchronously so round N+2's
-                    # capture cannot race with clear() on the same slot.
-                    batch.visible_round.clear()
                     # Only the CPU trajectories remain. Drop them on a dedicated
                     # reclaim thread so the Learner and next round never wait.
                     if releasing is not None:
@@ -638,9 +636,8 @@ async def train_configured_online(
                             cpu_sampler.sample()
                             await install(training_state, perm_round=round_index)
                             actor_behavior = training_state
-                        slot_visible = visible_slots[round_index % 2]
                         # Do not retain the raw trajectory owners until the next capture finishes.
-                        batch = await finalize_capture(await capture_rollouts(round_index, actor_behavior, slot_visible))
+                        batch = await finalize_capture(await capture_rollouts(round_index, actor_behavior))
                         await drain_commit()
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             await drain_releasing()
@@ -668,8 +665,6 @@ async def train_configured_online(
                         training_state = await committing
                     # Cancellation can leave a serial capture executing on the device thread.
                     await seal_graphs()
-                    for slot_v in visible_slots:
-                        slot_v.clear()
                     await publisher.publish(training_state, "interrupt")
                     raise
                 finally:
@@ -678,6 +673,4 @@ async def train_configured_online(
                             await committing
                     if releasing is not None:
                         await releasing
-                    for slot_v in visible_slots:
-                        slot_v.clear()
                     await publisher.close()

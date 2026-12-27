@@ -1,4 +1,4 @@
-"""Experiment lifecycle subcommands (`train`, `resume`, `eval`, `export-bootstrap`)."""
+"""Experiment lifecycle subcommands (`train`, `resume`, `eval`, `export-bootstrap`, `bootstrap`)."""
 
 from __future__ import annotations
 
@@ -374,6 +374,143 @@ def _run_export_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bootstrap(args: argparse.Namespace) -> None:
+    from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
+    from autospire.storage import archive_run_to_remote, validate_experiment_name
+    from autospire.training.bootstrap import BootstrapConfig, bootstrap_online, initial_curriculum_state
+    from autospire.training.checkpoint import ExperimentLock
+    from autospire.training.checkpoint_store import (
+        CheckpointStore,
+        S3CheckpointStore,
+        remote_experiment_exists,
+    )
+    from autospire.training.console import TrainingConsole
+    from autospire.training.dashboard_publish import DashboardPublisher
+
+    name: str = args.experiment
+    directory = _run_directory("train", name)
+    run_id = f"bootstrap-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
+    archive: Path | None = None
+    mirror_dir: Path | None = None
+    ctx = resolve_storage_backends(args.storage, getattr(args, "dashboard_storage", None))
+    storage = ctx.storage
+    remote = ctx.archive_remote
+
+    if storage is not None:
+        name = validate_experiment_name(name)
+        directory = directory.with_name(f"{name}-{run_id}")
+        if not storage.is_remote:
+            assert ctx.local_root is not None
+            base = ctx.local_root / name
+            mirror_dir = base / "checkpoints"
+            archive = base / "runs" / run_id
+
+    store: Path | None = None if remote is not None else (mirror_dir or directory / "checkpoints")
+    if remote is not None:
+        lock_key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
+    else:
+        assert store is not None
+        lock_key = sha256(os.fsencode(store.resolve())).hexdigest()
+    lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
+
+    config = BootstrapConfig(
+        epochs=args.epochs,
+        learning_rate=args.lr,
+        combat_policy_share=args.combat_policy_share,
+        microbatch_decisions=args.microbatch_decisions,
+        batch_decisions=args.batch_decisions,
+    )
+    curriculum_state = (
+        initial_curriculum_state({ch: args.init_curriculum_ascension for ch in DEFAULT_CHARACTER_EXPERT_CHARACTERS})
+        if args.init_curriculum_ascension is not None
+        else None
+    )
+    raw_note = getattr(args, "note", None)
+    adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
+
+    with lock:
+        already_exists = (
+            remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
+        )
+        if already_exists or (directory / "checkpoints").exists():
+            raise ValueError(f"Experiment already exists: {name}. Choose a new name.")
+
+        version: dict[str, Any] = {
+            "commit": os.environ.get("AUTOSPIRE_REVISION"),
+            "mode": "bootstrap",
+            "run": name,
+            "run_id": run_id,
+            **({"note": adjustment_note} if adjustment_note is not None else {}),
+        }
+        checkpoint_mirror: CheckpointMirror | None = None
+        if remote is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+            checkpoint_mirror = S3CheckpointStore(remote, name, config.to_json(), archive_every_rounds=0)
+        else:
+            if archive is not None:
+                archive.mkdir(parents=True)
+                (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
+            if mirror_dir is not None:
+                checkpoint_mirror = CheckpointStore(mirror_dir, directory, config.to_json())
+            elif adjustment_note is not None:
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+
+        publisher: DashboardPublisher | None = None
+        if ctx.dashboard_remote is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            exp_label = name if (remote is not None or storage is not None) else (Path(name).name or "bootstrap")
+            display_path = None if remote is not None else str(archive or directory)
+            publisher = DashboardPublisher(
+                ctx.dashboard_remote, exp_label, run_id, directory,
+                display_path=display_path,
+                every_rounds=1,
+                seed_existing=False,
+            )
+            publisher.start()
+
+        json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
+        send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
+        try:
+            with TrainingConsole() as console:
+                def report(event: JSONValue) -> None:
+                    console.handle(event)
+                    if isinstance(event, dict):
+                        kind = event.get("type")
+                        if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
+                            send(event)
+                        if publisher is not None:
+                            publisher.notify_event(event)
+
+                bootstrap_online(
+                    args.model,
+                    args.dataset,
+                    directory,
+                    config=config,
+                    emit=report,
+                    s3_store=remote,
+                    checkpoint_mirror=checkpoint_mirror,
+                    curriculum_state=curriculum_state,
+                    debug_validation=args.debug_validation,
+                )
+        finally:
+            if publisher is not None:
+                publisher.close()
+            if remote is not None:
+                archive_run_to_remote(remote, name, run_id, directory)
+            elif archive is not None:
+                for filename in ("events.jsonl", "gpu-summary.json"):
+                    if (directory / filename).is_file():
+                        shutil.copyfile(directory / filename, archive / filename)
+
+
+def _run_bootstrap(args: argparse.Namespace) -> int:
+    require_free_threaded_runtime()
+    _bootstrap(args)
+    return 0
+
+
 def _run_experiment(args: argparse.Namespace) -> int:
     require_free_threaded_runtime()
     _experiment(args)
@@ -440,3 +577,45 @@ def register(subparsers: Any) -> None:
     add_storage_option(export_bs)
     add_device_options(export_bs)
     export_bs.set_defaults(handler=_run_export_bootstrap)
+
+    bootstrap = subparsers.add_parser(
+        "bootstrap",
+        help="pretrain a V4 policy and 4-head critic from offline autospire-bootstrap-v1 datasets",
+        allow_abbrev=False,
+    )
+    bootstrap.add_argument("experiment", help="experiment name or local directory")
+    bootstrap.add_argument(
+        "--dataset", action="append", required=True,
+        help="bootstrap dataset name (in S3 bootstrap/<name>) or local directory; repeat to merge multiple datasets",
+    )
+    bootstrap.add_argument(
+        "--model", type=Path, default=Path("configs/models/scene-l8-d256-v4.yaml"),
+        help="model configuration (default: configs/models/scene-l8-d256-v4.yaml)",
+    )
+    bootstrap.add_argument("--epochs", type=int, default=2, help="training epochs over the dataset (default: 2)")
+    bootstrap.add_argument("--lr", type=float, default=0.001, help="peak learning rate (default: 0.001)")
+    bootstrap.add_argument(
+        "--combat-policy-share", type=float, default=0.65,
+        help="combat policy loss share in (0, 1) (default: 0.65)",
+    )
+    bootstrap.add_argument(
+        "--microbatch-decisions", type=int, default=512,
+        help="decisions per forward/backward microbatch (default: 512)",
+    )
+    bootstrap.add_argument(
+        "--batch-decisions", type=int, default=4096,
+        help="decisions per optimizer update step (default: 4096)",
+    )
+    bootstrap.add_argument(
+        "--init-curriculum-ascension", type=int, choices=range(11), default=None,
+        help="initial curriculum ascension (0-10) for all 6 characters, inherited by train --init-from",
+    )
+    bootstrap.add_argument(
+        "--debug-validation", action="store_true",
+        help="enable finite-loss and extra validation checks",
+    )
+    bootstrap.add_argument("--note", type=str, help="adjustment note recorded in bootstrap metadata")
+    add_storage_option(bootstrap)
+    add_dashboard_storage_option(bootstrap)
+    add_device_options(bootstrap)
+    bootstrap.set_defaults(handler=_run_bootstrap)

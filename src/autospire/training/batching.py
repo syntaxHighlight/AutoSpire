@@ -208,28 +208,18 @@ class RecipeTrainingMemory:
         return MemoryCalibrator(self.actor_prior() + self.critic_prior(), self.critic_prior())
 
     def _joint_workspace(self, columns: Column) -> NDArray[np.float64]:
-        # Both heads retain activations until the same backward. The frozen
-        # estimate uses a separate calibration and never prices this graph.
+        # Both heads retain activations until the same backward.
         weights = (self.calibrator.actor.weights() if self.calibrator is not None
                    else self.actor_prior() + self.critic_prior())
         return _workspace(weights, joint_feature_columns(columns))
 
-    def critic_workspace(self, columns: Column) -> NDArray[np.float64]:
-        weights = self.calibrator.critic.weights() if self.calibrator is not None else self.critic_prior()
-        return _workspace(weights, critic_feature_columns(columns))
-
     def plan_scenes(
         self, shapes: Sequence[RecipeDecisionWork] | Column, *, resident_bytes: int, budget_bytes: int,
     ) -> tuple[BatchCandidate, ...] | None:
-        return self._sweep(shapes, resident_bytes, budget_bytes, actor=True)
-
-    def plan_critic(
-        self, shapes: Sequence[RecipeDecisionWork] | Column, *, resident_bytes: int, budget_bytes: int,
-    ) -> tuple[BatchCandidate, ...] | None:
-        return self._sweep(shapes, resident_bytes, budget_bytes, actor=False)
+        return self._sweep(shapes, resident_bytes, budget_bytes)
 
     def _sweep(
-        self, shapes: Sequence[RecipeDecisionWork] | Column, resident: int, budget: int, *, actor: bool,
+        self, shapes: Sequence[RecipeDecisionWork] | Column, resident: int, budget: int,
     ) -> tuple[BatchCandidate, ...] | None:
         """Vectorized O(N) greedy cut over calibrated monotonic workspace sums."""
         columns = shapes if isinstance(shapes, np.ndarray) else work_columns(shapes)
@@ -237,9 +227,9 @@ class RecipeTrainingMemory:
             return ()
         size = columns.shape[1]
         base = self.step_base + resident
-        per_step = self._joint_workspace(columns) if actor else self.critic_workspace(columns)
+        per_step = self._joint_workspace(columns)
         batches: list[BatchCandidate] = []
-        start, span = 0, 128 if actor else 1024
+        start, span = 0, 128
         while start < size:
             stop = min(size, start + span)
             peaks = base + np.ceil(np.cumsum(per_step[start:stop])).astype(np.int64)

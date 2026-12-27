@@ -1,7 +1,7 @@
 ---
 id: task-061
 title: 采样期异步攒批 Critic 估值：彻底消灭 VisibleRound 与 Phase A
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-057, task-060]
@@ -37,8 +37,14 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] `visible_round.py`、双槽 GPU 缓存及 Learner Phase A GPU 前向循环已彻底移除，显存规划不再扣除 `visible_bytes`。
-- [ ] 训练采样期异步攒批 Critic 估值正常工作：采样回传动作不被 Critic 阻塞，攒批复用 Learner 同款 Critic 产出有效有限的 `q1..q4`；单测验证采样期异步估值与离线同权重 `critic_forward` 数值误差在 BF16 预期容差内。
-- [ ] 信息隔离测试证明：`eval` 与 `autospire play` 路径完全不触发 Critic 或特权列读取；公开策略前向无任何特权梯度或特征输入。
-- [ ] `rloo_credit` / `critic_credit` / `rloo_math` / `adaptive_schedules` 已切为列式 NumPy 贯穿，GAE、RLOO 残差控制变量与因果步数自适应 λ 数值与重构前一致。
-- [ ] 公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+- [x] `visible_round.py`、双槽 GPU 缓存及 Learner Phase A GPU 前向循环已彻底移除，显存规划不再扣除 `visible_bytes`。
+- [x] 训练采样期异步攒批 Critic 估值正常工作：采样回传动作不被 Critic 阻塞，攒批复用 Learner 同款 Critic 产出有效有限的 `q1..q4`；单测验证采样期异步估值与离线同权重 `critic_forward` 数值误差在 BF16 预期容差内。
+- [x] 信息隔离测试证明：`eval` 与 `autospire play` 路径完全不触发 Critic 或特权列读取；公开策略前向无任何特权梯度或特征输入。
+- [x] `rloo_credit` / `critic_credit` / `rloo_math` / `adaptive_schedules` 已切为列式 NumPy 贯穿，GAE、RLOO 残差控制变量与因果步数自适应 λ 数值与重构前一致。
+- [x] 公共校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`。
+
+## 验证证据
+
+- 已删除 `src/autospire/torch_model/visible_round.py` 与 Learner Phase A GPU 推理循环；`RecipeActor` 采样后立即 `submit_batch` 回传 Rust，再异步攒 6 批（384 步）复用 Learner `CriticHead` 与 `pack_actor_critic_batches_native` 产出 `q1..q4`。
+- 新增 `tests/autospire/test_v4_sampling_critic.py`（6 passed）覆盖异步非阻塞顺序、离线等价（`atol=1e-5`）、`eval`/`play` 隔离与 3 层 Critic `_foreach_copy_` 刷新。
+- `ruff check`、`ty check` 与全仓 `pytest -q tests/autospire tests/kernels`（1,285 passed, 0 failed）全部通过。

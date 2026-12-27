@@ -58,7 +58,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v4.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -144,7 +144,7 @@ def test_project_model_is_l8_d256_v3_with_six_character_and_scene_experts() -> N
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
+    training_fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v4.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -153,7 +153,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v3.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-64x4-g4-v4.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -352,7 +352,7 @@ def test_default_project_config_targets_v3_and_passes_rl_validation() -> None:
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l8-d256-v4.yaml"
-    assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
+    assert defaults["training"].name == "rloo-64x4-g4-v4.yaml"
 
     v3_model = ModelConfig.from_json(read_config(defaults["model"]))
     v3_training = TrainingConfig.from_json(read_config(defaults["training"]))
@@ -388,7 +388,7 @@ def test_training_defaults_to_moonlight_muon() -> None:
 def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert paths["model"].name == "scene-l8-d256-v4.yaml"
-    assert paths["training"].name == "rloo-64x4-g4-v3.yaml"
+    assert paths["training"].name == "rloo-64x4-g4-v4.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -523,16 +523,16 @@ def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
     expected_models = ["scene-l8-d256-v4.yaml"]
     expected_all_trainings = [
         "base.yaml",
-        "rloo-64x4-g4-v3.yaml",
+        "rloo-64x4-g4-v4.yaml",
     ]
-    expected_trainings = ["rloo-64x4-g4-v3.yaml"]
+    expected_trainings = ["rloo-64x4-g4-v4.yaml"]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("*.yaml")) == sorted(expected_all_trainings)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l8-d256-v4.yaml"
-    assert defaults["training"].name == "rloo-64x4-g4-v3.yaml"
+    assert defaults["training"].name == "rloo-64x4-g4-v4.yaml"
     assert ModelConfig.from_json(read_config(defaults["model"])).logit_softcap == pytest.approx(24.0)
     g4_v3 = TrainingConfig.from_json(read_config(defaults["training"]))
     assert g4_v3.groups_per_round == 64
@@ -597,7 +597,7 @@ def test_v3_training_knobs_adaptive_lr_pure_victory_and_nullable_lambdas() -> No
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "rloo-64x4-g4-v3.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "rloo-64x4-g4-v4.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
     # 64 * 4 = 256 planned -> reserves min(64, 256 // 4) = 64 -> 192

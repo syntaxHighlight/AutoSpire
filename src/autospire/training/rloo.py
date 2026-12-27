@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from typing import cast
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
+from autospire.engine import packing as native_slab
 from autospire.host_workers import host_workers
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
-from autospire.torch_model.visible_round import VisibleRound
+from autospire.training import rloo_credit, rloo_update
 from autospire.training._support import (
     memory_active,
     memory_alloc_retries,
@@ -24,6 +27,7 @@ from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
+    CriticReportHost,
     _empty_round_stats,
     _frozen_credit,
     _RoundCredit,
@@ -31,9 +35,8 @@ from autospire.training.rloo_credit import (
     unpack_critic_report_stats,
 )
 from autospire.training.rloo_math import (
-    PreparedEpisode as _Episode,
-)
-from autospire.training.rloo_math import (
+    AdvantageSequence,
+    PolicyScales,
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
@@ -41,13 +44,19 @@ from autospire.training.rloo_math import (
     RLOOStep,
     Rollout,
     TrainingLossRequest,
-    build_policy_advantages,
+    build_policy_advantage_arrays,
     checked_objective,
     compute_policy_scales,
     group_advantages,
 )
 from autospire.training.rloo_math import (
+    PreparedEpisode as _Episode,
+)
+from autospire.training.rloo_math import (
     prepare_episodes as _prepare,
+)
+from autospire.training.rloo_plan import (
+    ActorBatch as _ActorBatch,
 )
 from autospire.training.rloo_plan import (
     RecipeMemoryPlan as _RecipeMemoryPlan,
@@ -65,7 +74,6 @@ from autospire.training.rloo_update import (
     _differentiate_device_batch,
     _Reports,
     _validate_and_publish,
-    _zero_all_grads,
 )
 
 __all__ = [
@@ -75,17 +83,54 @@ __all__ = [
 ]
 
 
+def _prepare_phase_b_batch(
+    model: RecipePolicy,
+    batch: _ActorBatch,
+    *,
+    credit: _RoundCredit,
+    advantages_by_episode: Mapping[int, AdvantageSequence],
+    policy_scales: PolicyScales,
+    include_behavior: bool,
+) -> PreparedTrainingBatch:
+    """Build Actor + Critic + Policy/Critic reports into ONE Pinned Slab on a host worker."""
+    policy_report = rloo_update._build_policy_report_host(
+        batch.blocks,
+        advantages_by_episode=advantages_by_episode,
+        policy_scales=policy_scales,
+        include_behavior=include_behavior,
+    )
+    extra_integers: list[native_slab.Integer] = []
+    extra_floats: list[native_slab.Float] = []
+    if policy_report.metadata is not None:
+        extra_floats.append(policy_report.metadata)
+    critic_report: CriticReportHost | None = None
+    if batch.private is not None:
+        critic_report = rloo_credit._build_critic_report_host(batch.blocks, credit)
+        c_ints, c_floats = critic_report.slab_columns()
+        extra_integers.extend(c_ints)
+        extra_floats.extend(c_floats)
+    return model.prepare_training_batch(
+        batch.requests,
+        critic_inputs=batch.private,
+        extra_integers=extra_integers,
+        extra_floats=extra_floats,
+        policy_report=policy_report,
+        critic_report=critic_report,
+    )
+
+
 def _compute_update(
     model: RecipePolicy, episodes: Sequence[_Episode[RecipeStep]], *, groups: Sequence[Sequence[Rollout[RecipeStep]]],
     tied_groups: int, policy_decisions: int, options: RLOOOptions, debug_validation: bool,
-    memory_plan: _RecipeMemoryPlan, device: torch.device, visible_round: VisibleRound | None = None,
+    memory_plan: _RecipeMemoryPlan, device: torch.device,
+    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
     cached_credit: _RoundCredit | None = None,
     cached_prepared: list[PreparedTrainingBatch | None] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> tuple[RLOOMetrics, bool, _RoundCredit]:
-    """Accumulate gradients over all device batches at the frozen learner weights."""
+    """Accumulate gradients over all Phase B device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
 
     batches = memory_plan.shared_batches
@@ -104,42 +149,20 @@ def _compute_update(
     multi_episode_batches = max_width = 0
     credit: _RoundCredit | None = None
     try:
-        has_visible_rows = visible_round is not None and len(visible_round.rows) > 0
-        if has_visible_rows:
-            assert visible_round is not None
-            visible_round.wait()
-
-        def _prefetch_phase_b() -> None:
-            nonlocal next_prefetch
-            if next_prefetch == 0 and executor is not None and batches and not reusing_prepared:
-                if device.type == "cuda":
-                    from autospire.engine.native import load_native_extension
-
-                    load_native_extension()
-                upfront = min(prefetch_depth, len(batches))
-                for idx in range(upfront):
-                    upcoming = batches[idx]
-                    pending_futures.append(
-                        executor.submit(model.prepare_training_batch, upcoming.requests, critic_inputs=upcoming.private),
-                    )
-                next_prefetch = upfront
-
         credit = _frozen_credit(
-            model, memory_plan, options, debug_validation=debug_validation, device=device,
-            visible_round=visible_round, calibrator=calibrator, executor=executor,
+            model, memory_plan, options,
+            debug_validation=debug_validation,
+            device=device,
+            sampled_critic_values=sampled_critic_values,
             cached_credit=cached_credit,
-            on_phase_a_started=_prefetch_phase_b,
             adaptive_schedules=adaptive_schedules,
         )
         if credit.policy_advantages is None:
-            credit.policy_advantages = build_policy_advantages(episodes, credit.advantages, options)
+            credit.policy_advantages = build_policy_advantage_arrays(episodes, credit.advantages, options)
         advantages_by_episode = credit.policy_advantages
         if credit.policy_scales is None:
             credit.policy_scales = compute_policy_scales(episodes, options)
         policy_scales = credit.policy_scales
-        if has_visible_rows:
-            assert visible_round is not None
-            visible_round.release()
 
         round_stats = (
             credit.round_stats
@@ -152,6 +175,25 @@ def _compute_update(
         head_scales = round_stats.head_scales
 
         cache_batch_metadata = options.ppo_epochs > 1
+        include_behavior = audit_behavior or off_policy or cache_batch_metadata
+
+        if executor is not None and batches and not reusing_prepared:
+            if device.type == "cuda":
+                from autospire.engine.native import load_native_extension
+
+                load_native_extension()
+            upfront = min(prefetch_depth, len(batches))
+            for idx in range(upfront):
+                pending_futures.append(executor.submit(
+                    _prepare_phase_b_batch,
+                    model, batches[idx],
+                    credit=credit,
+                    advantages_by_episode=advantages_by_episode,
+                    policy_scales=policy_scales,
+                    include_behavior=include_behavior,
+                ))
+            next_prefetch = upfront
+
         for index, batch in enumerate(batches):
             prepared_batch: PreparedTrainingBatch | None = None
             if reusing_prepared:
@@ -161,24 +203,39 @@ def _compute_update(
                 if next_prefetch <= index:
                     next_prefetch = index
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
-                    following = batches[next_prefetch]
                     pending_futures.append(executor.submit(
-                        model.prepare_training_batch, following.requests, critic_inputs=following.private,
+                        _prepare_phase_b_batch,
+                        model, batches[next_prefetch],
+                        credit=credit,
+                        advantages_by_episode=advantages_by_episode,
+                        policy_scales=policy_scales,
+                        include_behavior=include_behavior,
                     ))
                     next_prefetch += 1
                 prepared_batch = pending_futures.popleft().result()
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
-                    following = batches[next_prefetch]
                     pending_futures.append(executor.submit(
-                        model.prepare_training_batch, following.requests, critic_inputs=following.private,
+                        _prepare_phase_b_batch,
+                        model, batches[next_prefetch],
+                        credit=credit,
+                        advantages_by_episode=advantages_by_episode,
+                        policy_scales=policy_scales,
+                        include_behavior=include_behavior,
                     ))
                     next_prefetch += 1
-            elif cached_prepared is not None:
-                prepared_batch = model.prepare_training_batch(batch.requests, critic_inputs=batch.private)
-            if cached_prepared is not None and not reusing_prepared:
-                assert prepared_batch is not None
+            else:
+                prepared_batch = _prepare_phase_b_batch(
+                    model, batch,
+                    credit=credit,
+                    advantages_by_episode=advantages_by_episode,
+                    policy_scales=policy_scales,
+                    include_behavior=include_behavior,
+                )
+            assert prepared_batch is not None
+            if not reusing_prepared:
                 prepared_batch = prepared_batch.bind_device(device)
-                cached_prepared[index] = prepared_batch
+                if cached_prepared is not None:
+                    cached_prepared[index] = prepared_batch
             width = len(batch.blocks)
             multi_episode_batches += width > 1
             max_width = max(max_width, width)
@@ -327,7 +384,8 @@ def prepare_round_work(
 def train_rloo(
     model: RecipePolicy, optimizer: MoonlightOptimizer, groups: Sequence[Sequence[Rollout[RecipeStep]]], *,
     options: RLOOOptions, training_memory_budget_bytes: int,
-    debug_validation: bool = False, visible_round: VisibleRound | None = None,
+    debug_validation: bool = False,
+    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
     precomputed: tuple[list[_Episode[RecipeStep]], int, int, _RoundWork] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
@@ -348,17 +406,11 @@ def train_rloo(
     if any(layer.compute_weights is None for layer in model.scene.blocks):
         model.refresh_training_weights()
     memory = model.training_memory(memory_active(), gradients_bytes)
-    # CUDA memory_allocated includes the full capacity, including unused
-    # rows after growth. The optimizer and joint pass never hold this buffer.
-    visible_bytes = visible_round.rows.nbytes if visible_round is not None and visible_round.rows.is_cuda else 0
-    if visible_bytes or calibrator is not None:
-        memory = replace(
-            memory, active_bytes=memory.active_bytes - visible_bytes, calibrator=calibrator or memory.calibrator,
-        )
+    if calibrator is not None:
+        memory = replace(memory, calibrator=calibrator)
     memory_plan = _plan_recipe_update(
         model, episodes, memory=memory, budget_bytes=training_memory_budget_bytes,
         optimizer_peak_bytes=memory.optimizer_peak(muon=True),
-        visible_bytes=visible_bytes,
         precomputed_work=precomputed_work,
     )
 
@@ -378,14 +430,14 @@ def train_rloo(
     try:
         for epoch_index in range(options.ppo_epochs):
             if epoch_index == 0:
-                _zero_all_grads(model, optimizer)
+                optimizer.zero_grad(set_to_none=True)
             try:
                 metrics, has_grads, epoch_credit = _compute_update(
                     model, episodes, groups=groups, tied_groups=tied_groups,
                     policy_decisions=policy_decisions, options=options,
                     debug_validation=debug_validation, memory_plan=memory_plan,
                     device=device,
-                    visible_round=visible_round,
+                    sampled_critic_values=sampled_critic_values,
                     calibrator=calibrator,
                     off_policy=off_policy or (epoch_index > 0),
                     cached_credit=cached_credit,
@@ -408,7 +460,7 @@ def train_rloo(
                     break
                 metrics = _validate_and_publish(model, optimizer, metrics, options, debug_validation=debug_validation)
             finally:
-                _zero_all_grads(model, optimizer)
+                optimizer.zero_grad(set_to_none=True)
             last_metrics = metrics
             if not has_grads:
                 break

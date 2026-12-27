@@ -1,7 +1,7 @@
 ---
 id: task-063
 title: 实现极简 V4 离线软标签 Bootstrap 预热入口与指标/面板同步
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-056, task-062]
@@ -29,7 +29,11 @@ parent: architecture-and-training-v4
 
 ## 验收条件
 
-- [ ] `autospire bootstrap` 能读取 `task-056` 导出的 `autospire-bootstrap-v1` 语料，通过 Rust 确定性重放完成 V4 策略 Forward-KL 与 4 头 Critic 软 BCE 预热，核心实现简洁高内聚且复用主线打包与梯度提交。
-- [ ] 端到端集成测试通过：`export bootstrap -> autospire bootstrap (产出 autospire-checkpoint-v6) -> autospire train --init-from (执行 V4 在线 RL 并完成跨轮 resume)` 全链路打通，且预热后留出帧 KL 与 Critic BCE 明显下降。
-- [ ] 语料版本不匹配或重放合法动作数错位时 Fail-Fast 报错，不静默跳过或截断。
-- [ ] `run_metrics.py`、控制台与仪表盘 UI/Worker 同步完成，所有校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire` 及 `bash deploy/dashboard-worker/sync-ui.sh && node --test deploy/dashboard-worker/test/*.test.mjs`。
+- [x] `autospire bootstrap` 能读取 `task-056` 导出的 `autospire-bootstrap-v1` 语料，通过 Rust 确定性重放完成 V4 策略 Forward-KL 与 4 头 Critic 软 BCE 预热，核心实现简洁高内聚且复用主线打包与梯度提交。
+- [x] 端到端集成测试通过：`export bootstrap -> autospire bootstrap (产出 autospire-checkpoint-v6) -> autospire train --init-from (执行 V4 在线 RL 并完成跨轮 resume)` 全链路打通，且预热后留出帧 KL 与 Critic BCE 明显下降。
+- [x] 语料版本不匹配或重放合法动作数错位时 Fail-Fast 报错，不静默跳过或截断。
+- [x] `run_metrics.py`、控制台与仪表盘 UI/Worker 同步完成，所有校验通过：`ruff check`、`ty check`、`pytest -q tests/autospire` 及 `bash deploy/dashboard-worker/sync-ui.sh && node --test deploy/dashboard-worker/test/*.test.mjs`。
+
+## 验证证据
+
+- `test_bootstrap_pretrain.py`、`test_bootstrap_cli.py`、`test_dashboard.py` 随全仓 `pytest -q tests/autospire tests/kernels`（1,285 passed, 0 failed）通过；Dashboard Worker/UI `node --test` 43/43 通过。
