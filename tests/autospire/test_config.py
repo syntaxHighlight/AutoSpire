@@ -370,6 +370,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.optimizer.min_learning_rate_ratio is None
     assert config.rloo_options.critic_lambda == pytest.approx(0.985)
     assert config.rloo_options.combat_lambda == pytest.approx(0.985)
+    assert config.rloo_options.combat_terminal_mix == pytest.approx(0.15)
     assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
@@ -382,6 +383,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
 @pytest.mark.parametrize(("key", "value"), [
     ("maxGradNorm", 0), ("criticMaxGradNorm", 0), ("criticMaxGradNorm", False),
     ("criticTrunkGradScale", -0.1), ("criticTrunkGradScale", True), ("criticTrunkGradScale", float("inf")),
+    ("combatTerminalMix", -0.05), ("combatTerminalMix", 1.05), ("combatTerminalMix", float("nan")),
     ("unknownField", 1),
 ])
 def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) -> None:

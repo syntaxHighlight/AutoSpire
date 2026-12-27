@@ -352,6 +352,7 @@ def _started_event(
         "critic_move_count": critic_move_count,
         "critic_lambda": options.critic_lambda,
         "combat_lambda": options.combat_lambda,
+        "combat_terminal_mix": options.combat_terminal_mix,
         "combat_policy_share": options.combat_policy_share,
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         "ppo_epochs": options.ppo_epochs,

@@ -415,3 +415,47 @@ def test_numpy_credit_functions_match_scalar_reference_strictly(
         policy_advantages_v2_numpy(
             np.array([0.0]), np.array([False]), np.array([0]), np.empty(0), terminal_y=0.5, rloo_advantage=0.1,
         )
+
+
+def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_between_combat() -> None:
+    scores = np.array([0.02, 0.04, 0.08, 0.25, 0.60], dtype=np.float64)
+    in_combat = np.array([True, True, False, True, False], dtype=np.bool_)
+    battle = np.array([1, 1, 1, 2, 2], dtype=np.int64)
+    v_frozen = np.array([0.30, 0.35, 0.42, 0.50, 0.65], dtype=np.float64)
+    progress_betas = (0.4, 0.3, 0.2, 0.1)
+
+    adv_gae = policy_advantages_v2_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
+        combat_terminal_mix=0.0, progress_betas=progress_betas,
+    )
+    adv_mc = policy_advantages_v2_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
+        combat_terminal_mix=1.0, progress_betas=progress_betas,
+    )
+    # Mix=1.0 must be invariant to combat_lambda and equal the zero-bootstrap MC+RLOO advantage everywhere.
+    adv_mc_lam0 = policy_advantages_v2_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.0,
+        combat_terminal_mix=1.0, progress_betas=progress_betas,
+    )
+    assert np.allclose(adv_mc, adv_mc_lam0, rtol=0.0, atol=1e-15)
+    assert np.allclose(adv_gae[~in_combat], adv_mc[~in_combat], rtol=0.0, atol=1e-15)
+    assert not np.allclose(adv_gae[in_combat], adv_mc[in_combat])
+
+    alpha = 0.15
+    adv_mix = policy_advantages_v2_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
+        combat_terminal_mix=alpha, progress_betas=progress_betas,
+    )
+    expected = np.where(in_combat, (1.0 - alpha) * adv_gae + alpha * adv_mc, adv_gae)
+    assert np.allclose(adv_mix, expected, rtol=0.0, atol=1e-14)
+
+    for bad in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="combat_terminal_mix"):
+            policy_advantages_v2_numpy(
+                scores, in_combat, battle, v_frozen,
+                terminal_y=1.0, rloo_advantage=0.25, combat_terminal_mix=bad,
+            )

@@ -33,6 +33,7 @@ adaptiveEntropy:
 
 criticLambda: 0.985
 combatLambda: 0.985
+combatTerminalMix: 0.0
 
 differenceGradCap: 0.2
 differenceMinColdStartRounds: 128

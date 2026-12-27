@@ -726,7 +726,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "combatPolicyShare", "adaptiveEntropy",
-    "criticLambda", "combatLambda",
+    "criticLambda", "combatLambda", "combatTerminalMix",
     "differenceGradCap", "differenceMinColdStartRounds", "differenceAnnealRounds",
     "ppoEpochs", "targetKl",
     "engine", "evaluation",
@@ -783,6 +783,7 @@ class RLOOError(ValueError):
 class RLOOOptions:
     critic_lambda: float = 0.985
     combat_lambda: float = 0.985
+    combat_terminal_mix: float = 0.0
     combat_policy_share: float = 0.65
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
@@ -834,6 +835,8 @@ class RLOOOptions:
             raise RLOOError("progress_betas must be a 4-tuple of numbers in [0, 1]")
         if not 0 <= self.combat_lambda <= 1:
             raise RLOOError("combatLambda must be in [0, 1]")
+        if not isfinite(self.combat_terminal_mix) or not 0.0 <= self.combat_terminal_mix <= 1.0:
+            raise RLOOError("combatTerminalMix must be in [0, 1]")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
             raise RLOOError("maxGradNorm must be positive and finite")
         if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
@@ -878,6 +881,7 @@ class RLOOOptions:
         return cls(
             critic_lambda=real(fields, "criticLambda", 0.985),
             combat_lambda=real(fields, "combatLambda", 0.985),
+            combat_terminal_mix=real(fields, "combatTerminalMix", 0.0),
             combat_policy_share=real(fields, "combatPolicyShare", 0.65),
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),

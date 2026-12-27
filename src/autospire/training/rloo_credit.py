@@ -287,6 +287,7 @@ class _RoundCredit:
                 terminal_y=data.terminal_y,
                 rloo_advantage=episode.advantage,
                 combat_lambda=options.combat_lambda,
+                combat_terminal_mix=options.combat_terminal_mix,
                 progress_betas=options.progress_betas,
             )
             all_scores[offset:end] = step_arr.score_before

@@ -357,12 +357,15 @@ def policy_advantages_v2_numpy(
     terminal_y: float,
     rloo_advantage: float,
     combat_lambda: float = 0.985,
+    combat_terminal_mix: float = 0.0,
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
 ) -> NDArray[np.float64]:
-    """Vectorized dual-timescale Actor advantages: single-battle combat GAE and causal-residual between-combat credit."""
+    """Vectorized dual-timescale Actor advantages: single-battle combat GAE blended with causal-residual MC credit."""
     count = int(score_before.shape[0])
     if v_frozen.shape != (count,) or in_combat.shape != (count,) or battle.shape != (count,):
         raise ValueError("Expected one frozen Critic value per settled step")
+    if not np.isfinite(combat_terminal_mix) or not (0.0 <= combat_terminal_mix <= 1.0):
+        raise ValueError("combat_terminal_mix must be finite and in [0, 1]")
     if count == 0:
         return np.empty(0, dtype=np.float64)
 
@@ -374,7 +377,7 @@ def policy_advantages_v2_numpy(
     buckets = np.searchsorted(_PROGRESS_EDGES, score_before, side="right")
     between_adv = (terminal_y - v) - betas_table[buckets] * (mean_other_y - v0)
 
-    if not bool(in_combat.any()):
+    if combat_terminal_mix == 1.0 or not bool(in_combat.any()):
         return between_adv
 
     next_v = np.empty(count, dtype=np.float64)
@@ -397,6 +400,9 @@ def policy_advantages_v2_numpy(
                 if not bool(w_next.any()):
                     break
                 stride <<= 1
+
+    if combat_terminal_mix > 0.0:
+        combat_adv = (1.0 - combat_terminal_mix) * combat_adv + combat_terminal_mix * between_adv
 
     if bool(in_combat.all()):
         return combat_adv
