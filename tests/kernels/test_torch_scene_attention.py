@@ -21,6 +21,7 @@ from kernels.torch_scene_attention import (
 )
 
 _GPU_MARKS = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+_CUDA = _GPU_MARKS
 _GPU_DEVICE = torch.device("cuda")
 
 
@@ -366,9 +367,9 @@ def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
 
     starts = tuple(accumulate((6, 129, 0, 4, 128, 0, 72, 5, 0), initial=0))
     attend_self = triton_attn.prepare_tiled_self_attention(starts, device=_GPU_DEVICE)()
-    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.bfloat16))
-    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.float32))
-    attend_self(torch.zeros((starts[-1], 3, 4, 128), dtype=torch.bfloat16))
+    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.bfloat16, requires_grad=True))
+    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.float32, requires_grad=True))
+    attend_self(torch.zeros((starts[-1], 3, 4, 128), dtype=torch.bfloat16, requires_grad=True))
 
     assert [item[4] for item in recorded_self] == [triton_attn.AttentionTile(32, 32, 4, 3)] * 3
     for qs, qst, ks, kst, tile in recorded_self:
@@ -385,7 +386,7 @@ def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
 
     q_starts = tuple(accumulate((1, 1, 0, 1, 17, 0, 3, 1, 0), initial=0))
     attend_readout = triton_attn.prepare_tiled_attention(q_starts, starts, device=_GPU_DEVICE)()
-    q_bf16 = torch.zeros((q_starts[-1], 6, 64), dtype=torch.bfloat16)
+    q_bf16 = torch.zeros((q_starts[-1], 6, 64), dtype=torch.bfloat16, requires_grad=True)
     kv_bf16 = torch.zeros((starts[-1], 6, 64), dtype=torch.bfloat16)
     attend_readout(q_bf16, kv_bf16, kv_bf16)
     attend_readout(q_bf16.float(), kv_bf16.float(), kv_bf16.float())
@@ -394,3 +395,302 @@ def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
     for qs, qst, ks, kst, tile in recorded_readout:
         _assert_tile_table_covers_every_token_once(q_starts, qs, qst, tile.rows)
         _assert_tile_table_covers_every_token_once(starts, ks, kst, tile.columns)
+
+
+def test_triton_attention_skips_lse_allocation_and_store_on_no_grad(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triton_attn = import_triton_module("kernels._triton_attention")
+    learner = import_triton_module("kernels._triton_learner")
+    monkeypatch.setattr(
+        triton_attn, "pack_indices_to_device",
+        lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),
+    )
+
+    # 1. Verify _tiled_forward directly: store_lse=False skips LSE allocation and passes STORE_LSE=False.
+    kernel_calls: list[dict[str, Any]] = []
+
+    class _FakeKernel:
+        def __getitem__(self, grid: tuple[int, ...]) -> Callable[..., None]:
+            def _launch(*args: Any, **kwargs: Any) -> None:
+                kernel_calls.append({"grid": grid, "args": args, "kwargs": kwargs})
+            return _launch
+
+    monkeypatch.setattr(triton_attn, "_triton_scene_attn_fwd", _FakeKernel())
+
+    q = torch.zeros((10, 4, 64), dtype=torch.bfloat16)
+    k = torch.zeros((10, 4, 64), dtype=torch.bfloat16)
+    v = torch.zeros((10, 4, 64), dtype=torch.bfloat16)
+    offs = torch.tensor([0, 4, 10], dtype=torch.int32)
+    q_scene = torch.tensor([0, 1], dtype=torch.int32)
+    q_start = torch.tensor([0, 4], dtype=torch.int32)
+
+    out_no_lse, lse_none = triton_attn._tiled_forward(
+        q, k, v, offs, offs, q_scene, q_start, triton_attn._LEARNER_TILE,
+        tile_count=2, padded=False, store_lse=False,
+    )
+    assert lse_none is None
+    assert len(kernel_calls) == 1
+    assert kernel_calls[-1]["kwargs"]["STORE_LSE"] is False
+    # Dummy LSE pointer aliases `out` with (0, 0) strides.
+    assert kernel_calls[-1]["args"][3] is out_no_lse
+    assert kernel_calls[-1]["args"][4] is out_no_lse
+    assert kernel_calls[-1]["args"][21:23] == (0, 0)
+
+    out_with_lse, lse_tensor = triton_attn._tiled_forward(
+        q, k, v, offs, offs, q_scene, q_start, triton_attn._LEARNER_TILE,
+        tile_count=2, padded=False, store_lse=True,
+    )
+    assert lse_tensor is not None
+    assert lse_tensor.shape == (10, 4)
+    assert lse_tensor.dtype == torch.float32
+    assert kernel_calls[-1]["kwargs"]["STORE_LSE"] is True
+    assert kernel_calls[-1]["args"][3] is out_with_lse
+    assert kernel_calls[-1]["args"][4] is lse_tensor
+    assert kernel_calls[-1]["args"][21:23] == lse_tensor.stride()
+
+    # 2. Verify store_lse propagation across prepare_tiled_self_attention, QK-norm, prepare_tiled_attention,
+    #    and direct autograd Function.apply() calls.
+    recorded_store_lse: list[bool] = []
+    orig_tiled_forward = triton_attn._tiled_forward
+
+    def _spy_tiled_forward(*args: Any, store_lse: bool = True, **kwargs: Any) -> Any:
+        recorded_store_lse.append(store_lse)
+        return orig_tiled_forward(*args, store_lse=store_lse, **kwargs)
+
+    monkeypatch.setattr(triton_attn, "_tiled_forward", _spy_tiled_forward)
+    monkeypatch.setattr(
+        learner, "qk_rms_norm_split_fwd",
+        lambda qkv, *_args, **_kwargs: torch.zeros((qkv.shape[0], 2, qkv.shape[2], qkv.shape[3]), dtype=qkv.dtype),
+    )
+    monkeypatch.setattr(learner, "qk_rms_norm", lambda qkv, *_args, **_kwargs: qkv)
+
+    starts = (0, 4, 10)
+    q_starts = (0, 1, 2)
+    attend_self = triton_attn.prepare_tiled_self_attention(starts, device=_GPU_DEVICE)()
+    attend_readout = triton_attn.prepare_tiled_attention(q_starts, starts, device=_GPU_DEVICE)()
+    q_norm = torch.nn.RMSNorm(64, eps=1e-5)
+    k_norm = torch.nn.RMSNorm(64, eps=1e-5)
+
+    qkv_nograd = torch.zeros((10, 3, 4, 64), dtype=torch.bfloat16)
+    qkv_grad = torch.zeros((10, 3, 4, 64), dtype=torch.bfloat16, requires_grad=True)
+    q_ro_nograd = torch.zeros((2, 4, 64), dtype=torch.bfloat16)
+    q_ro_grad = torch.zeros((2, 4, 64), dtype=torch.bfloat16, requires_grad=True)
+    kv_ro_nograd = torch.zeros((10, 4, 64), dtype=torch.bfloat16)
+
+    # Grad enabled, inputs do not require grad -> store_lse=False.
+    recorded_store_lse.clear()
+    attend_self(qkv_nograd)
+    attend_readout(q_ro_nograd, kv_ro_nograd, kv_ro_nograd)
+    assert recorded_store_lse == [False, False]
+
+    # torch.no_grad() even when inputs require grad -> store_lse=False for all 3 paths.
+    recorded_store_lse.clear()
+    with torch.no_grad():
+        attend_self(qkv_grad)
+        attend_self(qkv_grad, q_norm, k_norm)
+        attend_self(qkv_grad, q_norm, k_norm, inplace=True)
+        attend_readout(q_ro_grad, kv_ro_nograd, kv_ro_nograd)
+    assert recorded_store_lse == [False, False, False, False]
+
+    # torch.inference_mode() -> store_lse=False for all 3 paths.
+    recorded_store_lse.clear()
+    with torch.inference_mode():
+        attend_self(qkv_nograd)
+        attend_self(qkv_nograd, q_norm, k_norm)
+        attend_readout(q_ro_nograd, kv_ro_nograd, kv_ro_nograd)
+    assert recorded_store_lse == [False, False, False]
+
+    # Grad enabled with requires_grad=True -> store_lse=True for all 3 paths.
+    recorded_store_lse.clear()
+    out_s = attend_self(qkv_grad)
+    out_qkn = attend_self(qkv_grad, q_norm, k_norm)
+    out_ro = attend_readout(q_ro_grad, kv_ro_nograd, kv_ro_nograd)
+    assert out_s.requires_grad and out_qkn.requires_grad and out_ro.requires_grad
+    assert recorded_store_lse == [True, True, True]
+
+    # Direct Function.apply() with no grad-requiring inputs -> store_lse=False.
+    recorded_store_lse.clear()
+    triton_attn._TritonSceneAttentionFn.apply(
+        qkv_nograd, offs, q_scene, q_start, q_scene, q_start, 10, triton_attn._LEARNER_TILE,
+    )
+    triton_attn._TritonSceneAttentionQKNormFn.apply(
+        qkv_nograd, q_norm.weight.detach(), k_norm.weight.detach(), 1e-5, 1e-5,
+        offs, q_scene, q_start, q_scene, q_start, 10, triton_attn._LEARNER_TILE,
+    )
+    triton_attn._TritonTiledReadoutFn.apply(
+        q_ro_nograd, kv_ro_nograd, kv_ro_nograd,
+        torch.tensor(q_starts, dtype=torch.int32), offs,
+        q_scene, torch.tensor([0, 1], dtype=torch.int32), q_scene, q_start,
+        2, 10, triton_attn._SHORT_QUERY_TILE,
+    )
+    assert recorded_store_lse == [False, False, False]
+
+
+def test_triton_readout_selects_short_query_tile_for_short_queries(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triton_attn = import_triton_module("kernels._triton_attention")
+    monkeypatch.setattr(
+        triton_attn, "pack_indices_to_device",
+        lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),
+    )
+
+    recorded: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Any]] = []
+    monkeypatch.setattr(
+        triton_attn._TritonTiledReadoutFn, "apply",
+        staticmethod(lambda q, _k, _v, _qo, _ko, qs, qst, ks, kst, _aq, _ak, tile: (
+            recorded.append((qs, qst, ks, kst, tile)) or torch.zeros_like(q)
+        )),
+    )
+
+    key_starts = tuple(accumulate((5, 70, 0, 130, 64), initial=0))
+    kv = torch.zeros((key_starts[-1], 4, 64), dtype=torch.bfloat16)
+
+    cases = [
+        # Critic readout: q_len = 1 per scene -> _SHORT_QUERY_TILE
+        ((0, 1, 2, 2, 3, 4), triton_attn._SHORT_QUERY_TILE),
+        # Cold-pool readout: q_len = 4 per scene -> _SHORT_QUERY_TILE
+        ((0, 4, 8, 8, 12, 16), triton_attn._SHORT_QUERY_TILE),
+        # Boundary max_q = 16 -> _SHORT_QUERY_TILE
+        ((0, 0, 16, 16, 20, 21), triton_attn._SHORT_QUERY_TILE),
+        # Above threshold max_q = 17 -> _LEARNER_TILE
+        ((0, 1, 18, 18, 20, 21), triton_attn._LEARNER_TILE),
+        # All-empty queries max_q = 0 -> _LEARNER_TILE
+        ((0, 0, 0, 0, 0, 0), triton_attn._LEARNER_TILE),
+    ]
+    for q_starts, expected_tile in cases:
+        recorded.clear()
+        attend = triton_attn.prepare_tiled_attention(q_starts, key_starts, device=_GPU_DEVICE)()
+        q = torch.zeros((q_starts[-1], 4, 64), dtype=torch.bfloat16, requires_grad=True)
+        attend(q, kv, kv)
+        assert len(recorded) == 1
+        qs, qst, ks, kst, tile = recorded[0]
+        assert tile == expected_tile
+        _assert_tile_table_covers_every_token_once(q_starts, qs, qst, tile.rows)
+        _assert_tile_table_covers_every_token_once(key_starts, ks, kst, tile.columns)
+
+    # Explicit tile overrides automatic selection.
+    recorded.clear()
+    custom_tile = triton_attn.AttentionTile(rows=32, columns=32, warps=4, stages=2)
+    attend_custom = triton_attn.prepare_tiled_attention(
+        (0, 1, 2, 2, 3, 4), key_starts, device=_GPU_DEVICE, tile=custom_tile,
+    )()
+    attend_custom(torch.zeros((4, 4, 64), dtype=torch.bfloat16, requires_grad=True), kv, kv)
+    assert recorded[0][4] == custom_tile
+
+    # Stage selection keeps FP32 shared memory bounded for BLOCK_N=64 while preserving _LEARNER_TILE.
+    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=False, block_d=128) == 3
+    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=32) == 3
+    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=64) == 2
+    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=128) == 1
+    assert triton_attn._kernel_stages(triton_attn._LEARNER_TILE, is_fp32=True, block_d=64) == 3
+    assert triton_attn._kernel_stages(triton_attn._LEARNER_TILE, is_fp32=True, block_d=128) == 2
+
+
+@_CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("head_width", [32, 64, 128])
+def test_cuda_triton_no_grad_store_lse_false_matches_store_lse_true(
+    dtype: torch.dtype, head_width: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kernels._triton_attention import prepare_tiled_attention, prepare_tiled_self_attention
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    device = torch.device("cuda")
+    starts = tuple(accumulate((5, 67, 0, 19, 129), initial=0))
+    active = starts[-1]
+    padded_rows = active + 7
+    heads = 4
+
+    qkv_base = _pattern((padded_rows, 3, heads, head_width), 11, device=device, dtype=dtype)
+    attend_self = prepare_tiled_self_attention(starts, device=device)()
+
+    # 1. Self-attention (no QK-norm)
+    out_grad = attend_self(qkv_base.clone().requires_grad_()).detach()
+    with torch.no_grad():
+        out_nograd = attend_self(qkv_base.clone().requires_grad_())
+    out_reqfalse = attend_self(qkv_base.clone())
+    assert torch.equal(out_nograd, out_grad)
+    assert torch.equal(out_reqfalse, out_grad)
+
+    # 2. Self-attention with QK-norm (inplace=False and inplace=True)
+    q_norm = torch.nn.RMSNorm(head_width, eps=1e-5, device=device)
+    k_norm = torch.nn.RMSNorm(head_width, eps=1e-5, device=device)
+    with torch.no_grad():
+        q_norm.weight.copy_(_pattern((head_width,), 13, device=device, dtype=torch.float32) + 1.0)
+        k_norm.weight.copy_(_pattern((head_width,), 17, device=device, dtype=torch.float32) + 1.0)
+    out_qkn_grad = attend_self(qkv_base.clone().requires_grad_(), q_norm, k_norm).detach()
+    with torch.no_grad():
+        out_qkn_nograd = attend_self(qkv_base.clone(), q_norm, k_norm)
+        out_qkn_inplace = attend_self(qkv_base.clone(), q_norm, k_norm, inplace=True)
+    assert torch.equal(out_qkn_nograd, out_qkn_grad)
+    assert torch.equal(out_qkn_inplace, out_qkn_grad)
+
+    # 3. Readout attention (short-query q_len=1, q_len=4, and regular q_len=20)
+    k_base = _pattern((padded_rows, heads, head_width), 29, device=device, dtype=dtype)
+    v_base = _pattern((padded_rows, heads, head_width), 37, device=device, dtype=dtype)
+    for q_lens in ((1, 1, 0, 1, 1), (4, 4, 0, 4, 4), (3, 20, 0, 7, 18)):
+        q_starts = tuple(accumulate(q_lens, initial=0))
+        q_base = _pattern((q_starts[-1] + 3, heads, head_width), 19, device=device, dtype=dtype)
+        attend_ro = prepare_tiled_attention(q_starts, starts, device=device)()
+        ro_grad = attend_ro(q_base.clone().requires_grad_(), k_base.clone(), v_base.clone()).detach()
+        with torch.no_grad():
+            ro_nograd = attend_ro(q_base.clone().requires_grad_(), k_base.clone(), v_base.clone())
+        ro_reqfalse = attend_ro(q_base.clone(), k_base.clone(), v_base.clone())
+        assert torch.equal(ro_nograd, ro_grad)
+        assert torch.equal(ro_reqfalse, ro_grad)
+
+
+@_CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("head_width", [32, 64, 128])
+@pytest.mark.parametrize("q_len", [1, 4])
+def test_cuda_triton_short_query_readout_fwd_and_bwd_matches_reference(
+    dtype: torch.dtype, head_width: int, q_len: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kernels._triton_attention import prepare_tiled_attention
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    device = torch.device("cuda")
+    key_lengths = (1, 15, 64, 0, 73, 131, 5)
+    key_starts = tuple(accumulate(key_lengths, initial=0))
+    query_lengths = tuple(0 if k_len == 0 else q_len for k_len in key_lengths)
+    query_starts = tuple(accumulate(query_lengths, initial=0))
+
+    heads = 4
+    q = _pattern((query_starts[-1] + 5, heads, head_width), 7, device=device, dtype=dtype)
+    k = _pattern((key_starts[-1] + 7, heads, head_width), 41, device=device, dtype=dtype)
+    v = _pattern((key_starts[-1] + 7, heads, head_width), 83, device=device, dtype=dtype)
+    cotangent = _pattern(q.shape, 23, device=device, dtype=dtype)
+
+    attend = prepare_tiled_attention(query_starts, key_starts, device=device)()
+
+    def reference(queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
+        outputs: list[torch.Tensor] = []
+        scale = head_width ** -0.5
+        for (qs, qe), (ks, ke) in zip(pairwise(query_starts), pairwise(key_starts), strict=True):
+            if qs == qe:
+                continue
+            if ks == ke:
+                outputs.append(torch.zeros_like(queries[qs:qe]))
+                continue
+            qi = queries[qs:qe].float().transpose(0, 1)
+            ki = keys[ks:ke].float().transpose(0, 1)
+            vi = values[ks:ke].float().transpose(0, 1)
+            probs = F.softmax((qi @ ki.transpose(-2, -1)) * scale, dim=-1)
+            outputs.append((probs @ vi).transpose(0, 1).to(dtype))
+        tail = torch.zeros((queries.shape[0] - query_starts[-1], heads, head_width), dtype=dtype, device=device)
+        return torch.cat([*outputs, tail], dim=0)
+
+    output, grads = _vjp3(attend, q, k, v, cotangent)
+    expected, expected_grads = _vjp3(reference, q, k, v, cotangent)
+
+    tolerance = 2e-5 if dtype == torch.float32 else 0.008
+    for actual, target in zip((output, *grads), (expected, *expected_grads), strict=True):
+        assert actual.dtype == dtype
+        _assert_close(actual, target, atol=tolerance)
+    assert torch.all(output[query_starts[-1]:] == 0).item()
+    assert torch.all(grads[0][query_starts[-1]:] == 0).item()
+    assert torch.all(grads[1][key_starts[-1]:] == 0).item()
+    assert torch.all(grads[2][key_starts[-1]:] == 0).item()

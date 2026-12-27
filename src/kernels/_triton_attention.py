@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, NamedTuple
+from itertools import pairwise
+from typing import Any, Literal, NamedTuple, overload
 
 import numpy as np
 import torch
@@ -38,6 +39,7 @@ def _triton_scene_attn_fwd(
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
     IS_FP32: tl.constexpr,
+    STORE_LSE: tl.constexpr = True,
 ):
     tile_id = tl.program_id(0)
     head_id = tl.program_id(1).to(tl.int64)
@@ -86,8 +88,9 @@ def _triton_scene_attn_fwd(
     out_val = tl.where(l_i[:, None] > 0, acc / l_i[:, None], 0.0).to(Q.dtype.element_ty)
     o_ptrs = Out + offs_m64[:, None] * stride_ot + head_id * stride_oh + offs_d64[None, :] * stride_od
     tl.store(o_ptrs, out_val, mask=q_mask[:, None] & d_mask[None, :])
-    lse_val = m_i + tl.log(l_i)
-    tl.store(LSE + offs_m64 * stride_lt + head_id * stride_lh, lse_val, mask=q_mask)
+    if STORE_LSE:
+        lse_val = m_i + tl.log(l_i)
+        tl.store(LSE + offs_m64 * stride_lt + head_id * stride_lh, lse_val, mask=q_mask)
 
 
 @triton.jit
@@ -252,27 +255,65 @@ class AttentionTile(NamedTuple):
 
 
 _LEARNER_TILE = AttentionTile()
+_SHORT_QUERY_TILE = AttentionTile(rows=16, columns=64, warps=4, stages=3)
+
+
+def _kernel_stages(tile: AttentionTile, *, is_fp32: bool, block_d: int) -> int:
+    if not is_fp32:
+        return tile.stages
+    span = max(tile.rows, tile.columns) * block_d
+    if span >= 8192:
+        return 1
+    if span >= 4096:
+        return min(tile.stages, 2)
+    return tile.stages
+
+
+@overload
+def _tiled_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
+    tile: AttentionTile, *, tile_count: int, padded: bool, store_lse: Literal[True] = ...,
+) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+
+@overload
+def _tiled_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
+    tile: AttentionTile, *, tile_count: int, padded: bool, store_lse: Literal[False],
+) -> tuple[torch.Tensor, None]: ...
+
+
+@overload
+def _tiled_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
+    tile: AttentionTile, *, tile_count: int, padded: bool, store_lse: bool = ...,
+) -> tuple[torch.Tensor, torch.Tensor | None]: ...
 
 
 def _tiled_forward(
     q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
     q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
-    tile: AttentionTile, *, tile_count: int, padded: bool,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    tile: AttentionTile, *, tile_count: int, padded: bool, store_lse: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
     total_rows, heads, head_dim = q.shape
     out = torch.zeros_like(q) if padded else torch.empty_like(q)
-    lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device)
+    lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device) if store_lse else None
     if tile_count:
         block_d = _next_pow2_ge16(head_dim)
         is_fp32 = q.dtype == torch.float32
-        fwd_stages = min(tile.stages, 2) if is_fp32 and block_d >= 128 else tile.stages
+        fwd_stages = _kernel_stages(tile, is_fp32=is_fp32, block_d=block_d)
+        lse_arg = out if lse is None else lse
+        stride_lt, stride_lh = (0, 0) if lse is None else lse.stride()
         _triton_scene_attn_fwd[(tile_count, heads)](
-            q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start,
-            *q.stride(), *k.stride(), *v.stride(), *out.stride(), *lse.stride(),
+            q, k, v, out, lse_arg, q_offsets, k_offsets, q_scene, q_start,
+            *q.stride(), *k.stride(), *v.stride(), *out.stride(), stride_lt, stride_lh,
             head_dim ** -0.5,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
             num_warps=tile.warps, num_stages=fwd_stages,
-            BLOCK_D=block_d, IS_FP32=is_fp32,
+            BLOCK_D=block_d, IS_FP32=is_fp32, STORE_LSE=store_lse,
         )
     return out, lse
 
@@ -289,7 +330,7 @@ def _tiled_backward(
     delta = torch.empty_like(lse)
     block_d = _next_pow2_ge16(head_dim)
     is_fp32 = q.dtype == torch.float32
-    bwd_stages = min(tile.stages, 2) if is_fp32 and block_d >= 128 else tile.stages
+    bwd_stages = _kernel_stages(tile, is_fp32=is_fp32, block_d=block_d)
     sm_scale = head_dim ** -0.5
     strides = (*q.stride(), *k.stride(), *v.stride(), *do.stride())
     if q_scene.numel():
@@ -318,12 +359,15 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
         q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
         active: int, tile: AttentionTile,
     ) -> torch.Tensor:
+        need_grad = bool(ctx.needs_input_grad[0])
         ctx.padded = qkv.shape[0] > active
         ctx.tile = tile
         out, lse = _tiled_forward(
-            *qkv.unbind(1), offsets, offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded,
+            *qkv.unbind(1), offsets, offsets, q_scene, q_start, tile,
+            tile_count=q_scene.numel(), padded=ctx.padded, store_lse=need_grad,
         )
-        ctx.save_for_backward(qkv, out, lse, offsets, q_scene, q_start, k_scene, k_start)
+        if need_grad:
+            ctx.save_for_backward(qkv, out, lse, offsets, q_scene, q_start, k_scene, k_start)
         return out
 
     @staticmethod
@@ -361,6 +405,7 @@ class _TritonSceneAttentionQKNormFn(torch.autograd.Function):
     ) -> torch.Tensor:
         from kernels._triton_learner import qk_rms_norm_split_fwd
 
+        need_grad = bool(ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2])
         ctx.padded = qkv.shape[0] > active
         ctx.active = active
         ctx.tile = tile
@@ -369,9 +414,11 @@ class _TritonSceneAttentionQKNormFn(torch.autograd.Function):
         q, k = qk.unbind(1)
         v = qkv[:, 2]
         out, lse = _tiled_forward(
-            q, k, v, offsets, offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded,
+            q, k, v, offsets, offsets, q_scene, q_start, tile,
+            tile_count=q_scene.numel(), padded=ctx.padded, store_lse=need_grad,
         )
-        ctx.save_for_backward(qkv, qk, q_weight, k_weight, out, lse, offsets, q_scene, q_start, k_scene, k_start)
+        if need_grad:
+            ctx.save_for_backward(qkv, qk, q_weight, k_weight, out, lse, offsets, q_scene, q_start, k_scene, k_start)
         return out
 
     @staticmethod
@@ -400,14 +447,17 @@ class _TritonTiledReadoutFn(torch.autograd.Function):
         q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
         active_queries: int, active_keys: int, tile: AttentionTile,
     ) -> torch.Tensor:
+        need_grad = bool(ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2])
         q, k, v = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
         ctx.padded_queries = q.shape[0] > active_queries
         ctx.padded_keys = k.shape[0] > active_keys
         ctx.tile = tile
         out, lse = _tiled_forward(
-            q, k, v, q_offsets, k_offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded_queries,
+            q, k, v, q_offsets, k_offsets, q_scene, q_start, tile,
+            tile_count=q_scene.numel(), padded=ctx.padded_queries, store_lse=need_grad,
         )
-        ctx.save_for_backward(q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start)
+        if need_grad:
+            ctx.save_for_backward(q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start)
         return out
 
     @staticmethod
@@ -491,12 +541,18 @@ def prepare_tiled_self_attention(
                     v = qkv_c[:, 2]
                 out, _ = _tiled_forward(
                     q, k, v, offsets, offsets, q_scene, q_start, active_tile,
-                    tile_count=q_scene.numel(), padded=padded,
+                    tile_count=q_scene.numel(), padded=padded, store_lse=False,
                 )
                 return out
-            return _TritonSceneAttentionFn.apply(
-                qkv, offsets, q_scene, q_start, k_scene, k_start, active, active_tile,
+            if torch.is_grad_enabled() and qkv.requires_grad:
+                return _TritonSceneAttentionFn.apply(
+                    qkv, offsets, q_scene, q_start, k_scene, k_start, active, active_tile,
+                )
+            out, _ = _tiled_forward(
+                *qkv.unbind(1), offsets, offsets, q_scene, q_start, active_tile,
+                tile_count=q_scene.numel(), padded=qkv.shape[0] > active, store_lse=False,
             )
+            return out
 
         return attend
 
@@ -508,7 +564,11 @@ def prepare_tiled_attention(
     tile: AttentionTile | None = None,
 ) -> Callable[[], PackedAttention]:
     """Build host tiles now, deferring transfer to the thread owning the device stream."""
-    active_tile = _LEARNER_TILE if tile is None else tile
+    if tile is None:
+        max_q = max((b - a for a, b in pairwise(query_starts)), default=0)
+        active_tile = _SHORT_QUERY_TILE if 0 < max_q <= 16 else _LEARNER_TILE
+    else:
+        active_tile = tile
     shared = query_starts is key_starts and active_tile.rows == active_tile.columns
     indices: tuple[NDArray_i32, ...] = (
         np.asarray(query_starts, dtype=np.int32),
@@ -527,10 +587,17 @@ def prepare_tiled_attention(
         k_offsets, k_scene, k_start = parts[:3] if shared else parts[3:]
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-            return _TritonTiledReadoutFn.apply(
-                q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start,
-                query_starts[-1], key_starts[-1], active_tile,
+            if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad):
+                return _TritonTiledReadoutFn.apply(
+                    q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start,
+                    query_starts[-1], key_starts[-1], active_tile,
+                )
+            q_in, k_in, v_in = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
+            out, _ = _tiled_forward(
+                q_in, k_in, v_in, q_offsets, k_offsets, q_scene, q_start, active_tile,
+                tile_count=q_scene.numel(), padded=q_in.shape[0] > query_starts[-1], store_lse=False,
             )
+            return out
 
         return attend
 
