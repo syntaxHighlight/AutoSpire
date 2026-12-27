@@ -940,3 +940,54 @@ test("computeChartDataSig detects middle-point replacement and adjustment round 
   assert.equal(setOptionCalls.length, 2, "Pending update must flush once interaction ends");
   assert.equal(setOptionCalls[1].opt.series[0].markLine.data[0].xAxis, 2);
 });
+
+test("cross-platform shortcut labels adapt to Mac vs Windows/Linux and wheel helpers handle Shift+Wheel & line-mode mice", () => {
+  assert.equal(UI_HTML.includes("妙控鼠标"), false, "Shortcut UI copy must not single out Magic Mouse");
+  const ctx = loadUiSandbox();
+
+  // Platform detection across userAgentData, platform, and userAgent
+  assert.equal(ctx.detectIsMacPlatform({ userAgentData: { platform: "macOS" } }), true);
+  assert.equal(ctx.detectIsMacPlatform({ platform: "MacIntel" }), true);
+  assert.equal(ctx.detectIsMacPlatform({ userAgentData: { platform: "Windows" }, platform: "Win32" }), false);
+  assert.equal(ctx.detectIsMacPlatform({ platform: "Linux x86_64" }), false);
+
+  // applyPlatformShortcutLabels updates search button, title, and shortcut modal keycaps per OS
+  const modNodes = [{ textContent: "" }, { textContent: "" }];
+  const altNodes = [{ textContent: "" }];
+  const searchNodes = [{ textContent: "" }];
+  const modalEl = ctx.document.getElementById("shortcutModal");
+  modalEl.querySelectorAll = (sel) => {
+    if (sel === "[data-mod-key]") return modNodes;
+    if (sel === "[data-alt-key]") return altNodes;
+    if (sel === "[data-search-kbd]") return searchNodes;
+    return [];
+  };
+  const cmdBtn = ctx.document.getElementById("cmdSearchBtn");
+  const attrs = {};
+  cmdBtn.setAttribute = (k, v) => { attrs[k] = v; };
+  const cmdKbd = ctx.document.getElementById("cmdKbd");
+
+  ctx.applyPlatformShortcutLabels(false);
+  assert.equal(cmdKbd.textContent, "Ctrl+K");
+  assert.equal(attrs.title, "快速搜索指标、页面与实验 (Ctrl+K)");
+  assert.deepEqual(modNodes.map((n) => n.textContent), ["Ctrl", "Ctrl"]);
+  assert.deepEqual(altNodes.map((n) => n.textContent), ["Alt"]);
+  assert.deepEqual(searchNodes.map((n) => n.textContent), ["Ctrl+K"]);
+
+  ctx.applyPlatformShortcutLabels(true);
+  assert.equal(cmdKbd.textContent, "⌘K");
+  assert.equal(attrs.title, "快速搜索指标、页面与实验 (⌘K)");
+  assert.deepEqual(modNodes.map((n) => n.textContent), ["⌘", "⌘"]);
+  assert.deepEqual(altNodes.map((n) => n.textContent), ["⌥"]);
+  assert.deepEqual(searchNodes.map((n) => n.textContent), ["⌘K"]);
+
+  // Shift + Ctrl + Wheel where Chrome/Safari converts vertical wheel into deltaX (deltaY === 0)
+  assert.equal(ctx.resolveWheelZoomDelta({ deltaX: 100, deltaY: 0, deltaMode: 0, shiftKey: true }), 100);
+  // Line-mode wheel (Firefox on Windows/Linux: deltaMode === 1) normalizes lines to pixels
+  assert.equal(ctx.resolveWheelZoomDelta({ deltaX: 0, deltaY: -3, deltaMode: 1, shiftKey: false }), -48);
+  // Shift + Wheel horizontal pan works both when browser keeps deltaY and when it emits deltaX
+  assert.deepEqual({ ...ctx.resolveWheelPanDelta({ deltaX: 0, deltaY: 3, deltaMode: 1, shiftKey: true }) }, { dx: 48, dy: 0 });
+  assert.deepEqual({ ...ctx.resolveWheelPanDelta({ deltaX: 100, deltaY: 0, deltaMode: 0, shiftKey: true }) }, { dx: 100, dy: 0 });
+  // Regular 2D trackpad pan preserves both axes
+  assert.deepEqual({ ...ctx.resolveWheelPanDelta({ deltaX: 12, deltaY: -20, deltaMode: 0, shiftKey: false }) }, { dx: 12, dy: -20 });
+});

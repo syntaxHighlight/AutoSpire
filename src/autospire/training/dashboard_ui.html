@@ -589,7 +589,7 @@ html, body {
   font-size: 12px;
 }
 .shortcut-row:last-child { border-bottom: none; }
-.shortcut-keys { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.shortcut-keys { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
 
 .cfg-resizer {
   height: 8px;
@@ -1394,10 +1394,10 @@ html, body {
           <svg class="svg-ico" style="width:13px;height:13px" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/></svg>
           <span>重置缩放</span>
         </button>
-        <button type="button" class="cmd-trigger" id="cmdSearchBtn" title="快速搜索指标、页面与实验 (⌘K / Ctrl+K)" aria-label="搜索指标">
+        <button type="button" class="cmd-trigger" id="cmdSearchBtn" title="快速搜索指标、页面与实验 (Ctrl+K)" aria-label="搜索指标">
           <svg class="svg-ico" style="width:13px;height:13px" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
           <span class="cmd-trigger-label">搜索指标</span>
-          <kbd class="kbd" id="cmdKbd">⌘K</kbd>
+          <kbd class="kbd" id="cmdKbd">Ctrl+K</kbd>
         </button>
         <span id="statusText" class="status-pill"></span>
         <button type="button" class="icon-btn" id="settingsToggleBtn" title="图表显示设置 (S)" aria-label="图表显示设置" aria-expanded="false">
@@ -1494,10 +1494,10 @@ html, body {
   </div>
 </div>
 
-<div class="modal-backdrop" id="shortcutModalBackdrop" role="dialog" aria-modal="true" aria-label="键盘快捷键说明">
+<div class="modal-backdrop" id="shortcutModalBackdrop" role="dialog" aria-modal="true" aria-label="键盘快捷键与交互说明">
   <div class="shortcut-modal" id="shortcutModal">
     <div class="shortcut-head">
-      <h2>键盘快捷键与触控手势</h2>
+      <h2>键盘快捷键与交互操作</h2>
       <button type="button" class="icon-btn" id="shortcutCloseBtn" title="关闭 (Esc)" aria-label="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
@@ -1506,10 +1506,11 @@ html, body {
       <div>
         <div class="shortcut-sec-title">导航与搜索</div>
         <div class="shortcut-rows">
-          <div class="shortcut-row"><span>打开快速搜索（指标 / 页面 / 实验）</span><span class="shortcut-keys"><kbd class="kbd">⌘K</kbd><kbd class="kbd">Ctrl+K</kbd><kbd class="kbd">/</kbd></span></div>
+          <div class="shortcut-row"><span>打开快速搜索（指标 / 页面 / 实验）</span><span class="shortcut-keys"><kbd class="kbd" data-search-kbd>Ctrl+K</kbd><kbd class="kbd">/</kbd></span></div>
           <div class="shortcut-row"><span>切换第 1–10 个标签页</span><span class="shortcut-keys"><kbd class="kbd">1</kbd>–<kbd class="kbd">9</kbd><kbd class="kbd">0</kbd></span></div>
           <div class="shortcut-row"><span>切换上一页 / 下一页</span><span class="shortcut-keys"><kbd class="kbd">[</kbd><kbd class="kbd">]</kbd></span></div>
           <div class="shortcut-row"><span>展开或收起实验侧边栏</span><span class="shortcut-keys"><kbd class="kbd">B</kbd></span></div>
+          <div class="shortcut-row"><span>多选对比多个实验</span><span class="shortcut-keys"><kbd class="kbd" data-mod-key>Ctrl</kbd>+<span>点击实验</span></span></div>
         </div>
       </div>
       <div>
@@ -1524,12 +1525,13 @@ html, body {
         </div>
       </div>
       <div>
-        <div class="shortcut-sec-title">图表双轴缩放与触控板 / 妙控鼠标</div>
+        <div class="shortcut-sec-title">图表缩放与平移</div>
         <div class="shortcut-rows">
-          <div class="shortcut-row"><span>双轴同时缩放（以光标为中心）</span><span class="shortcut-keys"><kbd class="kbd">⌘/Ctrl</kbd>+<kbd class="kbd">滚轮 / 捏合</kbd></span></div>
-          <div class="shortcut-row"><span>仅缩放 Y 轴 / 仅缩放 X 轴</span><span class="shortcut-keys"><kbd class="kbd">Shift</kbd> / <kbd class="kbd">Alt</kbd>+<kbd class="kbd">⌘/Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
+          <div class="shortcut-row"><span>双轴同时缩放（以光标为中心）</span><span class="shortcut-keys"><kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd><span>/ 双指捏合</span></span></div>
+          <div class="shortcut-row"><span>仅缩放 Y 轴</span><span class="shortcut-keys"><kbd class="kbd">Shift</kbd>+<kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
+          <div class="shortcut-row"><span>仅缩放 X 轴</span><span class="shortcut-keys"><kbd class="kbd" data-alt-key>Alt</kbd>+<kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
           <div class="shortcut-row"><span>框选双轴区域放大</span><span class="shortcut-keys"><span>图表右上角框选工具</span></span></div>
-          <div class="shortcut-row"><span>缩放后平移视图</span><span class="shortcut-keys"><span>双指滑动 / 妙控鼠标轻扫 / 鼠标拖拽</span></span></div>
+          <div class="shortcut-row"><span>缩放后平移视图</span><span class="shortcut-keys"><span>鼠标拖拽 · </span><kbd class="kbd">Shift</kbd>+<kbd class="kbd">滚轮</kbd><span>水平平移 / 触控板滑动</span></span></div>
           <div class="shortcut-row"><span>重置所有图表缩放</span><span class="shortcut-keys"><kbd class="kbd">Z</kbd><kbd class="kbd">Esc</kbd><span>或双击图表</span></span></div>
         </div>
       </div>
@@ -4022,7 +4024,7 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
               ${nodesHtml}
             </div>
           </div>
-          <div class="model-zoom-hud" title="滑动平移 · ⌘/Ctrl + 滚轮缩放">
+          <div class="model-zoom-hud" title="鼠标拖拽或滚轮平移（Shift + 滚轮水平平移）· ${esc(getPlatformKeys(detectIsMacPlatform()).mod)} + 滚轮缩放">
             <button type="button" class="model-zoom-btn" id="modelZoomOut" aria-label="缩小">−</button>
             <button type="button" class="model-zoom-btn" id="modelZoomPct" title="重置为 100%">100%</button>
             <button type="button" class="model-zoom-btn" id="modelZoomIn" aria-label="放大">+</button>
@@ -4101,18 +4103,22 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
   };
   if (viewport) {
     viewport.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.button !== 1) return;
       if (e.target.closest('.model-zoom-hud') || e.target.closest('[data-toggle-expand]')) return;
+      if (e.button === 1) e.preventDefault();
       panState = { startX: e.clientX, startY: e.clientY, origX: view.x, origY: view.y, moved: false };
     });
     viewport.addEventListener('wheel', (e) => {
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
         const rect = viewport.getBoundingClientRect();
-        const factor = Math.exp(-Math.max(-120, Math.min(120, e.deltaY)) * 0.006);
+        const zoomDelta = resolveWheelZoomDelta(e);
+        const factor = Math.exp(-Math.max(-120, Math.min(120, zoomDelta)) * 0.006);
         zoomAround(view.scale * factor, e.clientX - rect.left, e.clientY - rect.top);
       } else {
-        view.x -= e.deltaX;
-        view.y -= e.deltaY;
+        const { dx, dy } = resolveWheelPanDelta(e);
+        view.x -= dx;
+        view.y -= dy;
         applyTransform();
       }
     }, { passive: false });
@@ -4534,11 +4540,12 @@ function renderCharts() {
       });
       box.addEventListener('pointerdown', (e) => {
         entry.isInteracting = true;
-        if (e.button === 0 && !entry.boxZoomActive && (state.zoomRange || entry.yZoomRange)) {
+        if ((e.button === 0 || e.button === 1) && !entry.boxZoomActive && (state.zoomRange || entry.yZoomRange)) {
           const plot = getPlotRect(entry);
           const lx = e.clientX - plot.rect.left;
           const ly = e.clientY - plot.rect.top;
           if (lx >= plot.left && lx <= plot.left + plot.width && ly >= plot.top && ly <= plot.top + plot.height) {
+            if (e.button === 1) e.preventDefault();
             _chartPanDrag = {
               entry,
               startX: e.clientX,
@@ -4557,7 +4564,9 @@ function renderCharts() {
         const plot = getPlotRect(entry);
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const factor = Math.exp(Math.max(-120, Math.min(120, e.deltaY)) * 0.008);
+          const zoomDelta = resolveWheelZoomDelta(e);
+          if (Math.abs(zoomDelta) < 1e-6) return;
+          const factor = Math.exp(Math.max(-120, Math.min(120, zoomDelta)) * 0.008);
           const xFrac = (e.clientX - plot.rect.left - plot.left) / plot.width;
           const yFrac = 1 - (e.clientY - plot.rect.top - plot.top) / plot.height;
           const zoomX = !e.shiftKey;
@@ -4567,14 +4576,15 @@ function renderCharts() {
           scheduleAxisZoom(entry, nextX, nextY);
           return;
         }
+        const { dx, dy } = resolveWheelPanDelta(e);
         let nextX;
         let nextY;
-        if (state.zoomRange && Math.abs(e.deltaX) > 0.5) {
-          const candX = computePanWindow(state.zoomRange, e.deltaX / plot.width);
+        if (state.zoomRange && Math.abs(dx) > 0.5) {
+          const candX = computePanWindow(state.zoomRange, dx / plot.width);
           if (candX && Math.abs(candX.start - state.zoomRange.start) > 1e-4) nextX = candX;
         }
-        if (entry.yZoomRange && Math.abs(e.deltaY) > 0.5) {
-          const candY = computePanWindow(entry.yZoomRange, -e.deltaY / plot.height);
+        if (entry.yZoomRange && Math.abs(dy) > 0.5) {
+          const candY = computePanWindow(entry.yZoomRange, -dy / plot.height);
           if (candY && Math.abs(candY.start - entry.yZoomRange.start) > 1e-4) nextY = candY;
         }
         if (nextX !== undefined || nextY !== undefined) {
@@ -5029,6 +5039,65 @@ function closeCommandPalette() {
   if (backdrop) backdrop.classList.remove('open');
 }
 
+function detectIsMacPlatform(nav) {
+  const n = nav !== undefined ? nav : (typeof navigator !== 'undefined' ? navigator : null);
+  if (!n) return false;
+  const plat = String(n.userAgentData?.platform || n.platform || n.userAgent || '');
+  return /Mac|iPhone|iPad|iPod/i.test(plat);
+}
+
+function getPlatformKeys(isMac) {
+  return isMac
+    ? { isMac: true, mod: '⌘', alt: '⌥', searchKbd: '⌘K', searchTitle: '⌘K' }
+    : { isMac: false, mod: 'Ctrl', alt: 'Alt', searchKbd: 'Ctrl+K', searchTitle: 'Ctrl+K' };
+}
+
+function applyPlatformShortcutLabels(isMac = detectIsMacPlatform()) {
+  const keys = getPlatformKeys(isMac);
+  const cmdKbd = document.getElementById('cmdKbd');
+  if (cmdKbd) cmdKbd.textContent = keys.searchKbd;
+  const cmdBtn = document.getElementById('cmdSearchBtn');
+  if (cmdBtn) cmdBtn.setAttribute('title', `快速搜索指标、页面与实验 (${keys.searchTitle})`);
+  const modal = document.getElementById('shortcutModal');
+  if (modal && typeof modal.querySelectorAll === 'function') {
+    for (const el of modal.querySelectorAll('[data-mod-key]')) {
+      el.textContent = keys.mod;
+    }
+    for (const el of modal.querySelectorAll('[data-alt-key]')) {
+      el.textContent = keys.alt;
+    }
+    for (const el of modal.querySelectorAll('[data-search-kbd]')) {
+      el.textContent = keys.searchKbd;
+    }
+  }
+  return keys;
+}
+
+function normalizeWheelPixels(delta, deltaMode) {
+  const val = Number(delta) || 0;
+  if (deltaMode === 1) return val * 16;
+  if (deltaMode === 2) return val * 400;
+  return val;
+}
+
+function resolveWheelZoomDelta(e) {
+  const dy = normalizeWheelPixels(e?.deltaY, e?.deltaMode);
+  const dx = normalizeWheelPixels(e?.deltaX, e?.deltaMode);
+  if (Math.abs(dy) >= Math.abs(dx) && Math.abs(dy) > 0) return dy;
+  if (e?.shiftKey && Math.abs(dx) > 0) return dx;
+  return dy;
+}
+
+function resolveWheelPanDelta(e) {
+  let dx = normalizeWheelPixels(e?.deltaX, e?.deltaMode);
+  let dy = normalizeWheelPixels(e?.deltaY, e?.deltaMode);
+  if (Math.abs(dx) < 0.5 && e?.shiftKey && Math.abs(dy) >= 0.5) {
+    dx = dy;
+    dy = 0;
+  }
+  return { dx, dy };
+}
+
 function openShortcutModal() {
   closeCommandPalette();
   const backdrop = document.getElementById('shortcutModalBackdrop');
@@ -5272,10 +5341,7 @@ setViewSettingsOpen(localStorage.getItem('autospire.settingsOpen') === '1', { pe
 document.getElementById('settingsToggleBtn').addEventListener('click', toggleViewSettings);
 
 document.getElementById('cmdSearchBtn').addEventListener('click', () => openCommandPalette(''));
-const cmdKbdEl = document.getElementById('cmdKbd');
-if (cmdKbdEl && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')) {
-  cmdKbdEl.textContent = 'Ctrl K';
-}
+applyPlatformShortcutLabels();
 const cmdBackdropEl = document.getElementById('cmdPaletteBackdrop');
 const cmdInputEl = document.getElementById('cmdInput');
 cmdBackdropEl.addEventListener('click', (e) => {
