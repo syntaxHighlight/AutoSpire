@@ -127,6 +127,7 @@ class _Dashboard:
     evaluations: tuple[_Outcome, ...]
     promotions: tuple[Text, ...]
     details: Table | None
+    title: str = "整局训练 · 战斗 GAE · 局外 RLOO"
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         room = options.max_height - self.progress_lines - 2
@@ -183,7 +184,7 @@ class _Dashboard:
                 for stage in self.progress for task in stage.tasks
             ))
         yield Panel(
-            Group(progress, *panels), title="整局训练 · 战斗 GAE · 局外 RLOO", title_align="left", border_style="cyan",
+            Group(progress, *panels), title=self.title, title_align="left", border_style="cyan",
             subtitle=self.status, subtitle_align="right",
         )
 
@@ -219,6 +220,7 @@ class TrainingConsole:
         self._overall: TaskID | None = None
         self._phases: dict[tuple[str, int, str | None], tuple[Progress, TaskID]] = {}
         self._rounds = 0
+        self._mode: str | None = None
         self._model: tuple[Text, ...] = ()
         self._plan = Text()
         self._status: Text | None = _line("Ctrl+C 停止", "dim")
@@ -267,10 +269,15 @@ class TrainingConsole:
             _line("评估成绩 · 暂无结果", "dim") if self._evaluation_round is None
             else _line(f"评估成绩 · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
         )
+        title = (
+            "在线蒸馏 · 教师引导 / 学生 DAgger"
+            if self._mode == "distill"
+            else "整局训练 · 战斗 GAE · 局外 RLOO"
+        )
         return _Dashboard(
             progress, len(self._phases) + 1, self._model, self._plan, self._status,
             self._training_title, self._training, evaluation_title, tuple(self._evaluations.values()),
-            tuple(self._promotions.values()), self._round_details,
+            tuple(self._promotions.values()), self._round_details, title=title,
         )
 
     def _round_label(self, event: JSONObject) -> str:
@@ -291,22 +298,49 @@ class TrainingConsole:
         details.add_column(no_wrap=True)
         details.add_column(no_wrap=True)
         details.add_column(no_wrap=True)
-        details.add_row(
-            "优势", f"组内标准差 {_metric(summary['mean_within_group_score_sd'])}",
-            f"平均绝对值 {_metric(summary['mean_abs_advantage'])}",
-            f"非零比例 {_metric(summary['nonzero_advantage_fraction'], '.1%')}",
+        is_distill = (
+            self._mode == "distill"
+            or "distill_phase" in summary
+            or "distill_policy_kl" in summary
         )
-        phases = cast(dict[str, JSONObject], summary["credit_diagnostics"])
-        if phases:
+        if is_distill:
+            raw_phase = summary.get("distill_phase")
+            phase_label = {
+                "teacher_rollout": "教师引导采集",
+                "student_dagger": "学生 DAgger",
+            }.get(raw_phase if isinstance(raw_phase, str) else "", raw_phase if isinstance(raw_phase, str) else "—")
+            critic_bce = summary.get("distill_critic_bce")
             details.add_row(
-                "优势 RMS", f"战斗 {_metric(phases['combat']['advantage_rms'])}",
-                f"局外 {_metric(phases['between_combat']['advantage_rms'])}",
+                "蒸馏",
+                f"阶段 {phase_label}",
+                f"策略 KL {_metric(summary.get('distill_policy_kl'))}",
+                f"Critic BCE {_metric(critic_bce)}" if critic_bce is not None else "",
             )
-        critic = summary.get("critic_value_loss")
-        details.add_row(
-            "损失", f"策略 {_metric(summary['policy_loss'])}", f"后继 {_metric(summary['difference_loss'])}",
-            f"Critic {_metric(critic)}" if critic is not None else "",
-        )
+            c_kl = summary.get("distill_combat_policy_kl")
+            b_kl = summary.get("distill_between_combat_policy_kl")
+            if c_kl is not None or b_kl is not None:
+                details.add_row(
+                    "分阶段 KL",
+                    f"战斗 {_metric(c_kl)}" if c_kl is not None else "",
+                    f"局外 {_metric(b_kl)}" if b_kl is not None else "",
+                )
+        else:
+            details.add_row(
+                "优势", f"组内标准差 {_metric(summary.get('mean_within_group_score_sd'))}",
+                f"平均绝对值 {_metric(summary.get('mean_abs_advantage'))}",
+                f"非零比例 {_metric(summary.get('nonzero_advantage_fraction'), '.1%')}",
+            )
+            phases = cast(dict[str, JSONObject] | None, summary.get("credit_diagnostics"))
+            if phases:
+                details.add_row(
+                    "优势 RMS", f"战斗 {_metric(phases['combat']['advantage_rms'])}",
+                    f"局外 {_metric(phases['between_combat']['advantage_rms'])}",
+                )
+            critic = summary.get("critic_value_loss")
+            details.add_row(
+                "损失", f"策略 {_metric(summary.get('policy_loss'))}", f"后继 {_metric(summary.get('difference_loss'))}",
+                f"Critic {_metric(critic)}" if critic is not None else "",
+            )
         c_ent = summary.get("combat_entropy")
         b_ent = summary.get("between_combat_entropy")
         if c_ent is not None or b_ent is not None:
@@ -317,15 +351,15 @@ class TrainingConsole:
             )
         for label, key in (("Actor", "actor"), ("Critic", "critic")):
             details.add_row(
-                label, f"范数 {_metric(summary[f'{key}_gradient_norm'])}",
-                f"裁剪系数 {_metric(summary[f'{key}_gradient_clip_scale'])}",
+                label, f"范数 {_metric(summary.get(f'{key}_gradient_norm'))}",
+                f"裁剪系数 {_metric(summary.get(f'{key}_gradient_clip_scale'))}",
             )
         details.add_row(
         )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
-            "性能", f"采集 {_metric(summary['capture_seconds'], '.1f')} 秒",
-            f"更新 {_metric(summary['update_seconds'], '.1f')} 秒",
+            "性能", f"采集 {_metric(summary.get('capture_seconds'), '.1f')} 秒",
+            f"更新 {_metric(summary.get('update_seconds'), '.1f')} 秒",
             f"{_metric(speed, '.1f')} 决策/秒" if speed is not None else "",
         )
         rate = summary.get("learning_rate")
@@ -349,6 +383,7 @@ class TrainingConsole:
         match event.get("type"):
             case "rloo_started":
                 self._rounds = cast(int, event["rounds"])
+                self._mode = cast(str | None, event.get("mode"))
                 self._model = _model_lines(event)
                 self._plan = _line(f"每轮 {event['groups_per_round']} 组 × {event['group_size']} 局"
                                    f" · 并发 {event['rollout_concurrency']}", "dim")

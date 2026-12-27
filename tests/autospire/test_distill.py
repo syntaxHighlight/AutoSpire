@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from autospire.training.checkpoint import (
     WEIGHTS_NAME,
     CheckpointError,
     CheckpointMetadata,
+    load_latest_checkpoint,
     read_checkpoint_metadata,
     save_checkpoint,
 )
@@ -49,6 +51,7 @@ from autospire.training.distill import (
 )
 from autospire.training.online import train_configured_online
 from autospire.training.optimizing import make_optimizer
+from autospire.training.rloo_math import RLOOError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FORK = _REPO_ROOT / "vendor/spire-sim"
@@ -240,6 +243,8 @@ def test_distill_v3_config_parses() -> None:
     assert cfg.groups_per_round == 64
     assert cfg.group_size == 2
     assert cfg.rloo_options.difference_grad_cap == 0.0
+    assert cfg.curriculum is not None
+    assert cfg.curriculum.max_ascension == 9
     assert cfg.evaluation is not None
     assert cfg.evaluation.every_rounds == 32
     assert cfg.optimizer.learning_rate_schedule == "cosine"
@@ -310,7 +315,23 @@ def test_frozen_teacher_cross_vocab_projection_and_no_optimizer_read(tmp_path: P
     assert list(projected_routes.scalar.roles) == [0]
     assert list(projected_routes.scalar.values) == [2]
 
-    # 3. Critic input projection remaps symbols/moves and strips V3-only draw_next_turn / room_event_ids.
+    # 3. Critic input projection remaps known symbols/moves (preserving index 0), drops unknown moves
+    #    together with their enemy_row, and strips V3-only draw_next_turn / room_event_ids.
+    teacher_moves = list(teacher_meta.vocabulary["moves"])  # type: ignore[arg-type]
+    student_moves = list(catalog.moves)
+    known_zero_name = teacher_moves[0]
+    known_nonzero_name = teacher_moves[1]
+    known_zero_sid = student_moves.index(known_zero_name)
+    known_nonzero_sid = student_moves.index(known_nonzero_name)
+    unknown_move_names = [mv for mv in student_moves if mv not in set(teacher_moves)]
+    assert len(unknown_move_names) >= 2, "Expected dropped moves in synthetic V2 teacher"
+    unknown_sid_a = student_moves.index(unknown_move_names[0])
+    unknown_sid_b = student_moves.index(unknown_move_names[1])
+    assert int(teacher.move_map[known_zero_sid]) == 0
+    assert int(teacher.move_map[known_nonzero_sid]) == 1
+    assert int(teacher.move_map[unknown_sid_a]) == -1
+    assert int(teacher.move_map[unknown_sid_b]) == -1
+
     critic_entry = CriticInputs(
         revision="rev-1",
         draw_order=CriticDrawOrder(
@@ -321,8 +342,11 @@ def test_frozen_teacher_cross_vocab_projection_and_no_optimizer_read(tmp_path: P
         normal_definition_indices=np.array([kept_id, dropped_id], dtype=np.uint32),
         elite_definition_indices=np.array([dropped_id], dtype=np.uint32),
         enemy_moves=CriticEnemyMoves(
-            enemy_row=np.array([0], dtype=np.uint32),
-            move_index=np.array([len(catalog.moves) - 1], dtype=np.uint32),
+            enemy_row=np.array([0, 1, 2, 3], dtype=np.uint32),
+            move_index=np.array(
+                [known_zero_sid, unknown_sid_a, known_nonzero_sid, unknown_sid_b],
+                dtype=np.uint32,
+            ),
         ),
         unknown_rooms=CriticUnknownRooms(
             map_node_row=np.array([0], dtype=np.uint32),
@@ -339,9 +363,79 @@ def test_frozen_teacher_cross_vocab_projection_and_no_optimizer_read(tmp_path: P
     assert projected_critic.elite_definition_indices is not None
     assert projected_critic.elite_definition_indices.size == 0
     assert projected_critic.enemy_moves is not None
-    assert int(projected_critic.enemy_moves.move_index[0]) < teacher.teacher.critic.enemy_move.num_embeddings
+    assert projected_critic.enemy_moves.enemy_row.tolist() == [0, 2]
+    assert projected_critic.enemy_moves.move_index.tolist() == [0, 1]
+    assert [teacher_moves[idx] for idx in projected_critic.enemy_moves.move_index.tolist()] == [
+        known_zero_name,
+        known_nonzero_name,
+    ]
     assert projected_critic.unknown_rooms is not None
     assert projected_critic.unknown_rooms.event_definition_index is None
+
+    # All-unknown moves must filter both enemy_row and move_index to empty arrays (never fallback to 0).
+    only_unknown_critic = CriticInputs(
+        revision="rev-2",
+        draw_order=None,
+        normal_definition_indices=None,
+        elite_definition_indices=None,
+        enemy_moves=CriticEnemyMoves(
+            enemy_row=np.array([0, 1], dtype=np.uint32),
+            move_index=np.array([unknown_sid_a, unknown_sid_b], dtype=np.uint32),
+        ),
+        unknown_rooms=None,
+    )
+    projected_empty_moves = teacher.project_critic_inputs(only_unknown_critic)
+    assert projected_empty_moves.enemy_moves is not None
+    assert projected_empty_moves.enemy_moves.enemy_row.tolist() == []
+    assert projected_empty_moves.enemy_moves.move_index.tolist() == []
+
+    # Teacher checkpoint lacking embedded 'moves' and matching criticMoveVocabularyID must be rejected
+    # even if its move count happens to equal the student's move count (no order guessing by count).
+    full_moves_dir = tmp_path / "ambiguous_moves_teacher" / "checkpoints"
+    full_moves_cfg = _v2_teacher_model_config()
+    v2_syms = list(teacher_meta.vocabulary["symbols"])  # type: ignore[arg-type]
+    v2_num = tuple(idx for idx, sym in enumerate(v2_syms, start=1) if sym.startswith("num:"))
+    full_move_model = RecipePolicy(
+        len(v2_syms) + 1,
+        full_moves_cfg.width,
+        operations=OPERATIONS,
+        roles=ROLES[:6],
+        compute_dtype=full_moves_cfg.precision,
+        heads=full_moves_cfg.heads,
+        schedule=full_moves_cfg.scene_schedule,
+        critic=full_moves_cfg.critic,
+        critic_move_count=len(student_moves),
+        character_experts=full_moves_cfg.character_experts,
+        scene_experts=None,
+        scene_action_heads=False,
+        noncombat_map_depth=full_moves_cfg.noncombat_map_depth,
+        logit_softcap=full_moves_cfg.logit_softcap,
+        numeric_symbol_ids=v2_num,
+    ).to("cpu")
+    ambiguous_meta = save_checkpoint(
+        full_moves_dir,
+        1,
+        model_configuration=full_moves_cfg.to_json(),
+        vocabulary={
+            "recipeVocabularyID": "synthetic-v2-subset-vocab",
+            "tableSize": len(v2_syms) + 1,
+            "criticMoveVocabularyID": "different-move-order-hash",
+            "criticMoveCount": len(student_moves),
+            "symbols": v2_syms,
+        },
+        optimizer_configuration={"learningRate": 0.0005, "weightDecay": 0.01},
+        weights=full_move_model.state_dict(),
+        optimizer_state={},
+        optimizer_updates=1,
+        online_policy_id="ambiguous:1",
+    )
+    with pytest.raises(CheckpointError, match="critic move vocabulary mismatch"):
+        FrozenTeacher.from_checkpoint(
+            ambiguous_meta,
+            student_vocabulary=student_vocab,
+            student_critic_move_count=move_count,
+            device="cpu",
+        )
 
     # 4. Score real native student steps directly on frozen V2 teacher without a second simulation.
     episodes, _, _, _ = _collect_real_episodes(decision_budget=400, groups_per_round=1, group_size=2)
@@ -773,3 +867,497 @@ def test_resume_cli_rejects_distillation_checkpoint(
     rc = cli_main(["resume", "my-distill", "--storage", str(storage_root)])
     assert rc == 1
     assert "Cannot resume a distillation experiment" in capsys.readouterr().err
+
+
+def test_distill_memory_budget_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Distillation strictly enforces training_memory_budget_bytes: exact fit / -1 byte / 1 MiB infeasible."""
+    from autospire.representation.planning import add_critic_columns
+    from autospire.training._support import memory_active
+
+    ckpt_dir = tmp_path / "teacher" / "checkpoints"
+    teacher_meta, _ = _build_synthetic_v2_teacher_checkpoint(ckpt_dir, completed_rounds=4, ascension=0)
+    episodes, student_vocab, _, move_count = _collect_real_episodes(decision_budget=250, groups_per_round=1, group_size=2)
+    assert episodes
+    single_ep = [DistillEpisode(
+        steps=episodes[0].steps[:4],
+        critic_inputs=None if episodes[0].critic_inputs is None else episodes[0].critic_inputs[:4],
+        critic_credit=None if episodes[0].critic_credit is None else episodes[0].critic_credit[:4],
+        character=episodes[0].character,
+        ascension=episodes[0].ascension,
+    )]
+
+    teacher = FrozenTeacher.from_checkpoint(
+        teacher_meta,
+        student_vocabulary=student_vocab,
+        student_critic_move_count=move_count,
+        device="cpu",
+    )
+    student_config = _v3_student_model_config()
+    torch.manual_seed(77)
+    student = recipe_policy(
+        student_vocab.table_size,
+        student_config,
+        critic_move_count=move_count,
+        device="cpu",
+    )
+    optimizer = make_optimizer(student, {"learningRate": 0.002, "weightDecay": 0.0})
+
+    # Compute the exact minimum single-step peak required by the planner.
+    steps = single_ep[0].steps
+    choices = np.asarray([s.has_choice for s in steps], dtype=np.bool_)
+    covered = np.zeros(len(steps), dtype=np.bool_)
+    has_critic = np.full(len(steps), single_ep[0].critic_inputs is not None, dtype=np.bool_)
+    gradients_bytes = 4 * sum(p.numel() for p in student.parameters() if p.requires_grad)
+    memory = student.training_memory(memory_active(), gradients_bytes)
+    shapes = student.training_memory_columns([s.planning for s in steps], choices, covered)
+    if single_ep[0].critic_inputs is not None:
+        private_counts = []
+        for step, item in zip(steps, single_ep[0].critic_inputs, strict=True):
+            native = step.scene._native
+            hidden_count = native._raw.critic_hidden_map_count if native is not None else 0
+            private_counts.append(item.planning(hidden_map_count=hidden_count))
+        add_critic_columns(shapes, private_counts, has_critic, has_critic & ~choices)
+    active_idx = np.flatnonzero(choices | has_critic)
+    min_required = int(
+        memory.step_base + np.ceil(memory._joint_workspace(shapes.take(active_idx, axis=1))).astype(np.int64).max()
+    )
+    assert min_required > 1 * 1024 * 1024
+
+    score_calls = 0
+    real_score = teacher.score_batch
+
+    def _spy_score(*args: Any, **kwargs: Any) -> Any:
+        nonlocal score_calls
+        score_calls += 1
+        return real_score(*args, **kwargs)
+
+    monkeypatch.setattr(teacher, "score_batch", _spy_score)
+
+    # 1. Single-step infeasible (1 MiB): must fail before entering forward and report budget + minimum.
+    with pytest.raises(RLOOError) as exc_low:
+        train_distill_step(
+            student, teacher, optimizer, single_ep,
+            training_memory_budget_bytes=1 * 1024 * 1024,
+        )
+    assert str(1 * 1024 * 1024) in str(exc_low.value)
+    assert str(min_required) in str(exc_low.value)
+    assert score_calls == 0
+
+    # 2. One byte short of minimum single-step peak: must fail before entering forward.
+    with pytest.raises(RLOOError) as exc_minus_one:
+        train_distill_step(
+            student, teacher, optimizer, single_ep,
+            training_memory_budget_bytes=min_required - 1,
+        )
+    assert str(min_required - 1) in str(exc_minus_one.value)
+    assert str(min_required) in str(exc_minus_one.value)
+    assert score_calls == 0
+
+    # 3. Exact fit: succeeds cleanly.
+    metrics = train_distill_step(
+        student, teacher, optimizer, single_ep,
+        training_memory_budget_bytes=min_required,
+        debug_validation=True,
+    )
+    assert metrics.did_update is True
+    assert metrics.device_batch_count >= 1
+    assert score_calls == metrics.device_batch_count
+
+
+def test_a10_distill_masks_and_isolates_q3_and_q4_for_three_head_teacher(tmp_path: Path) -> None:
+    """When a 3-head teacher supervises a 4-head student on A10 (dual_boss=True), mask both q3 and q4."""
+    acts = np.array([0, 1, 2, 0, 1, 2, 3], dtype=np.int64)
+    dual_boss = np.array([False, False, False, True, True, True, True], dtype=np.bool_)
+
+    # 3-head teacher + 4-head student: A0-A9 aligns q1/q2/q3; A10 aligns ONLY q1/q2 (q3 masked!).
+    masks3 = _critic_distill_masks(acts, dual_boss, aligned_heads=3)
+    assert masks3[:, 0].tolist() == [True, False, False, True, False, False, False]
+    assert masks3[:, 1].tolist() == [True, True, False, True, True, False, False]
+    assert masks3[:, 2].tolist() == [True, True, True, False, False, False, False]
+
+    # 4-head teacher + 4-head student: A10 keeps full 4-head alignment (q3 = first boss, q4 = second boss).
+    masks4 = _critic_distill_masks(acts, dual_boss, aligned_heads=4)
+    assert masks4[:, 2].tolist() == [True, True, True, True, True, True, False]
+    assert masks4[:, 3].tolist() == [False, False, False, True, True, True, True]
+
+    # End-to-end gradient isolation on real episodes tagged as A10 (ascension=10 -> dual_boss=True).
+    ckpt_dir = tmp_path / "teacher" / "checkpoints"
+    teacher_meta, _ = _build_synthetic_v2_teacher_checkpoint(ckpt_dir, completed_rounds=4, ascension=5)
+    episodes, student_vocab, _, move_count = _collect_real_episodes(decision_budget=300, groups_per_round=1, group_size=2)
+    assert episodes
+    a10_episodes = [
+        DistillEpisode(
+            steps=ep.steps,
+            critic_inputs=ep.critic_inputs,
+            critic_credit=ep.critic_credit,
+            character=ep.character,
+            ascension=10,
+        )
+        for ep in episodes
+    ]
+
+    teacher = FrozenTeacher.from_checkpoint(
+        teacher_meta,
+        student_vocabulary=student_vocab,
+        student_critic_move_count=move_count,
+        device="cpu",
+    )
+    student_config = _v3_student_model_config()
+    torch.manual_seed(101)
+    student = recipe_policy(
+        student_vocab.table_size,
+        student_config,
+        critic_move_count=move_count,
+        device="cpu",
+    )
+    optimizer = make_optimizer(student, {"learningRate": 0.005, "weightDecay": 0.0, "criticLearningRateMultiplier": 2.0})
+
+    assert student.critic.readout_combat is not None and student.critic.readout_between is not None
+    combat_w_before = student.critic.readout_combat.weight.detach().clone()
+    combat_b_before = student.critic.readout_combat.bias.detach().clone()
+    between_w_before = student.critic.readout_between.weight.detach().clone()
+    between_b_before = student.critic.readout_between.bias.detach().clone()
+
+    metrics = train_distill_step(
+        student,
+        teacher,
+        optimizer,
+        a10_episodes,
+        combat_policy_share=0.65,
+        training_memory_budget_bytes=512 * 1024 * 1024,
+        debug_validation=True,
+    )
+    assert metrics.did_update is True
+    assert metrics.aligned_critic_heads == 3
+    assert metrics.critic_bce is not None and metrics.critic_bce > 0.0
+
+    # q1 and q2 MUST update (proving critic supervision ran on A10).
+    q12_changed = (
+        not torch.equal(student.critic.readout_combat.bias[0::4], combat_b_before[0::4])
+        or not torch.equal(student.critic.readout_between.bias[0::4], between_b_before[0::4])
+        or not torch.equal(student.critic.readout_combat.bias[1::4], combat_b_before[1::4])
+        or not torch.equal(student.critic.readout_between.bias[1::4], between_b_before[1::4])
+    )
+    assert q12_changed
+
+    # q3 (index 2::4) AND q4 (index 3::4) MUST remain strictly untouched (zero cross-event supervision).
+    for head_idx in (2, 3):
+        assert torch.equal(student.critic.readout_combat.weight[head_idx::4], combat_w_before[head_idx::4])
+        assert torch.equal(student.critic.readout_combat.bias[head_idx::4], combat_b_before[head_idx::4])
+        assert torch.equal(student.critic.readout_between.weight[head_idx::4], between_w_before[head_idx::4])
+        assert torch.equal(student.critic.readout_between.bias[head_idx::4], between_b_before[head_idx::4])
+
+
+def test_distill_interrupt_atomic_commit_during_second_step_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling while round-2 train_distill_step has stepped weights must commit round 2 atomically."""
+    import autospire.training.distill as distill_mod
+
+    teacher_ckpts = tmp_path / "v2-teacher" / "checkpoints"
+    teacher_meta, _ = _build_synthetic_v2_teacher_checkpoint(
+        teacher_ckpts, completed_rounds=8, ascension=5, corrupt_optimizer=True,
+    )
+    v3_model_cfg = _v3_student_model_config()
+    distill_cfg = TrainingConfig.from_json({
+        "rounds": 4,
+        "groupsPerRound": 1,
+        "groupSize": 2,
+        "rolloutConcurrency": 2,
+        "rolloutBatchSize": 2,
+        "trainingSeed": 20261229,
+        "checkpointEveryRounds": 32,
+        "checkpointArchiveEveryRounds": 0,
+        "learningRate": 0.002,
+        "criticLearningRateMultiplier": 1.5,
+        "differenceGradCap": 0.0,
+        "rolloutCharacters": list(_CHARACTERS),
+        "curriculum": {
+            "maxAscension": 9,
+            "promotionWinRate": 0.5,
+            "consecutivePasses": 2,
+            "frontierMinFraction": 0.5,
+            "retentionFraction": 0.25,
+            "roleExplorationFraction": 0.25,
+        },
+        "engine": {
+            "fork": str(_FORK),
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 300,
+            "timeoutSeconds": 60,
+        },
+        "evaluation": {
+            "everyRounds": 32,
+            "greedy": True,
+            "seeds": {"prefix": "DISTILLINT", "count": 2},
+        },
+    })
+
+    real_step = distill_mod.train_distill_step
+    step_count = 0
+    step2_updated = threading.Event()
+    cancel_issued = threading.Event()
+    round2_weights: dict[str, torch.Tensor] = {}
+
+    def _barrier_step(*args: Any, **kwargs: Any) -> Any:
+        nonlocal step_count
+        metrics = real_step(*args, **kwargs)
+        step_count += 1
+        if step_count == 2:
+            student_model = args[0]
+            round2_weights.update({k: v.detach().cpu().clone() for k, v in student_model.state_dict().items()})
+            step2_updated.set()
+            assert cancel_issued.wait(timeout=15.0), "Timed out waiting for cancellation signal"
+        return metrics
+
+    monkeypatch.setattr(distill_mod, "train_distill_step", _barrier_step)
+
+    distill_exp = tmp_path / "distill-interrupt"
+    events: list[JSONValue] = []
+
+    async def _run_and_cancel() -> None:
+        task = asyncio.create_task(distill_configured_online(
+            v3_model_cfg,
+            distill_cfg,
+            distill_exp,
+            teacher=teacher_meta,
+            teacher_rollout_rounds=1,
+            emit=events.append,
+        ))
+        assert await asyncio.to_thread(step2_updated.wait, 60.0), "Timed out waiting for step 2 update"
+        task.cancel()
+        cancel_issued.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run_and_cancel())
+
+    assert step_count == 2
+    assert round2_weights
+
+    # Both rounds 1 and 2 must be committed cleanly before interrupt checkpoint publication.
+    committed = [e for e in events if isinstance(e, dict) and e.get("type") == "rloo_round_committed"]
+    assert [e["round"] for e in committed] == [1, 2]
+
+    loaded = load_latest_checkpoint(distill_exp / "checkpoints", model_configuration=v3_model_cfg.to_json())
+    assert loaded is not None
+    assert loaded.metadata.completed_rounds == 2
+    assert loaded.metadata.optimizer_updates == 2
+    assert int(loaded.optimizer_state["optimizer.step"].item()) == 2
+    assert loaded.metadata.online_policy_id is not None and loaded.metadata.online_policy_id.endswith(":2")
+
+    # Saved model weights must match round 2 exactly (never round 2 weights stamped as round 1).
+    assert set(loaded.weights) == set(round2_weights)
+    for key, expected in round2_weights.items():
+        assert torch.equal(loaded.weights[key].cpu(), expected), f"Weight mismatch for {key}"
+
+    # Saved curriculum must reflect round 2 (2 assigned groups total, lastGroup == 2, not round 1's 1).
+    assert loaded.metadata.curriculum_state is not None
+    raw_role_sampling = loaded.metadata.curriculum_state.get("roleSampling")
+    assert isinstance(raw_role_sampling, dict)
+    total_assigned = sum(
+        int(entry["assignedGroups"])
+        for entry in raw_role_sampling.values()
+        if isinstance(entry, dict)
+    )
+    max_last_group = max(
+        int(entry["lastGroup"])
+        for entry in raw_role_sampling.values()
+        if isinstance(entry, dict)
+    )
+    assert total_assigned == 2
+    assert max_last_group == 2
+
+    # Complementary window: cancelling during round-2 collection (before step 2 update starts)
+    # must preserve round-1 manifest, optimizer.step, weights, and curriculum cleanly.
+    monkeypatch.setattr(distill_mod, "train_distill_step", real_step)
+    distill_exp_collect = tmp_path / "distill-interrupt-collect"
+    collect_events: list[JSONValue] = []
+    round1_weights: dict[str, torch.Tensor] = {}
+
+    def _record_r1_step(*args: Any, **kwargs: Any) -> Any:
+        metrics = real_step(*args, **kwargs)
+        if not round1_weights:
+            round1_weights.update({k: v.detach().cpu().clone() for k, v in args[0].state_dict().items()})
+        return metrics
+
+    monkeypatch.setattr(distill_mod, "train_distill_step", _record_r1_step)
+
+    async def _run_and_cancel_in_r2_collect() -> None:
+        task_holder: list[asyncio.Task[None]] = []
+
+        def _on_event(ev: JSONValue) -> None:
+            collect_events.append(ev)
+            if isinstance(ev, dict) and ev.get("type") == "rloo_round_started" and ev.get("round") == 2:
+                task_holder[0].cancel()
+
+        task = asyncio.create_task(distill_configured_online(
+            v3_model_cfg,
+            distill_cfg,
+            distill_exp_collect,
+            teacher=teacher_meta,
+            teacher_rollout_rounds=1,
+            emit=_on_event,
+        ))
+        task_holder.append(task)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run_and_cancel_in_r2_collect())
+
+    loaded_r1 = load_latest_checkpoint(
+        distill_exp_collect / "checkpoints", model_configuration=v3_model_cfg.to_json(),
+    )
+    assert loaded_r1 is not None
+    assert loaded_r1.metadata.completed_rounds == 1
+    assert loaded_r1.metadata.optimizer_updates == 1
+    assert int(loaded_r1.optimizer_state["optimizer.step"].item()) == 1
+    for key, expected in round1_weights.items():
+        assert torch.equal(loaded_r1.weights[key].cpu(), expected), f"Round-1 weight mismatch for {key}"
+    assert loaded_r1.metadata.curriculum_state is not None
+    r1_role_sampling = loaded_r1.metadata.curriculum_state.get("roleSampling")
+    assert isinstance(r1_role_sampling, dict)
+    assert sum(int(e["assignedGroups"]) for e in r1_role_sampling.values() if isinstance(e, dict)) == 1
+
+
+def test_distill_heldout_kl_bce_converges_across_teacher_and_dagger_phases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Measure KL/BCE on the same held-out subset of collected frames before/after Phase 1 and Phase 2."""
+    import torch.nn.functional as F
+
+    import autospire.training.distill as distill_mod
+    from autospire.training.distill import _compute_critic_head_scales, _plan_distill_batches, _student_distill_forward
+    from kernels.torch_device import to_device
+
+    ckpt_dir = tmp_path / "v2-teacher" / "checkpoints"
+    teacher_meta, _ = _build_synthetic_v2_teacher_checkpoint(
+        ckpt_dir, completed_rounds=8, ascension=0, corrupt_optimizer=True,
+    )
+
+    @torch.inference_mode()
+    def _eval_heldout(
+        student_model: RecipePolicy,
+        frozen_teacher: FrozenTeacher,
+        heldout_episodes: list[DistillEpisode],
+    ) -> tuple[float, float]:
+        aligned_heads = min(frozen_teacher.act_boss_heads, student_model.critic.act_boss_heads)
+        mask_q3 = frozen_teacher.act_boss_heads != student_model.critic.act_boss_heads
+        batches, (combat_c, between_c), _, _ = _plan_distill_batches(
+            student_model, heldout_episodes, budget_bytes=512 * 1024 * 1024,
+        )
+        c_scale = 0.65 / combat_c if (combat_c > 0 and between_c > 0) else (1.0 / combat_c if combat_c > 0 else 0.0)
+        b_scale = 0.35 / between_c if (combat_c > 0 and between_c > 0) else (1.0 / between_c if between_c > 0 else 0.0)
+        head_scales = _compute_critic_head_scales(batches, aligned_heads, mask_dual_boss_q3=mask_q3)
+        kl_total = 0.0
+        bce_total = 0.0
+        device = student_model.device
+        for batch in batches:
+            t_lp, _, t_q = frozen_teacher.score_batch(batch.steps, batch.policy_flags, batch.critic_inputs)
+            prepared = student_model.prepare_training_batch(batch.requests, critic_inputs=batch.critic_inputs)
+            scores, c_logits = _student_distill_forward(student_model, prepared, critic_trunk_grad_scale=0.5)
+            if scores is not None and prepared.actions is not None:
+                s_lp = scores.log_probs.float()
+                t_probs = torch.exp(t_lp)
+                kl_terms = torch.where(t_probs > 0.0, t_probs * (t_lp - s_lp), torch.zeros_like(s_lp))
+                n_pol = len(prepared.actions.root_starts) - 1
+                owners = to_device(prepared.actions.root_owners, device, dtype=torch.long)
+                kl_dec = torch.zeros((n_pol,), dtype=torch.float32, device=device)
+                kl_dec.index_add_(0, owners, kl_terms)
+                pol_c = to_device(batch.in_combat[np.asarray(batch.policy_flags, dtype=np.bool_)].astype(np.float32), device)
+                scales = pol_c * c_scale + (1.0 - pol_c) * b_scale
+                kl_total += float((kl_dec * scales).sum().item())
+            if batch.critic_inputs is not None and c_logits is not None and t_q is not None:
+                masks = to_device(
+                    _critic_distill_masks(batch.acts, batch.dual_boss, aligned_heads, mask_dual_boss_q3=mask_q3).astype(np.float32),
+                    device,
+                )
+                c_mask = to_device(batch.in_combat.astype(np.float32), device)
+                b_mask = 1.0 - c_mask
+                bce = F.binary_cross_entropy_with_logits(
+                    c_logits.float()[:, :aligned_heads],
+                    t_q[:, :aligned_heads].clamp(1e-6, 1.0 - 1e-6),
+                    reduction="none",
+                ) * masks
+                for h in range(aligned_heads):
+                    sc_c, sc_b = head_scales[h]
+                    if sc_c > 0.0 or sc_b > 0.0:
+                        bce_total += float((sc_c * (c_mask * bce[:, h]).sum() + sc_b * (b_mask * bce[:, h]).sum()).item())
+        return kl_total, bce_total
+
+    real_step = distill_mod.train_distill_step
+    heldout: list[DistillEpisode] = []
+    stage_scores: dict[str, tuple[float, float]] = {}
+    step_idx = 0
+
+    def _observing_step(
+        student_model: RecipePolicy,
+        frozen_teacher: FrozenTeacher,
+        opt: Any,
+        eps: Any,
+        **kwargs: Any,
+    ) -> Any:
+        nonlocal step_idx
+        step_idx += 1
+        train_eps = list(eps)
+        if step_idx == 1:
+            assert len(train_eps) >= 2
+            heldout.append(train_eps.pop(0))
+            stage_scores["init"] = _eval_heldout(student_model, frozen_teacher, heldout)
+        metrics = real_step(student_model, frozen_teacher, opt, train_eps, **kwargs)
+        if step_idx == 2:
+            stage_scores["after_phase1"] = _eval_heldout(student_model, frozen_teacher, heldout)
+        elif step_idx == 4:
+            stage_scores["after_phase2"] = _eval_heldout(student_model, frozen_teacher, heldout)
+        return metrics
+
+    monkeypatch.setattr(distill_mod, "train_distill_step", _observing_step)
+
+    v3_model_cfg = _v3_student_model_config()
+    distill_cfg = TrainingConfig.from_json({
+        "rounds": 4,
+        "groupsPerRound": 2,
+        "groupSize": 2,
+        "rolloutConcurrency": 2,
+        "rolloutBatchSize": 2,
+        "trainingSeed": 20261230,
+        "checkpointEveryRounds": 4,
+        "checkpointArchiveEveryRounds": 0,
+        "learningRate": 0.003,
+        "criticLearningRateMultiplier": 2.0,
+        "differenceGradCap": 0.0,
+        "rolloutCharacters": list(_CHARACTERS),
+        "engine": {
+            "fork": str(_FORK),
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 250,
+            "timeoutSeconds": 60,
+        },
+    })
+    distill_exp = tmp_path / "distill-heldout"
+    events: list[JSONValue] = []
+    asyncio.run(distill_configured_online(
+        v3_model_cfg,
+        distill_cfg,
+        distill_exp,
+        teacher=teacher_meta,
+        teacher_rollout_rounds=2,
+        emit=events.append,
+    ))
+
+    committed = [e for e in events if isinstance(e, dict) and e.get("type") == "rloo_round_committed"]
+    assert [e["summary"]["distill_phase"] for e in committed] == [  # type: ignore[index]
+        "teacher_rollout", "teacher_rollout", "student_dagger", "student_dagger",
+    ]
+    assert set(stage_scores) == {"init", "after_phase1", "after_phase2"}
+    kl_init, bce_init = stage_scores["init"]
+    kl_p1, bce_p1 = stage_scores["after_phase1"]
+    kl_p2, bce_p2 = stage_scores["after_phase2"]
+
+    # Held-out KL and BCE drop across Phase 1 (teacher rollout) and stay converged / improve further in Phase 2 (DAgger).
+    assert kl_p1 < kl_init
+    assert bce_p1 < bce_init
+    assert kl_p2 < kl_p1
+    assert bce_p2 < bce_p1

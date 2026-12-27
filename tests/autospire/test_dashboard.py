@@ -897,7 +897,7 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
     from autospire.rollouts.qualification import GroupPlan, SlotReport
     from autospire.rollouts.recipe_collection import RecipeGroupResult
     from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
-    from autospire.training.critic_credit import ActClearRates, milestone_value_weights, terminal_return
+    from autospire.training.critic_credit import milestone_value_weights, terminal_return
     from autospire.training.online_outcomes import _round_objectives
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
@@ -927,33 +927,19 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
         scores=(8.0 / 115.0, 8.0 / 115.0),
     )
 
-    rates_zero = ActClearRates.initial()
-    rates_half = (
-        ActClearRates.initial()
-        .observe("Ironclad", 0, cleared_act1=True, cleared_act2=True, victory=True)
-        .observe("Ironclad", 0, cleared_act1=False, cleared_act2=False, victory=False)
-    )
-
-    events_zero: list[dict[str, object]] = []
-    _, _, _, summary_zero, _, _ = _round_objectives(
+    events_stationary: list[dict[str, object]] = []
+    _, _, _, summary_stationary, _ = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
-        emit=lambda ev: events_zero.append(ev),  # type: ignore[arg-type]
+        emit=lambda ev: events_stationary.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
-        decision_budget=1500, act_clear_rates=rates_zero,
-    )
-    events_half: list[dict[str, object]] = []
-    _, _, _, summary_half, _, _ = _round_objectives(
-        [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
-        emit=lambda ev: events_half.append(ev),  # type: ignore[arg-type]
-        track_curriculum=False,
-        decision_budget=1500, act_clear_rates=rates_half,
+        decision_budget=1500, pure_victory=False,
     )
     events_pure: list[dict[str, object]] = []
-    _, _, _, summary_pure, _, _ = _round_objectives(
-        [collection], [plan], evidence=tmp_path / "g2.json", round_index=3,
+    _, _, _, summary_pure, _ = _round_objectives(
+        [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
         emit=lambda ev: events_pure.append(ev),  # type: ignore[arg-type]
         track_curriculum=False,
-        decision_budget=1500, act_clear_rates=rates_half, pure_victory=True,
+        decision_budget=1500, pure_victory=True,
     )
 
     expected_native = 8.0 / 115.0
@@ -965,23 +951,20 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
         milestone_value_weights(pure_victory=False, dual_boss=False),
         efficiency_penalty=0.0,
     )
-    assert summary_zero["mean_native_progress"] == pytest.approx(expected_native)
-    assert summary_half["mean_native_progress"] == pytest.approx(expected_native)
+    assert summary_stationary["mean_native_progress"] == pytest.approx(expected_native)
     assert summary_pure["mean_native_progress"] == pytest.approx(expected_native)
-    assert events_zero[0]["mean_native_progress"] == pytest.approx(expected_native)
-    assert events_half[0]["mean_native_progress"] == pytest.approx(expected_native)
+    assert events_stationary[0]["mean_native_progress"] == pytest.approx(expected_native)
     assert events_pure[0]["mean_native_progress"] == pytest.approx(expected_native)
 
-    # Stationary milestone return stays invariant across ActClearRates, while pure_victory zeroes defeats.
-    assert summary_zero["mean_return"] == pytest.approx(expected_stationary)
-    assert summary_half["mean_return"] == pytest.approx(expected_stationary)
-    assert summary_zero["mean_return"] != pytest.approx(expected_native)
+    # Stationary milestone return stays positive for Act 1 progress, while pure_victory zeroes defeats.
+    assert summary_stationary["mean_return"] == pytest.approx(expected_stationary)
+    assert summary_stationary["mean_return"] != pytest.approx(expected_native)
     assert summary_pure["mean_return"] == pytest.approx(0.0)
 
     # Verify RunCache ingests both into distinct series keys and dashboard.json defines distinct charts.
     events_path = tmp_path / "progress-split" / "events.jsonl"
     _write_events(events_path, [
-        {"type": "rloo_round_committed", "round": 1, "summary": summary_zero},
+        {"type": "rloo_round_committed", "round": 1, "summary": summary_stationary},
         {"type": "rloo_round_committed", "round": 2, "summary": summary_pure},
     ])
     cache = RunCache(run_id="progress-split", path=events_path)
@@ -1400,3 +1383,226 @@ def test_run_cache_requires_explicit_rloo_completed_event_for_completion(tmp_pat
     assert summary_resumed["completed"] is False
     assert summary_resumed["completed_round"] is None
     assert summary_resumed["active"] is True
+
+
+def test_real_distill_metrics_and_events_render_cleanly_in_console_and_run_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import sys
+
+    from rich.text import Text
+
+    from autospire.training.console import TrainingConsole
+    from autospire.training.distill import DistillMetrics
+    from autospire.training.run_metrics import RunCache
+
+    m1 = DistillMetrics(
+        loss=0.93,
+        policy_kl=0.52,
+        critic_bce=0.41,
+        combat_policy_kl=0.48,
+        between_combat_policy_kl=0.59,
+        policy_decision_count=1200,
+        critic_decisions=1250,
+        did_update=True,
+        device_batch_count=4,
+        actor_gradient_norm=1.4,
+        actor_gradient_clip_scale=0.85,
+        critic_gradient_norm=1.1,
+        critic_gradient_clip_scale=1.0,
+        combat_entropy=0.61,
+        between_combat_entropy=0.49,
+        combat_normalized_entropy=0.42,
+        between_combat_normalized_entropy=0.38,
+        aligned_critic_heads=3,
+    )
+    m2 = DistillMetrics(
+        loss=0.39,
+        policy_kl=0.21,
+        critic_bce=0.18,
+        combat_policy_kl=0.19,
+        between_combat_policy_kl=0.25,
+        policy_decision_count=1280,
+        critic_decisions=1310,
+        did_update=True,
+        device_batch_count=4,
+        actor_gradient_norm=0.95,
+        actor_gradient_clip_scale=1.0,
+        critic_gradient_norm=0.72,
+        critic_gradient_clip_scale=1.0,
+        combat_entropy=0.55,
+        between_combat_entropy=0.44,
+        combat_normalized_entropy=0.39,
+        between_combat_normalized_entropy=0.34,
+        aligned_critic_heads=3,
+    )
+
+    p1 = m1.to_json()
+    p2 = m2.to_json()
+    for payload in (p1, p2):
+        assert "policy_loss" not in payload
+        assert "difference_loss" not in payload
+        assert "critic_value_loss" not in payload
+        assert "mean_abs_advantage" not in payload
+        assert "nonzero_advantage_fraction" not in payload
+        assert "credit_diagnostics" not in payload
+        assert "policy_objective_decision_count" not in payload
+
+    started_event: dict[str, object] = {
+        "type": "rloo_started",
+        "mode": "distill",
+        "rounds": 2,
+        "completed_rounds": 0,
+        "groups_per_round": 2,
+        "group_size": 2,
+        "rollout_concurrency": 2,
+        "experiment_dir": str(tmp_path / "distill-live"),
+        "parameter_count": 1_234_567,
+        "active_parameter_count": 987_654,
+        "precision": "bfloat16",
+        "teacher_source": "v2-r8192",
+        "teacher_round": 8192,
+        "teacher_rollout_rounds": 1,
+        "distill_aligned_critic_heads": 3,
+        "model_configuration": {
+            "width": 256,
+            "heads": 4,
+            "sceneLayers": "[A-H]",
+            "precision": "bfloat16",
+            "critic": {"layers": 3},
+        },
+    }
+    round1_event: dict[str, object] = {
+        "type": "rloo_round_committed",
+        "round": 1,
+        "committed_policy_decisions": m1.policy_decision_count,
+        "committed_policy_decisions_per_second": 420.0,
+        "commit_interval_seconds": 3.0,
+        "elapsed_seconds": 3.0,
+        "summary": {
+            "planned_runs": 4,
+            "valid_runs": 4,
+            "wins": 1,
+            "act1_boss_wins": 3,
+            "act2_boss_wins": 2,
+            "mean_floors_reached": 28.5,
+            "max_floors_reached": 50,
+            "mean_native_progress": 0.45,
+            "mean_return": 0.35,
+            "terminal_runs": 4,
+            "budget_exhausted": 0,
+            "capture_seconds": 1.8,
+            "update_seconds": 1.1,
+            "learning_rate": 0.001,
+            "adamw_learning_rate": 0.0003,
+            "distill_phase": "teacher_rollout",
+            **p1,
+        },
+    }
+    round2_event: dict[str, object] = {
+        "type": "rloo_round_committed",
+        "round": 2,
+        "committed_policy_decisions": m2.policy_decision_count,
+        "committed_policy_decisions_per_second": 450.0,
+        "commit_interval_seconds": 2.9,
+        "elapsed_seconds": 5.9,
+        "summary": {
+            "planned_runs": 4,
+            "valid_runs": 4,
+            "wins": 2,
+            "act1_boss_wins": 4,
+            "act2_boss_wins": 3,
+            "mean_floors_reached": 34.0,
+            "max_floors_reached": 51,
+            "mean_native_progress": 0.58,
+            "mean_return": 0.52,
+            "terminal_runs": 4,
+            "budget_exhausted": 0,
+            "capture_seconds": 1.7,
+            "update_seconds": 1.0,
+            "learning_rate": 0.0009,
+            "adamw_learning_rate": 0.00027,
+            "distill_phase": "student_dagger",
+            **p2,
+        },
+    }
+    completed_event: dict[str, object] = {
+        "type": "rloo_completed",
+        "round": 2,
+        "target_rounds": 2,
+        "policy_id": "sess:2",
+        "optimizer_updates": 2,
+    }
+
+    # 1. Verify TrainingConsole renders real distillation events without KeyError or RL artifacts.
+    class _Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    stderr = _Terminal()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "110")
+    monkeypatch.setenv("LINES", "26")
+
+    with TrainingConsole() as console:
+        console.handle(started_event)  # type: ignore[arg-type]
+        console.handle({"type": "rloo_round_started", "round": 1, "planned_runs": 4, "distill_phase": "teacher_rollout"})
+        console.handle({"type": "rloo_update_started", "round": 1, "distill_phase": "teacher_rollout"})
+        console.handle(round1_event)  # type: ignore[arg-type]
+        frame1 = Text.from_ansi(stderr.getvalue().rsplit("\x1b[2K", 1)[-1]).plain
+        assert "在线蒸馏 · 教师引导 / 学生 DAgger" in frame1
+        assert "阶段 教师引导采集" in frame1
+        assert "策略 KL 0.520" in frame1
+        assert "Critic BCE 0.410" in frame1
+        assert "组内标准差" not in frame1
+        assert "优势 RMS" not in frame1
+        assert "后继" not in frame1
+
+        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 4, "distill_phase": "student_dagger"})
+        console.handle({"type": "rloo_update_started", "round": 2, "distill_phase": "student_dagger"})
+        console.handle(round2_event)  # type: ignore[arg-type]
+        frame2 = Text.from_ansi(stderr.getvalue().rsplit("\x1b[2K", 1)[-1]).plain
+        assert "阶段 学生 DAgger" in frame2
+        assert "策略 KL 0.210" in frame2
+        assert "Critic BCE 0.180" in frame2
+        assert "分阶段 KL" in frame2
+        assert "Actor" in frame2 and "Critic" in frame2
+        assert "组内标准差" not in frame2
+        assert "后继" not in frame2
+
+    # 2. Verify RunCache ingests the same real events cleanly without duplicate objectives or fake 0 successor loss.
+    events_path = tmp_path / "distill-live" / "events.jsonl"
+    _write_events(events_path, [started_event, round1_event, round2_event, completed_event])
+    cache = RunCache(run_id="distill-live", path=events_path)
+    assert cache.refresh()
+    series = cache.series_payload(max_points=None)
+    metrics = series["round_metrics"]
+    assert metrics["distill/policy_kl"] == [pytest.approx(0.52), pytest.approx(0.21)]
+    assert metrics["distill/critic_bce"] == [pytest.approx(0.41), pytest.approx(0.18)]
+    assert metrics["distill/combat_policy_kl"] == [pytest.approx(0.48), pytest.approx(0.19)]
+    assert metrics["distill/between_combat_policy_kl"] == [pytest.approx(0.59), pytest.approx(0.25)]
+    assert metrics["distill/aligned_critic_heads"] == [3.0, 3.0]
+    assert metrics["distill/phase"] == [0.0, 1.0]
+    assert metrics["opt/actor_gradient_norm"] == [pytest.approx(1.4), pytest.approx(0.95)]
+    assert metrics["opt/critic_gradient_norm"] == [pytest.approx(1.1), pytest.approx(0.72)]
+    assert metrics["signal/combat_entropy"] == [pytest.approx(0.61), pytest.approx(0.55)]
+    assert metrics["opt/loss"] == [pytest.approx(0.93), pytest.approx(0.39)]
+
+    # Must NOT have duplicate RL loss aliases, fake 0.0 successor loss, or fake RL advantage/clip series.
+    for forbidden in (
+        "opt/policy_loss",
+        "opt/difference_loss",
+        "critic/value_loss",
+        "opt/approx_kl",
+        "opt/clip_fraction",
+        "signal/mean_abs_advantage",
+        "signal/nonzero_advantage_fraction",
+    ):
+        assert forbidden not in metrics, f"Distillation RunCache should not contain {forbidden}"
+
+    kpi = series["kpi"]
+    assert kpi["difference_loss"] is None
+    assert kpi["distill_policy_kl"] == pytest.approx(0.21)
+    assert kpi["distill_critic_bce"] == pytest.approx(0.18)

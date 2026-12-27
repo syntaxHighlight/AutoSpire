@@ -9,7 +9,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from math import isfinite
@@ -23,12 +23,11 @@ import torch
 import torch.nn.functional as F
 from numpy.typing import NDArray
 
-from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, ModelConfig, TrainingConfig, read_config
+from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs, CriticUnknownRooms
-from autospire.engine import EngineOptions
+from autospire.engine import EngineOptions, critic_move_vocabulary
 from autospire.engine.native_frame import _OPERATIONS as _NATIVE_OPS
 from autospire.engine.native_frame import _ROLES as _NATIVE_ROLES
-from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
 from autospire.engine.training_vocabulary import (
     checkpoint_vocabulary_metadata,
     numeric_symbol_ids,
@@ -49,6 +48,7 @@ from autospire.representation.packing import (
 from autospire.representation.planning import add_critic_columns
 from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
 from autospire.representation.routes import _EMPTY_OPERANDS, ActionRoutes, OperandRoutes
+from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.rollouts.recipe_collection import RecipeCollector, RecipeGroupResult, recipe_vocabulary
 from autospire.torch_model.action_head import PackedActionScores, score_packed_with_heads
@@ -97,13 +97,12 @@ from autospire.training.online_runtime import (
 )
 from autospire.training.optimizing import (
     MoonlightOptimizer,
-    expert_key_for_parameter,
     make_optimizer,
     optimizer_learning_rates,
 )
 from autospire.training.publication import CheckpointMirror, CheckpointPublisher, TrainingState
 from autospire.training.rloo_math import RLOOError, TrainingLossRequest
-from autospire.training.rloo_update import _clip_gradients, _publish_update, _zero_all_grads
+from autospire.training.rloo_update import GradientStepStats, _zero_all_grads, commit_gradient_step
 from kernels.torch_device import DeviceExecutor, default_device, to_device
 
 __all__ = [
@@ -119,6 +118,7 @@ __all__ = [
 
 DEFAULT_TEACHER_ROLLOUT_ROUNDS = 32
 _GC_INTERVAL = 64
+_MISSING_MOVE = -1
 
 
 def _resolve_teacher_symbols(
@@ -163,6 +163,7 @@ def _resolve_teacher_moves(
     *,
     teacher_move_count: int,
     student_moves: Sequence[str],
+    student_move_id: str | None = None,
 ) -> tuple[str, ...]:
     raw_moves = metadata.vocabulary.get("moves")
     if isinstance(raw_moves, list) and all(isinstance(mv, str) for mv in raw_moves):
@@ -172,7 +173,11 @@ def _resolve_teacher_moves(
                 f"critic.enemy_move.weight rows ({teacher_move_count})"
             )
         return tuple(cast(list[str], raw_moves))
-    if len(student_moves) == teacher_move_count:
+    if (
+        student_move_id is not None
+        and metadata.vocabulary.get("criticMoveVocabularyID") == student_move_id
+        and len(student_moves) == teacher_move_count
+    ):
         return tuple(student_moves)
     raise CheckpointError(
         f"Teacher checkpoint critic move vocabulary mismatch without embedded 'moves': {metadata.directory}"
@@ -248,10 +253,19 @@ class FrozenTeacher:
             student_syms = tuple(f"sym:{i}" for i in range(1, student_vocabulary.table_size))
 
         student_moves = student_vocabulary.message.moves
-        if not student_moves and student_critic_move_count is not None:
-            student_moves = tuple(f"move:{i}" for i in range(student_critic_move_count))
+        if not student_moves:
+            raise CheckpointError("Student vocabulary is missing critic move symbols")
+        if student_critic_move_count is not None and len(student_moves) != student_critic_move_count:
+            raise CheckpointError(
+                f"Student critic move count ({len(student_moves)}) does not match "
+                f"bound critic move count ({student_critic_move_count})"
+            )
+        student_move_id, _ = critic_move_vocabulary(student_vocabulary)
         teacher_moves = _resolve_teacher_moves(
-            metadata, teacher_move_count=teacher_move_count, student_moves=student_moves,
+            metadata,
+            teacher_move_count=teacher_move_count,
+            student_moves=student_moves,
+            student_move_id=student_move_id,
         )
 
         teacher_sym_index = {sym: idx for idx, sym in enumerate(teacher_symbols, start=1)}
@@ -264,9 +278,11 @@ class FrozenTeacher:
         symbols_identity = teacher_symbols == student_syms
 
         teacher_move_index = {mv: idx for idx, mv in enumerate(teacher_moves)}
-        move_map = np.zeros(max(1, len(student_moves)), dtype=np.int64)
+        move_map = np.full(len(student_moves), _MISSING_MOVE, dtype=np.int64)
         for s_idx, mv in enumerate(student_moves):
-            move_map[s_idx] = teacher_move_index.get(mv, 0)
+            t_idx = teacher_move_index.get(mv)
+            if t_idx is not None:
+                move_map[s_idx] = t_idx
         move_map.setflags(write=False)
         moves_identity = teacher_moves == tuple(student_moves)
 
@@ -436,8 +452,18 @@ class FrozenTeacher:
 
         moves = entry.enemy_moves
         if moves is not None and not self.moves_identity and moves.move_index.size:
-            mapped_moves = self.move_map[moves.move_index].astype(np.uint32, copy=False)
-            moves = CriticEnemyMoves(moves.enemy_row, mapped_moves)
+            raw_idx = moves.move_index.astype(np.int64, copy=False)
+            in_bounds = (raw_idx >= 0) & (raw_idx < self.move_map.size)
+            safe_idx = np.where(in_bounds, raw_idx, 0)
+            mapped = np.where(in_bounds, self.move_map[safe_idx], _MISSING_MOVE)
+            keep = mapped >= 0
+            if bool(keep.all()):
+                moves = CriticEnemyMoves(moves.enemy_row, mapped.astype(np.uint32, copy=False))
+            else:
+                moves = CriticEnemyMoves(
+                    moves.enemy_row[keep],
+                    mapped[keep].astype(np.uint32, copy=False),
+                )
 
         rooms = entry.unknown_rooms
         if rooms is not None:
@@ -630,13 +656,6 @@ class FrozenTeacher:
         return teacher_log_probs, root_starts, teacher_q_probs
 
 
-class _SceneDepthProxy:
-    __slots__ = ("noncombat_map_depth",)
-
-    def __init__(self, noncombat_map_depth: int) -> None:
-        self.noncombat_map_depth = noncombat_map_depth
-
-
 class TeacherRolloutActor:
     """Native rollout driver using a frozen cross-vocabulary teacher for Phase 1 trajectory collection."""
 
@@ -648,15 +667,14 @@ class TeacherRolloutActor:
         width: int,
         wait_seconds: float,
         work_limit: int,
-        student_noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
+        model: RecipePolicy | None = None,
         min_batch: int = 48,
         greedy: bool = False,
     ) -> None:
         self.teacher = teacher
-        self.model = _SceneDepthProxy(student_noncombat_map_depth)
+        self.model = model
         self._executor = executor
         self._width = max(1, width)
-        self._producers = self._width
         self._min_batch = max(1, min_batch)
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
@@ -679,10 +697,6 @@ class TeacherRolloutActor:
 
     def set_width(self, width: int) -> None:
         self._width = max(1, width)
-        self._producers = self._width
-
-    def set_producers(self, producers: int) -> None:
-        self._producers = max(1, producers)
 
     def set_greedy(self, greedy: bool) -> None:
         self._greedy = bool(greedy)
@@ -719,29 +733,22 @@ class TeacherRolloutActor:
         read_logps: bool,
     ) -> tuple[list[int], list[float] | None]:
         started = perf_counter()
-        raw_items = batch_obj.to_eager_inputs()
         teacher_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
 
-        for (
-            slot, _run_id, character, _policy_seed, draw_key_val, visible_key,
-            _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
-        ) in raw_items:
-            frame = BorrowedFrame(py_frame)
-            decision = frame.decision(f"native:{slot}:{visible_key}")
-            layout = scene_layout_from_native(frame, py_layout, scene_depth)
+        for item in unpack_native_eager_batch(batch_obj, scene_depth=scene_depth):
             student_prepared = prepare_decision(
-                decision,
+                item.decision,
                 operation_ids=_NATIVE_OPS,
                 role_ids=_NATIVE_ROLES,
-                layout=layout,
+                layout=item.layout,
                 noncombat_map_depth=scene_depth,
-                character=character,
+                character=item.character,
             )
             projected = self.teacher.project_prepared(student_prepared)
             self.teacher.teacher.scene_encoder.precompile(projected.encoding)
             teacher_items.append(projected)
-            draw_keys_list.append(int(draw_key_val))
+            draw_keys_list.append(item.draw_key)
 
         packed = self.teacher.teacher.prepare_root_batch(teacher_items, draw_keys_list, resident=False)
         prepare_elapsed = perf_counter() - started
@@ -842,22 +849,15 @@ class DistillMetrics:
     def to_json(self) -> JSONObject:
         return {
             "loss": self.loss,
-            "policy_loss": self.policy_kl,
-            "difference_loss": 0.0,
-            "critic_value_loss": self.critic_bce,
             "distill_policy_kl": self.policy_kl,
             "distill_critic_bce": self.critic_bce,
             "distill_combat_policy_kl": self.combat_policy_kl,
             "distill_between_combat_policy_kl": self.between_combat_policy_kl,
             "distill_aligned_critic_heads": self.aligned_critic_heads,
             "policy_decision_count": self.policy_decision_count,
-            "policy_objective_decision_count": self.policy_decision_count,
             "critic_decisions": self.critic_decisions,
             "did_update": self.did_update,
             "device_batch_count": self.device_batch_count,
-            "mean_abs_advantage": None,
-            "nonzero_advantage_fraction": None,
-            "credit_diagnostics": {},
             "actor_gradient_norm": self.actor_gradient_norm,
             "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
             "critic_gradient_norm": self.critic_gradient_norm,
@@ -885,11 +885,11 @@ def _plan_distill_batches(
     episodes: Sequence[DistillEpisode],
     *,
     budget_bytes: int,
-) -> tuple[list[_DistillBatch], tuple[float, float], tuple[tuple[float, float], ...], int, int]:
+) -> tuple[list[_DistillBatch], tuple[float, float], int, int]:
     """Plan memory-safe distillation microbatches and round-level policy/critic normalizers."""
     valid_episodes = [ep for ep in episodes if ep.steps]
     if not valid_episodes:
-        return [], (0.0, 0.0), (), 0, 0
+        return [], (0.0, 0.0), 0, 0
 
     all_steps: list[RecipeStep] = []
     ep_indices: list[int] = []
@@ -946,6 +946,7 @@ def _plan_distill_batches(
         add_critic_columns(shapes, private_counts, has_critic_arr, forced)
 
     # Group by critic presence so every microbatch has uniform critic_inputs availability.
+    active_indices = np.flatnonzero(choices_arr | has_critic_arr)
     batches: list[_DistillBatch] = []
     for want_critic in (True, False):
         group_indices = np.flatnonzero((has_critic_arr == want_critic) & (choices_arr | has_critic_arr))
@@ -960,14 +961,19 @@ def _plan_distill_batches(
             sub_shapes = shapes.take(sub, axis=1)
             cuts = memory.plan_scenes(sub_shapes, resident_bytes=0, budget_bytes=budget_bytes)
             if cuts is None:
-                # Fall back to single-step microbatches if budget is tight.
-                cut_ranges = [(i, i + 1) for i in range(sub.size)]
-            else:
-                cut_ranges = []
-                offset = 0
-                for cut in cuts:
-                    cut_ranges.append((offset, cut.stop))
-                    offset = cut.stop
+                active_shapes = shapes.take(active_indices, axis=1)
+                min_required = int(
+                    memory.step_base + np.ceil(memory._joint_workspace(active_shapes)).astype(np.int64).max()
+                )
+                raise RLOOError(
+                    f"Distillation training memory budget {budget_bytes} bytes cannot fit a single-step "
+                    f"microbatch (minimum required: {min_required} bytes)"
+                )
+            cut_ranges: list[tuple[int, int]] = []
+            offset = 0
+            for cut in cuts:
+                cut_ranges.append((offset, cut.stop))
+                offset = cut.stop
             for start, stop in cut_ranges:
                 sel = sub[start:stop].tolist()
                 batch_steps = tuple(all_steps[i] for i in sel)
@@ -1006,7 +1012,6 @@ def _plan_distill_batches(
     return (
         batches,
         (float(combat_choices), float(between_choices)),
-        (),
         combat_choices + between_choices,
         critic_decisions,
     )
@@ -1016,8 +1021,15 @@ def _critic_distill_masks(
     acts: NDArray[np.int64],
     dual_boss: NDArray[np.bool_],
     aligned_heads: int,
+    *,
+    mask_dual_boss_q3: bool | None = None,
 ) -> NDArray[np.bool_]:
-    """Strict per-act conditional masks for critic soft-BCE distillation (never supervises A0-A9 q4)."""
+    """Strict per-act conditional masks for critic soft-BCE distillation.
+
+    When a 3-head teacher (q3 = final victory) supervises a 4-head student (q3 = Act 3
+    first boss) on an A10 (`dual_boss=True`) step, mask out q3 as well as q4 to avoid
+    cross-event supervision.
+    """
     n = acts.shape[0]
     masks = np.zeros((n, aligned_heads), dtype=np.bool_)
     if aligned_heads >= 1:
@@ -1025,7 +1037,8 @@ def _critic_distill_masks(
     if aligned_heads >= 2:
         masks[:, 1] = acts <= 1
     if aligned_heads >= 3:
-        masks[:, 2] = acts <= 2
+        mask_q3 = (aligned_heads == 3) if mask_dual_boss_q3 is None else mask_dual_boss_q3
+        masks[:, 2] = (acts <= 2) & ~dual_boss if mask_q3 else (acts <= 2)
     if aligned_heads >= 4:
         masks[:, 3] = dual_boss
     return masks
@@ -1034,13 +1047,17 @@ def _critic_distill_masks(
 def _compute_critic_head_scales(
     batches: Sequence[_DistillBatch],
     aligned_heads: int,
+    *,
+    mask_dual_boss_q3: bool | None = None,
 ) -> tuple[tuple[float, float], ...]:
     combat_counts = [0] * aligned_heads
     between_counts = [0] * aligned_heads
     for batch in batches:
         if batch.critic_inputs is None:
             continue
-        masks = _critic_distill_masks(batch.acts, batch.dual_boss, aligned_heads)
+        masks = _critic_distill_masks(
+            batch.acts, batch.dual_boss, aligned_heads, mask_dual_boss_q3=mask_dual_boss_q3,
+        )
         for h in range(aligned_heads):
             m = masks[:, h]
             combat_counts[h] += int(np.count_nonzero(m & batch.in_combat))
@@ -1123,7 +1140,8 @@ def train_distill_step(
         student.refresh_training_weights()
 
     aligned_heads = min(teacher.act_boss_heads, student.critic.act_boss_heads)
-    batches, (combat_choices, between_choices), _, policy_decisions, critic_decisions = _plan_distill_batches(
+    mask_dual_boss_q3 = teacher.act_boss_heads != student.critic.act_boss_heads
+    batches, (combat_choices, between_choices), policy_decisions, critic_decisions = _plan_distill_batches(
         student, episodes, budget_bytes=training_memory_budget_bytes,
     )
     if not batches or (policy_decisions == 0 and critic_decisions == 0):
@@ -1152,7 +1170,7 @@ def train_distill_step(
     else:
         combat_policy_scale = between_policy_scale = 0.0
 
-    head_scales = _compute_critic_head_scales(batches, aligned_heads)
+    head_scales = _compute_critic_head_scales(batches, aligned_heads, mask_dual_boss_q3=mask_dual_boss_q3)
     device = student.device
     zero = torch.zeros((), dtype=torch.float32, device=device)
 
@@ -1224,7 +1242,9 @@ def train_distill_step(
 
             batch_critic_loss = zero
             if batch.critic_inputs is not None and critic_logits is not None and teacher_q_probs is not None:
-                masks_np = _critic_distill_masks(batch.acts, batch.dual_boss, aligned_heads)
+                masks_np = _critic_distill_masks(
+                    batch.acts, batch.dual_boss, aligned_heads, mask_dual_boss_q3=mask_dual_boss_q3,
+                )
                 masks_t = to_device(masks_np.astype(np.float32), device)
                 combat_c = to_device(batch.in_combat.astype(np.float32), device)
                 between_c = 1.0 - combat_c
@@ -1250,30 +1270,16 @@ def train_distill_step(
                 has_signal_grad = True
 
         has_grads = has_signal_grad and any(p.grad is not None for p in student.parameters())
-        actor_norm: float | None = None
-        actor_scale: float | None = None
-        critic_norm: float | None = None
-        critic_scale: float | None = None
+        grad_stats: GradientStepStats | None = None
         if has_grads:
-            actor_grads: list[torch.Tensor] = []
-            critic_grads: list[torch.Tensor] = []
-            all_params: list[torch.nn.Parameter] = []
-            missing: list[torch.nn.Parameter] = []
-            for name, param in student.named_parameters():
-                all_params.append(param)
-                if param.grad is not None:
-                    (critic_grads if name.startswith("critic.") else actor_grads).append(param.grad)
-                elif (
-                    param.requires_grad
-                    and expert_key_for_parameter(name) is None
-                    and not (name.startswith("successor_head.") or name == "removed")
-                ):
-                    missing.append(param)
-            actor_norm, actor_scale = _clip_gradients(actor_grads, max_grad_norm, debug_validation)
-            critic_norm, critic_scale = _clip_gradients(critic_grads, critic_max_grad_norm, debug_validation)
-            for param in missing:
-                param.grad = torch.zeros_like(param)
-            _publish_update(student, optimizer, debug_validation=debug_validation, params=all_params)
+            grad_stats = commit_gradient_step(
+                student,
+                optimizer,
+                max_grad_norm=max_grad_norm,
+                critic_max_grad_norm=critic_max_grad_norm,
+                include_successor=False,
+                debug_validation=debug_validation,
+            )
     finally:
         _zero_all_grads(student, optimizer)
 
@@ -1290,10 +1296,10 @@ def train_distill_step(
         critic_decisions=critic_decisions,
         did_update=has_grads,
         device_batch_count=len(batches),
-        actor_gradient_norm=actor_norm,
-        actor_gradient_clip_scale=actor_scale,
-        critic_gradient_norm=critic_norm,
-        critic_gradient_clip_scale=critic_scale,
+        actor_gradient_norm=None if grad_stats is None else grad_stats.actor_gradient_norm,
+        actor_gradient_clip_scale=None if grad_stats is None else grad_stats.actor_gradient_clip_scale,
+        critic_gradient_norm=None if grad_stats is None else grad_stats.critic_gradient_norm,
+        critic_gradient_clip_scale=None if grad_stats is None else grad_stats.critic_gradient_clip_scale,
         combat_entropy=combat_ent_sum / combat_choices if combat_choices > 0 else None,
         between_combat_entropy=between_ent_sum / between_choices if between_choices > 0 else None,
         combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,
@@ -1538,7 +1544,7 @@ async def distill_configured_online(
                 width=min(target_width, concurrency),
                 wait_seconds=configuration.rollout.wait_seconds,
                 work_limit=configuration.rollout.work_limit,
-                student_noncombat_map_depth=model_config.noncombat_map_depth,
+                model=model,
             )
 
             async with actor_context as actor, _round_gc() as collect_between_rounds:
@@ -1635,11 +1641,145 @@ async def distill_configured_online(
                         raise
                     await publisher.publish_if_due(training_state, final=completed == rounds, promoted=promoted)
 
+                async def seal_graphs() -> None:
+                    def seal() -> torch.cuda.Event | None:
+                        actor.model.scene.seal_cuda_graphs()
+                        return torch.cuda.current_stream().record_event() if learner.stream is not None else None
+
+                    sealed = await actor.run(seal)
+                    if sealed is not None:
+                        assert learner.stream is not None
+                        learner.stream.wait_event(sealed)
+
                 process_peak = memory_peak()
                 opening_length_ema: dict[tuple[str, int], float] = {}
                 cpu_sampler = CpuUtilizationSampler()
                 last_commit = perf_counter()
                 cpu_sampler.sample()
+                committing: asyncio.Task[TrainingState] | None = None
+
+                async def commit_round(
+                    round_index: int,
+                    state: TrainingState,
+                    *,
+                    distill_phase: str,
+                    behavior_policy_id: str,
+                    behavior_updates: int,
+                    round_perm: torch.Tensor,
+                    round_started: float,
+                    attempt: Path,
+                    summary: JSONObject,
+                    observations: list[Any],
+                    distill_episodes: list[DistillEpisode],
+                ) -> TrainingState:
+                    nonlocal last_commit, process_peak
+                    emit({
+                        "type": "rloo_update_started",
+                        "round": round_index,
+                        "distill_phase": distill_phase,
+                        "valid_runs": summary["valid_runs"],
+                        "mean_native_progress": summary["mean_native_progress"],
+                        "mean_return": summary["mean_return"],
+                    })
+
+                    def _run_distill_update() -> tuple[DistillMetrics, float, JSONObject, TrainingState]:
+                        update_started = perf_counter()
+                        model.scene_encoder.set_owner_tag_perm(round_perm)
+                        distill_metrics = train_distill_step(
+                            model,
+                            frozen_teacher,
+                            optimizer,
+                            distill_episodes,
+                            combat_policy_share=options.combat_policy_share,
+                            critic_trunk_grad_scale=options.critic_trunk_grad_scale,
+                            max_grad_norm=options.max_grad_norm,
+                            critic_max_grad_norm=options.critic_max_grad_norm,
+                            training_memory_budget_bytes=memory_budget_mib * _MIB,
+                            debug_validation=debug_validation,
+                        )
+                        rates = optimizer_learning_rates(optimizer) if distill_metrics.did_update else {}
+                        next_updates = state.version.optimizer_updates + int(distill_metrics.did_update)
+                        next_policy_id = (
+                            policy_id(next_updates)
+                            if distill_metrics.did_update
+                            else state.version.policy_id
+                        )
+                        updated_state = replace(
+                            state,
+                            version=PolicyVersion(round_index, next_updates, next_policy_id),
+                            curriculum=state.curriculum.observe(observations),
+                            ready=learner.ready(),
+                            evaluation_receipts=None,
+                        )
+                        return distill_metrics, perf_counter() - update_started, rates, updated_state
+
+                    distill_metrics, update_seconds, rates, updated = await run_learner(_run_distill_update)
+                    summary.update(distill_metrics.to_json())
+                    summary["update_seconds"] = update_seconds
+                    summary.update(rates)
+                    if gpu_snapshot is not None:
+                        summary["gpu"] = gpu_snapshot()
+                    cpu_util = cpu_sampler.sample()
+                    if cpu_util is not None:
+                        summary["cpu_utilization"] = cpu_util
+
+                    metrics_path = attempt / "metrics.json"
+                    write_evidence(metrics_path, {
+                        "round": round_index,
+                        "distillPhase": distill_phase,
+                        "behaviorPolicyID": behavior_policy_id,
+                        "eligibleGroups": summary["eligible_groups"],
+                        "behaviorOptimizerUpdates": behavior_updates,
+                        "learnerOptimizerUpdatesBefore": state.version.optimizer_updates,
+                        "captureAndQualificationWallSeconds": summary["capture_seconds"],
+                        "updateWallSeconds": update_seconds,
+                        "trainingMemoryBudgetMiB": memory_budget_mib,
+                        "summary": summary,
+                    })
+
+                    saved, checkpoint_seconds = None, 0.0
+                    if not _evaluation_due(configuration, round_index):
+                        saved, checkpoint_seconds = await publisher.publish_if_due(
+                            updated, final=round_index == rounds,
+                        )
+
+                    committed = perf_counter()
+                    elapsed = committed - round_started
+                    interval = committed - last_commit
+                    last_commit = committed
+                    round_peak = memory_peak()
+                    process_peak = max(process_peak, round_peak)
+                    reset_memory_peak()
+                    decisions = distill_metrics.policy_decision_count if distill_metrics.did_update else 0
+                    emit({
+                        "type": "rloo_round_committed",
+                        "round": round_index,
+                        "checkpoint": str(saved) if saved else None,
+                        "policy_id": updated.version.policy_id,
+                        "eligible_groups": summary["eligible_groups"],
+                        "behavior_policy_id": behavior_policy_id,
+                        "behavior_optimizer_updates": behavior_updates,
+                        "optimizer_updates": updated.version.optimizer_updates,
+                        "commit_interval_seconds": interval,
+                        "committed_policy_decisions": decisions,
+                        "committed_policy_decisions_per_second": decisions / interval if interval > 0 else 0.0,
+                        "round_wall_seconds": elapsed,
+                        "checkpoint_wall_seconds": checkpoint_seconds,
+                        "elapsed_seconds": committed - started,
+                        "round_peak_device_active_bytes": round_peak,
+                        "peak_device_active_bytes": process_peak,
+                        "device_active_bytes": memory_active(),
+                        "device_cache_bytes": memory_cache(),
+                        "metrics": str(metrics_path),
+                        "summary": summary,
+                    })
+                    return updated
+
+                async def drain_commit() -> None:
+                    nonlocal committing, training_state
+                    if committing is not None:
+                        training_state = await asyncio.shield(committing)
+                        committing = None
 
                 try:
                     for round_index in range(1, rounds + 1):
@@ -1738,116 +1878,27 @@ async def distill_configured_online(
                         summary["capture_seconds"] = qual_ready - round_started
                         summary["distill_phase"] = distill_phase
 
-                        emit({
-                            "type": "rloo_update_started",
-                            "round": round_index,
-                            "distill_phase": distill_phase,
-                            "valid_runs": summary["valid_runs"],
-                            "mean_native_progress": summary["mean_native_progress"],
-                            "mean_return": summary["mean_return"],
-                        })
-
-                        def _run_distill_update(
-                            eps: list[DistillEpisode] = distill_episodes,
-                            perm: torch.Tensor = round_perm,
-                        ) -> tuple[DistillMetrics, float, JSONObject]:
-                            update_started = perf_counter()
-                            model.scene_encoder.set_owner_tag_perm(perm)
-                            distill_metrics = train_distill_step(
-                                model,
-                                frozen_teacher,
-                                optimizer,
-                                eps,
-                                combat_policy_share=options.combat_policy_share,
-                                critic_trunk_grad_scale=options.critic_trunk_grad_scale,
-                                max_grad_norm=options.max_grad_norm,
-                                critic_max_grad_norm=options.critic_max_grad_norm,
-                                training_memory_budget_bytes=memory_budget_mib * _MIB,
-                                debug_validation=debug_validation,
-                            )
-                            rates = optimizer_learning_rates(optimizer) if distill_metrics.did_update else {}
-                            return distill_metrics, perf_counter() - update_started, rates
-
-                        distill_metrics, update_seconds, rates = await run_learner(_run_distill_update)
-                        summary.update(distill_metrics.to_json())
-                        summary["update_seconds"] = update_seconds
-                        summary.update(rates)
-                        if gpu_snapshot is not None:
-                            summary["gpu"] = gpu_snapshot()
-                        cpu_util = cpu_sampler.sample()
-                        if cpu_util is not None:
-                            summary["cpu_utilization"] = cpu_util
-
-                        metrics_path = attempt / "metrics.json"
-                        write_evidence(metrics_path, {
-                            "round": round_index,
-                            "distillPhase": distill_phase,
-                            "behaviorPolicyID": behavior_policy_id,
-                            "eligibleGroups": summary["eligible_groups"],
-                            "behaviorOptimizerUpdates": behavior_updates,
-                            "learnerOptimizerUpdatesBefore": training_state.version.optimizer_updates,
-                            "captureAndQualificationWallSeconds": summary["capture_seconds"],
-                            "updateWallSeconds": update_seconds,
-                            "trainingMemoryBudgetMiB": memory_budget_mib,
-                            "summary": summary,
-                        })
-
-                        next_updates = training_state.version.optimizer_updates + int(distill_metrics.did_update)
-                        next_policy_id = (
-                            policy_id(next_updates)
-                            if distill_metrics.did_update
-                            else training_state.version.policy_id
-                        )
-                        training_state = replace(
+                        committing = asyncio.create_task(commit_round(
+                            round_index,
                             training_state,
-                            version=PolicyVersion(round_index, next_updates, next_policy_id),
-                            curriculum=training_state.curriculum.observe(observations),
-                            ready=learner.ready(),
-                            evaluation_receipts=None,
-                        )
-
-                        saved, checkpoint_seconds = None, 0.0
-                        if not _evaluation_due(configuration, round_index):
-                            saved, checkpoint_seconds = await publisher.publish_if_due(
-                                training_state, final=round_index == rounds,
-                            )
-
-                        committed = perf_counter()
-                        elapsed = committed - round_started
-                        interval = committed - last_commit
-                        last_commit = committed
-                        round_peak = memory_peak()
-                        process_peak = max(process_peak, round_peak)
-                        reset_memory_peak()
-                        decisions = distill_metrics.policy_decision_count if distill_metrics.did_update else 0
-                        emit({
-                            "type": "rloo_round_committed",
-                            "round": round_index,
-                            "checkpoint": str(saved) if saved else None,
-                            "policy_id": training_state.version.policy_id,
-                            "eligible_groups": summary["eligible_groups"],
-                            "behavior_policy_id": behavior_policy_id,
-                            "behavior_optimizer_updates": behavior_updates,
-                            "optimizer_updates": training_state.version.optimizer_updates,
-                            "commit_interval_seconds": interval,
-                            "committed_policy_decisions": decisions,
-                            "committed_policy_decisions_per_second": decisions / interval if interval > 0 else 0.0,
-                            "round_wall_seconds": elapsed,
-                            "checkpoint_wall_seconds": checkpoint_seconds,
-                            "elapsed_seconds": committed - started,
-                            "round_peak_device_active_bytes": round_peak,
-                            "peak_device_active_bytes": process_peak,
-                            "device_active_bytes": memory_active(),
-                            "device_cache_bytes": memory_cache(),
-                            "metrics": str(metrics_path),
-                            "summary": summary,
-                        })
-
+                            distill_phase=distill_phase,
+                            behavior_policy_id=behavior_policy_id,
+                            behavior_updates=behavior_updates,
+                            round_perm=round_perm,
+                            round_started=round_started,
+                            attempt=attempt,
+                            summary=summary,
+                            observations=observations,
+                            distill_episodes=distill_episodes,
+                        ))
                         del distill_episodes, collection
+                        await drain_commit()
+
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             gc.collect()
                         await evaluate()
 
+                    await drain_commit()
                     await evaluate()
                     emit({
                         "type": "rloo_completed",
@@ -1859,7 +1910,15 @@ async def distill_configured_online(
                     })
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
+                    if committing is not None:
+                        # A learner thread can still mutate the optimizer after cancellation.
+                        training_state = await committing
+                        committing = None
+                    await seal_graphs()
                     await publisher.publish(training_state, "interrupt")
                     raise
                 finally:
+                    if committing is not None:
+                        with suppress(BaseException):
+                            await committing
                     await publisher.close()

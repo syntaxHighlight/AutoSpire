@@ -635,6 +635,10 @@ class RunCache:
             "round_interval_s": _metric_at("sys/round_interval_s"),
             "elapsed_seconds": self.round_elapsed[idx] if idx < len(self.round_elapsed) else None,
         }
+        if (distill_kl := _metric_at("distill/policy_kl")) is not None:
+            self.latest_kpi["distill_policy_kl"] = distill_kl
+        if (distill_bce := _metric_at("distill/critic_bce")) is not None:
+            self.latest_kpi["distill_critic_bce"] = distill_bce
 
     @staticmethod
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
@@ -773,8 +777,15 @@ class RunCache:
             values["core/act1_boss_win_rate"] = boss / valid if boss is not None else None
             values["core/act2_boss_win_rate"] = boss2 / valid if boss2 is not None else None
 
+        is_distill = (
+            self.config.get("mode") == "distill"
+            or "distill_phase" in summary
+            or "distill_policy_kl" in summary
+        )
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
-            values[dst] = _finite(summary.get(src))
+            val = _finite(summary.get(src))
+            if not is_distill or val is not None:
+                values[dst] = val
         for src, dst in _DISTILL_FIELDS:
             if (distill_val := _finite(summary.get(src))) is not None:
                 values[dst] = distill_val
