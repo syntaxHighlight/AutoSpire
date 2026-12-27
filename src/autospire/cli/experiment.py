@@ -407,6 +407,72 @@ def _experiment(args: argparse.Namespace) -> None:
                         shutil.copyfile(directory / filename, archive / filename)
 
 
+def _run_export_bootstrap(args: argparse.Namespace) -> int:
+    from autospire.training.bootstrap_export import export_bootstrap_dataset
+    from autospire.training.checkpoint_store import open_readonly_checkpoint
+
+    require_free_threaded_runtime()
+    with ExitStack() as stack:
+        ctx = resolve_storage_backends(args.storage, None)
+        remote = ctx.archive_remote
+        teacher_source = str(args.teacher)
+        teacher_meta = stack.enter_context(open_readonly_checkpoint(
+            teacher_source,
+            remote=remote,
+            local_root=ctx.local_root,
+        ))
+        output_dir = (
+            args.output
+            if args.output is not None
+            else Path(".local/runs/bootstrap") / args.name
+        )
+        ascensions = tuple(range(args.min_ascension, args.max_ascension + 1))
+
+        def _report_progress(row: dict[str, Any]) -> None:
+            print(
+                f"[bootstrap] shard {row['shard']}/{row['total_shards']}: "
+                f"episodes={row['episodes']} (wins={row['victories']}), "
+                f"decisions={row['decisions']}, bytes={row['bytes']:,}, "
+                f"total_decisions={row['total_decisions']:,}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+        result = asyncio.run(export_bootstrap_dataset(
+            teacher_meta,
+            output_dir,
+            dataset_name=args.name,
+            teacher_source=teacher_source,
+            characters=tuple(args.character) if args.character else (
+                "Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool",
+            ),
+            ascensions=ascensions,
+            episodes_per_pair=args.episodes_per_pair,
+            shard_size=args.shard_size,
+            concurrency=args.concurrency,
+            batch_width=args.batch_width,
+            score_batch_size=args.score_batch_size,
+            seed_prefix=args.seed_prefix,
+            greedy=args.greedy,
+            s3_store=remote,
+            verify_first_shard=not args.no_verify,
+            progress_cb=_report_progress,
+        ))
+        emit({
+            "type": "bootstrap_exported",
+            "name": args.name,
+            "output_dir": str(result.output_dir),
+            "remote_target": result.remote_target,
+            "episodes": result.manifest.episodes,
+            "decisions": result.manifest.decisions,
+            "victories": result.victories,
+            "skipped_episodes": result.skipped_episodes,
+            "shards": len(result.manifest.shards),
+            "bytes": sum(s.bytes for s in result.manifest.shards),
+        })
+    return 0
+
+
 def _run_experiment(args: argparse.Namespace) -> int:
     require_free_threaded_runtime()
     _experiment(args)
@@ -470,3 +536,26 @@ def register(subparsers: Any) -> None:
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
     evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
     evaluate.add_argument("--greedy", action="store_true", help="choose the highest-probability action at each decision")
+
+    export_bs = subparsers.add_parser(
+        "export-bootstrap",
+        help="export architecture-agnostic offline soft-label bootstrap shards from a frozen teacher",
+        allow_abbrev=False,
+    )
+    export_bs.add_argument("name", help="bootstrap dataset name (written to .local/runs/bootstrap/<name> and s3 bootstrap/<name>)")
+    export_bs.add_argument("--teacher", type=str, required=True, help="frozen teacher path, round-N dir, or S3 experiment name")
+    export_bs.add_argument("--output", type=Path, help="override local output directory")
+    export_bs.add_argument("--character", action="append", help="repeat for specific characters (default: all 6)")
+    export_bs.add_argument("--min-ascension", type=int, choices=range(11), default=0)
+    export_bs.add_argument("--max-ascension", type=int, choices=range(10), default=9)
+    export_bs.add_argument("--episodes-per-pair", type=int, default=60, help="episodes per (character, ascension) pair (default: 60)")
+    export_bs.add_argument("--shard-size", type=int, default=256, help="episodes per shard (default: 256)")
+    export_bs.add_argument("--concurrency", type=int, default=128, help="concurrent Rust episodes (default: 128)")
+    export_bs.add_argument("--batch-width", type=int, default=64, help="teacher sampling batch width (default: 64)")
+    export_bs.add_argument("--score-batch-size", type=int, default=2048, help="decisions per teacher scoring batch (default: 2048)")
+    export_bs.add_argument("--seed-prefix", default="bootstrap-v1", help="deterministic seed prefix (default: bootstrap-v1)")
+    export_bs.add_argument("--greedy", action="store_true", help="sample teacher greedily instead of stochastically")
+    export_bs.add_argument("--no-verify", action="store_true", help="skip deterministic replay check on shard 0")
+    add_storage_option(export_bs)
+    add_device_options(export_bs)
+    export_bs.set_defaults(handler=_run_export_bootstrap)
