@@ -6,11 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+from numpy.typing import NDArray
+
 from autospire.critic_inputs import CriticInputs
 from autospire.engine.rollout import (
     BorrowedFrame,
     BorrowedTrajectory,
-    NativePairs,
     NativeRollout,
     decode_settled,
     scene_layout_from_native,
@@ -78,6 +80,10 @@ class _MaterializedSteps:
     critic_credit: list[CriticCreditStep] | None
 
 
+_EMPTY_U32: NDArray[np.uint32] = np.empty(0, dtype=np.uint32)
+_EMPTY_U32.flags.writeable = False
+
+
 def _build_recipe_targets(
     after_frame: BorrowedFrame,
     after_dec: DecisionRecipes,
@@ -86,18 +92,24 @@ def _build_recipe_targets(
     *,
     audit: bool,
 ) -> RecipeTargets:
+    if not audit:
+        col9 = after_frame.column(9)
+        removed = tuple(col9.tolist()) if col9.size else ()
+        column = after_frame.column(8)
+        if column.size:
+            return RecipeTargets(
+                column[::2], after_dec.entities, column[1::2], removed, _from_native=True,
+            )
+        return RecipeTargets(
+            _EMPTY_U32, after_dec.entities, _EMPTY_U32, removed, _from_native=True,
+        )
     proof = after_frame.continuity(before_rev, after_rev)
     pairs = proof.pairs
-    removed = proof.removed_rows
-    if not audit and isinstance(pairs, NativePairs):
-        return RecipeTargets(
-            pairs.first, after_dec.entities, pairs.second, removed, _from_native=True,
-        )
     return RecipeTargets(
         tuple(i for i, _ in pairs),
         after_dec.entities,
         tuple(j for _, j in pairs),
-        removed,
+        proof.removed_rows,
         _from_native=True,
     )
 

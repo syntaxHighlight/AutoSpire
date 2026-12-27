@@ -1291,9 +1291,11 @@ impl Rollout {
             if active_len > 0 {
                 let mut total_work = 0usize;
                 let mut emit_count = 0usize;
+                let mut hit_work_limit = false;
                 for &id in &state.ready {
                     let (w, _, _, _, _) = state.slots[id].work_estimate();
                     if emit_count > 0 && work_limit > 0 && total_work + w > work_limit {
+                        hit_work_limit = true;
                         break;
                     }
                     total_work += w;
@@ -1307,6 +1309,7 @@ impl Rollout {
                     .map_or(Duration::ZERO, |t| t.elapsed());
                 let should_emit = emit_count >= max_width
                     || emit_count >= min_batch
+                    || hit_work_limit
                     || (work_limit > 0 && total_work >= work_limit)
                     || state.running == 0
                     || oldest_elapsed >= wait;
@@ -1392,7 +1395,11 @@ impl Rollout {
 
             // 4. Wait on pool without busy-spinning.
             let limit = if active_len == 0 {
-                Wait::First
+                if state.leased > 0 {
+                    Wait::Timed(wait.min(Duration::from_micros(500)))
+                } else {
+                    Wait::First
+                }
             } else {
                 let oldest_elapsed = state.slots[state.ready[0]]
                     .ready_at
@@ -1413,6 +1420,12 @@ impl Rollout {
             if count > 0 {
                 unsafe { done_buf.set_len(count) };
                 state.accept(&mut done_buf)?;
+            } else if active_len == 0 && state.leased > 0 {
+                return Ok(TakeBatchOutput {
+                    batch: None,
+                    ended,
+                    done: state.stopped,
+                });
             } else if active_len > 0 {
                 // Timed out while waiting for more active items; next loop iteration will emit.
                 continue;
@@ -1642,5 +1655,155 @@ mod tests {
         let state = run.state.lock();
         assert_eq!(state.next, 1);
         assert_eq!(state.stats.submissions, 1);
+    }
+
+    fn default_test_vocab() -> Arc<Vocabulary> {
+        let fork_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("campaign").is_dir() && p.join("versions").is_dir())
+            .expect("spire-sim root containing campaign/ and versions/");
+        let (vocab, _summary) =
+            crate::training::schema::build_default_vocabulary(fork_dir, None, None)
+                .expect("default vocab");
+        Arc::new(vocab)
+    }
+
+    fn batched_start(character: &str, seed: &str, run_id: &str, group_slot: usize) -> BatchedStart {
+        BatchedStart {
+            character: character.to_string(),
+            seed: seed.to_string(),
+            ascension: 0,
+            run_id: run_id.to_string(),
+            group_slot,
+            policy_seed: 101 + group_slot as u64,
+            record_steps: false,
+            need_successor: false,
+        }
+    }
+
+    #[test]
+    fn take_batch_emits_prefix_immediately_when_next_ready_hits_work_limit() {
+        let vocab = default_test_vocab();
+        let starts = vec![
+            batched_start("Ironclad", "work-limit-0", "r0", 0),
+            batched_start("Silent", "work-limit-1", "r1", 1),
+        ];
+        let cfg = Config {
+            workers: 2,
+            capacity: 2,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 5000,
+            max_steps: 10,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+
+        // Drain both initial worker completions into `state.ready`.
+        let mut done_buf = Vec::<pool::Done>::with_capacity(2);
+        let pool = run.state.lock().pool.clone().unwrap();
+        while run.state.lock().ready.len() < 2 {
+            let count = unsafe { pool::take(&pool, done_buf.as_mut_ptr(), 2, Wait::First) };
+            assert!(count > 0);
+            unsafe { done_buf.set_len(count) };
+            run.state.lock().accept(&mut done_buf).unwrap();
+        }
+
+        let work_limit = {
+            let mut state = run.state.lock();
+            assert_eq!(state.ready.len(), 2);
+            let id0 = state.ready[0];
+            let id1 = state.ready[1];
+            let (w0, _, _, _, _) = state.slots[id0].work_estimate();
+            let (w1, _, _, _, _) = state.slots[id1].work_estimate();
+            assert!(w0 > 0 && w1 > 1, "expected positive work estimates: {w0}, {w1}");
+            // Keep oldest_elapsed fresh and simulate an in-flight worker so ONLY hit_work_limit triggers emission.
+            state.slots[id0].ready_at = Some(Instant::now());
+            state.running = 1;
+            w0 + w1 - 1
+        };
+
+        let started = Instant::now();
+        let out = run.take_batch(2, 2, work_limit, 5000).unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(!out.done);
+        let batch = out.batch.expect("expected immediate 1-item prefix emission");
+        assert_eq!(batch.items.len(), 1);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "hit_work_limit should emit immediately instead of waiting 5000ms (took {elapsed:?})"
+        );
+
+        run.state.lock().running = 0;
+        run.close();
+    }
+
+    #[test]
+    fn take_batch_returns_none_promptly_when_leased_and_worker_is_busy() {
+        let vocab = default_test_vocab();
+        let starts = vec![
+            batched_start("Ironclad", "leased-stall-0", "r0", 0),
+            batched_start("Silent", "leased-stall-1", "r1", 1),
+        ];
+        let cfg = Config {
+            workers: 1,
+            capacity: 2,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 5000,
+            max_steps: 10,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+
+        // Take both initial slots so both are leased.
+        let initial = run.take_batch(2, 2, 1 << 20, 5000).unwrap();
+        let batch = initial.batch.expect("expected initial 2-item batch");
+        assert_eq!(batch.items.len(), 2);
+
+        // Hold almost all frame budget so the submitted worker blocks inside Budget::reserve
+        // while slot 0 remains leased (`state.leased == 1`, `state.running == 1`, `active_len == 0`).
+        let cancel = AtomicBool::new(false);
+        let budget = run.state.lock().budget.clone();
+        let limit = run.state.lock().config.budget;
+        let held_charge = {
+            let live = run.state.lock().pool.as_ref().unwrap().live_bytes();
+            let remaining = limit.saturating_sub(live);
+            budget
+                .reserve(remaining, &cancel, Duration::ZERO)
+                .expect("should reserve remaining frame budget")
+        };
+
+        let slot1 = batch.items[1].slot;
+        let vkey1 = batch.items[1].visible_key;
+        run.submit_batch(
+            batch.rollout_id,
+            &[slot1],
+            &[vkey1],
+            &[0],
+            None,
+            &[None],
+        )
+        .unwrap();
+
+        assert_eq!(run.state.lock().leased, 1);
+        assert_eq!(run.state.lock().running, 1);
+
+        let started = Instant::now();
+        let out = run.take_batch(2, 1, 1 << 20, 5000).unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(out.batch.is_none());
+        assert!(!out.done);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "leased take_batch should return promptly via bounded 500us wait (took {elapsed:?})"
+        );
+
+        drop(held_charge);
+        run.close();
     }
 }

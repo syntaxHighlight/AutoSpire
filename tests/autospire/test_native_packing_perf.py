@@ -260,6 +260,139 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
             None, False, plain_views, 8,
         )
         assert ok_plain is True
+
+        # Compact gather sub-bucket (views[5].len() < batch * 64) rejects overflow BEFORE packing scene/actions.
+        compact_views = [v.copy() for v in views]
+        compact_views[5] = np.empty(8, np.int32)
+        compact_views[6] = np.empty(8, np.int32)
+        compact_views[8] = np.empty(8, np.int32)
+        compact_views[3].fill(-77)
+        compact_views[10].fill(-88)
+        ok_compact = batch2.pack_static_into(
+            b, model._entity_offset,
+            (
+                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
+                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
+            ),
+            (act_spec.action_cap, act_spec.operand_cap),
+            char_index, False, compact_views, 10,
+        )
+        assert ok_compact is False
+        assert int(compact_views[3][0]) == -77 and int(compact_views[10][0]) == -88
+    finally:
+        run.close()
+
+
+def test_pack_static_into_secondary_sorts_by_character_and_scene_kind() -> None:
+    from autospire.torch_model.scene_encoder import default_scene_bucket
+    from autospire.torch_model.static_actions import default_action_bucket
+
+    vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
+    model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    run = NativeRollout.new_batched(
+        vocab,
+        [
+            ("Ironclad", "sort-scene-0", 0, "r0", 0, 101, False, False),
+            ("Ironclad", "sort-scene-1", 0, "r1", 1, 202, False, False),
+            ("Ironclad", "sort-scene-2", 0, "r2", 2, 303, False, False),
+            ("Ironclad", "sort-scene-3", 0, "r3", 3, 404, False, False),
+        ],
+        workers=2, capacity=4, privileged=False, max_steps=10, timeout_ms=5000,
+        scene_depth=model.noncombat_map_depth,
+    )
+    try:
+        # Advance all 4 from Neow (scene_kind=3), then advance slots 1 & 3 one extra step into combat (scene_kind=0)
+        # while slots 0 & 2 arrive at map (scene_kind=2), producing an unsorted same-character scene_kinds vector.
+        b0, _, _ = run.take_batch(4, 4, 65536, 500)
+        assert b0 is not None and len(b0) == 4
+        s0 = list(b0.slots)
+        k0 = list(b0.visible_keys)
+        odd_idx = [i for i in range(4) if i % 2 == 1]
+        even_idx = [i for i in range(4) if i % 2 == 0]
+        run._raw.submit_batch(
+            b0.rollout_id,
+            [s0[i] for i in odd_idx],
+            [k0[i] for i in odd_idx],
+            [0, 0],
+            None,
+            [None, None],
+        )
+        b_odd, _, _ = run.take_batch(2, 2, 65536, 500)
+        assert b_odd is not None and len(b_odd) == 2
+        run.submit_batch(b_odd, [0, 0], None, None)
+        run._raw.submit_batch(
+            b0.rollout_id,
+            [s0[i] for i in even_idx],
+            [k0[i] for i in even_idx],
+            [0, 0],
+            None,
+            [None, None],
+        )
+        mixed, _, _ = run.take_batch(4, 4, 65536, 500)
+        assert mixed is not None and len(mixed) == 4
+        scene_kinds = list(mixed.scene_kinds)
+        assert len(set(scene_kinds)) >= 2, f"expected mixed scene kinds, got {scene_kinds}"
+        # Ensure the raw order is not already sorted by scene_kind.
+        if scene_kinds == sorted(scene_kinds):
+            # Step the first half once more to invert if worker completion order happened to align.
+            s1 = list(mixed.slots)
+            k1 = list(mixed.visible_keys)
+            run._raw.submit_batch(mixed.rollout_id, s1[:2], k1[:2], [0, 0], None, [None, None])
+            b_half, _, _ = run.take_batch(2, 2, 65536, 500)
+            assert b_half is not None
+            run.submit_batch(b_half, [0, 0], None, None)
+            run._raw.submit_batch(mixed.rollout_id, s1[2:], k1[2:], [0, 0], None, [None, None])
+            mixed, _, _ = run.take_batch(4, 4, 65536, 500)
+            assert mixed is not None and len(mixed) == 4
+            scene_kinds = list(mixed.scene_kinds)
+
+        b = 4
+        rows = b * 96
+        scene_spec = default_scene_bucket(rows)
+        act_spec = default_action_bucket(b)
+        views = [
+            np.empty(b * 1536, np.int32),
+            np.empty(rows + 1, np.int32),
+            np.empty(b * 1536, np.float32),
+            np.empty(sum(_scene_bucket(rows).lengths), np.int32),
+            np.empty(sum(_scene_bucket(rows).sizes), np.float32),
+            np.empty(b * 64, np.int32),
+            np.empty(b * 64, np.int32),
+            np.empty(b + 1, np.int32),
+            np.empty(b * 64, np.int32),
+            np.empty(6, np.int32),
+            *[t.numpy() for t in (torch.empty(s, dtype=d) for s, d in static_actions_layout(b))],
+        ]
+        ok = mixed.pack_static_into(
+            b, model._entity_offset,
+            (
+                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
+                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
+            ),
+            (act_spec.action_cap, act_spec.operand_cap),
+            {"IRONCLAD": 0}, False, views, 10,
+        )
+        assert ok is True
+
+        token_counts = list(mixed.token_counts)
+        expected_order = sorted(range(4), key=lambda i: (0, scene_kinds[i]))
+        cu_seq = views[7]
+        assert np.diff(cu_seq[:5]).tolist() == [token_counts[i] + 1 for i in expected_order]
+
+        # Action starts remain in original slot order 0..4, NOT reordered.
+        action_starts = views[12]
+        assert np.diff(action_starts[:5]).tolist() == list(mixed.action_counts)
+
+        # Visible map stays in original slot order and points to each slot's packed span.
+        packed_spans: dict[int, tuple[int, int]] = {}
+        for packed_pos, orig_idx in enumerate(expected_order):
+            packed_spans[orig_idx] = (int(cu_seq[packed_pos]), int(cu_seq[packed_pos + 1]))
+        expected_visible: list[int] = []
+        for orig_idx in range(4):
+            st, sp = packed_spans[orig_idx]
+            expected_visible.extend(range(st, sp))
+        total_tok = int(cu_seq[4])
+        assert views[6][:total_tok].tolist() == expected_visible
     finally:
         run.close()
 

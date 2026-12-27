@@ -91,6 +91,36 @@ def test_training_without_successors_keeps_actions_continuity_and_critic(vocabul
         assert step.after_scene is following.scene
 
 
+def test_v3_empty_successor_columns_share_readonly_arrays_and_skip_continuity_wrappers(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    from autospire.engine.rollout import BorrowedFrame
+
+    def unexpected_continuity(*_args, **_kwargs):
+        pytest.fail("non-audit materialization must not allocate RecipeContinuity/NativePairs wrappers")
+
+    monkeypatch.setattr(BorrowedFrame, "continuity", unexpected_continuity)
+    attempt, _ = _capture(vocabulary, "v3-zero-alloc-empty", summary_only=False, audit=False)
+    episode = attempt.run
+    assert episode is not None
+    steps = episode.steps
+    assert len(steps) >= 2
+    shared = steps[0].visible_before_rows
+    assert shared.size == 0 and shared.dtype == np.int64 and not shared.flags.writeable
+    with pytest.raises(ValueError, match="read-only"):
+        shared[...] = 0
+    for step in steps:
+        assert step.visible_before_rows is shared
+        assert step.visible_target_rows is shared
+        assert step.visible_removed_rows is shared
+        if len(step.targets.before_rows) == 0:
+            assert step.targets.before_rows is native_steps._EMPTY_U32
+            assert step.targets.target_rows is native_steps._EMPTY_U32
+            assert not step.targets.before_rows.flags.writeable
+
+
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_audited_evaluation_requires_successors_and_checks_sampled_logps(
     vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, corrupt: bool,

@@ -42,6 +42,7 @@ use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1}
 use parking_lot::Mutex;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::PyTuple;
 use std::ffi::CString;
 use std::sync::Arc;
@@ -50,6 +51,26 @@ use std::time::Duration;
 const CRITIC_KIND_NORMAL: u32 = 1;
 const CRITIC_KIND_ELITE: u32 = 2;
 const CRITIC_KIND_EMPTY_DRAW: u32 = 5;
+
+fn empty_i64_array<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    static EMPTY_I64: PyOnceLock<Py<PyArray1<i64>>> = PyOnceLock::new();
+    let shared = EMPTY_I64.get_or_try_init(py, || -> PyResult<Py<PyArray1<i64>>> {
+        let arr = PyArray1::<i64>::from_slice(py, &[]);
+        arr.as_any().getattr("flags")?.setattr("writeable", false)?;
+        Ok(arr.unbind())
+    })?;
+    Ok(shared.bind(py).clone())
+}
+
+fn empty_u32_array<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyArray1<u32>>> {
+    static EMPTY_U32: PyOnceLock<Py<PyArray1<u32>>> = PyOnceLock::new();
+    let shared = EMPTY_U32.get_or_try_init(py, || -> PyResult<Py<PyArray1<u32>>> {
+        let arr = PyArray1::<u32>::from_slice(py, &[]);
+        arr.as_any().getattr("flags")?.setattr("writeable", false)?;
+        Ok(arr.unbind())
+    })?;
+    Ok(shared.bind(py).clone())
+}
 
 /// Construct a zero-copy read-only 1D NumPy view over `count` elements of type `T`
 /// starting at `address`, anchored to `owner` via `PyArray_SetBaseObject`.
@@ -463,18 +484,30 @@ impl PyFrame {
                 f.critic.as_ptr() as usize,
                 f.critic.len() * 4,
             ),
-            8 => borrow_1d_typed::<u32>(
-                py,
-                owner,
-                this.inner.pairs.as_ptr() as usize,
-                this.inner.pairs.len() * 2,
-            ),
-            9 => borrow_1d_typed::<u32>(
-                py,
-                owner,
-                this.inner.removed.as_ptr() as usize,
-                this.inner.removed.len(),
-            ),
+            8 => {
+                if this.inner.pairs.is_empty() {
+                    Ok(empty_u32_array(py)?.into_any())
+                } else {
+                    borrow_1d_typed::<u32>(
+                        py,
+                        owner,
+                        this.inner.pairs.as_ptr() as usize,
+                        this.inner.pairs.len() * 2,
+                    )
+                }
+            }
+            9 => {
+                if this.inner.removed.is_empty() {
+                    Ok(empty_u32_array(py)?.into_any())
+                } else {
+                    borrow_1d_typed::<u32>(
+                        py,
+                        owner,
+                        this.inner.removed.as_ptr() as usize,
+                        this.inner.removed.len(),
+                    )
+                }
+            }
             _ => Err(PyValueError::new_err("Column index out of range")),
         }
     }
@@ -962,12 +995,19 @@ fn decode_settled_native<'py>(
         None
     };
 
+    let to_i64_array = |rows: &[i64]| -> PyResult<Bound<'py, PyArray1<i64>>> {
+        if rows.is_empty() {
+            empty_i64_array(py)
+        } else {
+            Ok(PyArray1::from_slice(py, rows))
+        }
+    };
     let p = s.planning;
     Ok((
         after_scene,
-        s.visible_before_rows.clone().into_pyarray(py),
-        s.visible_target_rows.clone().into_pyarray(py),
-        s.visible_removed_rows.clone().into_pyarray(py),
+        to_i64_array(&s.visible_before_rows)?,
+        to_i64_array(&s.visible_target_rows)?,
+        to_i64_array(&s.visible_removed_rows)?,
         target_out,
         (
             p.public_rows,
@@ -1376,7 +1416,10 @@ impl PyActorBatch {
         }
         let (rows, f_cap, o_cap, owner_tags, cold_group_cap, cold_member_cap) = scene_shape;
         let (action_cap, operand_cap) = action_caps;
-        let capacity = batch * 64;
+        let capacity = views[5]
+            .extract::<PyReadonlyArray1<'py, i32>>()?
+            .as_slice()?
+            .len();
 
         let normalize_char = |s: &str| -> String {
             let up = s.trim().to_ascii_uppercase();
@@ -1425,7 +1468,7 @@ impl PyActorBatch {
 
         let mut order: Vec<usize> = (0..n).collect();
         if let Some(ref cids) = resolved_char_ids {
-            order.sort_by_key(|&i| cids[i]);
+            order.sort_by_key(|&i| (cids[i], items[i].view.scene_kind));
         }
 
         let mut plan_starts = Vec::with_capacity(n + 1);
