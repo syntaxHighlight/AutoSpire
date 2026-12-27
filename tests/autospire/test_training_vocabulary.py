@@ -168,7 +168,19 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     # 7. Dead legacy & unreachable state/template symbols removed; effects reuse def:* and drop parameter:*
     assert not any(d.startswith("ACT.") for d in installed.definitions)
     assert len(OPERATIONS) == 19
-    assert len(ROLES) == 6
+    assert len(ROLES) == 19
+    assert {
+        "actual_damage_to_target", "actual_hp_loss_to_target", "kills_target",
+        "total_aoe_hp_loss", "kills_count", "gained_block", "net_energy_delta",
+        "cards_drawn", "player_hp_delta", "incoming_total_damage",
+        "incoming_unblocked_hp_loss", "hp_after_end_turn", "lethal_if_end_turn",
+    } <= set(ROLES)
+    for field in (
+        "deck_size", "deck_attack_count", "deck_skill_count", "deck_power_count",
+        "deck_curse_status_count", "deck_mean_cost", "floors_to_boss",
+        "reachable_elites", "reachable_rests", "reachable_shops",
+    ):
+        assert f"num:{field}" in ids
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 5
     assert {k for k in ids if k.startswith("state:") and k.endswith(":na")} == {"state:cost:na"}

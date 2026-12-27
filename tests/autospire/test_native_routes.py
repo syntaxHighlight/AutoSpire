@@ -68,10 +68,24 @@ def test_native_scene_routes_six_characters() -> None:
                     check_native_scene(decision)
                     assert decision.routes is not None and len(decision.routes.actions) > 0
                     in_combat = "combat" in dict(decision.sections)
+                    assert decision.native_frame is not None
+                    sk = decision.native_frame.scene_kind
+                    assert sk in (0, 1, 2, 3)
                     seen.add("combat" if in_combat else "noncombat")
                     if in_combat:
+                        assert sk == 0
                         combat_by_char[character] += 1
+                        end_turns = [a for a in decision.routes.actions if a.operation == "end_turn"]
+                        for et in end_turns:
+                            et_roles = {op.role for op in et.operands if op.kind == "scalar"}
+                            assert {
+                                "incoming_total_damage",
+                                "incoming_unblocked_hp_loss",
+                                "hp_after_end_turn",
+                                "lethal_if_end_turn",
+                            } <= et_roles
                     if any(a.operation == "travel" for a in decision.routes.actions):
+                        assert sk == 2
                         seen.add("travel")
                     rollout.submit([root], [(0, 0.0)])
                     roots = rollout.take(1, wait_for_first=True)
@@ -89,6 +103,7 @@ def test_native_scene_routes_six_characters() -> None:
                         _from_native=True,
                     )
                     step = _check_step(decision, after, targets)
+                    assert step.scene_kind == sk
                     steps_by_char[character] += 1
                     if step.action.operation == "select_one":
                         seen.add("select_one")

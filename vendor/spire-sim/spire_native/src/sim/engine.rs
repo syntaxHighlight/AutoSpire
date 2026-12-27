@@ -20,6 +20,8 @@ pub struct StaticMap {
     pub entities_maps: Vec<Map<String, Value>>,
     pub relations: Vec<(String, String, String)>,
     pub summary: Option<Map<String, Value>>,
+    pub reachable: Arc<Vec<bool>>,
+    pub macro_summary: (u32, u32, u32, u32),
 }
 
 /// Training supervision only. Keep instance IDs outside the public observation.
@@ -96,6 +98,8 @@ fn build_static_map_from_run(
             entities_maps: Vec::new(),
             relations: Vec::new(),
             summary: None,
+            reachable: Arc::new(Vec::new()),
+            macro_summary: (0, 0, 0, 0),
         });
     };
     let special = [map.start, map.boss, map.second_boss];
@@ -115,6 +119,8 @@ fn build_static_map_from_run(
             entities_maps: Vec::new(),
             relations: Vec::new(),
             summary: None,
+            reachable: Arc::new(Vec::new()),
+            macro_summary: (0, 0, 0, 0),
         });
     }
 
@@ -278,7 +284,11 @@ fn build_static_map_from_run(
     let mut summary = Map::new();
     summary.insert("entity_type".into(), Value::from("map_summary"));
     summary.insert("ref".into(), Value::from("map_summary"));
+    let summary_floors_to_boss: u32;
+    let mut reachable = vec![false; n];
+    let mut bfs = std::collections::VecDeque::new();
     if let Some(origin) = origin_idx {
+        summary_floors_to_boss = floors_to_boss[origin];
         insert_dp_fields(
             &mut summary,
             floors_to_boss[origin],
@@ -290,6 +300,12 @@ fn build_static_map_from_run(
         }
         if let Some(floor) = entities_maps[origin].get("floor") {
             summary.insert("floor".into(), floor.clone());
+        }
+        for &v in &children[origin] {
+            if !reachable[v] {
+                reachable[v] = true;
+                bfs.push_back(v);
+            }
         }
     } else {
         let roots: Vec<usize> = (0..n).filter(|&u| in_deg[u] == 0).collect();
@@ -311,10 +327,42 @@ fn build_static_map_from_run(
             if boss_id.is_none() {
                 boss_id = act_boss[r].clone();
             }
+            if !reachable[r] {
+                reachable[r] = true;
+                bfs.push_back(r);
+            }
         }
+        summary_floors_to_boss = best_floors;
         insert_dp_fields(&mut summary, best_floors, lo, hi);
         if let Some(boss) = boss_id {
             summary.insert("encounter".into(), Value::from(boss));
+        }
+    }
+    while let Some(u) = bfs.pop_front() {
+        for &v in &children[u] {
+            if !reachable[v] {
+                reachable[v] = true;
+                bfs.push_back(v);
+            }
+        }
+    }
+    let mut reachable_elites = 0u32;
+    let mut reachable_rests = 0u32;
+    let mut reachable_shops = 0u32;
+    for (u, &id) in ordered.iter().enumerate() {
+        if !reachable[u] {
+            continue;
+        }
+        let coord = map.points[usize::from(id)].coord;
+        if run.visited_map_coords.contains(&coord) {
+            reachable[u] = false;
+            continue;
+        }
+        match map.points[usize::from(id)].point_type {
+            sts2_core::map::MapPointType::Elite => reachable_elites += 1,
+            sts2_core::map::MapPointType::RestSite => reachable_rests += 1,
+            sts2_core::map::MapPointType::Shop => reachable_shops += 1,
+            _ => {}
         }
     }
 
@@ -324,6 +372,13 @@ fn build_static_map_from_run(
         entities_maps,
         relations,
         summary: Some(summary),
+        reachable: Arc::new(reachable),
+        macro_summary: (
+            summary_floors_to_boss,
+            reachable_elites,
+            reachable_rests,
+            reachable_shops,
+        ),
     })
 }
 
@@ -340,6 +395,7 @@ pub struct NativeTrainingEngine {
     pub initialization: Option<String>,
     pub ascension: u8,
     pub episode_id: String,
+    cleared_act3_first_boss: bool,
     training_candidates: Option<Arc<Vec<Candidate>>>,
     training_future: Arc<Vec<CriticRow>>,
     // Section cache (avoids rebuilding deck/map/future on unchanged steps)
@@ -365,6 +421,7 @@ impl NativeTrainingEngine {
             initialization: None,
             ascension: 10,
             episode_id: String::new(),
+            cleared_act3_first_boss: false,
             training_candidates: None,
             training_future: Default::default(),
             deck_ver: None,
@@ -383,6 +440,7 @@ impl NativeTrainingEngine {
         self.episode_id = format!("nativeep{n:024x}");
         self.encounter_base = self.encounters;
         self.version += 1;
+        self.cleared_act3_first_boss = false;
         self.training_candidates = None;
     }
 
@@ -428,6 +486,26 @@ pub(crate) struct ForcedStep {
     pub candidates: Arc<Vec<Candidate>>,
 }
 
+pub(crate) fn classify_scene_kind(in_combat: bool, phase: &str, candidates: &[Candidate]) -> u8 {
+    if in_combat {
+        return 0;
+    }
+    if phase == "map" {
+        return 2;
+    }
+    if matches!(phase, "card_select" | "card_reward" | "bundle_select")
+        || candidates.iter().any(|c| {
+            matches!(
+                c.verb.as_str(),
+                "SELECT_ONE" | "TAKE_CARD_REWARD" | "SELECT_BUNDLE"
+            )
+        })
+    {
+        return 1;
+    }
+    3
+}
+
 /// A transient view for the numerical encoder. Published fields remain
 /// heterogeneous, as required by the installed vocabulary. The command,
 /// boundary, candidates, static versions and Critic never use a JSON packet.
@@ -435,7 +513,9 @@ pub(crate) struct ForcedStep {
 pub(crate) struct TrainingObservation {
     pub progress: StepProgress,
     pub victory: Option<bool>,
+    pub cleared_act3_first_boss: bool,
     pub in_combat: bool,
+    pub scene_kind: u8,
     pub typed_entities: Vec<TypedEntity>,
     pub entities: Vec<Map<String, Value>>,
     pub combat_piles: TypedCombatPiles,
@@ -494,6 +574,9 @@ impl NativeTrainingEngine {
 
     fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
+        if progress.boss_act == Some(3) || campaign.game.run_state.at_second_boss_point() {
+            self.cleared_act3_first_boss = true;
+        }
         for m in &campaign.game.emitted_milestones {
             match *m {
                 sts2_core::run_manager::RunMilestone::Begin { number, .. }
@@ -504,9 +587,16 @@ impl NativeTrainingEngine {
             }
         }
         if campaign.game.phase() == sts2_core::Phase::RunOver {
+            let victory = campaign.game.run_state.player_won;
+            let cleared_act3_first_boss = if campaign.game.run_state.ascension_level >= 10 {
+                self.cleared_act3_first_boss || victory
+            } else {
+                victory
+            };
             return Ok(TrainingStep::Observed(TrainingObservation {
                 progress,
-                victory: Some(campaign.game.run_state.player_won),
+                victory: Some(victory),
+                cleared_act3_first_boss,
                 ..Default::default()
             }));
         }
@@ -535,9 +625,13 @@ impl NativeTrainingEngine {
                 &mut decision.bindings.hand,
             )?
         };
-        let (candidates, selection, index) = training_candidates(&decision, deck, &piles)?;
-        let candidates = Arc::new(candidates);
         let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
+        let active_combat = in_combat
+            .then_some(campaign.game.combat.as_ref())
+            .flatten();
+        let (candidates, selection, index) =
+            training_candidates(&decision, deck, &piles, active_combat)?;
+        let candidates = Arc::new(candidates);
         let mut enemies = self.enemy_evidence();
         if automatic(&candidates) {
             if let Some(combat) = &campaign.game.combat {
@@ -570,9 +664,14 @@ impl NativeTrainingEngine {
             ));
             self.map_ver = Some(versions.map);
         }
+        let scene_kind = classify_scene_kind(in_combat, decision.phase, &candidates);
+        let cleared_act3_first_boss =
+            campaign.game.run_state.ascension_level >= 10 && self.cleared_act3_first_boss;
         let mut observation = TrainingObservation {
             progress,
+            cleared_act3_first_boss,
             in_combat,
+            scene_kind,
             enemies,
             deck: self.deck_static.clone(),
             map: self.map_static.clone(),
@@ -582,7 +681,18 @@ impl NativeTrainingEngine {
             ..Default::default()
         };
         let mut actors = campaign.training_actors_typed().into_iter();
-        let player = actors.next().ok_or("Missing player")?;
+        let mut player = actors.next().ok_or("Missing player")?;
+        if let TypedEntity::Player(ref mut pl) = player {
+            if let (Some(ref mut summary), Some(ref static_map)) =
+                (&mut pl.noncombat_summary, &self.map_static)
+            {
+                let (ftb, elites, rests, shops) = static_map.macro_summary;
+                summary.floors_to_boss = ftb;
+                summary.reachable_elites = elites;
+                summary.reachable_rests = rests;
+                summary.reachable_shops = shops;
+            }
+        }
         let fields = |entity| {
             let Value::Object(fields) = entity else {
                 unreachable!()
@@ -902,5 +1012,295 @@ mod training_tests {
             "expected boss encounter in map_summary, got {summary:?}"
         );
         assert_dp_matches_reference(run.current_act_map.as_ref().unwrap(), &sm);
+    }
+
+    #[test]
+    fn play_card_and_end_turn_consequences_are_exact_and_preserve_rng() {
+        use crate::sim::training_actions::{CandidateConsequence, EndTurnConsequence};
+        use sts2_content::cards::v0111::card_pod_for;
+        use sts2_core::{
+            cards::CardId, runstate::RoomType, CombatPhase, CombatState, Intent, MonsterKind,
+            Power, PowerKind, PowerUid,
+        };
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("IRONCLAD", "CONSEQ-TEST", 0).unwrap();
+        let game = &mut engine.current.as_mut().unwrap().game;
+
+        let mut combat = CombatState::default();
+        combat.game_version = game.game_version;
+        combat.phase = CombatPhase::PlayerPlayPhase;
+        combat.player.current_hp = 15;
+        combat.player.max_hp = 80;
+        combat.player.block = 4;
+        combat.player.energy = 3;
+
+        // Player has Strength +2, Dexterity +3
+        let str_id = std::num::NonZeroU32::new(100).unwrap();
+        combat.powers.push(Power::new(str_id, PowerKind::Strength, 2));
+        combat.player.powers.push(PowerUid(str_id));
+        let dex_id = std::num::NonZeroU32::new(101).unwrap();
+        combat.powers.push(Power::new(dex_id, PowerKind::Dexterity, 3));
+        combat.player.powers.push(PowerUid(dex_id));
+
+        // Enemy 0: HP 5, Block 3, Vulnerable 1, intending Attack 12
+        let e0 = combat.spawn_enemy(MonsterKind::Nibbit);
+        {
+            let c0 = combat.creatures.iter_mut().find(|c| c.id == e0.0).unwrap();
+            c0.current_hp = 5;
+            c0.max_hp = 20;
+            c0.block = 3;
+            c0.intent = Some(Intent::Attack { damage: 12 });
+        }
+        sts2_core::card_effects::apply_power_to_enemy(&mut combat, e0, PowerKind::Vulnerable, 1);
+        // Enemy 1: HP 20, Block 2, intending Attack 8
+        let e1 = combat.spawn_enemy(MonsterKind::Nibbit);
+        {
+            let c1 = combat.creatures.iter_mut().find(|c| c.id == e1.0).unwrap();
+            c1.current_hp = 20;
+            c1.max_hp = 20;
+            c1.block = 2;
+            c1.intent = Some(Intent::Attack { damage: 8 });
+        }
+
+        // Hand: Strike (6+2=8, *1.5=12 on e0 -> 9 unblocked, kills e0 [5 HP]; 8 on e1 -> 6 unblocked, no kill)
+        //       SweepingBeam (AoE 6+2=8, *1.5=12 on e0 -> 9 unblocked, kills e0 [5 HP]; 8 on e1 -> 6 unblocked; draws 1)
+        //       Defend (5+3=8 block, cost 1)
+        //       Offering (cost 0, +2 energy, +3 draw, -6 HP)
+        //       Sword Boomerang (RandomEnemy with 2 living enemies -> 0 damage/kills predicted!)
+        for card_id in [
+            CardId::StrikeIronclad,
+            CardId::SweepingBeam,
+            CardId::DefendIronclad,
+            CardId::Offering,
+            CardId::SwordBoomerang,
+        ] {
+            let card = card_pod_for(card_id, false, combat.game_version).unwrap();
+            let uid = combat.add_card_to_draw_pile(card);
+            combat.player.draw.retain(|u| *u != uid);
+            combat.player.hand.push(uid);
+        }
+
+        let rng_before = combat.run_rng.clone();
+        game.debug_enter_combat(combat, RoomType::Monster);
+
+        let TrainingStep::Observed(obs) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
+            panic!("Expected observed combat step");
+        };
+        assert_eq!(obs.scene_kind, 0);
+        // Live RNG must be completely untouched.
+        assert_eq!(
+            engine.current.as_ref().unwrap().game.combat.as_ref().unwrap().run_rng,
+            rng_before
+        );
+
+        let find_play = |hand_idx: usize, target: Option<&str>| {
+            let src = format!("card:{}", engine.deck_cache.as_ref().unwrap().deck_refs.len() + hand_idx);
+            obs.candidates
+                .iter()
+                .find(|c| c.verb == "PLAY_CARD" && c.source.as_deref() == Some(src.as_str()) && c.target.as_deref() == target)
+                .unwrap_or_else(|| panic!("Missing PLAY_CARD for {src} target={target:?}"))
+        };
+
+        // Strike -> e0 (first enemy ref): dmg=12, block=3 -> unblocked=9 >= 5 HP -> hp_loss=5, kills=1
+        let e0_ref = obs
+            .candidates
+            .iter()
+            .find_map(|c| (c.verb == "PLAY_CARD").then_some(c.target.as_deref()).flatten())
+            .unwrap()
+            .to_owned();
+        let e1_ref = obs
+            .candidates
+            .iter()
+            .filter(|c| c.verb == "PLAY_CARD")
+            .filter_map(|c| c.target.as_deref())
+            .find(|&t| t != e0_ref)
+            .unwrap()
+            .to_owned();
+        let CandidateConsequence::PlayCard(strike_e0) = find_play(0, Some(e0_ref.as_str())).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(strike_e0.actual_damage_to_target, 12);
+        assert_eq!(strike_e0.actual_hp_loss_to_target, 5);
+        assert_eq!(strike_e0.kills_target, 1);
+        assert_eq!(strike_e0.total_aoe_hp_loss, 5);
+        assert_eq!(strike_e0.kills_count, 1);
+        assert_eq!(strike_e0.gained_block, 0);
+        assert_eq!(strike_e0.net_energy_delta, -1);
+
+        // Strike -> e1 (second enemy ref): dmg=8, block=2 -> hp_loss=6, kills=0
+        let CandidateConsequence::PlayCard(strike_e1) = find_play(0, Some(e1_ref.as_str())).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(strike_e1.actual_damage_to_target, 8);
+        assert_eq!(strike_e1.actual_hp_loss_to_target, 6);
+        assert_eq!(strike_e1.kills_target, 0);
+        assert_eq!(strike_e1.kills_count, 0);
+
+        // SweepingBeam (AoE + draw 1): kills e0 (5 HP loss), deals 8-2=6 HP loss to e1 -> total_aoe=11, kills=1, draw=1
+        let CandidateConsequence::PlayCard(beam) = find_play(1, None).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(beam.actual_damage_to_target, 0);
+        assert_eq!(beam.total_aoe_hp_loss, 11);
+        assert_eq!(beam.kills_count, 1);
+        assert_eq!(beam.cards_drawn, 1);
+        assert_eq!(beam.net_energy_delta, -1);
+
+        // Defend: gained_block = 5 + 3 = 8, net_energy_delta = -1
+        let CandidateConsequence::PlayCard(defend) = find_play(2, None).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(defend.gained_block, 8);
+        assert_eq!(defend.net_energy_delta, -1);
+        assert_eq!(defend.actual_damage_to_target, 0);
+
+        // Offering: cost=0, +2 energy, +3 draw, -6 hp
+        let CandidateConsequence::PlayCard(offering) = find_play(3, None).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(offering.net_energy_delta, 2);
+        assert_eq!(offering.cards_drawn, 3);
+        assert_eq!(offering.player_hp_delta, -6);
+
+        // SwordBoomerang (RandomEnemy with 2 living enemies): zero damage/kills leakage!
+        let CandidateConsequence::PlayCard(boomerang) = find_play(4, None).consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(boomerang.actual_damage_to_target, 0);
+        assert_eq!(boomerang.actual_hp_loss_to_target, 0);
+        assert_eq!(boomerang.total_aoe_hp_loss, 0);
+        assert_eq!(boomerang.kills_count, 0);
+        assert_eq!(boomerang.net_energy_delta, -1);
+
+        // END_TURN: incoming = 12 + 8 = 20, block = 4 -> unblocked = 16 >= 15 HP -> lethal!
+        let end_turn = obs.candidates.iter().find(|c| c.verb == "END_TURN").unwrap();
+        assert_eq!(
+            end_turn.consequence,
+            CandidateConsequence::EndTurn(EndTurnConsequence {
+                incoming_total_damage: 20,
+                incoming_unblocked_hp_loss: 16,
+                hp_after_end_turn: 0,
+                lethal_if_end_turn: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn noncombat_macro_summary_and_scene_kind_classification() {
+        let mut engine = NativeTrainingEngine::new(false);
+        let TrainingStep::Observed(opening) = engine
+            .reset_training("IRONCLAD", "MACRO-TEST", 0)
+            .unwrap()
+        else {
+            panic!("Opening Neow event should be observed");
+        };
+        // Opening is Neow event -> scene_kind = 3 (meta), noncombat_summary present.
+        assert_eq!(opening.scene_kind, 3);
+        let TypedEntity::Player(ref pl) = opening.typed_entities[0] else {
+            panic!("First entity must be player");
+        };
+        let summary = pl
+            .noncombat_summary
+            .as_ref()
+            .expect("noncombat_summary must be present outside combat");
+        // Ironclad starting deck: 5 Strikes (Attack), 4 Defends (Skill), 1 Bash (Attack, cost 2) = 10 cards, mean cost 1.1
+        assert_eq!(summary.deck_size, 10);
+        assert_eq!(summary.deck_attack_count, 6);
+        assert_eq!(summary.deck_skill_count, 4);
+        assert_eq!(summary.deck_power_count, 0);
+        assert_eq!(summary.deck_curse_status_count, 0);
+        assert!((summary.deck_mean_cost - 1.1).abs() < 1e-6);
+        assert!(summary.floors_to_boss > 0);
+        assert!(summary.reachable_elites + summary.reachable_rests + summary.reachable_shops > 0);
+
+        // Check classify_scene_kind for all 4 categories:
+        let dummy = |verb: &str| Candidate {
+            verb: verb.into(),
+            slot: String::new(),
+            source: None,
+            target: None,
+            previews: None,
+            hits: None,
+            consequence: crate::sim::training_actions::CandidateConsequence::None,
+        };
+        assert_eq!(classify_scene_kind(true, "combat", &[dummy("END_TURN")]), 0);
+        assert_eq!(classify_scene_kind(true, "card_select", &[dummy("SELECT_ONE")]), 0);
+        assert_eq!(classify_scene_kind(false, "card_select", &[dummy("SELECT_ONE")]), 1);
+        assert_eq!(classify_scene_kind(false, "card_reward", &[dummy("TAKE_CARD_REWARD")]), 1);
+        assert_eq!(classify_scene_kind(false, "rewards", &[dummy("TAKE_CARD_REWARD"), dummy("LEAVE_REWARDS")]), 1);
+        assert_eq!(classify_scene_kind(false, "map", &[dummy("MOVE_TO_NODE")]), 2);
+        assert_eq!(classify_scene_kind(false, "rewards", &[dummy("TAKE_REWARD"), dummy("LEAVE_REWARDS")]), 3);
+        assert_eq!(classify_scene_kind(false, "shop", &[dummy("BUY_ITEM")]), 3);
+        assert_eq!(classify_scene_kind(false, "rest_site", &[dummy("CHOOSE_REST_OPTION")]), 3);
+        assert_eq!(classify_scene_kind(false, "event", &[dummy("CHOOSE_EVENT_OPTION")]), 3);
+    }
+
+    #[test]
+    fn a10_cleared_act3_first_boss_distinguishes_first_vs_second_boss_loss() {
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.current = Some(Campaign::reset_training("CHARACTER.IRONCLAD", "A10-BOSSES", 10).unwrap());
+        engine.new_episode(None, 10);
+        let campaign = engine.current.as_mut().unwrap();
+        campaign.game.debug_park_at_act_entrance(3, 0).unwrap();
+        let map = campaign.game.run_state.current_act_map.as_ref().unwrap();
+        let row = map.point(map.boss.unwrap()).coord.row - 1;
+        let before = map.points_in_row(row)[0].coord;
+        campaign
+            .game
+            .debug_place_on_map(3, before, vec![], row + 1, row)
+            .unwrap();
+        // Enter first Act 3 boss
+        campaign.advance_training(0).unwrap();
+        // Kill first boss
+        {
+            let combat = campaign.game.combat.as_mut().unwrap();
+            for creature in &mut combat.creatures {
+                if combat.enemy_uids.iter().any(|e| e.0 == creature.id) {
+                    creature.current_hp = 0;
+                }
+            }
+        }
+        let end_idx = campaign
+            .training_decision(campaign.game.run_state.master_deck.len())
+            .unwrap()
+            .legal
+            .iter()
+            .position(|a| matches!(a, crate::sim::campaign::training::Legal::EndTurn))
+            .unwrap();
+        let win_first = campaign.advance_training(end_idx).unwrap();
+        assert_eq!(win_first.boss_act, Some(3));
+        // Feed progress into engine observation
+        let _ = engine.training_observation(win_first).unwrap();
+        assert!(engine.cleared_act3_first_boss);
+        // Leave boss rewards and enter second boss, then die to second boss
+        let leave_idx = engine
+            .training_candidates
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|c| c.verb == "LEAVE_REWARDS")
+            .unwrap();
+        let _ = engine.step_training(leave_idx).unwrap();
+        let _ = engine.step_training(0).unwrap();
+        let camp = engine.current.as_mut().unwrap();
+        assert!(camp.game.run_state.at_second_boss_point());
+        camp.game.combat.as_mut().unwrap().player.current_hp = 0;
+        let end_idx = camp
+            .training_decision(camp.game.run_state.master_deck.len())
+            .unwrap()
+            .legal
+            .iter()
+            .position(|a| matches!(a, crate::sim::campaign::training::Legal::EndTurn))
+            .unwrap();
+        let loss_second = camp.advance_training(end_idx).unwrap();
+        let TrainingStep::Observed(terminal) = engine.training_observation(loss_second).unwrap() else {
+            panic!("Expected terminal observation");
+        };
+        assert_eq!(terminal.victory, Some(false));
+        assert!(terminal.cleared_act3_first_boss);
     }
 }

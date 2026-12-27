@@ -13,12 +13,20 @@ use sts2_core::{
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CriticRow {
-    Draw { card: &'static str, level: u8 },
+    Draw {
+        card: &'static str,
+        level: u8,
+        next_turn: bool,
+    },
     EmptyDraw,
     Normal(&'static str),
     Elite(&'static str),
     Move { enemy: usize, symbol: String },
-    Room { action: usize, kind: RoomType },
+    Room {
+        action: usize,
+        kind: RoomType,
+        event: Option<String>,
+    },
 }
 
 impl Campaign {
@@ -82,8 +90,24 @@ impl Campaign {
                         // The resolver runs mutable relic/card hooks and updates both odds and RNG.
                         // Every alternative starts from the same pre-travel snapshot.
                         let blacklist = self.game.build_unknown_room_blacklist(coord);
-                        let kind = run.clone().resolve_unknown_room(blacklist);
-                        rows.push(CriticRow::Room { action, kind });
+                        let mut preview_run = run.clone();
+                        let kind = preview_run.resolve_unknown_room(blacklist);
+                        let event = if kind == RoomType::Event {
+                            preview_run.enter_room_then_hook(
+                                sts2_core::runstate::Room::at(coord, MapPointType::Unknown, kind),
+                                Some(sts2_content::events::dispatch::bind_pending_event_callback),
+                            );
+                            preview_run
+                                .current_event
+                                .map(|id| format!("EVENT.{}", model_entry(id.python_name())))
+                        } else {
+                            None
+                        };
+                        rows.push(CriticRow::Room {
+                            action,
+                            kind,
+                            event,
+                        });
                     }
                 }
             }
@@ -93,13 +117,25 @@ impl Campaign {
     }
 }
 
+fn next_turn_draw_count(combat: &CombatState) -> usize {
+    let delta = sts2_core::hooks::dispatch_modify_hand_draw(
+        combat,
+        &sts2_core::hooks::HandDrawCtx::default(),
+    );
+    let base = sts2_core::combat_loop::BASE_DRAW.saturating_add(delta);
+    let total = sts2_core::relic_effects::dispatch_modify_hand_draw(combat, base);
+    total.max(0) as usize
+}
+
 fn combat_rows(combat: &CombatState, rows: &mut Vec<CriticRow>) {
-    for &uid in combat.player.draw.iter().take(8) {
+    let cards_per_turn = next_turn_draw_count(combat);
+    for (pos, &uid) in combat.player.draw.iter().take(8).enumerate() {
         let card =
             sts2_core::card_by_uid(&combat.cards, uid).expect("draw pile contains live card");
         rows.push(CriticRow::Draw {
             card: card_model_entry(card.card_id),
             level: card.upgrade_level(),
+            next_turn: pos < cards_per_turn,
         });
     }
     // A later roll depends on the number of ticks spent on earlier enemies.
@@ -202,16 +238,25 @@ mod tests {
             &rows[..3],
             &[3, 1, 0].map(|level| CriticRow::Draw {
                 card: "DINGY_DAGGER",
-                level
+                level,
+                next_turn: true,
             })
         );
         assert_eq!(
             rows[3],
             CriticRow::Draw {
                 card: "STRIKE_SILENT",
-                level: 0
+                level: 0,
+                next_turn: true,
             }
         );
+        // Base turn draw is 5: indices 0..5 are drawn next turn, 5..8 are not.
+        for (idx, row) in rows.iter().enumerate() {
+            let CriticRow::Draw { next_turn, .. } = row else {
+                panic!("Expected draw row at {idx}");
+            };
+            assert_eq!(*next_turn, idx < 5, "idx={idx}");
+        }
         game.game.combat.as_mut().unwrap().player.draw.clear();
         assert_eq!(game.training_critic(&decision), [CriticRow::EmptyDraw]);
         decision.phase = "card_select";
@@ -329,32 +374,54 @@ mod tests {
         let decision = game.training_decision(before.master_deck.len()).unwrap();
         assert_eq!(decision.phase, "map");
         let previews = game.training_critic(&decision);
+        assert_eq!(previews.len(), 3);
+        let CriticRow::Room {
+            action: 0,
+            kind: RoomType::Event,
+            event: Some(ref predicted_event),
+        } = previews[0]
+        else {
+            panic!("Expected Event room with predicted event def, got {:?}", previews[0]);
+        };
+        assert!(predicted_event.starts_with("EVENT."));
         assert_eq!(
-            previews,
-            [
-                CriticRow::Room {
-                    action: 0,
-                    kind: RoomType::Event
-                },
-                CriticRow::Room {
-                    action: 2,
-                    kind: RoomType::Shop
-                },
-                CriticRow::Room {
-                    action: 3,
-                    kind: RoomType::Shop
-                },
-            ]
+            previews[1],
+            CriticRow::Room {
+                action: 2,
+                kind: RoomType::Shop,
+                event: None,
+            }
+        );
+        assert_eq!(
+            previews[2],
+            CriticRow::Room {
+                action: 3,
+                kind: RoomType::Shop,
+                event: None,
+            }
         );
         assert_eq!(game.training_critic(&decision), previews);
         assert_eq!(game.game.run_state, before);
         for row in previews {
-            let CriticRow::Room { action, kind } = row else {
+            let CriticRow::Room {
+                action,
+                kind,
+                event,
+            } = row
+            else {
                 unreachable!()
             };
             let mut chosen = game.clone();
             chosen.advance_training(action).unwrap();
             assert_eq!(chosen.game.run_state.current_room.unwrap().room_type, kind);
+            if let Some(expected_ev) = event {
+                let actual_ev = chosen
+                    .game
+                    .run_state
+                    .current_event
+                    .map(|id| format!("EVENT.{}", model_entry(id.python_name())));
+                assert_eq!(actual_ev.as_deref(), Some(expected_ev.as_str()));
+            }
         }
         game.game.run_state.pending_deck_upgrades = 1;
         assert!(game.training_critic(&decision).is_empty());

@@ -106,6 +106,7 @@ pub struct CompletedSlot {
     pub failure: Option<String>,
     pub retry_reason: Option<String>,
     pub victory: Option<bool>,
+    pub cleared_act3_first_boss: bool,
     pub outcome_source: Option<&'static str>,
     pub floors: [u32; 3],
     pub bosses: [u32; 3],
@@ -1224,6 +1225,16 @@ impl Rollout {
                     } else {
                         Some(Arc::clone(&s.arena.paths[id]))
                     };
+                    let cleared_act3_first_boss = if slot.ascension >= 10 {
+                        slot.bosses[2] > 0
+                            || slot.victory == Some(true)
+                            || slot
+                                .flight
+                                .before
+                                .is_some_and(|v| v.cleared_act3_first_boss)
+                    } else {
+                        slot.victory == Some(true)
+                    };
                     ended.push(CompletedSlot {
                         slot: id,
                         run_id: slot.run_id.clone(),
@@ -1240,6 +1251,7 @@ impl Rollout {
                             .as_ref()
                             .map(|s| s.to_string_lossy().into_owned()),
                         victory: slot.victory,
+                        cleared_act3_first_boss,
                         outcome_source: slot.outcome_source,
                         floors: slot.floors,
                         bosses: slot.bosses,

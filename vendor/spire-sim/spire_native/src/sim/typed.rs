@@ -85,6 +85,20 @@ pub struct PlayerCombatCounters {
     pub available_arrows: Option<i32>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NonCombatMacroSummary {
+    pub deck_size: u32,
+    pub deck_attack_count: u32,
+    pub deck_skill_count: u32,
+    pub deck_power_count: u32,
+    pub deck_curse_status_count: u32,
+    pub deck_mean_cost: f64,
+    pub floors_to_boss: u32,
+    pub reachable_elites: u32,
+    pub reachable_rests: u32,
+    pub reachable_shops: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct TypedPlayer {
     pub character: String,
@@ -104,6 +118,7 @@ pub struct TypedPlayer {
     pub unlimited_travel: bool,
     pub lost_hp_this_turn: Option<bool>,
     pub counters: Option<PlayerCombatCounters>,
+    pub noncombat_summary: Option<NonCombatMacroSummary>,
 }
 
 #[derive(Clone, Debug)]

@@ -250,3 +250,55 @@ def test_batch_destruction_on_learner_releases_every_owner() -> None:
         learner.submit(frames.clear).result()
     gc.collect()
     assert all(owner() is None for owner in owners)
+
+
+def test_scene_kind_and_cleared_act3_first_boss_exposure_and_fallback(
+    installed_vocab: InstalledVocabulary,
+) -> None:
+    from autospire.recipes import RecipeAction, RecipeRoutes
+    from autospire.representation.packing import prepare_decision
+    from autospire.representation.recipe_steps import infer_scene_kind
+    from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS, validate_symbols
+
+    assert SCENE_KINDS == ("combat", "card_select", "map", "meta")
+
+    ext = load_native_extension(FORK)
+    ops = validate_symbols(OPERATIONS)
+    roles = validate_symbols(ROLES)
+    for kind in range(4):
+        raw = ext.make_test_frame(
+            installed_vocab._raw,
+            sections=[],
+            offsets=[0, 1],
+            indices=[1],
+            operations=[ops["end_turn"]],
+            scene_kind=kind,
+            cleared_act3_first_boss=(kind == 3),
+        )
+        frame = BorrowedFrame(raw)
+        assert raw.scene_kind == kind
+        assert frame.scene_kind == kind
+        assert raw.cleared_act3_first_boss is (kind == 3)
+        assert frame.cleared_act3_first_boss is (kind == 3)
+        decision = frame.decision(f"k:{kind}")
+        prepared = prepare_decision(decision, operation_ids=ops, role_ids=roles)
+        assert prepared.scene_kind == kind
+
+    # Fallback inference when raw frame lacks scene_kind (e.g. legacy/live Bridge stub)
+    combat_stub = BorrowedFrame(_FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(1, 1)]))
+    assert combat_stub.scene_kind == 0
+    assert infer_scene_kind(combat_stub.decision("c")) == 0
+
+    meta_stub = BorrowedFrame(_FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(0, 1)]))
+    assert meta_stub.scene_kind == 3
+    assert infer_scene_kind(meta_stub.decision("m")) == 3
+
+    rows = RecipeRows(1, np.array([0, 1], np.uint32), np.array([1], np.uint32), None)
+    map_dec = DecisionRecipes("map", rows, (("player", 1),), (), RecipeRoutes((RecipeAction("travel", 0, ()),)))
+    assert infer_scene_kind(map_dec) == 2
+    sel_dec = DecisionRecipes("sel", rows, (("player", 1),), (), RecipeRoutes((RecipeAction("select_one", 0, ()),)))
+    assert infer_scene_kind(sel_dec) == 1
+    in_combat_sel = DecisionRecipes(
+        "csel", rows, (("player", 1), ("combat", 1)), (), RecipeRoutes((RecipeAction("select_one", 0, ()),)),
+    )
+    assert infer_scene_kind(in_combat_sel) == 0

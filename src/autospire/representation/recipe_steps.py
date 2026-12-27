@@ -46,6 +46,7 @@ __all__ = [
     "compact_actions",
     "decode_settled",
     "forced_recipe_action",
+    "infer_scene_kind",
     "route_columns",
     "scene_recipe_rows",
     "selected_rows",
@@ -66,6 +67,30 @@ type FusedSettled = tuple[
 def forced_recipe_action(decision: DecisionRecipes) -> int | None:
     routes = decision.routes
     return 0 if routes is not None and len(routes.actions) == 1 else None
+
+
+def infer_scene_kind(decision: DecisionRecipes) -> int:
+    """Return deterministic 4-way scene kind: 0=combat, 1=card_select, 2=map, 3=meta."""
+    frame = decision.native_frame
+    if frame is not None:
+        raw_kind = getattr(frame._raw, "scene_kind", None)
+        if raw_kind is not None:
+            return int(raw_kind)
+        if getattr(frame._raw, "in_combat", 0):
+            return 0
+    sections = {name for name, count in decision.sections if count > 0}
+    if "combat" in sections:
+        return 0
+    routes = decision.routes
+    if routes is not None:
+        ops = {action.operation for action in routes.actions}
+        if "travel" in ops:
+            return 2
+        if ops & {"select_one", "take_card_reward", "select_bundle"}:
+            return 1
+    if "selection" in sections:
+        return 1
+    return 3
 
 
 def selected_rows(group: RecipeRowGroup, rows: NDArray[np.int32] | Sequence[int]) -> RecipeRowGroup:
@@ -232,6 +257,10 @@ class PreparedRecipeDecision:
     symbol_ids: tuple[Mapping[str, int], Mapping[str, int]] = field(repr=False)
     character: str | None = None
 
+    @property
+    def scene_kind(self) -> int:
+        return infer_scene_kind(self.decision)
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ObservedSectionRows:
@@ -308,3 +337,7 @@ class RecipeStep:
         routes = self.decision.routes
         assert routes is not None
         return routes.actions[self.command_ordinal]
+
+    @property
+    def scene_kind(self) -> int:
+        return infer_scene_kind(self.decision)

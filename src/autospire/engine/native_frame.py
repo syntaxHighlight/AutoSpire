@@ -183,6 +183,27 @@ class BorrowedFrame:
     def nbytes(self) -> int:
         return int(self._raw.nbytes)
 
+    @property
+    def scene_kind(self) -> int:
+        raw_kind = getattr(self._raw, "scene_kind", None)
+        if raw_kind is not None:
+            return int(raw_kind)
+        if getattr(self._raw, "in_combat", 0):
+            return 0
+        sections = {SECTIONS[k] for k, n in self._raw.sections_raw() if n > 0}
+        if "combat" in sections:
+            return 0
+        if "selection" in sections:
+            return 1
+        return 3
+
+    @property
+    def cleared_act3_first_boss(self) -> bool:
+        raw_cleared = getattr(self._raw, "cleared_act3_first_boss", None)
+        if raw_cleared is not None:
+            return bool(raw_cleared)
+        return int(getattr(self._raw, "outcome", 0)) == 1
+
     def column(self, index: int, width: int = 1) -> np.ndarray:
         array: np.ndarray = self._raw.column(index)
         return array.reshape(-1, width) if width > 1 else array
@@ -209,19 +230,29 @@ class BorrowedFrame:
         if not self._raw.has_critic:
             return CriticInputs(revision, None, None, None, None, None)
         b1, b2, b3, b4, b5, known_draw = self._raw.decode_critic()
-        values = self.column(7, 3)
+        values = self.column(7, 4)
         draw = values[:b1]
         normal = values[b1:b2]
         elite = values[b2:b3]
         moves = values[b3:b4]
         rooms = values[b4:b5]
+        byte_col = 0 if np.little_endian else -1
+        draw_order = None
+        if known_draw:
+            next_turn = draw[:, 3:4].view(np.uint8)[:, byte_col]
+            draw_order = CriticDrawOrder(draw[:, 1], draw[:, 2], next_turn)
         previews = None
         if len(rooms):
-            room_kinds = rooms[:, 2:].view(np.uint8)[:, 0 if np.little_endian else -1]
-            previews = CriticUnknownRooms(rooms[:, 1], room_kinds)
+            room_kinds = rooms[:, 2:3].view(np.uint8)[:, byte_col]
+            event_defs = rooms[:, 3]
+            previews = CriticUnknownRooms(
+                rooms[:, 1],
+                room_kinds,
+                event_defs if bool(np.any(event_defs)) else None,
+            )
         return CriticInputs(
             revision,
-            CriticDrawOrder(draw[:, 1], draw[:, 2]) if known_draw else None,
+            draw_order,
             normal[:, 1] if len(normal) else None,
             elite[:, 1] if len(elite) else None,
             CriticEnemyMoves(moves[:, 1], moves[:, 2]) if len(moves) else None,

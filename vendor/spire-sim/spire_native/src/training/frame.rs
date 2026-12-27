@@ -2,9 +2,9 @@
 //! local row numbers, edges and legal operands have all been resolved.
 use super::pool::Charge;
 use super::{rows::Rows, Vocabulary};
-use crate::sim::engine::{StaticDeck, StaticMap, TrainingObservation};
+use crate::sim::engine::{classify_scene_kind, StaticDeck, StaticMap, TrainingObservation};
 use crate::sim::public_cards::TypedCombatCard;
-use crate::sim::training_actions::Candidate;
+use crate::sim::training_actions::{Candidate, CandidateConsequence};
 use crate::sim::typed::TypedEntity;
 use serde_json::{Map, Value};
 use crate::sim::campaign::training::CriticRow;
@@ -200,6 +200,7 @@ pub(super) enum StableKey {
 pub struct Frame {
     deck: Option<Arc<StaticRows<StaticDeck>>>,
     map: Option<Arc<StaticRows<StaticMap>>>,
+    pub(crate) map_reachable: Option<Arc<Vec<bool>>>,
     pub rows: Rows,
     pub sections: Vec<[u32; 2]>,
     pub edges: Vec<[i32; 4]>,
@@ -208,8 +209,10 @@ pub struct Frame {
     pub(super) stable: HashMap<StableKey, u32>,
     pub(super) map_span: Option<MapSpan>,
     pub(super) removed: Vec<StableKey>,
-    pub critic: Vec<[u32; 3]>,
+    pub critic: Vec<[u32; 4]>,
     pub in_combat: bool,
+    pub scene_kind: u8,
+    pub cleared_act3_first_boss: bool,
     pub act: u32,
     pub floor: u32,
     pub outcome: u32,
@@ -284,6 +287,10 @@ fn section(e: &Entity) -> Result<&'static str, String> {
 }
 
 impl Frame {
+    pub(crate) fn map_reachable(&self) -> Option<&[bool]> {
+        self.map_reachable.as_deref().map(Vec::as_slice)
+    }
+
     pub(super) fn new_static_bytes(&self) -> usize {
         StaticRows::new_bytes(&self.deck) + StaticRows::new_bytes(&self.map)
     }
@@ -386,6 +393,17 @@ impl Frame {
             value,
         ]);
         Ok(())
+    }
+
+    fn optional_scalar_operand(&mut self, v: &Vocabulary, role: &str, value: i32) {
+        if let Some(&role_id) = v.roles.get(role) {
+            self.operands.push([
+                self.operations.len() as i32 - 1,
+                role_id as i32,
+                1,
+                value,
+            ]);
+        }
     }
 
     fn attachments(
@@ -520,6 +538,36 @@ impl Frame {
                 }
             }
         }
+        match c.consequence {
+            CandidateConsequence::None => {}
+            CandidateConsequence::PlayCard(p) => {
+                for (role, val) in [
+                    ("actual_damage_to_target", p.actual_damage_to_target),
+                    ("actual_hp_loss_to_target", p.actual_hp_loss_to_target),
+                    ("kills_target", p.kills_target),
+                    ("total_aoe_hp_loss", p.total_aoe_hp_loss),
+                    ("kills_count", p.kills_count),
+                    ("gained_block", p.gained_block),
+                    ("net_energy_delta", p.net_energy_delta),
+                    ("cards_drawn", p.cards_drawn),
+                    ("player_hp_delta", p.player_hp_delta),
+                ] {
+                    if val != 0 {
+                        self.optional_scalar_operand(v, role, val);
+                    }
+                }
+            }
+            CandidateConsequence::EndTurn(e) => {
+                for (role, val) in [
+                    ("incoming_total_damage", e.incoming_total_damage),
+                    ("incoming_unblocked_hp_loss", e.incoming_unblocked_hp_loss),
+                    ("hp_after_end_turn", e.hp_after_end_turn),
+                    ("lethal_if_end_turn", e.lethal_if_end_turn),
+                ] {
+                    self.optional_scalar_operand(v, role, val);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -531,7 +579,7 @@ fn critic_rows(
     split: &TrainingObservation,
     enemies: usize,
     map: Option<&MapIndex>,
-) -> Result<Vec<[u32; 3]>, String> {
+) -> Result<Vec<[u32; 4]>, String> {
     use sts2_core::runstate::RoomType;
     let p = v.projection();
     let mut rows = Vec::with_capacity(split.critic.len() + split.future.len());
@@ -542,9 +590,18 @@ fn critic_rows(
     );
     for item in draw.iter().chain(split.future.iter()).chain(previews) {
         rows.push(match item {
-            CriticRow::Draw { card, level } => [0, p.card_defs.get(*card).copied().unwrap_or(0), u32::from(*level)],
-            CriticRow::Normal(id) => [1, p.encounter_defs.get(*id).copied().unwrap_or(0), 0],
-            CriticRow::Elite(id) => [2, p.encounter_defs.get(*id).copied().unwrap_or(0), 0],
+            CriticRow::Draw {
+                card,
+                level,
+                next_turn,
+            } => [
+                0,
+                p.card_defs.get(*card).copied().unwrap_or(0),
+                u32::from(*level),
+                u32::from(*next_turn),
+            ],
+            CriticRow::Normal(id) => [1, p.encounter_defs.get(*id).copied().unwrap_or(0), 0, 0],
+            CriticRow::Elite(id) => [2, p.encounter_defs.get(*id).copied().unwrap_or(0), 0, 0],
             CriticRow::Move { enemy, symbol } => {
                 if *enemy >= enemies {
                     return Err("Critic move has no public enemy row".into());
@@ -552,9 +609,13 @@ fn critic_rows(
                 let Some(&index) = v.moves.get(symbol) else {
                     continue;
                 };
-                [3, *enemy as u32, index]
+                [3, *enemy as u32, index, 0]
             }
-            CriticRow::Room { action, kind } => {
+            CriticRow::Room {
+                action,
+                kind,
+                event,
+            } => {
                 let node = split
                     .candidates
                     .get(*action)
@@ -570,9 +631,14 @@ fn critic_rows(
                     RoomType::Elite => 5,
                     _ => continue,
                 };
-                [4, *node, room]
+                let event_def = event
+                    .as_deref()
+                    .and_then(|name| p.definitions.get(name))
+                    .copied()
+                    .unwrap_or(0);
+                [4, *node, room, event_def]
             }
-            CriticRow::EmptyDraw => [5, 0, 0],
+            CriticRow::EmptyDraw => [5, 0, 0, 0],
         });
     }
     Ok(rows)
@@ -895,6 +961,7 @@ pub(super) fn encode_after(
             return Err("Terminal with legal candidates".into());
         }
         out.outcome = if victory { 1 } else { 2 };
+        out.cleared_act3_first_boss = split.cleared_act3_first_boss;
         return Ok(out);
     }
     if candidates.is_empty() {
@@ -1340,6 +1407,9 @@ pub(super) fn encode_after(
         out.candidate(v, &refs, &records, &previews, c)
             .map_err(|err| format!("Candidate {i}: {err}"))?;
     }
+    out.scene_kind = split.scene_kind;
+    out.cleared_act3_first_boss = split.cleared_act3_first_boss;
+    out.map_reachable = split.map.as_ref().map(|m| Arc::clone(&m.reachable));
     out.critic = critic_rows(v, split, enemies, refs.map)?;
     out.deck = deck;
     out.map = map;
@@ -1376,6 +1446,10 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
             return Err("Terminal with legal candidates".into());
         }
         out.outcome = if victory == Some(true) { 1 } else { 2 };
+        out.cleared_act3_first_boss = obj
+            .get("cleared_act3_first_boss")
+            .and_then(Value::as_bool)
+            .unwrap_or(victory == Some(true));
         return Ok(out);
     }
     if raw_candidates.is_empty() {
@@ -1429,6 +1503,7 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
                 target,
                 previews,
                 hits: None,
+                consequence: CandidateConsequence::None,
             },
             coord,
         ));
@@ -1899,6 +1974,27 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
         }
     }
 
+    let explicit_scene_kind = obj
+        .get("scene_kind")
+        .and_then(Value::as_u64)
+        .filter(|&k| k <= 3)
+        .map(|k| k as u8);
+    out.scene_kind = explicit_scene_kind.unwrap_or_else(|| {
+        if in_combat {
+            0
+        } else {
+            let phase = obj.get("phase").and_then(Value::as_str).unwrap_or("");
+            if phase == "map" || candidates.iter().any(|(c, _)| c.verb == "MOVE_TO_NODE") {
+                2
+            } else if selection_obj.is_some() {
+                1
+            } else {
+                let cands: Vec<Candidate> = candidates.iter().map(|(c, _)| c.clone()).collect();
+                classify_scene_kind(false, phase, &cands)
+            }
+        }
+    });
+
     Ok(out)
 }
 
@@ -1976,6 +2072,7 @@ pub(super) mod tests {
             target: c["target_refs"][0].as_str().map(str::to_owned),
             previews: c["public_previews"].as_array().cloned(),
             hits: c.get("hits").cloned(),
+            consequence: CandidateConsequence::None,
         }
     }
 
@@ -2116,14 +2213,17 @@ pub(super) mod tests {
             CriticRow::Draw {
                 card: "A",
                 level: 0,
+                next_turn: true,
             },
             CriticRow::Draw {
                 card: "UNKNOWN",
                 level: 2,
+                next_turn: true,
             },
             CriticRow::Draw {
                 card: "A",
                 level: 1,
+                next_turn: false,
             },
             CriticRow::Move {
                 enemy: 0,
@@ -2137,12 +2237,12 @@ pub(super) mod tests {
         assert_eq!(
             encode(&observed, &v).unwrap().critic,
             [
-                [0, 7, 0],
-                [0, 0, 2],
-                [0, 7, 1],
-                [1, 9, 0],
-                [2, 0, 0],
-                [3, 1, 0]
+                [0, 7, 0, 1],
+                [0, 0, 2, 1],
+                [0, 7, 1, 0],
+                [1, 9, 0, 0],
+                [2, 0, 0, 0],
+                [3, 1, 0, 0]
             ]
         );
         observed.entities.pop();
@@ -2150,12 +2250,12 @@ pub(super) mod tests {
         observed.critic = vec![CriticRow::EmptyDraw];
         assert_eq!(
             encode(&observed, &v).unwrap().critic,
-            [[1, 9, 0], [2, 0, 0], [5, 0, 0]]
+            [[1, 9, 0, 0], [2, 0, 0, 0], [5, 0, 0, 0]]
         );
         observed.critic.clear();
         assert_eq!(
             encode(&observed, &v).unwrap().critic,
-            [[1, 9, 0], [2, 0, 0]]
+            [[1, 9, 0, 0], [2, 0, 0, 0]]
         );
     }
 
@@ -2220,15 +2320,18 @@ pub(super) mod tests {
             ].into_iter().map(|e|e.as_object().unwrap().clone()).collect(),
             relations: vec![("a".into(),"b".into(),"map_edge".into())],
             summary: None,
+            reachable: Arc::new(vec![false, true]),
+            macro_summary: (1, 0, 0, 0),
         })
         };
         s.map = Some(map(5));
         s.critic = vec![CriticRow::Room {
             action: 0,
             kind: RoomType::Shop,
+            event: None,
         }];
         let old = encode(&s, &v).unwrap();
-        assert_eq!(old.critic, [[4, 1, 4]]);
+        assert_eq!(old.critic, [[4, 1, 4, 0]]);
         assert_eq!(old.edges, [[0, 1, 4, -1], [1, 2, 5, -1]]);
         assert_eq!(old.operands, [[0, 4, 0, 2], [0, 5, 1, 3], [0, 6, 1, 4]]);
         s.entities.push(
@@ -2268,6 +2371,7 @@ pub(super) mod tests {
         s.critic = vec![CriticRow::Room {
             action: 1,
             kind: RoomType::Event,
+            event: None,
         }];
         assert!(encode(&s, &v)
             .err()
@@ -2421,6 +2525,8 @@ pub(super) mod tests {
                     .unwrap()
                     .clone(),
             ),
+            reachable: Arc::new(vec![true]),
+            macro_summary: (0, 0, 0, 0),
         }));
         let out = encode(&s, &v).unwrap();
         // player (row 0), map_nodes (row 1), map_summary (row 2)

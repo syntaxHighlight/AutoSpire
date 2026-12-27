@@ -81,6 +81,37 @@ pub(super) fn public_creatures(c: &sts2_core::CombatState) -> Vec<(CreatureUid, 
         .collect()
 }
 
+fn noncombat_deck_summary(r: &sts2_core::runstate::RunState) -> crate::sim::typed::NonCombatMacroSummary {
+    let mut summary = crate::sim::typed::NonCombatMacroSummary {
+        deck_size: r.master_deck.len() as u32,
+        ..Default::default()
+    };
+    let mut cost_sum = 0.0f64;
+    let mut cost_count = 0u32;
+    for card in &r.master_deck {
+        match card.card_type {
+            CardType::Attack => summary.deck_attack_count += 1,
+            CardType::Skill => summary.deck_skill_count += 1,
+            CardType::Power => summary.deck_power_count += 1,
+            CardType::Curse | CardType::Status => summary.deck_curse_status_count += 1,
+            _ => {}
+        }
+        if !card.is_x_cost() {
+            let cost = card.local_cost();
+            if cost >= 0 {
+                cost_sum += f64::from(cost);
+                cost_count += 1;
+            }
+        }
+    }
+    summary.deck_mean_cost = if cost_count > 0 {
+        cost_sum / f64::from(cost_count)
+    } else {
+        0.0
+    };
+    summary
+}
+
 fn player_typed(
     game: &RunManager,
     character: &str,
@@ -175,6 +206,7 @@ fn player_typed(
                 > c.combat_log.public_counts.hp_losses_at_side_start
         }),
         counters,
+        noncombat_summary: c.is_none().then(|| noncombat_deck_summary(r)),
     }
 }
 

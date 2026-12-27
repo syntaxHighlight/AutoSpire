@@ -410,6 +410,8 @@ class PackedCriticBatch:
     hidden_map_local_rows: NDArray[np.uint32] | None
     private_slots: NDArray[np.int32]
     private_kinds: NDArray[np.int32]
+    draw_next_turn: NDArray[np.uint8] | None = None
+    room_event_ids: NDArray[np.uint32] | None = None
 
 
 def _critic_positions(lengths: NDArray[np.int32]) -> NDArray[np.int32]:
@@ -436,11 +438,15 @@ def pack_critic_batch(
     availability: list[tuple[int, ...]] = []
     draw_cards: list[NDArray[np.uint32]] = []
     draw_levels: list[NDArray[np.uint32]] = []
+    draw_next_turn: list[NDArray[np.uint8]] = []
+    has_draw_next_turn = False
     encounter_ids: list[NDArray[np.uint32]] = []
     enemy_local_rows: list[NDArray[np.uint32]] = []
     enemy_moves: list[NDArray[np.uint32]] = []
     room_local_rows: list[NDArray[np.uint32]] = []
     room_kinds: list[NDArray[np.uint8]] = []
+    room_event_ids: list[NDArray[np.uint32]] = []
+    has_room_event_ids = False
     for d, entry in enumerate(inputs):
         draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
         normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
@@ -453,6 +459,11 @@ def pack_critic_batch(
         if draw is not None and draw.card_definition_index.size:
             draw_cards.append(draw.card_definition_index)
             draw_levels.append(draw.upgrade_level)
+            if draw.next_turn_draw is not None:
+                has_draw_next_turn = True
+                draw_next_turn.append(draw.next_turn_draw)
+            else:
+                draw_next_turn.append(np.zeros(draw.card_definition_index.size, dtype=np.uint8))
         if normal is not None and normal.size:
             encounter_ids.append(normal)
         if elite is not None and elite.size:
@@ -463,6 +474,11 @@ def pack_critic_batch(
         if rooms is not None and rooms.map_node_row.size:
             room_local_rows.append(rooms.map_node_row)
             room_kinds.append(rooms.room_kind)
+            if rooms.event_definition_index is not None:
+                has_room_event_ids = True
+                room_event_ids.append(rooms.event_definition_index)
+            else:
+                room_event_ids.append(np.zeros(rooms.map_node_row.size, dtype=np.uint32))
 
     features = np.asarray(availability, dtype=np.float32).reshape(-1, 2 * len(CriticTokenKind))
     counts = features[:, len(CriticTokenKind):].astype(np.int32)
@@ -512,6 +528,8 @@ def pack_critic_batch(
         hidden_map_local_rows=hm_rows,
         private_slots=private_slots,
         private_kinds=private_kinds,
+        draw_next_turn=np.concatenate(draw_next_turn) if (draw_cards and has_draw_next_turn) else None,
+        room_event_ids=np.concatenate(room_event_ids) if (room_local_rows and has_room_event_ids) else None,
     )
 
 

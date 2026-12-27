@@ -147,6 +147,8 @@ pub struct View {
     pub(crate) floor: u32,
     pub(crate) outcome: u32,
     pub(crate) in_combat: u32,
+    pub(crate) scene_kind: u8,
+    pub(crate) cleared_act3_first_boss: bool,
     pub(crate) advance_ns: u64,
     pub(crate) encode_ns: u64,
     pub(crate) columns: [Column; 10],
@@ -361,11 +363,13 @@ impl<'a> Settlement<'a> {
             Column::from(&pairs),
             Column::from(&self.proof.removed),
         ];
-        let (act, floor, outcome, in_combat, player_hp_fraction) = (
+        let (act, floor, outcome, in_combat, scene_kind, cleared_act3_first_boss, player_hp_fraction) = (
             frame.act,
             frame.floor,
             frame.outcome,
             u32::from(frame.in_combat),
+            frame.scene_kind,
+            frame.cleared_act3_first_boss,
             frame.player_hp_fraction,
         );
         let forced_steps = self.forced_steps;
@@ -385,6 +389,8 @@ impl<'a> Settlement<'a> {
             floor,
             outcome,
             in_combat,
+            scene_kind,
+            cleared_act3_first_boss,
             columns,
             advance_ns: self.advance.as_nanos() as u64,
             encode_ns: (self.started.elapsed() - self.advance).as_nanos() as u64,

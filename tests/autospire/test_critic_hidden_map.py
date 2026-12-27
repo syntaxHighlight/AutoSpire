@@ -70,11 +70,11 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     requests = ((steps, tuple(range(5)), (True,) * 5, False),)
     prepared = model.prepare_training_batch(requests, critic_inputs=private)
     assert prepared.critic is not None
-    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 106, 109, 109]
+    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 78, 81, 81]
     anchors = prepared.critic.anchors
-    assert anchors.hidden_map_counts.tolist() == [44, 0, 66, 66, 66]
+    assert anchors.hidden_map_counts.tolist() == [44, 0, 38, 38, 38]
     assert anchors.hidden_map_batch is not None
-    assert anchors.hidden_map_batch.row_count == 44 + 66
+    assert anchors.hidden_map_batch.row_count == 44 + 38
 
     # A second run and a repeated step interrupt the first combat, so neither
     # adjacent-run grouping nor a single per-episode cache would suffice.
@@ -137,3 +137,39 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
     grads = model.entities.embedding.weight.grad
     assert grads is not None and grads[1].count_nonzero()
     assert not grads[[3, 5, 6]].count_nonzero()
+
+
+def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: InstalledVocabulary) -> None:
+    from pathlib import Path
+
+    from autospire.engine.native import load_native_extension
+    from autospire.engine.rollout import BorrowedFrame
+    from autospire.representation.scene_schema import SECTIONS
+
+    ext = load_native_extension(Path("vendor/spire-sim"))
+    sec_combat = SECTIONS.index("combat")
+    sec_map = SECTIONS.index("map_nodes")
+    ops = OPERATIONS.index("end_turn")
+    raw = ext.make_test_frame(
+        installed_vocab._raw,
+        sections=[(sec_combat, 1), (sec_map, 4)],
+        offsets=[0, 1, 2, 3, 4, 5],
+        indices=[1, 2, 3, 4, 5],
+        operations=[ops],
+        in_combat=1,
+        map_reachable=[False, False, True, True],
+    )
+    frame = BorrowedFrame(raw)
+    decision = frame.decision("pruned")
+    after = native_decision("end", previous=decision, outcome=1)
+    step = native_step(decision, after)
+    model = RecipePolicy(
+        installed_vocab.table_size, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        critic=CriticConfig(layers=1), critic_move_count=len(installed_vocab.moves),
+    )
+    private = _check_plan(model, (step,))
+    prepared = model.prepare_training_batch((((step,), (0,), (True,), False),), critic_inputs=private)
+    assert prepared.critic is not None
+    assert prepared.critic.anchors.hidden_map_counts.tolist() == [2]
+    assert prepared.critic.anchors.hidden_map_local_rows is not None
+    assert prepared.critic.anchors.hidden_map_local_rows.tolist() == [2, 3]

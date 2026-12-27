@@ -79,7 +79,7 @@ struct Effect {
 #[derive(Default)]
 pub(super) struct Projection {
     pub(super) kinds: Table<u32>,
-    definitions: Table<u32>,
+    pub(super) definitions: Table<u32>,
     pub(super) card_defs: Table<u32>,
     pub(super) encounter_defs: Table<u32>,
     characters: Table<u32>,
@@ -1379,6 +1379,18 @@ impl Rows {
             if let Some(x) = c.available_arrows {
                 self.emit_num(p, "available_arrows", f64::from(x))?;
             }
+        }
+        if let Some(s) = &pl.noncombat_summary {
+            self.emit_num(p, "deck_size", f64::from(s.deck_size))?;
+            self.emit_num(p, "deck_attack_count", f64::from(s.deck_attack_count))?;
+            self.emit_num(p, "deck_skill_count", f64::from(s.deck_skill_count))?;
+            self.emit_num(p, "deck_power_count", f64::from(s.deck_power_count))?;
+            self.emit_num(p, "deck_curse_status_count", f64::from(s.deck_curse_status_count))?;
+            self.emit_num(p, "deck_mean_cost", s.deck_mean_cost)?;
+            self.emit_num(p, "floors_to_boss", f64::from(s.floors_to_boss))?;
+            self.emit_num(p, "reachable_elites", f64::from(s.reachable_elites))?;
+            self.emit_num(p, "reachable_rests", f64::from(s.reachable_rests))?;
+            self.emit_num(p, "reachable_shops", f64::from(s.reachable_shops))?;
         }
         self.finish()
     }

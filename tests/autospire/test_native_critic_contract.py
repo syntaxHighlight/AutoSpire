@@ -19,14 +19,14 @@ def _vocab():
     return load_catalog(FORK, ROOT)
 
 
-def _frame(*rows: tuple[int, int, int]) -> BorrowedFrame:
+def _frame(*rows: tuple[int, ...]) -> BorrowedFrame:
     ext = load_native_extension(FORK)
     raw = ext.make_test_frame(
         _vocab()._raw,
         sections=[],
         offsets=[0],
         indices=[],
-        critic=list(rows),
+        critic=[list(r) for r in rows],
     )
     return BorrowedFrame(raw)
 
@@ -70,3 +70,33 @@ def test_known_empty_pile_sets_availability_without_inventing_a_card_or_token() 
     assert packed.availability[:, 5].tolist() == [0, 0]
     assert packed.draw_cards is None and packed.draw_levels is None
     assert packed.enemy_moves is not None and packed.enemy_moves.tolist() == [5]
+
+
+def test_critic_draw_next_turn_and_unknown_room_event_definition_roundtrip() -> None:
+    combat_frame = _frame((0, 17, 0, 1), (0, 29, 2, 1), (0, 31, 0, 0))
+    combat = combat_frame.critic("combat")
+    assert combat.draw_order is not None
+    assert combat.draw_order.next_turn_draw is not None
+    assert combat.draw_order.next_turn_draw.dtype == np.uint8
+    assert combat.draw_order.next_turn_draw.tolist() == [1, 1, 0]
+    assert np.shares_memory(combat.draw_order.next_turn_draw, combat_frame.column(7))
+    assert not combat.draw_order.next_turn_draw.flags.writeable
+
+    map_frame = _frame((4, 10, 1, 777), (4, 11, 4, 0))
+    travel = map_frame.critic("map")
+    assert travel.unknown_rooms is not None
+    assert travel.unknown_rooms.room_kind.tolist() == [1, 4]
+    assert travel.unknown_rooms.event_definition_index is not None
+    assert travel.unknown_rooms.event_definition_index.dtype == np.uint32
+    assert travel.unknown_rooms.event_definition_index.tolist() == [777, 0]
+    assert np.shares_memory(travel.unknown_rooms.event_definition_index, map_frame.column(7))
+    assert not travel.unknown_rooms.event_definition_index.flags.writeable
+
+    # Rooms without event definitions remain None for backward compatibility.
+    shop_only = _frame((4, 11, 4, 0)).critic("shop_only")
+    assert shop_only.unknown_rooms is not None
+    assert shop_only.unknown_rooms.event_definition_index is None
+
+    packed = pack_critic_batch([0, 2, 4, 5], [combat, travel, shop_only])
+    assert packed.draw_next_turn is not None and packed.draw_next_turn.tolist() == [1, 1, 0]
+    assert packed.room_event_ids is not None and packed.room_event_ids.tolist() == [777, 0, 0]

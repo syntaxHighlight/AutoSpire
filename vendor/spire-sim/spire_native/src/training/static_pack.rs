@@ -697,28 +697,31 @@ fn map_span(frame: &Frame, section: u32) -> (i32, u32) {
 
 // Column 7 is sorted by kind. Borrow just the requested slice, including
 // neither earlier records nor the trailing known-empty draw marker.
-fn critic_records(frame: &Frame, kind: u32) -> &[[u32; 3]] {
+fn critic_records(frame: &Frame, kind: u32) -> &[[u32; 4]] {
     let start = frame.critic.partition_point(|r| r[0] < kind);
     let rows = &frame.critic[start..];
     &rows[..rows.partition_point(|r| r[0] == kind)]
 }
 
 pub(crate) fn critic_hidden_map_count(frame: &Frame, layout: &Layout, section: u32) -> usize {
-    let Some(retained) = &layout.retained else {
+    if layout.retained.is_none() {
+        return 0;
+    }
+    let (first, count) = map_span(frame, section);
+    let first = first as usize;
+    let count = count as usize;
+    let Some(pos) = layout.positions.get(first..first + count) else {
         return 0;
     };
-    let (first, count) = map_span(frame, section);
-    // Retained rows are in native order, even for scenes with cold pools.
-    let start = retained.partition_point(|&r| r < first);
-    let end = retained.partition_point(|&r| r < first + count as i32);
-    let mut hidden = count as usize - (end - start);
     let rooms = critic_records(frame, CRITIC_KIND_ROOMS);
-    for (i, &[_, local, _]) in rooms.iter().enumerate() {
-        if local < count
-            && layout.positions[first as usize + local as usize] < 0
-            && !rooms[..i].iter().any(|r| r[1] == local)
+    let reachable = frame.map_reachable();
+    let mut hidden = 0usize;
+    for (local, &p) in pos.iter().enumerate() {
+        if p < 0
+            && reachable.is_none_or(|mask| mask.get(local).copied().unwrap_or(false))
+            && !rooms.iter().any(|r| r[1] == local as u32)
         {
-            hidden -= 1;
+            hidden += 1;
         }
     }
     hidden
@@ -726,12 +729,13 @@ pub(crate) fn critic_hidden_map_count(frame: &Frame, layout: &Layout, section: u
 
 #[derive(Default)]
 pub(crate) struct CriticAnchorEntry<'a> {
-    moves: &'a [[u32; 3]],
+    moves: &'a [[u32; 4]],
     enemy_off: i32,
-    rooms: &'a [[u32; 3]],
+    rooms: &'a [[u32; 4]],
     map_off: i32,
     map_len: u32,
     map_version: Option<u64>,
+    map_reachable: Option<&'a [bool]>,
     positions: Option<&'a [i32]>,
 }
 
@@ -746,6 +750,7 @@ impl<'a> CriticAnchorEntry<'a> {
             map_off,
             map_len,
             map_version: frame.map_span.map(|span| span.version),
+            map_reachable: frame.map_reachable(),
             positions: layout.retained.as_ref().map(|_| layout.positions.as_slice()),
         }
     }
@@ -808,7 +813,7 @@ pub(crate) fn plan_critic_anchors_indices(
 
     for (i, entry) in entries.iter().enumerate() {
         let base = visible_starts[i] + 1;
-        for &[_, row, _] in entry.moves {
+        for &[_, row, _, _] in entry.moves {
             let native = entry.enemy_off + row as i32;
             let p = match entry.positions {
                 Some(pos) => *pos.get(native as usize).ok_or("Enemy row out of range")?,
@@ -842,7 +847,7 @@ pub(crate) fn plan_critic_anchors_indices(
         };
         let start = entry.map_off as usize;
         let map = pos.get(start..start + entry.map_len as usize).ok_or("Map node row out of range")?;
-        for &[_, local, _] in entry.rooms {
+        for &[_, local, _, _] in entry.rooms {
             let p = *map.get(local as usize).ok_or("Map node row out of range")?;
             if p >= 0 {
                 raw_room_sources.push(base + p);
@@ -853,10 +858,15 @@ pub(crate) fn plan_critic_anchors_indices(
         }
         let previous = hidden_nodes.len();
         for (local, &p) in map.iter().enumerate() {
-            let local = local as u32;
-            if p < 0 && !entry.rooms.iter().any(|r| r[1] == local) {
-                hidden_map_local_rows.push(local);
-                hidden_nodes.push(source(local));
+            let local_u32 = local as u32;
+            if p < 0
+                && entry
+                    .map_reachable
+                    .is_none_or(|mask| mask.get(local).copied().unwrap_or(false))
+                && !entry.rooms.iter().any(|r| r[1] == local_u32)
+            {
+                hidden_map_local_rows.push(local_u32);
+                hidden_nodes.push(source(local_u32));
             }
         }
         if !selected.is_empty() {
@@ -989,12 +999,13 @@ mod tests {
             &[(0, 6)],
             3,
             &[CriticAnchorEntry {
-                moves: &[[CRITIC_KIND_MOVES, 0, 1]],
+                moves: &[[CRITIC_KIND_MOVES, 0, 1, 0]],
                 enemy_off: 1,
-                rooms: &[[CRITIC_KIND_ROOMS, 0, 1], [CRITIC_KIND_ROOMS, 1, 2]],
+                rooms: &[[CRITIC_KIND_ROOMS, 0, 1, 0], [CRITIC_KIND_ROOMS, 1, 2, 0]],
                 map_off: 2,
                 map_len: 3,
                 map_version: Some(1),
+                map_reachable: None,
                 positions: Some(&pos),
             }],
         )
@@ -1012,5 +1023,36 @@ mod tests {
 
         let g = plan_successor_gather_vec(&[(0, 3, &[1, 2], &[0, 1])], [0, 10, 20, 30], 99, 6).unwrap();
         assert_eq!(g, vec![0, 1, 2, 10, 21, 99]);
+    }
+
+    #[test]
+    fn hidden_map_prunes_unreachable_nodes_in_both_count_and_anchors() {
+        // Map has 4 nodes at rows 1..5: local 0 is visible (pos 1), local 1 is hidden & unreachable,
+        // local 2 is hidden & reachable, local 3 is hidden & reachable with a room preview.
+        let pos = [0, 1, -1, -1, -1];
+        let reachable = [false, false, true, true];
+        let mut frame = Frame::default();
+        frame.sections = vec![[0, 1], [3, 4]];
+        frame.critic = vec![[CRITIC_KIND_ROOMS, 3, 1, 0]];
+        frame.map_reachable = Some(std::sync::Arc::new(reachable.to_vec()));
+        let layout = Layout {
+            positions: pos.to_vec(),
+            actor_inputs: None,
+            retained: Some(vec![0, 1]),
+            actions: Vec::new(),
+            graph: Default::default(),
+            fold_ids: Vec::new(),
+            cold_pool_slots: 0,
+        };
+        assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 1);
+        let out = plan_critic_anchors_indices(
+            &[(0, 4)],
+            1,
+            &[CriticAnchorEntry::new(&frame, &layout, 2, 3)],
+        )
+        .unwrap();
+        assert_eq!(out.hidden_map_counts, vec![1]);
+        assert_eq!(out.hidden_map_local_rows, vec![2]);
+        assert_eq!(out.hidden_room_count, 1);
     }
 }

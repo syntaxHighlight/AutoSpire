@@ -91,6 +91,15 @@ define_symbol_enum! {
 }
 
 define_symbol_enum! {
+    pub(crate) enum SceneKind {
+        Combat => "combat",
+        CardSelect => "card_select",
+        Map => "map",
+        Meta => "meta",
+    }
+}
+
+define_symbol_enum! {
     pub(crate) enum Role {
         Col => "col",
         MapNode => "map_node",
@@ -98,6 +107,19 @@ define_symbol_enum! {
         Source => "source",
         Target => "target",
         TargetPreview => "target_preview",
+        ActualDamageToTarget => "actual_damage_to_target",
+        ActualHpLossToTarget => "actual_hp_loss_to_target",
+        KillsTarget => "kills_target",
+        TotalAoeHpLoss => "total_aoe_hp_loss",
+        KillsCount => "kills_count",
+        GainedBlock => "gained_block",
+        NetEnergyDelta => "net_energy_delta",
+        CardsDrawn => "cards_drawn",
+        PlayerHpDelta => "player_hp_delta",
+        IncomingTotalDamage => "incoming_total_damage",
+        IncomingUnblockedHpLoss => "incoming_unblocked_hp_loss",
+        HpAfterEndTurn => "hp_after_end_turn",
+        LethalIfEndTurn => "lethal_if_end_turn",
     }
 }
 
@@ -554,7 +576,16 @@ pub(crate) const DEFAULT_NUMERIC_RULES: &[(&str, &str)] = &[
     ("max_events", "two_hot:small_cost"),
     ("min_treasures", "two_hot:small_cost"),
     ("max_treasures", "two_hot:small_cost"),
+    ("deck_power_count", "two_hot:small_cost"),
+    ("deck_curse_status_count", "two_hot:small_cost"),
+    ("deck_mean_cost", "two_hot:small_cost"),
+    ("reachable_elites", "two_hot:small_cost"),
+    ("reachable_rests", "two_hot:small_cost"),
+    ("reachable_shops", "two_hot:small_cost"),
     // combat_val
+    ("deck_size", "two_hot:combat_val"),
+    ("deck_attack_count", "two_hot:combat_val"),
+    ("deck_skill_count", "two_hot:combat_val"),
     ("hp", "two_hot:combat_val"),
     ("max_hp", "two_hot:combat_val"),
     ("block", "two_hot:combat_val"),
@@ -703,6 +734,15 @@ pub(crate) const NUMERIC_FIELDS: &[&str] = &[
     "max_events",
     "min_treasures",
     "max_treasures",
+    "deck_size",
+    "deck_attack_count",
+    "deck_skill_count",
+    "deck_power_count",
+    "deck_curse_status_count",
+    "deck_mean_cost",
+    "reachable_elites",
+    "reachable_rests",
+    "reachable_shops",
 ];
 
 // ============================================================================
@@ -843,6 +883,7 @@ pub(crate) fn schema_metadata_json() -> &'static str {
             .collect();
         let obj = mapping.as_object_mut().expect("schema object");
         obj.insert("operations".into(), json!(Operation::NAMES));
+        obj.insert("scene_kinds".into(), json!(SceneKind::NAMES));
         obj.insert("native_verbs".into(), json!(native_verbs));
         obj.insert("native_operations".into(), json!(native_operations));
         obj.insert("digest".into(), json!(digest));
@@ -1695,7 +1736,8 @@ mod tests {
         assert_eq!(val["version"], 1);
         assert_eq!(val["cold_pool_slots"], 4);
         assert_eq!(val["sections"].as_array().unwrap().len(), 31);
-        assert_eq!(val["roles"].as_array().unwrap().len(), 6);
+        assert_eq!(val["roles"].as_array().unwrap().len(), 19);
+        assert_eq!(val["scene_kinds"].as_array().unwrap().len(), 4);
         assert_eq!(val["relations"].as_array().unwrap().len(), 19);
         assert_eq!(val["operations"].as_array().unwrap().len(), 19);
         assert_eq!(val["native_verbs"].as_array().unwrap().len(), 19);

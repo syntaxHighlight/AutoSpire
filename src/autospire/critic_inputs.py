@@ -14,6 +14,7 @@ from .representation.planning import CriticCounts
 class CriticDrawOrder:
     card_definition_index: NDArray[np.uint32]
     upgrade_level: NDArray[np.uint32]
+    next_turn_draw: NDArray[np.uint8] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -26,6 +27,7 @@ class CriticEnemyMoves:
 class CriticUnknownRooms:
     map_node_row: NDArray[np.uint32]
     room_kind: NDArray[np.uint8]
+    event_definition_index: NDArray[np.uint32] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)

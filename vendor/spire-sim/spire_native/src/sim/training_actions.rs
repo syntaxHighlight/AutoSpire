@@ -251,6 +251,35 @@ impl ActionIndex {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayCardConsequence {
+    pub actual_damage_to_target: i32,
+    pub actual_hp_loss_to_target: i32,
+    pub kills_target: i32,
+    pub total_aoe_hp_loss: i32,
+    pub kills_count: i32,
+    pub gained_block: i32,
+    pub net_energy_delta: i32,
+    pub cards_drawn: i32,
+    pub player_hp_delta: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EndTurnConsequence {
+    pub incoming_total_damage: i32,
+    pub incoming_unblocked_hp_loss: i32,
+    pub hp_after_end_turn: i32,
+    pub lethal_if_end_turn: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CandidateConsequence {
+    #[default]
+    None,
+    PlayCard(PlayCardConsequence),
+    EndTurn(EndTurnConsequence),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub verb: String,
@@ -259,6 +288,7 @@ pub(crate) struct Candidate {
     pub target: Option<String>,
     pub previews: Option<Vec<Value>>,
     pub hits: Option<Value>,
+    pub consequence: CandidateConsequence,
 }
 
 fn candidate(
@@ -274,7 +304,405 @@ fn candidate(
         target,
         previews: None,
         hits: None,
+        consequence: CandidateConsequence::None,
     }
+}
+
+fn card_stat_i32(card_id_str: &str, upgraded: bool, stat: &str) -> Option<i32> {
+    let forms = crate::sim::catalogs().cards.get(card_id_str)?;
+    let form = forms.get(usize::from(upgraded)).or_else(|| forms.first())?;
+    form.face
+        .get("stats")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get(stat))
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+}
+
+fn card_has_block_stat(card_id_str: &str, upgraded: bool) -> bool {
+    let Some(forms) = crate::sim::catalogs().cards.get(card_id_str) else {
+        return false;
+    };
+    let Some(form) = forms.get(usize::from(upgraded)).or_else(|| forms.first()) else {
+        return false;
+    };
+    form.face
+        .get("stats")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.contains_key("Block") || s.contains_key("CalculatedBlock"))
+}
+
+fn eval_enemy_hit(enemy: &sts2_core::Creature, dmg_per_hit: i32, hits: i32) -> (i32, i32, bool) {
+    let total_dmg = dmg_per_hit.max(0).saturating_mul(hits.max(0));
+    let unblocked = (total_dmg - enemy.block.max(0)).max(0);
+    let hp_loss = if enemy.is_beaten_sentinel() {
+        unblocked
+    } else {
+        unblocked.min(enemy.current_hp.max(0))
+    };
+    let kills = !enemy.is_beaten_sentinel() && enemy.current_hp > 0 && unblocked >= enemy.current_hp;
+    (total_dmg, hp_loss, kills)
+}
+
+pub(crate) fn compute_end_turn_consequence(combat: &sts2_core::CombatState) -> EndTurnConsequence {
+    let mut incoming_total_damage = 0i32;
+    let mut incoming_unblocked_hp_loss = 0i32;
+    let mut rem_block = combat.player.block.max(0);
+    let mut rem_buffer = combat
+        .player_power_amount(sts2_core::PowerKind::Buffer)
+        .max(0);
+
+    for uid in combat.active_enemy_uids() {
+        let Some(enemy) = combat.creatures.iter().find(|e| e.id == uid.0) else {
+            continue;
+        };
+        if enemy.current_hp <= 0 {
+            continue;
+        }
+        let Some((per_hit, hits)) = sts2_core::combat_loop::effective_intent_of(combat, enemy) else {
+            continue;
+        };
+        let dmg = per_hit.max(0);
+        let hit_count = i32::from(hits);
+        incoming_total_damage = incoming_total_damage.saturating_add(dmg.saturating_mul(hit_count));
+        for _ in 0..hit_count {
+            let absorbed = dmg.min(rem_block);
+            rem_block -= absorbed;
+            let mut unblocked = dmg - absorbed;
+            if unblocked > 0 && rem_buffer > 0 {
+                rem_buffer -= 1;
+                unblocked = 0;
+            }
+            incoming_unblocked_hp_loss = incoming_unblocked_hp_loss.saturating_add(unblocked);
+        }
+    }
+
+    let player_hp = combat.player.current_hp.max(0);
+    let hp_after_end_turn = (player_hp - incoming_unblocked_hp_loss).max(0);
+    let lethal_if_end_turn = i32::from(player_hp == 0 || incoming_unblocked_hp_loss >= player_hp);
+    EndTurnConsequence {
+        incoming_total_damage,
+        incoming_unblocked_hp_loss,
+        hp_after_end_turn,
+        lethal_if_end_turn,
+    }
+}
+
+fn compute_play_card_consequence(
+    combat: &sts2_core::CombatState,
+    hand_idx: usize,
+    target_idx: Option<usize>,
+    pile_card: &crate::sim::public_cards::TypedCombatCard,
+    target_type: sts2_core::cards::TargetType,
+    enemy_refs: &[String],
+    active_enemies: &[Option<&sts2_core::Creature>],
+) -> PlayCardConsequence {
+    use sts2_core::cards::{CardId, CardType, TargetType};
+    use sts2_core::hooks::{CreatureRef, ValueProps};
+    use sts2_core::PowerKind;
+
+    let mut out = PlayCardConsequence::default();
+    let Some(&uid) = combat.player.hand.get(hand_idx) else {
+        return out;
+    };
+    let Some(card) = sts2_core::card_by_uid(&combat.cards, uid) else {
+        return out;
+    };
+    let cid_str = pile_card.instance.id.as_str();
+    let upgraded = card.upgraded;
+
+    // 1. Deterministic attack damage, HP loss, and kills (strictly read-only, zero RNG).
+    let previews = pile_card.previews.as_ref().and_then(Value::as_array);
+    let preview_for_ref = |r: &str| -> Option<(i32, i32)> {
+        let items = previews?;
+        for p in items {
+            let matches_ref = p
+                .get("target_refs")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.len() == 1 && arr[0].as_str() == Some(r));
+            if matches_ref {
+                let dmg = p.get("damage").and_then(Value::as_i64)? as i32;
+                let hits = p.get("hits").and_then(Value::as_i64)? as i32;
+                return Some((dmg, hits));
+            }
+        }
+        None
+    };
+
+    if let Some(t_idx) = target_idx {
+        if let (Some(eref), Some(Some(enemy))) = (enemy_refs.get(t_idx), active_enemies.get(t_idx))
+        {
+            let dmg_hits = preview_for_ref(eref).or_else(|| {
+                if card.card_type == CardType::Attack && card.base_damage > 0 {
+                    let dmg = sts2_core::damage::compute_modified_damage(
+                        combat,
+                        CreatureRef::Player,
+                        sts2_core::CreatureUid(enemy.id),
+                        card.base_damage,
+                        ValueProps::MOVE,
+                        Some(card.card_id),
+                    );
+                    Some((dmg, 1))
+                } else {
+                    None
+                }
+            });
+            if let Some((dmg, hits)) = dmg_hits {
+                let (total_dmg, hp_loss, kills) = eval_enemy_hit(enemy, dmg, hits);
+                out.actual_damage_to_target = total_dmg;
+                out.actual_hp_loss_to_target = hp_loss;
+                out.kills_target = i32::from(kills);
+                out.total_aoe_hp_loss = hp_loss;
+                out.kills_count = i32::from(kills);
+            }
+        }
+    } else if target_type == TargetType::AllEnemies {
+        let mut aoe_hp_loss = 0i32;
+        let mut kills_cnt = 0i32;
+        for (eref, enemy_opt) in enemy_refs.iter().zip(active_enemies.iter()) {
+            let Some(enemy) = enemy_opt else {
+                continue;
+            };
+            if enemy.current_hp <= 0 || !combat.is_hittable_enemy(sts2_core::CreatureUid(enemy.id))
+            {
+                continue;
+            }
+            let dmg_hits = preview_for_ref(eref).or_else(|| {
+                if card.card_type == CardType::Attack && card.base_damage > 0 {
+                    let dmg = sts2_core::damage::compute_modified_damage(
+                        combat,
+                        CreatureRef::Player,
+                        sts2_core::CreatureUid(enemy.id),
+                        card.base_damage,
+                        ValueProps::MOVE,
+                        Some(card.card_id),
+                    );
+                    Some((dmg, 1))
+                } else {
+                    None
+                }
+            });
+            if let Some((dmg, hits)) = dmg_hits {
+                let (_, hp_loss, kills) = eval_enemy_hit(enemy, dmg, hits);
+                aoe_hp_loss = aoe_hp_loss.saturating_add(hp_loss);
+                kills_cnt += i32::from(kills);
+            }
+        }
+        out.total_aoe_hp_loss = aoe_hp_loss;
+        out.kills_count = kills_cnt;
+    } else if target_type == TargetType::Random {
+        // Strictly deterministic only when exactly 1 hittable living enemy exists.
+        let mut live_targets: Vec<(&str, &sts2_core::Creature)> = Vec::new();
+        for (eref, enemy_opt) in enemy_refs.iter().zip(active_enemies.iter()) {
+            if let Some(enemy) = enemy_opt {
+                if enemy.current_hp > 0
+                    && combat.is_hittable_enemy(sts2_core::CreatureUid(enemy.id))
+                {
+                    live_targets.push((eref.as_str(), enemy));
+                }
+            }
+        }
+        if live_targets.len() == 1 {
+            let (eref, enemy) = live_targets[0];
+            if let Some((dmg, hits)) = preview_for_ref(eref) {
+                let (total_dmg, hp_loss, kills) = eval_enemy_hit(enemy, dmg, hits);
+                out.actual_damage_to_target = total_dmg;
+                out.actual_hp_loss_to_target = hp_loss;
+                out.kills_target = i32::from(kills);
+                out.total_aoe_hp_loss = hp_loss;
+                out.kills_count = i32::from(kills);
+            }
+        }
+    }
+
+    // 2. Deterministic block gain (Dexterity / Frail / NoBlock already applied in live.displayed_block).
+    let has_block = card_has_block_stat(cid_str, upgraded)
+        || (card.card_id == CardId::SovereignBlade && combat.player_power_amount(PowerKind::Parry) > 0);
+    let ov = pile_card
+        .live
+        .overlay(cid_str, "hand", has_block, card.card_type == CardType::Skill);
+    out.gained_block = ov.displayed_block.unwrap_or(0).max(0)
+        + ov.enchantment_block.unwrap_or(0).max(0);
+
+    // 3. Deterministic net energy delta (gained_energy - spent_energy).
+    let spent = if card.is_x_cost() {
+        combat.player.energy.max(0)
+    } else {
+        pile_card.live.cost.max(0)
+    };
+    let gained_energy = match card.card_id {
+        CardId::Adrenaline
+        | CardId::Alignment
+        | CardId::BelieveInYou
+        | CardId::BigBang
+        | CardId::Bloodletting
+        | CardId::BorrowedTime
+        | CardId::BrightestFlame
+        | CardId::Constellation
+        | CardId::EncoreCard
+        | CardId::EnergySurge
+        | CardId::Fuel
+        | CardId::Joy
+        | CardId::Luminesce
+        | CardId::Neurosurge
+        | CardId::Offering
+        | CardId::Production
+        | CardId::Supercritical
+        | CardId::TheEmperor
+        | CardId::TheSun
+        | CardId::Turbo
+        | CardId::Wisp => card_stat_i32(cid_str, upgraded, "Energy").unwrap_or(0),
+        CardId::DoubleEnergy => (combat.player.energy - spent).max(0),
+        CardId::Sunder if out.kills_target == 1 => {
+            card_stat_i32(cid_str, upgraded, "Energy").unwrap_or(0)
+        }
+        CardId::Restlessness if combat.player.hand.len() == 1 => {
+            card_stat_i32(cid_str, upgraded, "Energy").unwrap_or(0)
+        }
+        CardId::ForgottenRitual if combat.combat_log.cards_exhausted_this_turn > 0 => {
+            card_stat_i32(cid_str, upgraded, "Energy").unwrap_or(0)
+        }
+        _ => 0,
+    };
+    out.net_energy_delta = gained_energy - spent;
+
+    // 4. Deterministic cards drawn (0 if NoDraw is active).
+    if combat.player_power_amount(PowerKind::NoDraw) == 0 {
+        out.cards_drawn = match card.card_id {
+            CardId::Acrobatics
+            | CardId::Adrenaline
+            | CardId::Backflip
+            | CardId::BattleTrance
+            | CardId::BigBang
+            | CardId::BrightestFlame
+            | CardId::BurningPact
+            | CardId::Constellation
+            | CardId::Coolheaded
+            | CardId::DecisionsDecisions
+            | CardId::DeepStretch
+            | CardId::DrumOfBattleCard
+            | CardId::EncoreCard
+            | CardId::Fetch
+            | CardId::Finesse
+            | CardId::FlashOfSteel
+            | CardId::Glimmer
+            | CardId::Glow
+            | CardId::HuddleUp
+            | CardId::Joy
+            | CardId::MasterOfStrategy
+            | CardId::MinionStrike
+            | CardId::Modded
+            | CardId::Neurosurge
+            | CardId::Offering
+            | CardId::Overclock
+            | CardId::Parse
+            | CardId::PhotonCut
+            | CardId::PommelStrike
+            | CardId::Prepared
+            | CardId::Prophesize
+            | CardId::Reboot
+            | CardId::RocketPunch
+            | CardId::Rummage
+            | CardId::Scourge
+            | CardId::Scrape
+            | CardId::ShrugItOff
+            | CardId::Skim
+            | CardId::Slimed
+            | CardId::Soul
+            | CardId::SpoilsOfBattle
+            | CardId::SweepingBeam
+            | CardId::TheHermit
+            | CardId::TheHighPriestess
+            | CardId::TheSun
+            | CardId::ThinkingAhead
+            | CardId::TrickShot
+            | CardId::WahChoKi
+            | CardId::WheelOfFortune => card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0),
+            CardId::DaggerThrow | CardId::EscapePlan => 1,
+            CardId::Ftl => {
+                let played = combat
+                    .combat_log
+                    .public_counts
+                    .started
+                    .iter()
+                    .sum::<u32>() as i32;
+                let max_plays = card_stat_i32(cid_str, upgraded, "PlayMax").unwrap_or(3);
+                if played < max_plays {
+                    card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(1)
+                } else {
+                    0
+                }
+            }
+            CardId::Impatience => {
+                let has_attack = combat.player.hand.iter().any(|&h_uid| {
+                    sts2_core::card_by_uid(&combat.cards, h_uid)
+                        .is_some_and(|c| c.card_type == CardType::Attack)
+                });
+                if !has_attack {
+                    card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
+                } else {
+                    0
+                }
+            }
+            CardId::Restlessness if combat.player.hand.len() == 1 => {
+                card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
+            }
+            CardId::Optimism if combat.combat_log.cards_exhausted_this_turn > 0 => {
+                card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)
+            }
+            CardId::CalculatedGamble => combat.player.hand.len().saturating_sub(1) as i32,
+            CardId::Scrawl => {
+                let remaining_hand = combat.player.hand.len().saturating_sub(1);
+                10usize.saturating_sub(remaining_hand) as i32
+            }
+            CardId::Expertise => {
+                let target_size = card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0);
+                let remaining_hand = combat.player.hand.len().saturating_sub(1) as i32;
+                (target_size - remaining_hand).max(0)
+            }
+            CardId::CompileDriver => {
+                let mut mask = 0u8;
+                for orb in &combat.player.orbs.slots {
+                    match orb {
+                        sts2_core::orbs::Orb::Empty => {}
+                        sts2_core::orbs::Orb::Lightning => mask |= 1,
+                        sts2_core::orbs::Orb::Frost => mask |= 2,
+                        sts2_core::orbs::Orb::Dark { .. } => mask |= 4,
+                        sts2_core::orbs::Orb::Plasma => mask |= 8,
+                        sts2_core::orbs::Orb::Glass { .. } => mask |= 16,
+                    }
+                }
+                mask.count_ones() as i32
+            }
+            _ => 0,
+        };
+    }
+
+    // 5. Deterministic player HP delta (known self-damage or heal).
+    let self_loss = match card.card_id {
+        CardId::Bloodletting
+        | CardId::BloodWall
+        | CardId::Brand
+        | CardId::Breakthrough
+        | CardId::DemonicShield
+        | CardId::Hemokinesis
+        | CardId::Offering
+        | CardId::TheHangedMan => card_stat_i32(cid_str, upgraded, "HpLoss").unwrap_or(0),
+        _ => 0,
+    };
+    let self_heal = match card.card_id {
+        CardId::NotYet => {
+            let heal = card_stat_i32(cid_str, upgraded, "Heal").unwrap_or(0);
+            heal.min((combat.player.max_hp - combat.player.current_hp).max(0))
+        }
+        CardId::Feed if out.kills_target == 1 => {
+            card_stat_i32(cid_str, upgraded, "MaxHp").unwrap_or(0)
+        }
+        _ => 0,
+    };
+    out.player_hp_delta = self_heal - self_loss;
+
+    out
 }
 
 fn play(
@@ -576,6 +1004,7 @@ pub(crate) fn training_candidates(
     decision: &crate::sim::campaign::training::Decision,
     deck: &DeckSnapshot,
     piles: &TypedCombatPiles,
+    combat: Option<&sts2_core::CombatState>,
 ) -> Result<(Vec<Candidate>, Value, ActionIndex), String> {
     use crate::sim::campaign::training::Legal;
     use sts2_core::cards::{CardType, TargetType};
@@ -591,6 +1020,15 @@ pub(crate) fn training_candidates(
         Some(piles),
     )?;
     let mut rows = Vec::with_capacity(decision.legal.len());
+    let active_enemies: Vec<Option<&sts2_core::Creature>> = combat
+        .map(|c| {
+            c.active_enemy_uids()
+                .into_iter()
+                .map(|uid| c.creatures.iter().find(|e| e.id == uid.0))
+                .collect()
+        })
+        .unwrap_or_default();
+    let end_turn_consequence = combat.map(compute_end_turn_consequence);
     let enemy = |i: usize| {
         bindings
             .enemy_refs
@@ -605,7 +1043,7 @@ pub(crate) fn training_candidates(
                     .hand
                     .get(i)
                     .ok_or_else(|| format!("Missing hand card for {i}"))?;
-                play(
+                let mut cand = play(
                     card.reference.clone(),
                     target.map(enemy).transpose()?,
                     card.card_type == CardType::Attack,
@@ -617,9 +1055,27 @@ pub(crate) fn training_candidates(
                         .as_ref()
                         .and_then(Value::as_array)
                         .map(Vec::as_slice),
-                )?
+                )?;
+                if let Some(c) = combat {
+                    cand.consequence = CandidateConsequence::PlayCard(compute_play_card_consequence(
+                        c,
+                        i,
+                        target,
+                        &piles.cards[i],
+                        card.target_type,
+                        &bindings.enemy_refs,
+                        &active_enemies,
+                    ));
+                }
+                cand
             }
-            Legal::EndTurn => candidate("END_TURN", "end_turn".into(), None, None),
+            Legal::EndTurn => {
+                let mut cand = candidate("END_TURN", "end_turn".into(), None, None);
+                if let Some(conseq) = end_turn_consequence {
+                    cand.consequence = CandidateConsequence::EndTurn(conseq);
+                }
+                cand
+            }
             Legal::Potion(slot, target) => {
                 let source = format!("potion:{slot}");
                 let mut destination = target.map(enemy).transpose()?;

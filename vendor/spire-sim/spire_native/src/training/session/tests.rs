@@ -532,6 +532,8 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
             entities_maps: nodes.into(),
             relations: vec![("a".into(), "b".into(), "map_edge".into())],
             summary: None,
+            reachable: Arc::new(vec![false, true]),
+            macro_summary: (1, 0, 0, 0),
         })
     };
     let mut v = vocab();
@@ -651,6 +653,8 @@ fn map_move_preserves_continuity_with_new_snapshot_version_and_combat_hides_targ
             entities_maps: nodes.into(),
             relations: vec![("a".into(), "b".into(), "map_edge".into())],
             summary: None,
+            reachable: Arc::new(vec![false, current_key != "b"]),
+            macro_summary: (u32::from(current_key != "b"), 0, 0, 0),
         })
     };
 

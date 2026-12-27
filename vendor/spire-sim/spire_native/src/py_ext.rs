@@ -325,6 +325,10 @@ pub struct PyFrame {
     #[pyo3(get)]
     pub(crate) in_combat: u32,
     #[pyo3(get)]
+    pub(crate) scene_kind: u8,
+    #[pyo3(get)]
+    pub(crate) cleared_act3_first_boss: bool,
+    #[pyo3(get)]
     pub(crate) advance_ns: u64,
     #[pyo3(get)]
     pub(crate) encode_ns: u64,
@@ -350,6 +354,8 @@ impl PyFrame {
             floor: view.floor,
             outcome: view.outcome,
             in_combat: view.in_combat,
+            scene_kind: view.scene_kind,
+            cleared_act3_first_boss: view.cleared_act3_first_boss,
             advance_ns: view.advance_ns,
             encode_ns: view.encode_ns,
             native_steps: view.native_steps,
@@ -455,7 +461,7 @@ impl PyFrame {
                 py,
                 owner,
                 f.critic.as_ptr() as usize,
-                f.critic.len() * 3,
+                f.critic.len() * 4,
             ),
             8 => borrow_1d_typed::<u32>(
                 py,
@@ -1275,6 +1281,15 @@ impl PyActorBatch {
     }
 
     #[getter]
+    fn scene_kinds(&self) -> Vec<u8> {
+        self.inner
+            .items
+            .iter()
+            .map(|it| it.view.scene_kind)
+            .collect()
+    }
+
+    #[getter]
     fn policy_seeds(&self) -> Vec<u64> {
         self.inner.items.iter().map(|it| it.policy_seed).collect()
     }
@@ -1771,6 +1786,16 @@ impl PyCompletedSlot {
     }
 
     #[getter]
+    fn cleared_act3_first_boss(&self) -> PyResult<bool> {
+        Ok(self
+            .inner
+            .lock()
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
+            .cleared_act3_first_boss)
+    }
+
+    #[getter]
     fn outcome_source(&self) -> PyResult<Option<String>> {
         Ok(self
             .inner
@@ -1994,6 +2019,9 @@ fn training_catalog() -> &'static str {
     previous = None,
     pairs = None,
     removed = None,
+    scene_kind = None,
+    cleared_act3_first_boss = None,
+    map_reachable = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn make_test_frame(
@@ -2005,7 +2033,7 @@ fn make_test_frame(
     edges: Option<Vec<(i32, i32, i32, i32)>>,
     operations: Option<Vec<u32>>,
     operands: Option<Vec<(i32, i32, i32, i32)>>,
-    critic: Option<Vec<(u32, u32, u32)>>,
+    critic: Option<Vec<Vec<u32>>>,
     act: u32,
     floor: u32,
     outcome: u32,
@@ -2014,6 +2042,9 @@ fn make_test_frame(
     previous: Option<&PyFrame>,
     pairs: Option<Vec<(u32, u32)>>,
     removed: Option<Vec<u32>>,
+    scene_kind: Option<u8>,
+    cleared_act3_first_boss: Option<bool>,
+    map_reachable: Option<Vec<bool>>,
 ) -> PyResult<PyFrame> {
     let weights = coefficients.unwrap_or_else(|| vec![1.0; indices.len()]);
     if weights.len() != indices.len() {
@@ -2038,9 +2069,56 @@ fn make_test_frame(
         frame.operands = opnds.into_iter().map(|(o, r, s, v)| [o, r, s, v]).collect();
     }
     if let Some(cr) = critic {
-        frame.critic = cr.into_iter().map(|(k, a, b)| [k, a, b]).collect();
+        let mut parsed = Vec::with_capacity(cr.len());
+        for row in cr {
+            match row.as_slice() {
+                &[k, a, b] => parsed.push([k, a, b, 0]),
+                &[k, a, b, c] => parsed.push([k, a, b, c]),
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "Each critic row must have 3 or 4 unsigned integers",
+                    ));
+                }
+            }
+        }
+        frame.critic = parsed;
     }
     let policy = vocab.inner.scene_policy();
+    let inferred_in_combat =
+        in_combat != 0 || frame.sections.iter().any(|&[k, n]| k == policy.combat_section && n > 0);
+    let resolved_scene_kind = match scene_kind {
+        Some(k) if k <= 3 => k,
+        Some(_) => return Err(PyValueError::new_err("scene_kind must be in 0..=3")),
+        None => {
+            if inferred_in_combat {
+                0
+            } else if frame
+                .operations
+                .contains(&crate::training::schema::Operation::Travel.as_u32())
+            {
+                2
+            } else {
+                let card_select_ops = [
+                    crate::training::schema::Operation::SelectOne.as_u32(),
+                    crate::training::schema::Operation::TakeCardReward.as_u32(),
+                    crate::training::schema::Operation::SelectBundle.as_u32(),
+                ];
+                let sel_sec = crate::training::schema::Section::Selection.as_u32();
+                if frame.operations.iter().any(|op| card_select_ops.contains(op))
+                    || frame.sections.iter().any(|&[k, n]| k == sel_sec && n > 0)
+                {
+                    1
+                } else {
+                    3
+                }
+            }
+        }
+    };
+    let resolved_cleared_act3 = cleared_act3_first_boss.unwrap_or(outcome == 1);
+    frame.in_combat = inferred_in_combat;
+    frame.scene_kind = resolved_scene_kind;
+    frame.cleared_act3_first_boss = resolved_cleared_act3;
+    frame.map_reachable = map_reachable.map(Arc::new);
     let prev_frame = previous.map(|p| &p.inner.frame);
     let pair_rows = pairs
         .unwrap_or_default()
@@ -2055,6 +2133,8 @@ fn make_test_frame(
         floor,
         outcome,
         in_combat,
+        scene_kind: resolved_scene_kind,
+        cleared_act3_first_boss: resolved_cleared_act3,
         advance_ns: 0,
         encode_ns: 0,
         native_steps: 0,
@@ -2076,6 +2156,8 @@ fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyF
     let floor = frame.floor;
     let outcome = frame.outcome;
     let in_combat = u32::from(frame.in_combat);
+    let scene_kind = frame.scene_kind;
+    let cleared_act3_first_boss = frame.cleared_act3_first_boss;
     let player_hp_fraction = frame.player_hp_fraction;
     let published = Published::from_test_frame(frame, v.scene_policy(), None, Vec::new(), Vec::new());
     Ok(PyFrame {
@@ -2084,6 +2166,8 @@ fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyF
         floor,
         outcome,
         in_combat,
+        scene_kind,
+        cleared_act3_first_boss,
         advance_ns: 0,
         encode_ns: 0,
         native_steps: 0,

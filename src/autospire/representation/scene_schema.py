@@ -132,6 +132,7 @@ SECTIONS: tuple[str, ...] = _DEFAULT_SCHEMA.sections
 ROLES: tuple[str, ...] = _DEFAULT_SCHEMA.roles
 RELATIONS: tuple[str, ...] = _DEFAULT_SCHEMA.relations
 OPERATIONS: tuple[str, ...] = tuple(_META["operations"])
+SCENE_KINDS: tuple[str, ...] = tuple(_META["scene_kinds"])
 NATIVE_VERBS: list[str] = list(_META["native_verbs"])
 NATIVE_OPERATIONS: dict[str, str] = dict(_META["native_operations"])
 
