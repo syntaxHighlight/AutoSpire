@@ -901,17 +901,47 @@ def test_checkpoint_archived_flag_persists_backward_compat_and_cannot_be_revoked
             curriculum_state=None, evaluated_round=512, archived=False,
         )
 
-    # Legacy v5 manifest without "archived" field (e.g. live round-6144) loads cleanly as archived=False.
-    legacy = _publish_without_tensors(tmp_path, 6144, optimizer_updates=6144)
-    raw_legacy = json.loads((legacy.directory / "checkpoint.json").read_bytes())
-    assert "archived" not in raw_legacy
+    # Unarchived manifests explicitly record "archived": false.
+    unarchived = _publish_without_tensors(tmp_path, 6144, optimizer_updates=6144)
+    raw_unarchived = json.loads((unarchived.directory / "checkpoint.json").read_bytes())
+    assert raw_unarchived["archived"] is False
     assert read_checkpoint_metadata(tmp_path, 6144).archived is False
 
     # Non-boolean archived value is rejected.
-    bad_manifest = dict(raw_legacy, archived="yes")
-    (legacy.directory / "checkpoint.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+    bad_manifest = dict(raw_unarchived, archived="yes")
+    (unarchived.directory / "checkpoint.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
     with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
         read_checkpoint_metadata(tmp_path, 6144)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_persists_immutable_training_configuration(tmp_path: Path) -> None:
+    training_cfg: JSONObject = {"rounds": 128, "learningRate": 0.0003}
+    saved = save_checkpoint(
+        tmp_path, 4,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=4, online_policy_id="session:4",
+        training_configuration=training_cfg,
+    )
+    raw = json.loads((saved.directory / "checkpoint.json").read_bytes())
+    assert raw["trainingConfiguration"] == training_cfg
+    loaded = read_checkpoint_metadata(tmp_path, 4)
+    assert loaded == saved
+    assert loaded.training_configuration == training_cfg
+
+    # Progress updates preserve trainingConfiguration and reject mutating it.
+    updated = update_checkpoint_progress(
+        tmp_path, 4, online_policy_id="session:4", optimizer_updates=4,
+        curriculum_state=None, evaluated_round=4,
+    )
+    assert updated.training_configuration == training_cfg
+    with pytest.raises(CheckpointError, match="training configuration mismatch"):
+        verify_checkpoint_progress_update(saved, replace(updated, training_configuration={"rounds": 256}))
+
+    raw["trainingConfiguration"] = ["not-a-dict"]
+    (saved.directory / "checkpoint.json").write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
+        read_checkpoint_metadata(tmp_path, 4)
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -978,3 +1008,66 @@ def test_inspect_and_select_distinguish_complete_incomplete_corrupt_and_read_err
             checkpoint.select_latest_complete_checkpoint(tmp_path)
         with pytest.raises(OSError, match="simulated disk read error"):
             load_latest_checkpoint(tmp_path)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_prune_preserves_corrupt_reclaims_incomplete_newer_and_surfaces_dir_io_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Corrupt earlier round (originally archived=True with mutated negative updates) is never pruned.
+    archived_512 = save_checkpoint(
+        tmp_path, 512,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=512, online_policy_id="session:512",
+        archived=True,
+    )
+    manifest_512 = json.loads((archived_512.directory / "checkpoint.json").read_bytes())
+    manifest_512["optimizer"]["updates"] = -1
+    (archived_512.directory / "checkpoint.json").write_text(json.dumps(manifest_512), encoding="utf-8")
+    before_512 = {
+        name: (archived_512.directory / name).read_bytes()
+        for name in ("model.pt", "optimizer.pt", "checkpoint.json")
+    }
+    saved_576 = _publish_without_tensors(tmp_path, 576, optimizer_updates=576)
+    (tmp_path / "round-640").mkdir()  # Empty incomplete newer directory.
+    corrupt_704 = _publish_without_tensors(tmp_path, 704, optimizer_updates=704)
+    (corrupt_704.directory / "checkpoint.json").write_text("{broken", encoding="utf-8")
+    before_704 = (corrupt_704.directory / "checkpoint.json").read_bytes()
+
+    selected = checkpoint.select_latest_complete_checkpoint(tmp_path)
+    assert selected == saved_576
+    prune_checkpoints(saved_576, keep_archived=False)
+    err = capsys.readouterr().err
+    assert "round-512" in err
+    assert {name: (archived_512.directory / name).read_bytes() for name in before_512} == before_512
+    assert (corrupt_704.directory / "checkpoint.json").read_bytes() == before_704
+    assert not (tmp_path / "round-640").exists()
+
+    # 2. Even without calling prune_checkpoints, saving directly over a confirmed-incomplete directory succeeds.
+    (tmp_path / "round-640").mkdir()
+    (tmp_path / "round-640" / "model.pt").write_bytes(b"stale-partial")
+    republished = _publish_without_tensors(tmp_path, 640, optimizer_updates=640)
+    assert republished.completed_rounds == 640
+    assert read_checkpoint_metadata(tmp_path, 640) == republished
+
+    # Corrupt round-704 must still refuse overwrite and remain untouched.
+    with pytest.raises(CheckpointError, match="corrupt"):
+        _publish_without_tensors(tmp_path, 704, optimizer_updates=704)
+    assert (corrupt_704.directory / "checkpoint.json").read_bytes() == before_704
+
+    # 3. Directory-level OSError on round-800 is NOT hidden by is_dir() during enumeration.
+    (tmp_path / "round-800").mkdir()
+    real_lstat = Path.lstat
+
+    def fail_dir_lstat(self: Path):
+        if self == tmp_path / "round-800":
+            raise OSError(errno.EIO, "simulated dir stat failure")
+        return real_lstat(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", fail_dir_lstat)
+        assert 800 in checkpoint.checkpoint_rounds(tmp_path)
+        with pytest.raises(OSError, match="simulated dir stat failure"):
+            checkpoint.select_latest_complete_checkpoint(tmp_path)
+        with pytest.raises(OSError, match="simulated dir stat failure"):
+            prune_checkpoints(republished)

@@ -30,8 +30,37 @@ _RUN_EVENT_MARKERS = (
     b'"rloo_round_committed"',
     b'"rloo_completed"',
     b'"rloo_stopping"',
+    b'"rloo_checkpoint_saved"',
+    b'"rloo_checkpoint_archive_incomplete"',
 )
 _DEFAULT_BATCH_WORKERS = 4
+
+
+def _s3_sdk_errors() -> tuple[type[Exception], ...]:
+    from boto3.exceptions import Boto3Error
+    from botocore.exceptions import BotoCoreError, ClientError
+    from s3transfer.exceptions import (
+        FatalError,
+        RetriesExceededError,
+        S3CopyFailedError,
+        S3DownloadFailedError,
+        S3UploadFailedError,
+        S3ValidationError,
+        TransferNotDoneError,
+    )
+
+    return (
+        Boto3Error,
+        BotoCoreError,
+        ClientError,
+        S3UploadFailedError,
+        S3DownloadFailedError,
+        S3CopyFailedError,
+        RetriesExceededError,
+        TransferNotDoneError,
+        FatalError,
+        S3ValidationError,
+    )
 
 
 def run_batch(tasks: Sequence[Callable[[], None]], *, max_workers: int = _DEFAULT_BATCH_WORKERS) -> None:
@@ -208,7 +237,7 @@ class S3Backend:
         return f"s3://{self.bucket}/{full_key}" if full_key else f"s3://{self.bucket}"
 
     def list_prefixes(self, relpath: str = "") -> list[str]:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         base = self.key(relpath)
         prefix = f"{base}/" if base else ""
@@ -220,12 +249,12 @@ class S3Backend:
                     name = str(item.get("Prefix", "")).removeprefix(prefix).strip("/")
                     if name:
                         names.add(name)
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 list failed for {self.target(relpath)}: {error}") from error
         return sorted(names)
 
     def list_files(self, relpath: str = "") -> list[str]:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         base = self.key(relpath)
         prefix = f"{base}/" if base else ""
@@ -240,12 +269,14 @@ class S3Backend:
                     name = raw_key.removeprefix(prefix)
                     if name and "/" not in name:
                         names.add(name)
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 list failed for {self.target(relpath)}: {error}") from error
         return sorted(names)
 
     def exists(self, relpath: str) -> bool:
-        from botocore.exceptions import BotoCoreError, ClientError
+        from botocore.exceptions import ClientError
+
+        sdk_errors = _s3_sdk_errors()
 
         base = self.key(relpath)
         if not base:
@@ -258,16 +289,16 @@ class S3Backend:
             status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             if code not in ("404", "NoSuchKey", "NotFound") and status != 404:
                 raise StorageError(f"S3 exists check failed for {self.target(relpath)}: {error}") from error
-        except BotoCoreError as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 exists check failed for {self.target(relpath)}: {error}") from error
         try:
             listed = self.client.list_objects_v2(Bucket=self.bucket, Prefix=f"{base}/", MaxKeys=1)
             return bool(listed.get("Contents"))
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 exists check failed for {self.target(relpath)}: {error}") from error
 
     def prefix_exists(self, relpath: str) -> bool:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         base = self.key(relpath)
         if not base:
@@ -275,19 +306,19 @@ class S3Backend:
         try:
             listed = self.client.list_objects_v2(Bucket=self.bucket, Prefix=f"{base}/", MaxKeys=1)
             return bool(listed.get("Contents"))
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 prefix check failed for {self.target(relpath)}: {error}") from error
 
     def upload_file(self, local_path: Path, relpath: str) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         try:
             self.client.upload_file(str(local_path), self.bucket, self.key(relpath), Config=self.transfer_config)
-        except (BotoCoreError, ClientError, OSError) as error:
+        except (*sdk_errors, OSError) as error:
             raise StorageError(f"S3 upload failed for {self.target(relpath)}: {error}") from error
 
     def upload_bytes(self, data: bytes, relpath: str, *, gzip_compress: bool = False) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         payload = gzip.compress(data, compresslevel=6) if gzip_compress else data
         content_type = "application/gzip" if gzip_compress else "application/octet-stream"
@@ -295,7 +326,7 @@ class S3Backend:
             content_type = "application/json"
         try:
             self.client.put_object(Bucket=self.bucket, Key=self.key(relpath), Body=payload, ContentType=content_type)
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 put_object failed for {self.target(relpath)}: {error}") from error
 
     def upload_json(self, value: Any, relpath: str, *, gzip_compress: bool = False) -> None:
@@ -323,25 +354,27 @@ class S3Backend:
         self.upload_files(items, max_workers=max_workers)
 
     def download_file(self, relpath: str, local_path: Path) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         local_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.client.download_file(self.bucket, self.key(relpath), str(local_path), Config=self.transfer_config)
-        except (BotoCoreError, ClientError, OSError) as error:
+        except (*sdk_errors, OSError) as error:
             raise StorageError(f"S3 download failed for {self.target(relpath)}: {error}") from error
 
     def read_bytes(self, relpath: str) -> bytes:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         try:
             with closing(self.client.get_object(Bucket=self.bucket, Key=self.key(relpath))["Body"]) as body:
                 return body.read()
-        except (BotoCoreError, ClientError, OSError) as error:
+        except (*sdk_errors, OSError) as error:
             raise StorageError(f"S3 get_object failed for {self.target(relpath)}: {error}") from error
 
     def read_bytes_optional(self, relpath: str) -> bytes | None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        from botocore.exceptions import ClientError
+
+        sdk_errors = _s3_sdk_errors()
 
         try:
             with closing(self.client.get_object(Bucket=self.bucket, Key=self.key(relpath))["Body"]) as body:
@@ -352,7 +385,7 @@ class S3Backend:
             if code in ("404", "NoSuchKey", "NotFound") or status == 404:
                 return None
             raise StorageError(f"S3 get_object failed for {self.target(relpath)}: {error}") from error
-        except (BotoCoreError, OSError) as error:
+        except (*sdk_errors, OSError) as error:
             raise StorageError(f"S3 get_object failed for {self.target(relpath)}: {error}") from error
 
     def download_files(
@@ -364,15 +397,15 @@ class S3Backend:
         )
 
     def delete_file(self, relpath: str) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         try:
             self.client.delete_object(Bucket=self.bucket, Key=self.key(relpath))
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 delete failed for {self.target(relpath)}: {error}") from error
 
     def _delete_keys(self, keys: Sequence[str], *, operation: str, target: str) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         if not keys:
             return
@@ -391,7 +424,7 @@ class S3Backend:
                             failed.append(f"{key} ({detail})" if detail else key)
                         else:
                             failed.append(str(err))
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"{operation} failed for {target}: {error}") from error
         if failed:
             sample = ", ".join(failed[:10])
@@ -409,7 +442,7 @@ class S3Backend:
         self._delete_keys(keys, operation="S3 batch delete", target=self.target())
 
     def purge(self, relpath: str) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        sdk_errors = _s3_sdk_errors()
 
         base = self.key(relpath)
         prefix = f"{base}/" if base else ""
@@ -421,7 +454,7 @@ class S3Backend:
                     found = str(obj.get("Key", ""))
                     if not base or found == base or found.startswith(prefix):
                         keys.append(found)
-        except (BotoCoreError, ClientError) as error:
+        except sdk_errors as error:
             raise StorageError(f"S3 purge failed for {self.target(relpath)}: {error}") from error
         self._delete_keys(keys, operation="S3 purge", target=self.target(relpath))
 
@@ -434,6 +467,7 @@ def _summarize_run_events(lines: Iterable[bytes]) -> dict[str, Any]:
     run_id: str | None = None
     explicit_completed = False
     interrupted = False
+    error_event = False
     for line in lines:
         if not any(marker in line for marker in _RUN_EVENT_MARKERS):
             continue
@@ -481,17 +515,27 @@ def _summarize_run_events(lines: Iterable[bytes]) -> dict[str, Any]:
                 run_id = raw_rid
         elif kind == "rloo_stopping":
             interrupted = True
-    completed = explicit_completed or (
-        not interrupted
-        and target_rounds is not None
-        and latest_round is not None
-        and latest_round >= target_rounds
-    )
+        elif kind == "rloo_checkpoint_saved":
+            reason = event.get("reason")
+            raw_round = event.get("round")
+            if type(raw_round) is int and raw_round >= 0:
+                latest_round = raw_round if latest_round is None else max(latest_round, raw_round)
+            raw_pid = event.get("policy_id")
+            if isinstance(raw_pid, str) and raw_pid:
+                policy_id = raw_pid
+            if reason == "interrupt":
+                interrupted = True
+            elif reason == "evaluation_error":
+                error_event = True
+        elif kind == "rloo_checkpoint_archive_incomplete":
+            error_event = True
+    completed = explicit_completed and not interrupted and not error_event
     return {
         "run_id": run_id,
         "completed": completed,
         "explicit_completed": explicit_completed,
         "interrupted": interrupted,
+        "error": error_event,
         "started_round": started_round,
         "latest_round": latest_round,
         "target_rounds": target_rounds,
@@ -525,6 +569,7 @@ def archive_run_to_remote(backend: S3Backend, experiment: str, run_id: str, dire
                 "completed": bool(summary["completed"]),
                 "explicit_completed": bool(summary["explicit_completed"]),
                 "interrupted": bool(summary["interrupted"]),
+                "error": bool(summary["error"]),
                 "started_round": summary["started_round"],
                 "latest_round": summary["latest_round"],
                 "target_rounds": summary["target_rounds"],
@@ -581,7 +626,7 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
         return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": []}
 
     s3 = backend or S3Backend(location)
-    from botocore.exceptions import BotoCoreError, ClientError
+    sdk_errors = _s3_sdk_errors()
 
     exp_prefix = s3.key("experiments")
     scan_prefix = f"{exp_prefix}/" if exp_prefix else ""
@@ -599,7 +644,7 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                 exp_names.add(exp_name)
                 if len(parts) == 4 and parts[1] == "checkpoints" and (m := _ROUND_DIR_RE.fullmatch(parts[2])):
                     exp_rounds.setdefault(exp_name, {}).setdefault(int(m.group(1)), set()).add(parts[3])
-    except (BotoCoreError, ClientError) as error:
+    except sdk_errors as error:
         raise StorageError(f"S3 list failed for {s3.target('experiments')}: {error}") from error
     experiments = [
         {"name": exp_name, "latest_round": _latest_complete_checkpoint_round(exp_rounds.get(exp_name, {}))}
@@ -718,11 +763,15 @@ def _read_run_archive_status(
                 and math.isfinite(float(raw_archived_at))
                 else None
             )
+            explicit_completed = bool(parsed.get("explicit_completed", False))
+            interrupted = bool(parsed.get("interrupted", False))
+            error_event = bool(parsed.get("error", False))
             return {
                 "run_id": run_id,
-                "completed": bool(parsed.get("completed", False)),
-                "explicit_completed": bool(parsed.get("explicit_completed", False)),
-                "interrupted": bool(parsed.get("interrupted", False)),
+                "completed": explicit_completed and not interrupted and not error_event,
+                "explicit_completed": explicit_completed,
+                "interrupted": interrupted,
+                "error": error_event,
                 "latest_round": raw_latest if type(raw_latest) is int and raw_latest >= 0 else None,
                 "target_rounds": raw_target if type(raw_target) is int and raw_target > 0 else None,
                 "policy_id": raw_pid if isinstance(raw_pid, str) and raw_pid else None,
@@ -743,6 +792,7 @@ def _read_run_archive_status(
                     "completed": bool(summary["completed"]),
                     "explicit_completed": bool(summary["explicit_completed"]),
                     "interrupted": bool(summary["interrupted"]),
+                    "error": bool(summary["error"]),
                     "latest_round": summary["latest_round"],
                     "target_rounds": summary["target_rounds"],
                     "policy_id": summary["policy_id"],
@@ -754,6 +804,7 @@ def _read_run_archive_status(
         "completed": False,
         "explicit_completed": False,
         "interrupted": False,
+        "error": False,
         "latest_round": None,
         "target_rounds": None,
         "policy_id": None,
@@ -789,7 +840,7 @@ def _archive_matches_checkpoint(
     checkpoint_policy_id: str | None,
 ) -> bool:
     archive_pid = info["policy_id"]
-    if checkpoint_policy_id is not None and archive_pid is not None and archive_pid != checkpoint_policy_id:
+    if checkpoint_policy_id is not None and archive_pid != checkpoint_policy_id:
         return False
     archive_round = info["latest_round"]
     return not (
@@ -818,8 +869,8 @@ def _select_matching_archive(
     return max(
         compatible,
         key=lambda info: (
-            1 if info["completed"] else 0,
-            1 if info["explicit_completed"] else 0,
+            1 if (info["explicit_completed"] and not info["interrupted"] and not info["error"]) else 0,
+            1 if (info["interrupted"] or info["error"]) else 0,
             info["latest_round"] if info["latest_round"] is not None else -1,
             info["archived_at"] if info["archived_at"] is not None else -1.0,
             info["run_id"],
@@ -847,7 +898,7 @@ def inspect_remote_experiment(
             raise StorageError(f"Expected JSON object in dashboard metadata for {cleaned}")
         meta = parsed
 
-    from botocore.exceptions import BotoCoreError, ClientError
+    sdk_errors = _s3_sdk_errors()
 
     exp_prefix = backend.key(f"experiments/{cleaned}")
     scan_prefix = f"{exp_prefix}/" if exp_prefix else ""
@@ -866,7 +917,7 @@ def inspect_remote_experiment(
                     round_files.setdefault(int(m.group(1)), set()).add(parts[2])
                 elif len(parts) == 3 and parts[0] == "runs" and parts[1]:
                     run_files.setdefault(parts[1], set()).add(parts[2])
-    except (BotoCoreError, ClientError) as error:
+    except sdk_errors as error:
         raise StorageError(f"S3 list failed for {backend.target(f'experiments/{cleaned}')}: {error}") from error
 
     latest_checkpoint_round = _latest_complete_checkpoint_round(round_files)
@@ -875,17 +926,23 @@ def inspect_remote_experiment(
     )
 
     checkpoint_policy_id: str | None = None
+    checkpoint_target_rounds: int | None = None
     if latest_checkpoint_round is not None:
         manifest = _read_optional_json_dict(
             backend, f"experiments/{cleaned}/checkpoints/round-{latest_checkpoint_round}/{_CHECKPOINT_MANIFEST}",
         )
         if manifest is not None:
-            raw_pid = manifest.get("onlinePolicyID")
+            raw_pid = manifest.get("online_policy_id")
             if isinstance(raw_pid, str) and raw_pid:
                 checkpoint_policy_id = raw_pid
+            raw_training_cfg = manifest.get("trainingConfiguration")
+            if isinstance(raw_training_cfg, dict):
+                raw_cfg_rounds = raw_training_cfg.get("rounds")
+                if type(raw_cfg_rounds) is int and raw_cfg_rounds > 0:
+                    checkpoint_target_rounds = raw_cfg_rounds
 
-    training_target_rounds: int | None = None
-    if has_training_json:
+    training_target_rounds: int | None = checkpoint_target_rounds
+    if training_target_rounds is None and has_training_json:
         training_cfg = _read_optional_json_dict(backend, f"experiments/{cleaned}/checkpoints/training.json")
         if training_cfg is not None:
             raw_rounds = training_cfg.get("rounds")
@@ -902,31 +959,26 @@ def inspect_remote_experiment(
     meta_archive: dict[str, Any] | None = None
     if meta is not None and meta_run_id is not None and meta_run_archived:
         meta_latest = meta.get("latest_round") if isinstance(meta.get("latest_round"), int) else None
-        need_meta_events = (
-            _RUN_STATUS_FILE not in meta_run_files
-            and latest_checkpoint_round is not None
-            and (
-                meta_latest is None
-                or latest_checkpoint_round > meta_latest
-                or checkpoint_policy_id is not None
-            )
+        meta_archive = _read_run_archive_status_cached(
+            backend,
+            cleaned,
+            meta_run_id,
+            meta_run_files,
+            parse_events=(_RUN_STATUS_FILE not in meta_run_files),
+            cache=archive_cache,
         )
-        if _RUN_STATUS_FILE in meta_run_files or need_meta_events:
-            meta_archive = _read_run_archive_status_cached(
-                backend,
-                cleaned,
-                meta_run_id,
-                meta_run_files,
-                parse_events=need_meta_events,
-                cache=archive_cache,
-            )
         if latest_checkpoint_round is not None:
-            archive_round = meta_archive["latest_round"] if meta_archive is not None else None
-            archive_pid = meta_archive["policy_id"] if meta_archive is not None else None
+            archive_round = meta_archive["latest_round"]
+            archive_pid = meta_archive["policy_id"]
             if (
                 (meta_latest is not None and latest_checkpoint_round > meta_latest)
                 or (archive_round is not None and latest_checkpoint_round > archive_round)
-                or (checkpoint_policy_id is not None and archive_pid is not None and checkpoint_policy_id != archive_pid)
+                or (
+                    checkpoint_policy_id is not None
+                    and archive_pid is not None
+                    and (archive_round is None or archive_round == latest_checkpoint_round)
+                    and checkpoint_policy_id != archive_pid
+                )
             ):
                 meta_stale = True
 
@@ -946,15 +998,18 @@ def inspect_remote_experiment(
             "synced_round": meta.get("synced_round"),
             "target_rounds": resolved_target,
             "latest_checkpoint_round": latest_checkpoint_round,
+            "checkpoint_policy_id": checkpoint_policy_id,
             "run_archived": meta_run_archived,
             "archive_completed": bool(meta_archive["completed"]) if meta_archive is not None else False,
             "archive_explicit_completed": (
                 bool(meta_archive["explicit_completed"]) if meta_archive is not None else False
             ),
             "archive_interrupted": bool(meta_archive["interrupted"]) if meta_archive is not None else False,
+            "archive_error": bool(meta_archive["error"]) if meta_archive is not None else False,
+            "archive_policy_id": meta_archive["policy_id"] if meta_archive is not None else None,
             "archive_latest_round": meta_archive["latest_round"] if meta_archive is not None else None,
             "archived_runs": archived_run_ids,
-            "training_config_present": has_training_json,
+            "training_config_present": has_training_json or checkpoint_target_rounds is not None,
             "updated_at": meta.get("updated_at"),
             "file_bytes": meta.get("file_bytes"),
             "eval_count": meta.get("eval_count"),
@@ -1024,15 +1079,18 @@ def inspect_remote_experiment(
         "synced_round": None,
         "target_rounds": resolved_target,
         "latest_checkpoint_round": latest_checkpoint_round,
+        "checkpoint_policy_id": checkpoint_policy_id,
         "run_archived": matched_archive is not None,
         "archive_completed": bool(matched_archive["completed"]) if matched_archive is not None else False,
         "archive_explicit_completed": (
             bool(matched_archive["explicit_completed"]) if matched_archive is not None else False
         ),
         "archive_interrupted": bool(matched_archive["interrupted"]) if matched_archive is not None else False,
+        "archive_error": bool(matched_archive["error"]) if matched_archive is not None else False,
+        "archive_policy_id": matched_archive["policy_id"] if matched_archive is not None else None,
         "archive_latest_round": matched_archive["latest_round"] if matched_archive is not None else None,
         "archived_runs": archived_run_ids,
-        "training_config_present": has_training_json,
+        "training_config_present": has_training_json or checkpoint_target_rounds is not None,
         "updated_at": None,
         "file_bytes": None,
         "eval_count": None,
@@ -1123,36 +1181,34 @@ def watch_remote_experiment(
         run_archived = bool(snap["run_archived"])
         archive_explicit_completed = bool(snap.get("archive_explicit_completed", False))
         archive_interrupted = bool(snap.get("archive_interrupted", False))
+        archive_error = bool(snap.get("archive_error", False))
         raw_archive_round = snap.get("archive_latest_round")
         archive_latest_round = raw_archive_round if isinstance(raw_archive_round, int) else None
+        checkpoint_policy_id = snap.get("checkpoint_policy_id")
+        archive_policy_id = snap.get("archive_policy_id")
+        policy_matched = checkpoint_policy_id is None or archive_policy_id == checkpoint_policy_id
+        is_intermediate_goal = target_rounds is not None and own_goal is not None and target_rounds < own_goal
 
-        if meta_effective:
-            completed = (
-                goal is not None
-                and latest_round is not None
-                and latest_ckpt is not None
-                and latest_round >= goal
-                and latest_ckpt >= goal
-                and (run_archived or snap["run_id"] is None)
-            )
-        else:
-            completed = (
-                goal is not None
-                and latest_ckpt is not None
-                and latest_ckpt >= goal
-                and run_archived
-                and not archive_interrupted
-                and (
-                    (archive_latest_round is not None and archive_latest_round >= goal)
-                    or (archive_explicit_completed and archive_latest_round is None)
-                )
-            )
+        archive_proves_completion = (
+            run_archived
+            and archive_explicit_completed
+            and not archive_interrupted
+            and not archive_error
+            and policy_matched
+            and (archive_latest_round is None or (goal is not None and archive_latest_round >= goal))
+        )
 
-        if completed:
+        if (
+            goal is not None
+            and latest_ckpt is not None
+            and latest_ckpt >= goal
+            and archive_proves_completion
+            and (not meta_effective or (latest_round is not None and latest_round >= goal))
+        ):
             return _result(
                 "completed",
                 0,
-                f"Reached target {goal} rounds with complete checkpoint and archive",
+                f"Reached target {goal} rounds with complete checkpoint and explicit rloo_completed archive",
                 snap,
                 goal,
             )
@@ -1162,20 +1218,54 @@ def watch_remote_experiment(
                 own_goal is not None
                 and goal is not None
                 and goal > own_goal
+                and archive_explicit_completed
+                and not archive_interrupted
+                and not archive_error
                 and latest_round is not None
                 and latest_ckpt is not None
                 and latest_round >= own_goal
                 and latest_ckpt >= own_goal
             )
             if not completed_earlier_goal:
+                if archive_error:
+                    detail = "error event recorded in archive"
+                elif archive_interrupted:
+                    detail = "interrupted before completion"
+                else:
+                    detail = "archive uploaded without explicit rloo_completed event"
                 return _result(
                     "stopped_early",
                     2,
-                    f"Run archive uploaded before reaching target (round={latest_round or 0}, ckpt={latest_ckpt or 0}, target={goal})",
+                    f"Run exited without completion ({detail}; round={latest_round or 0}, ckpt={latest_ckpt or 0}, target={goal})",
                     snap,
                     goal,
                 )
             meta_effective = False
+
+        if not meta_effective and run_archived and policy_matched and (archive_interrupted or archive_error):
+            detail = "error event recorded in archive" if archive_error else "interrupted before completion"
+            return _result(
+                "stopped_early",
+                2,
+                f"Current policy run exited without completion ({detail}; ckpt={latest_ckpt or 0}, target={goal})",
+                snap,
+                goal,
+            )
+
+        if (
+            is_intermediate_goal
+            and goal is not None
+            and latest_ckpt is not None
+            and latest_ckpt >= goal
+            and (not meta_effective or (latest_round is not None and latest_round >= goal))
+        ):
+            return _result(
+                "target_reached",
+                0,
+                f"Reached intermediate target {goal} rounds (run target={own_goal}) with complete checkpoint",
+                snap,
+                goal,
+            )
 
         nothing_present = (
             not meta_present
@@ -1216,6 +1306,10 @@ def watch_remote_experiment(
             tuple(snap.get("archived_runs") or ()),
             archive_latest_round,
             archive_explicit_completed,
+            archive_interrupted,
+            archive_error,
+            checkpoint_policy_id,
+            archive_policy_id,
         )
         if last_fp is None:
             last_fp = fp

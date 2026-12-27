@@ -32,7 +32,13 @@ def stub_tensor_io(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(checkpoint, "_write_arrays", write)
 
 
-def _save(experiment: Path, completed_rounds: int, *, archived: bool = False) -> CheckpointMetadata:
+def _save(
+    experiment: Path,
+    completed_rounds: int,
+    *,
+    archived: bool = False,
+    training_configuration: JSONObject | None = None,
+) -> CheckpointMetadata:
     return save_checkpoint(
         experiment / "checkpoints", completed_rounds,
         model_configuration={"width": 16},
@@ -41,6 +47,7 @@ def _save(experiment: Path, completed_rounds: int, *, archived: bool = False) ->
         weights={}, optimizer_state={}, optimizer_updates=completed_rounds,
         online_policy_id=f"sess:{completed_rounds}",
         archived=archived,
+        training_configuration=training_configuration,
     )
 
 
@@ -522,29 +529,35 @@ def test_checkpoint_publisher_serializes_concurrent_prune(tmp_path: Path, monkey
     assert max_active == 1
 
 
-def test_prune_rounds_preserves_complete_milestones_and_prunes_non_milestones_and_incomplete() -> None:
-    complete = {0, 64, 512, 576, 1024, 1088, 1152}
-    # 1536 is an incomplete milestone directory; 576 and 1088 are non-milestones; 1152 & 1216 are rolling last 2.
-    rounds = sorted([0, 64, 512, 576, 1024, 1088, 1152, 1216, 1536], reverse=True)
-    complete.add(1216)
+def test_prune_rounds_preserves_archived_and_unknown_and_prunes_unarchived() -> None:
+    complete = {0, 64, 512, 576, 1024, 1088, 1152, 1216}
+    archived = {512, 1024}
+    unknown = {256}
+    # 1536 is an incomplete newer directory; 256 has unknown eligibility; 512 & 1024 are archived; 1152 & 1216 are rolling last 2.
+    rounds = sorted([0, 64, 256, 512, 576, 1024, 1088, 1152, 1216, 1536], reverse=True)
     removed: list[int] = []
+    reported_unknown: list[int] = []
     checkpoint_store._prune_rounds(
         rounds,
         1216,
         is_complete=lambda index: index in complete,
+        archive_status=lambda index: (
+            "archived" if index in archived else ("unknown" if index in unknown else "unarchived")
+        ),
         remove=removed.append,
-        archive_every_rounds=512,
+        on_unknown=reported_unknown.append,
     )
     assert set(removed) == {0, 64, 576, 1088}
+    assert reported_unknown == [256]
 
-    # An incomplete milestone older than keep_from is still pruned.
+    # An incomplete unarchived round older than keep_from is pruned, while archived or unknown ones are preserved.
     removed_incomplete: list[int] = []
     checkpoint_store._prune_rounds(
         sorted([512, 1024, 1536, 1600, 1664], reverse=True),
         1664,
         is_complete=lambda index: index in {512, 1600, 1664},
+        archive_status=lambda index: "archived" if index == 512 else "unarchived",
         remove=removed_incomplete.append,
-        archive_every_rounds=512,
     )
     assert set(removed_incomplete) == {1024, 1536}
 
@@ -597,10 +610,10 @@ def test_s3_checkpoint_store_retains_complete_milestones_and_validates_interval(
     store = checkpoint_store.S3CheckpointStore(fake, "exp", _TRAINING)  # type: ignore[arg-type]
     assert store.archive_every_rounds == 512
 
-    # Sync complete rounds: 512 (milestone), 576 (non-milestone), 1088, 1152; plus an incomplete round-1024.
+    # Sync complete rounds: 512 (archived=True), 576 (unarchived), 1088, 1152; plus an incomplete round-1024.
     fake.files["experiments/exp/checkpoints/round-1024/model.pt"] = b"partial"
-    for r in (512, 576, 1088, 1152):
-        assert store.sync(_save(local, r))
+    for r, is_arch in ((512, True), (576, False), (1088, False), (1152, False)):
+        assert store.sync(_save(local, r, archived=is_arch))
 
     remaining = set(fake.list_prefixes("experiments/exp/checkpoints"))
     assert remaining == {"round-512", "round-1088", "round-1152"}
@@ -732,7 +745,7 @@ class _InMemoryS3:
 
 @pytest.mark.usefixtures("stub_tensor_io")
 @pytest.mark.parametrize("new_interval", [1024, 0])
-def test_changing_archive_interval_does_not_delete_previously_archived_rounds(
+def test_changing_archive_interval_respects_persisted_archive_identity_only(
     tmp_path: Path, new_interval: int,
 ) -> None:
     fake = _InMemoryS3()
@@ -741,7 +754,7 @@ def test_changing_archive_interval_does_not_delete_previously_archived_rounds(
     for r, archived in ((512, True), (576, False), (1024, True)):
         assert store_initial.sync(_save(local, r, archived=archived))
 
-    # Reopen with a different archive interval (512 -> 1024 or 0): older archived rounds must survive!
+    # Reopen with a different archive interval (512 -> 1024 or 0): persisted archived=True rounds survive.
     store_next = checkpoint_store.S3CheckpointStore(fake, "exp", _TRAINING, archive_every_rounds=new_interval)  # type: ignore[arg-type]
     for r in (1088, 1152):
         assert store_next.sync(_save(local, r, archived=False))
@@ -749,13 +762,11 @@ def test_changing_archive_interval_does_not_delete_previously_archived_rounds(
     remaining = set(fake.list_prefixes("experiments/exp/checkpoints"))
     assert remaining == {"round-512", "round-1024", "round-1088", "round-1152"}
 
-    # Legacy unmarked rounds (e.g. live round-4096 / round-6144 without "archived" key) remain protected by interval.
-    store_legacy = checkpoint_store.S3CheckpointStore(fake, "legacy", _TRAINING, archive_every_rounds=512)  # type: ignore[arg-type]
+    # Rounds explicitly marked archived=False are pruned even if divisible by current archive_every_rounds.
+    store_explicit = checkpoint_store.S3CheckpointStore(fake, "explicit", _TRAINING, archive_every_rounds=512)  # type: ignore[arg-type]
     for r in (4096, 6144, 6208, 6272):
-        assert store_legacy.sync(_save(local / "legacy", r, archived=False))
-    assert set(fake.list_prefixes("experiments/legacy/checkpoints")) == {
-        "round-4096", "round-6144", "round-6208", "round-6272",
-    }
+        assert store_explicit.sync(_save(local / "explicit", r, archived=False))
+    assert set(fake.list_prefixes("experiments/explicit/checkpoints")) == {"round-6208", "round-6272"}
 
     # Local durable CheckpointStore also preserves archived=True rounds even with archive_every_rounds=0.
     durable = tmp_path / "durable"
@@ -859,6 +870,268 @@ def test_archive_upload_failure_keeps_local_copy_protected_and_reports_on_final(
                 await pub.close()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("injected_error", ["boto3_s3_upload_failed", "unexpected_runtime"])
+def test_real_s3_backend_archive_upload_failure_and_unexpected_mirror_error_preserve_local_archive(
+    tmp_path: Path, injected_error: str,
+) -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    import boto3.exceptions
+    import torch
+
+    from autospire.config import ModelConfig, TrainingConfig
+    from autospire.storage import S3Backend, parse_storage
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training._support import PolicyVersion
+    from autospire.training.curriculum import CurriculumState
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training.publication import CheckpointPublisher, TrainingState
+    from tests.autospire.test_storage import FakeS3Client
+
+    class FaultyS3Client(FakeS3Client):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_key: str | None = "experiments/exp/checkpoints/round-512/checkpoint.json"
+
+        def upload_file(self, Filename: str, Bucket: str, Key: str, Config: object = None) -> None:
+            if Key == self.fail_key:
+                if injected_error == "boto3_s3_upload_failed":
+                    raise boto3.exceptions.S3UploadFailedError(f"Failed to upload {Filename} to {Bucket}/{Key}")
+                raise RuntimeError("unexpected non-SDK mirror failure")
+            super().upload_file(Filename, Bucket, Key, Config=Config)
+
+    client = FaultyS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=client)
+
+    model_cfg = ModelConfig(16, 2, "A | B")
+    training_fields: JSONObject = {
+        "rounds": 576, "groupsPerRound": 1, "groupSize": 4, "rolloutConcurrency": 2,
+        "rolloutBatchWorkLimit": 65536, "trainingSeed": 20261121, "learningRate": 0.0003,
+        "checkpointArchiveEveryRounds": 512,
+        "engine": {
+            "fork": "vendor/spire-sim", "character": "Ironclad", "ascension": 0,
+            "decisionBudget": 1500, "timeoutSeconds": 120,
+        },
+    }
+    training_cfg = TrainingConfig.from_json(training_fields)
+    opt_cfg = training_cfg.optimizer_configuration()
+    model = recipe_policy(8, model_cfg, device="cpu")
+    optimizer = make_optimizer(model, opt_cfg)
+    for p in model.parameters():
+        p.grad = torch.ones_like(p)
+    optimizer.step()
+
+    store = checkpoint_store.S3CheckpointStore(backend, "exp", training_fields, archive_every_rounds=512)
+    events: list[JSONValue] = []
+
+    def make_state(completed: int) -> TrainingState:
+        return TrainingState(
+            version=PolicyVersion(completed_rounds=completed, optimizer_updates=1, policy_id=f"p:{completed}"),
+            curriculum=CurriculumState.initial(training_cfg),
+            ready=None,
+            evaluated_round=0,
+        )
+
+    async def exercise() -> None:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="learner") as learner:
+            pub = CheckpointPublisher(
+                directory=tmp_path / "checkpoints",
+                mirror=store,
+                learner=learner,
+                emit=events.append,
+                model=model,
+                optimizer=optimizer,
+                model_configuration=model_cfg.to_json(),
+                vocabulary={"tableSize": 8},
+                optimizer_configuration=opt_cfg,
+                configuration=training_cfg,
+                local=None,
+                confirmed=None,
+                checkpoint_every_rounds=64,
+                checkpoint_archive_every_rounds=512,
+            )
+            try:
+                await pub.publish_if_due(make_state(512), final=False)
+                # Let the background mirror task finish on its own before enqueueing round 576.
+                assert pub._mirror_task is not None
+                if injected_error == "boto3_s3_upload_failed":
+                    await pub.flush()
+                    assert 512 in pub.failed_archive_rounds
+                    assert 512 in pub.protected_archive_rounds
+                    assert any(isinstance(e, dict) and e.get("type") == "rloo_checkpoint_mirror_failed" for e in events)
+                    assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
+
+                    # Publish round 576 and flush: local round-512 must remain protected and intact.
+                    await pub.publish_if_due(make_state(576), final=False)
+                    await pub.flush()
+                    assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
+                    assert ("bucket", "experiments/exp/checkpoints/round-512/checkpoint.json") not in client.objects
+
+                    # Final drain while still failing raises and keeps local round-512 intact.
+                    with pytest.raises(CheckpointError, match="round-512"):
+                        await pub.publish_if_due(make_state(576), final=True)
+                    assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
+
+                    # Once remote recovers, retry succeeds, protection lifts, and local round-512 can be pruned.
+                    client.fail_key = None
+                    await pub.publish_if_due(make_state(576), final=True)
+                    assert not pub.failed_archive_rounds
+                    assert not pub.protected_archive_rounds
+                    assert ("bucket", "experiments/exp/checkpoints/round-512/checkpoint.json") in client.objects
+                    assert not (tmp_path / "checkpoints/round-512").exists()
+                else:
+                    # Wait for background task to terminate without calling flush first (reproduces silent replacement).
+                    while not pub._mirror_task.done():
+                        await asyncio.sleep(0.01)
+                    assert 512 in pub.failed_archive_rounds
+                    assert 512 in pub.protected_archive_rounds
+                    assert any(isinstance(e, dict) and e.get("type") == "rloo_checkpoint_mirror_failed" for e in events)
+                    # Enqueueing the next round must reap and surface the unexpected error, never deleting round-512.
+                    with pytest.raises(RuntimeError, match="unexpected non-SDK mirror failure"):
+                        await pub.publish_if_due(make_state(576), final=False)
+                    assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
+                    with pytest.raises(RuntimeError, match="unexpected non-SDK mirror failure"):
+                        await pub.flush()
+                    assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
+            finally:
+                await pub.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize("backend_kind", ["local", "s3"])
+@pytest.mark.parametrize(
+    ("scenario", "expect_512_kept"),
+    [
+        ("corrupt_negative_updates", True),
+        ("corrupt_json", True),
+        ("read_error", True),
+        ("incomplete_no_manifest", False),
+        ("archived_interval_zero", True),
+        ("unarchived_matching_interval", False),
+    ],
+)
+def test_archive_eligibility_three_state_matrix_for_local_and_s3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    backend_kind: str,
+    scenario: str,
+    expect_512_kept: bool,
+) -> None:
+    import errno
+
+    from botocore.exceptions import ClientError
+
+    from autospire.storage import S3Backend, parse_storage
+    from tests.autospire.test_storage import FakeS3Client
+
+    local_src = tmp_path / "src"
+    is_archived_512 = scenario != "unarchived_matching_interval"
+    ckpt_512 = _save(local_src, 512, archived=is_archived_512)
+    ckpt_576 = _save(local_src, 576, archived=False)
+    ckpt_640 = _save(local_src, 640, archived=False)
+
+    if backend_kind == "local":
+        durable = tmp_path / "durable"
+        store_init = CheckpointStore(durable, local_src, _TRAINING, archive_every_rounds=512)
+        assert store_init.sync(ckpt_512)
+        assert store_init.sync(ckpt_576)
+
+        r512_dir = durable / "round-512"
+        if scenario == "corrupt_negative_updates":
+            doc = json.loads((r512_dir / "checkpoint.json").read_bytes())
+            doc["optimizer"]["updates"] = -1
+            (r512_dir / "checkpoint.json").write_text(json.dumps(doc), encoding="utf-8")
+        elif scenario == "corrupt_json":
+            (r512_dir / "checkpoint.json").write_bytes(b"{corrupt")
+        elif scenario == "incomplete_no_manifest":
+            (r512_dir / "checkpoint.json").unlink()
+            (r512_dir / "optimizer.pt").unlink()
+
+        before_512 = {p.name: p.read_bytes() for p in r512_dir.iterdir() if p.is_file()}
+        reopen_interval = 512 if scenario == "unarchived_matching_interval" else 0
+        store_next = CheckpointStore(durable, local_src, _TRAINING, archive_every_rounds=reopen_interval)
+
+        if scenario == "read_error":
+            real_open = checkpoint._open_regular
+
+            def fail_open(path: Path):
+                if path == r512_dir / "checkpoint.json":
+                    raise OSError(errno.EIO, "simulated local manifest read error")
+                return real_open(path)
+
+            monkeypatch.setattr(checkpoint, "_open_regular", fail_open)
+            with pytest.raises(OSError, match="simulated local manifest read error"):
+                store_next.sync(ckpt_640)
+        else:
+            assert store_next.sync(ckpt_640)
+
+        if expect_512_kept:
+            assert r512_dir.is_dir()
+            after_512 = {p.name: p.read_bytes() for p in r512_dir.iterdir() if p.is_file()}
+            assert after_512 == before_512
+            if scenario in ("corrupt_negative_updates", "corrupt_json"):
+                assert "round-512" in capsys.readouterr().err
+        else:
+            assert not r512_dir.exists()
+        return
+
+    # S3 path with real S3Backend + FakeS3Client.
+    class FaultyReadS3Client(FakeS3Client):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_get_key: str | None = None
+
+        def get_object(self, *, Bucket: str, Key: str):
+            if Key == self.fail_get_key:
+                raise ClientError(
+                    {"Error": {"Code": "InternalError", "Message": "simulated S3 read error"}},
+                    "GetObject",
+                )
+            return super().get_object(Bucket=Bucket, Key=Key)
+
+    client = FaultyReadS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=client)
+
+    store_init_s3 = checkpoint_store.S3CheckpointStore(backend, "exp", _TRAINING, archive_every_rounds=512)
+    assert store_init_s3.sync(ckpt_512)
+    assert store_init_s3.sync(ckpt_576)
+
+    prefix_512 = "experiments/exp/checkpoints/round-512"
+    manifest_key = ("bucket", f"{prefix_512}/checkpoint.json")
+    if scenario == "corrupt_negative_updates":
+        doc = json.loads(client.objects[manifest_key].decode("utf-8"))
+        doc["optimizer"]["updates"] = -1
+        client.objects[manifest_key] = json.dumps(doc).encode("utf-8")
+    elif scenario == "corrupt_json":
+        client.objects[manifest_key] = b"{corrupt"
+    elif scenario == "read_error":
+        client.fail_get_key = manifest_key[1]
+    elif scenario == "incomplete_no_manifest":
+        del client.objects[manifest_key]
+        del client.objects[("bucket", f"{prefix_512}/optimizer.pt")]
+
+    before_s3 = {k: v for k, v in client.objects.items() if k[1].startswith(f"{prefix_512}/")}
+    reopen_interval = 512 if scenario == "unarchived_matching_interval" else 0
+    store_next_s3 = checkpoint_store.S3CheckpointStore(backend, "exp", _TRAINING, archive_every_rounds=reopen_interval)
+    assert store_next_s3.sync(ckpt_640)
+
+    after_s3 = {k: v for k, v in client.objects.items() if k[1].startswith(f"{prefix_512}/")}
+    if expect_512_kept:
+        assert after_s3 == before_s3
+        if scenario in ("corrupt_negative_updates", "corrupt_json", "read_error"):
+            assert "round-512" in capsys.readouterr().err
+    else:
+        assert not after_s3
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -973,61 +1246,133 @@ def test_inplace_resume_selects_round_once_and_skips_empty_newer_directory(
 
     asyncio.run(verify_runtime())
 
+    # After falling back to round-64, startup prune clears the incomplete round-128 and in-place save succeeds.
+    checkpoint.prune_checkpoints(saved_64)
+    assert not (store / "round-128").exists()
+    republished_128 = _save(experiment, 128)
+    assert republished_128.completed_rounds == 128
+
+    # Even without startup prune, saving directly over an empty incomplete round-192 succeeds without CheckpointExistsError.
+    (store / "round-192").mkdir()
+    republished_192 = _save(experiment, 192)
+    assert republished_192.completed_rounds == 192
+
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_config_override_does_not_pollute_shared_training_json_before_manifest_commits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("fail_boundary", ["tensor", "manifest", "root_training_json"])
+def test_config_override_binds_training_configuration_across_failure_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_boundary: str,
 ) -> None:
     from autospire.storage import StorageError
 
-    # 1. S3CheckpointStore: fail round-128 manifest -> shared training.json stays at rounds=4096.
-    fake = _InMemoryS3()
+    cfg_64: JSONObject = {"rounds": 64}
+    cfg_128: JSONObject = {"rounds": 128}
     local = tmp_path / "local"
-    ckpt_64 = _save(local, 64)
-    store1 = checkpoint_store.S3CheckpointStore(fake, "exp", {"rounds": 4096})  # type: ignore[arg-type]
-    assert store1.sync(ckpt_64)
-    assert json.loads(fake.files["experiments/exp/checkpoints/training.json"])["rounds"] == 4096
+    ckpt_64 = _save(local, 64, training_configuration=cfg_64)
+    ckpt_128 = _save(local, 128, training_configuration=cfg_128)
 
-    ckpt_128 = _save(local, 128)
+    # 1. S3CheckpointStore failure boundaries.
+    fake = _InMemoryS3()
+    store1 = checkpoint_store.S3CheckpointStore(fake, "exp", cfg_64)  # type: ignore[arg-type]
+    assert store1.sync(ckpt_64)
+    assert json.loads(fake.files["experiments/exp/checkpoints/training.json"]) == cfg_64
+
     store2 = checkpoint_store.S3CheckpointStore(
-        fake, "exp", {"rounds": 8192}, restored=ckpt_64, sync_training=True,  # type: ignore[arg-type]
+        fake, "exp", cfg_128, restored=ckpt_64, sync_training=True,  # type: ignore[arg-type]
     )
-    fake.fail_upload_keys.add("experiments/exp/checkpoints/round-128/checkpoint.json")
+    key_map = {
+        "tensor": "experiments/exp/checkpoints/round-128/optimizer.pt",
+        "manifest": "experiments/exp/checkpoints/round-128/checkpoint.json",
+        "root_training_json": "experiments/exp/checkpoints/training.json",
+    }
+    fake.fail_upload_keys.add(key_map[fail_boundary])
     with pytest.raises(StorageError):
         store2.sync(ckpt_128)
 
-    assert json.loads(fake.files["experiments/exp/checkpoints/training.json"])["rounds"] == 4096
-    restored = checkpoint_store.restore_remote_checkpoint(fake, "exp", tmp_path / "restored-fail")  # type: ignore[arg-type]
-    assert restored.metadata.completed_rounds == 64
-    assert json.loads(restored.training_path.read_bytes())["rounds"] == 4096
+    restored_s3 = checkpoint_store.restore_remote_checkpoint(fake, "exp", tmp_path / f"s3-restored-{fail_boundary}")  # type: ignore[arg-type]
+    if fail_boundary == "root_training_json":
+        # Even though root training.json still holds stale rounds=64, round-128 manifest binds rounds=128.
+        assert json.loads(fake.files["experiments/exp/checkpoints/training.json"]) == cfg_64
+        assert restored_s3.metadata.completed_rounds == 128
+        assert json.loads(restored_s3.training_path.read_bytes()) == cfg_128
+    else:
+        assert restored_s3.metadata.completed_rounds == 64
+        assert json.loads(restored_s3.training_path.read_bytes()) == cfg_64
 
-    # After round-128 commits cleanly, training.json updates to 8192.
-    fake.fail_upload_keys.clear()
-    assert store2.sync(ckpt_128)
-    assert json.loads(fake.files["experiments/exp/checkpoints/training.json"])["rounds"] == 8192
-    restored_ok = checkpoint_store.restore_remote_checkpoint(fake, "exp", tmp_path / "restored-ok")  # type: ignore[arg-type]
-    assert restored_ok.metadata.completed_rounds == 128
-    assert json.loads(restored_ok.training_path.read_bytes())["rounds"] == 8192
-
-    # 2. Local CheckpointStore: fail round-128 copy -> durable training.json stays at rounds=4096.
-    durable = tmp_path / "durable"
-    local_store1 = CheckpointStore(durable, local, {"rounds": 4096})
+    # 2. Local CheckpointStore failure boundaries.
+    durable = tmp_path / f"durable-{fail_boundary}"
+    local_store1 = CheckpointStore(durable, local, cfg_64)
     assert local_store1.sync(ckpt_64)
-    local_store2 = CheckpointStore(durable, local, {"rounds": 8192}, sync_training=True)
+    local_store2 = CheckpointStore(durable, local, cfg_128, sync_training=True)
     real_copy = checkpoint_store._copy_durable
+    real_write_json = checkpoint_store.write_json
 
     def fail_copy(source: Path, dest: Path) -> None:
-        if source.name == "checkpoint.json":
-            raise OSError("copy failed")
+        if (fail_boundary == "tensor" and source.name == "optimizer.pt") or (
+            fail_boundary == "manifest" and source.name == "checkpoint.json"
+        ):
+            raise OSError(f"{fail_boundary} copy failed")
         real_copy(source, dest)
+
+    def fail_root_training(path: Path, payload: JSONValue, **kwargs: object) -> None:
+        if fail_boundary == "root_training_json" and path == durable / "training.json":
+            raise OSError("root training.json write failed")
+        real_write_json(path, payload, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as patch:
         patch.setattr(checkpoint_store, "_copy_durable", fail_copy)
-        with pytest.raises(OSError, match="copy failed"):
+        patch.setattr(checkpoint_store, "write_json", fail_root_training)
+        with pytest.raises(OSError):
             local_store2.sync(ckpt_128)
-    assert json.loads((durable / "training.json").read_bytes())["rounds"] == 4096
-    assert local_store2.sync(ckpt_128)
-    assert json.loads((durable / "training.json").read_bytes())["rounds"] == 8192
+
+    restored_local_dir = tmp_path / f"local-restored-{fail_boundary}"
+    restored_local = restore_checkpoint(durable, restored_local_dir)
+    if fail_boundary == "root_training_json":
+        assert json.loads((durable / "training.json").read_bytes()) == cfg_64
+        assert restored_local.completed_rounds == 128
+        assert json.loads((restored_local_dir / "training.json").read_bytes()) == cfg_128
+    else:
+        assert restored_local.completed_rounds == 64
+        assert json.loads((restored_local_dir / "training.json").read_bytes()) == cfg_64
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_readonly_selection_matches_between_local_and_s3_while_resume_requires_all_three(tmp_path: Path) -> None:
+    from autospire.storage import S3Backend, parse_storage
+    from autospire.training.checkpoint_store import open_readonly_checkpoint, restore_remote_checkpoint
+    from tests.autospire.test_storage import FakeS3Client
+
+    local_root = tmp_path / "local-storage"
+    exp_dir = local_root / "exp1"
+    r1 = _save(exp_dir, 1, training_configuration={"rounds": 10})
+    r2 = _save(exp_dir, 2, training_configuration={"rounds": 10})
+    # Remove optimizer.pt from round-2 so R1 has 3 files and R2 has only model.pt + checkpoint.json.
+    (r2.directory / "optimizer.pt").unlink()
+
+    client = FakeS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=client)
+    backend.upload_json({"width": 16}, "experiments/exp1/checkpoints/model.json")
+    backend.upload_json({"rounds": 10}, "experiments/exp1/checkpoints/training.json")
+    for fname in ("model.pt", "optimizer.pt", "checkpoint.json"):
+        backend.upload_file(r1.directory / fname, f"experiments/exp1/checkpoints/round-1/{fname}")
+    for fname in ("model.pt", "checkpoint.json"):
+        backend.upload_file(r2.directory / fname, f"experiments/exp1/checkpoints/round-2/{fname}")
+
+    # Read-only loading (by experiment name and by explicit round) consistently selects R2 on both local and S3.
+    for source in ("exp1", "exp1/round-2"):
+        with open_readonly_checkpoint(source, local_root=local_root) as local_meta:
+            assert local_meta.completed_rounds == 2
+        with open_readonly_checkpoint(source, remote=backend, scratch_parent=tmp_path / "scratch") as s3_meta:
+            assert s3_meta.completed_rounds == 2
+
+    # Resume strictly requires all 3 files (model.pt + optimizer.pt + checkpoint.json) and selects R1 on both.
+    assert checkpoint_store.latest_complete_checkpoint(exp_dir / "checkpoints").completed_rounds == 1
+    assert restore_checkpoint(exp_dir / "checkpoints", tmp_path / "resumed-local").completed_rounds == 1
+    assert restore_remote_checkpoint(
+        backend, "exp1", tmp_path / "resumed-s3", purpose="resume",
+    ).metadata.completed_rounds == 1
 
 
 def test_experiment_subparsers_disallow_option_abbreviation() -> None:

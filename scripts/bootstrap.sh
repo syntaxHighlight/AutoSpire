@@ -18,6 +18,8 @@ NO_PREBUILT="${AUTOSPIRE_NO_PREBUILT:-0}"
 SKIP_PREFLIGHT=0
 MIRROR_MODE="${AUTOSPIRE_MIRROR:-}"
 GH_PROXY="${AUTOSPIRE_GH_PROXY:-}"
+PYTHON_MIRROR="${AUTOSPIRE_PYTHON_MIRROR:-}"
+PYTORCH_CU126_INDEX="${AUTOSPIRE_PYTORCH_CU126_INDEX:-https://download.pytorch.org/whl/cu126}"
 
 usage() {
     cat <<'EOF'
@@ -43,39 +45,6 @@ AutoSpire 服务器一键安装与环境引导脚本
   -h, --help                 显示本帮助
 EOF
 }
-
-ONLY_INIT_ENV=0
-HAS_OTHER_FLAGS=0
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --dir) TARGET_DIR=$2; shift 2 ;;
-        --ref) REF=$2; HAS_OTHER_FLAGS=1; shift 2 ;;
-        --repo) REPO_URL=$2; HAS_OTHER_FLAGS=1; shift 2 ;;
-        --cuda) CUDA_MODE=$2; HAS_OTHER_FLAGS=1; shift 2 ;;
-        --mirror)
-            HAS_OTHER_FLAGS=1
-            if [[ $# -ge 2 && $2 != -* ]]; then
-                MIRROR_MODE=$2
-                shift 2
-            else
-                MIRROR_MODE="cn"
-                shift
-            fi
-            ;;
-        --mirror=*) MIRROR_MODE=${1#*=}; HAS_OTHER_FLAGS=1; shift ;;
-        --gh-proxy) GH_PROXY=$2; HAS_OTHER_FLAGS=1; shift 2 ;;
-        --gh-proxy=*) GH_PROXY=${1#*=}; HAS_OTHER_FLAGS=1; shift ;;
-        --update) DO_UPDATE=1; HAS_OTHER_FLAGS=1; shift ;;
-        --init-env) DO_INIT_ENV=1; shift ;;
-        --no-prebuilt) NO_PREBUILT=1; HAS_OTHER_FLAGS=1; shift ;;
-        --skip-preflight) SKIP_PREFLIGHT=1; HAS_OTHER_FLAGS=1; shift ;;
-        -h|--help) usage; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
-    esac
-done
-
-PYTHON_MIRROR="${AUTOSPIRE_PYTHON_MIRROR:-}"
-PYTORCH_CU126_INDEX="${AUTOSPIRE_PYTORCH_CU126_INDEX:-https://download.pytorch.org/whl/cu126}"
 
 configure_mirrors() {
     if [[ -n $MIRROR_MODE ]]; then
@@ -127,28 +96,10 @@ gh_url() {
     fi
 }
 
-configure_mirrors
-REPO_URL=$(gh_url "$REPO_URL")
-RELEASE_BASE=$(gh_url "$RELEASE_BASE")
-
-if [[ $DO_INIT_ENV -eq 1 && $HAS_OTHER_FLAGS -eq 0 ]]; then
-    ONLY_INIT_ENV=1
-fi
-
 is_autospire_dir() {
     local d=$1
     [[ -f "$d/pyproject.toml" ]] && grep -q '^name = "autospire"' "$d/pyproject.toml"
 }
-
-if [[ -z $TARGET_DIR ]]; then
-    if is_autospire_dir "$PWD"; then
-        TARGET_DIR="$PWD"
-    elif [[ -d /root/autodl-tmp && -w /root/autodl-tmp ]]; then
-        TARGET_DIR="/root/autodl-tmp/AutoSpire"
-    else
-        TARGET_DIR="$PWD/AutoSpire"
-    fi
-fi
 
 init_env_file() {
     local dir=$1
@@ -209,11 +160,6 @@ init_env_file() {
     echo "[bootstrap] Wrote $env_file (chmod 600)"
 }
 
-if [[ $ONLY_INIT_ENV -eq 1 ]]; then
-    init_env_file "$TARGET_DIR"
-    exit 0
-fi
-
 detect_cuda_mode() {
     if [[ $CUDA_MODE != auto ]]; then
         echo "$CUDA_MODE"
@@ -244,32 +190,6 @@ detect_cuda_mode() {
     fi
 }
 
-RESOLVED_CUDA=$(detect_cuda_mode)
-echo "[bootstrap] Target: $TARGET_DIR | Ref: $REF | Mode: $RESOLVED_CUDA"
-
-# Redirect large caches to data disk when available (e.g. AutoDL /root/autodl-tmp).
-CACHE_ROOT="${AUTOSPIRE_CACHE_ROOT:-}"
-if [[ -z $CACHE_ROOT && -d /root/autodl-tmp && -w /root/autodl-tmp ]]; then
-    CACHE_ROOT="/root/autodl-tmp/autospire-cache"
-fi
-if [[ -n $CACHE_ROOT ]]; then
-    mkdir -p "$CACHE_ROOT/uv" "$CACHE_ROOT/triton" "$CACHE_ROOT/inductor"
-    export UV_CACHE_DIR="${UV_CACHE_DIR:-$CACHE_ROOT/uv}"
-    export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$CACHE_ROOT/triton}"
-    export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$CACHE_ROOT/inductor}"
-fi
-
-# Ensure uv is available.
-if ! command -v uv >/dev/null 2>&1; then
-    echo "[bootstrap] Installing uv..."
-    if [[ -n ${UV_DEFAULT_INDEX:-} ]] && command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
-        python3 -m pip install --user -i "$UV_DEFAULT_INDEX" uv || curl --proto '=https' -fsSL https://astral.sh/uv/install.sh | sh
-    else
-        curl --proto '=https' -fsSL https://astral.sh/uv/install.sh | sh
-    fi
-    export PATH="$HOME/.local/bin:$PATH"
-fi
-
 # Clone or update repository (supports git clones/worktrees and marked non-git container installs).
 canonical_dir() {
     (cd "$1" && pwd -P)
@@ -287,15 +207,7 @@ is_container_install_dir() {
     local d=$1
     is_autospire_dir "$d" || return 1
     [[ ! -e "$d/.git" ]] || return 1
-    if [[ -f "$d/.autospire-container" ]]; then
-        return 0
-    fi
-    if [[ ( -n ${AUTOSPIRE_IMAGE_REVISION:-} || ( -n ${AUTOSPIRE_IMAGE_REVISION_FILE:-} && -f ${AUTOSPIRE_IMAGE_REVISION_FILE} ) || -n ${AUTOSPIRE_REVISION:-} ) \
-        && -f "$d/vendor/spire-sim/target/campaign/release/.autospire-native-hash" \
-        && ( -f /.dockerenv || -f /run/.containerenv ) ]]; then
-        return 0
-    fi
-    return 1
+    [[ -f "$d/.autospire-container" && ! -L "$d/.autospire-container" ]]
 }
 
 update_git_worktree() {
@@ -367,98 +279,187 @@ sync_from_tarball() {
     rm -rf "$tmp"
 }
 
-if [[ ! -d "$TARGET_DIR" ]]; then
-    mkdir -p "$(dirname "$TARGET_DIR")"
-    echo "[bootstrap] Cloning $REPO_URL ($REF) -> $TARGET_DIR"
-    git clone --branch "$REF" --single-branch "$REPO_URL" "$TARGET_DIR" 2>/dev/null || {
-        git clone "$REPO_URL" "$TARGET_DIR"
-        git -C "$TARGET_DIR" checkout "$REF"
-    }
-elif [[ $DO_UPDATE -eq 1 ]]; then
-    if is_git_worktree_root "$TARGET_DIR"; then
-        update_git_worktree "$TARGET_DIR" "$REF"
-    elif [[ -e "$TARGET_DIR/.git" ]]; then
-        echo "[bootstrap] $TARGET_DIR contains .git metadata but is not a valid Git worktree root; refusing to overwrite." >&2
-        exit 1
-    elif command -v git >/dev/null 2>&1 && [[ "$(git -C "$TARGET_DIR" rev-parse --is-inside-work-tree 2>/dev/null || true)" == "true" ]]; then
-        echo "[bootstrap] $TARGET_DIR is inside a Git working tree, not its root; pass the worktree root via --dir." >&2
-        exit 1
-    elif is_container_install_dir "$TARGET_DIR"; then
-        sync_from_tarball "$TARGET_DIR" "$REF"
+update_existing_install() {
+    local dir=$1
+    local ref=$2
+    if is_git_worktree_root "$dir"; then
+        update_git_worktree "$dir" "$ref"
+    elif [[ -e "$dir/.git" ]]; then
+        echo "[bootstrap] $dir contains .git metadata but is not a valid Git worktree root; refusing to overwrite." >&2
+        return 1
+    elif command -v git >/dev/null 2>&1 && [[ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" == "true" ]]; then
+        echo "[bootstrap] $dir is inside a Git working tree, not its root; pass the worktree root via --dir." >&2
+        return 1
+    elif is_container_install_dir "$dir"; then
+        sync_from_tarball "$dir" "$ref"
     else
-        echo "[bootstrap] $TARGET_DIR is neither a Git worktree root nor a marked container installation; refusing to overwrite." >&2
-        echo "[bootstrap] For container-managed installs without .git, create $TARGET_DIR/.autospire-container to opt into tarball updates." >&2
-        exit 1
+        echo "[bootstrap] $dir is neither a Git worktree root nor a marked container installation; refusing to overwrite." >&2
+        echo "[bootstrap] For container-managed installs without .git, create $dir/.autospire-container to opt into tarball updates." >&2
+        return 1
     fi
-fi
+}
 
-cd "$TARGET_DIR"
-# shellcheck source=scripts/env_defaults.sh
-source scripts/env_defaults.sh
-mkdir -p .local/runtime
-unset VIRTUAL_ENV
-export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
-python_spec=$(cat .python-version)
+main() {
+    local only_init_env=0
+    local has_other_flags=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dir) TARGET_DIR=$2; shift 2 ;;
+            --ref) REF=$2; has_other_flags=1; shift 2 ;;
+            --repo) REPO_URL=$2; has_other_flags=1; shift 2 ;;
+            --cuda) CUDA_MODE=$2; has_other_flags=1; shift 2 ;;
+            --mirror)
+                has_other_flags=1
+                if [[ $# -ge 2 && $2 != -* ]]; then
+                    MIRROR_MODE=$2
+                    shift 2
+                else
+                    MIRROR_MODE="cn"
+                    shift
+                fi
+                ;;
+            --mirror=*) MIRROR_MODE=${1#*=}; has_other_flags=1; shift ;;
+            --gh-proxy) GH_PROXY=$2; has_other_flags=1; shift 2 ;;
+            --gh-proxy=*) GH_PROXY=${1#*=}; has_other_flags=1; shift ;;
+            --update) DO_UPDATE=1; has_other_flags=1; shift ;;
+            --init-env) DO_INIT_ENV=1; shift ;;
+            --no-prebuilt) NO_PREBUILT=1; has_other_flags=1; shift ;;
+            --skip-preflight) SKIP_PREFLIGHT=1; has_other_flags=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        esac
+    done
 
-echo "[bootstrap] Syncing Python dependencies ($python_spec)..."
-if [[ -n $PYTHON_MIRROR && ! -x .venv/bin/python ]]; then
-    uv python install --mirror "$PYTHON_MIRROR" "$python_spec" || true
-fi
-if [[ -n ${UV_DEFAULT_INDEX:-} ]]; then
-    uv venv --allow-existing --python "$python_spec" .venv
-    req_tmp=$(mktemp)
-    uv export --frozen --no-dev --no-emit-project --no-hashes -o "$req_tmp"
-    uv pip install --python .venv/bin/python --default-index "$UV_DEFAULT_INDEX" -r "$req_tmp"
-    rm -f "$req_tmp"
-    uv pip install --python .venv/bin/python --no-deps -e .
-else
-    uv sync --project . --locked --inexact --no-dev --python "$python_spec"
-fi
+    configure_mirrors
+    REPO_URL=$(gh_url "$REPO_URL")
+    RELEASE_BASE=$(gh_url "$RELEASE_BASE")
 
-if [[ $RESOLVED_CUDA == cu126 ]]; then
-    echo "[bootstrap] Installing CUDA 12.6 PyTorch compatibility build (torch==${TORCH_CU126_VERSION})..."
-    uv pip install --python .venv/bin/python --index-url "$PYTORCH_CU126_INDEX" "torch==${TORCH_CU126_VERSION}"
-fi
-
-# Verify or obtain native Rust extension.
-ensure_args=(
-    --ensure-native
-    --python "$PWD/.venv/bin/python"
-    --release-base "$RELEASE_BASE"
-    --runtime-dir "$PWD/.local/runtime"
-)
-if [[ $NO_PREBUILT == 1 ]]; then ensure_args+=(--no-prebuilt); fi
-if [[ $DO_UPDATE -eq 1 ]]; then ensure_args+=(--allow-unstamped); fi
-env -u PYTHON_GIL .venv/bin/python vendor/spire-sim/tools/build_campaign.py "${ensure_args[@]}"
-
-if [[ $DO_INIT_ENV -eq 1 ]]; then
-    init_env_file "$PWD"
-fi
-
-# Write shell environment helper.
-device="cuda"
-if [[ $RESOLVED_CUDA == cpu ]]; then
-    device="cpu"
-fi
-env_sh="$PWD/.local/runtime/env.sh"
-{
-    printf 'export PATH=%q:"$PATH"\n' "$PWD/.venv/bin"
-    autospire_write_runtime_env "$device"
-    if [[ -n ${UV_DEFAULT_INDEX:-} ]]; then printf 'export UV_DEFAULT_INDEX=%q\n' "$UV_DEFAULT_INDEX"; fi
-    if [[ -n ${UV_CACHE_DIR:-} ]]; then printf 'export UV_CACHE_DIR=%q\n' "$UV_CACHE_DIR"; fi
-    if [[ -n ${TRITON_CACHE_DIR:-} ]]; then printf 'export TRITON_CACHE_DIR=%q\n' "$TRITON_CACHE_DIR"; fi
-    if [[ -n ${TORCHINDUCTOR_CACHE_DIR:-} ]]; then printf 'export TORCHINDUCTOR_CACHE_DIR=%q\n' "$TORCHINDUCTOR_CACHE_DIR"; fi
-} > "$env_sh"
-
-if [[ $SKIP_PREFLIGHT -eq 0 ]]; then
-    echo "[bootstrap] Running preflight checks..."
-    autospire_cuda_bf16_preflight .venv/bin/python "$device" 1
-    if [[ -f "$PWD/.env" || -n ${AUTOSPIRE_STORAGE:-} ]]; then
-        .venv/bin/autospire storage ls || echo "[bootstrap] Warning: storage check failed (verify .env credentials)." >&2
+    if [[ $DO_INIT_ENV -eq 1 && $has_other_flags -eq 0 ]]; then
+        only_init_env=1
     fi
-fi
 
-cat <<EOF
+    if [[ -z $TARGET_DIR ]]; then
+        if is_autospire_dir "$PWD"; then
+            TARGET_DIR="$PWD"
+        elif [[ -d /root/autodl-tmp && -w /root/autodl-tmp ]]; then
+            TARGET_DIR="/root/autodl-tmp/AutoSpire"
+        else
+            TARGET_DIR="$PWD/AutoSpire"
+        fi
+    fi
+
+    if [[ $only_init_env -eq 1 ]]; then
+        init_env_file "$TARGET_DIR"
+        exit 0
+    fi
+
+    local resolved_cuda
+    resolved_cuda=$(detect_cuda_mode)
+    echo "[bootstrap] Target: $TARGET_DIR | Ref: $REF | Mode: $resolved_cuda"
+
+    # Redirect large caches to data disk when available (e.g. AutoDL /root/autodl-tmp).
+    local cache_root="${AUTOSPIRE_CACHE_ROOT:-}"
+    if [[ -z $cache_root && -d /root/autodl-tmp && -w /root/autodl-tmp ]]; then
+        cache_root="/root/autodl-tmp/autospire-cache"
+    fi
+    if [[ -n $cache_root ]]; then
+        mkdir -p "$cache_root/uv" "$cache_root/triton" "$cache_root/inductor"
+        export UV_CACHE_DIR="${UV_CACHE_DIR:-$cache_root/uv}"
+        export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$cache_root/triton}"
+        export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$cache_root/inductor}"
+    fi
+
+    # Ensure uv is available.
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "[bootstrap] Installing uv..."
+        if [[ -n ${UV_DEFAULT_INDEX:-} ]] && command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
+            python3 -m pip install --user -i "$UV_DEFAULT_INDEX" uv || curl --proto '=https' -fsSL https://astral.sh/uv/install.sh | sh
+        else
+            curl --proto '=https' -fsSL https://astral.sh/uv/install.sh | sh
+        fi
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
+
+    if [[ ! -d "$TARGET_DIR" ]]; then
+        mkdir -p "$(dirname "$TARGET_DIR")"
+        echo "[bootstrap] Cloning $REPO_URL ($REF) -> $TARGET_DIR"
+        git clone --branch "$REF" --single-branch "$REPO_URL" "$TARGET_DIR" 2>/dev/null || {
+            git clone "$REPO_URL" "$TARGET_DIR"
+            git -C "$TARGET_DIR" checkout "$REF"
+        }
+    elif [[ $DO_UPDATE -eq 1 ]]; then
+        update_existing_install "$TARGET_DIR" "$REF"
+    fi
+
+    cd "$TARGET_DIR"
+    # shellcheck source=scripts/env_defaults.sh
+    source scripts/env_defaults.sh
+    mkdir -p .local/runtime
+    unset VIRTUAL_ENV
+    export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+    local python_spec
+    python_spec=$(cat .python-version)
+
+    echo "[bootstrap] Syncing Python dependencies ($python_spec)..."
+    if [[ -n $PYTHON_MIRROR && ! -x .venv/bin/python ]]; then
+        uv python install --mirror "$PYTHON_MIRROR" "$python_spec" || true
+    fi
+    if [[ -n ${UV_DEFAULT_INDEX:-} ]]; then
+        uv venv --allow-existing --python "$python_spec" .venv
+        local req_tmp
+        req_tmp=$(mktemp)
+        uv export --frozen --no-dev --no-emit-project --no-hashes -o "$req_tmp"
+        uv pip install --python .venv/bin/python --default-index "$UV_DEFAULT_INDEX" -r "$req_tmp"
+        rm -f "$req_tmp"
+        uv pip install --python .venv/bin/python --no-deps -e .
+    else
+        uv sync --project . --locked --inexact --no-dev --python "$python_spec"
+    fi
+
+    if [[ $resolved_cuda == cu126 ]]; then
+        echo "[bootstrap] Installing CUDA 12.6 PyTorch compatibility build (torch==${TORCH_CU126_VERSION})..."
+        uv pip install --python .venv/bin/python --index-url "$PYTORCH_CU126_INDEX" "torch==${TORCH_CU126_VERSION}"
+    fi
+
+    # Verify or obtain native Rust extension.
+    local ensure_args=(
+        --ensure-native
+        --python "$PWD/.venv/bin/python"
+        --release-base "$RELEASE_BASE"
+        --runtime-dir "$PWD/.local/runtime"
+    )
+    if [[ $NO_PREBUILT == 1 ]]; then ensure_args+=(--no-prebuilt); fi
+    if [[ $DO_UPDATE -eq 1 ]]; then ensure_args+=(--allow-unstamped); fi
+    env -u PYTHON_GIL .venv/bin/python vendor/spire-sim/tools/build_campaign.py "${ensure_args[@]}"
+
+    if [[ $DO_INIT_ENV -eq 1 ]]; then
+        init_env_file "$PWD"
+    fi
+
+    # Write shell environment helper.
+    local device="cuda"
+    if [[ $resolved_cuda == cpu ]]; then
+        device="cpu"
+    fi
+    local env_sh="$PWD/.local/runtime/env.sh"
+    {
+        printf 'export PATH=%q:"$PATH"\n' "$PWD/.venv/bin"
+        autospire_write_runtime_env "$device"
+        if [[ -n ${UV_DEFAULT_INDEX:-} ]]; then printf 'export UV_DEFAULT_INDEX=%q\n' "$UV_DEFAULT_INDEX"; fi
+        if [[ -n ${UV_CACHE_DIR:-} ]]; then printf 'export UV_CACHE_DIR=%q\n' "$UV_CACHE_DIR"; fi
+        if [[ -n ${TRITON_CACHE_DIR:-} ]]; then printf 'export TRITON_CACHE_DIR=%q\n' "$TRITON_CACHE_DIR"; fi
+        if [[ -n ${TORCHINDUCTOR_CACHE_DIR:-} ]]; then printf 'export TORCHINDUCTOR_CACHE_DIR=%q\n' "$TORCHINDUCTOR_CACHE_DIR"; fi
+    } > "$env_sh"
+
+    if [[ $SKIP_PREFLIGHT -eq 0 ]]; then
+        echo "[bootstrap] Running preflight checks..."
+        autospire_cuda_bf16_preflight .venv/bin/python "$device" 1
+        if [[ -f "$PWD/.env" || -n ${AUTOSPIRE_STORAGE:-} ]]; then
+            .venv/bin/autospire storage ls || echo "[bootstrap] Warning: storage check failed (verify .env credentials)." >&2
+        fi
+    fi
+
+    cat <<EOF
 
 [bootstrap] AutoSpire ready in $PWD
 Next steps:
@@ -468,3 +469,8 @@ Next steps:
   # Start training in tmux:
   tmux new -s train 'source "$env_sh" && autospire train R1'
 EOF
+}
+
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

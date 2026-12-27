@@ -637,28 +637,52 @@ def test_sync_runtime_revision_verifies_container_source_and_git_replacements(tm
     container_dir = tmp_path / "container-install"
     (container_dir / "src/autospire").mkdir(parents=True)
     (container_dir / "pyproject.toml").write_text('name = "autospire"\n', encoding="utf-8")
+    sentinel = container_dir / "src/autospire/sentinel.py"
+    sentinel.write_text("SENTINEL = 'untouched'\n", encoding="utf-8")
+    native_hash = container_dir / "vendor/spire-sim/target/campaign/release/.autospire-native-hash"
+    native_hash.parent.mkdir(parents=True)
+    native_hash.write_text("deadbeef\n", encoding="utf-8")
 
-    # Source only the helper functions (stop before main flow) and verify container detection.
-    bootstrap_text = bootstrap_script.read_text(encoding="utf-8")
-    helper_block = bootstrap_text.split("if [[ ! -d \"$TARGET_DIR\" ]]; then", 1)[0]
-    probe = tmp_path / "probe_bootstrap.sh"
-    probe.write_text(
-        helper_block
-        + '\nset +u\nif is_container_install_dir "$PROBE_DIR"; then exit 0; else exit 1; fi\n',
-        encoding="utf-8",
-    )
+    # Source bootstrap.sh directly (main is guarded by BASH_SOURCE check, so no top-level installs run).
+    def run_bootstrap_fn(snippet: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", f'source "$BOOTSTRAP_SCRIPT"\n{snippet}'],
+            env={**env, "BOOTSTRAP_SCRIPT": str(bootstrap_script)},
+            capture_output=True,
+            text=True,
+        )
 
-    # Without .autospire-container (and outside /.dockerenv), non-Git directory is rejected.
-    probe_env = {**dict(subprocess.os.environ), "PROBE_DIR": str(container_dir)}
-    probe_env.pop("AUTOSPIRE_REVISION", None)
-    probe_env.pop("AUTOSPIRE_IMAGE_REVISION", None)
-    probe_env.pop("AUTOSPIRE_IMAGE_REVISION_FILE", None)
-    rejected = subprocess.run(["bash", str(probe)], env=probe_env, capture_output=True, text=True)
-    assert rejected.returncode == 1, rejected.stderr
+    # Even with container revision env vars and a valid native build hash, an unmarked directory must be rejected.
+    container_env = {
+        **dict(subprocess.os.environ),
+        "PROBE_DIR": str(container_dir),
+        "AUTOSPIRE_IMAGE_REVISION": old_commit,
+        "AUTOSPIRE_IMAGE_REVISION_FILE": str(meta_path),
+        "AUTOSPIRE_REVISION": old_commit,
+    }
+    rejected_fn = run_bootstrap_fn('is_container_install_dir "$PROBE_DIR"', container_env)
+    assert rejected_fn.returncode == 1, rejected_fn.stderr
 
-    # With .autospire-container (written by Dockerfile), container install is accepted even when AUTOSPIRE_REVISION is unset.
+    rejected_update = run_bootstrap_fn('update_existing_install "$PROBE_DIR" main', container_env)
+    assert rejected_update.returncode == 1, rejected_update.stderr
+    assert "refusing to overwrite" in rejected_update.stderr
+    assert sentinel.read_text(encoding="utf-8") == "SENTINEL = 'untouched'\n"
+
+    # A symlinked marker must also be rejected.
+    outside_marker = tmp_path / "outside-marker"
+    outside_marker.write_text("docker\n", encoding="utf-8")
+    (container_dir / ".autospire-container").symlink_to(outside_marker)
+    rejected_symlink = run_bootstrap_fn('is_container_install_dir "$PROBE_DIR"', container_env)
+    assert rejected_symlink.returncode == 1, rejected_symlink.stderr
+    (container_dir / ".autospire-container").unlink()
+
+    # With a regular .autospire-container file in the target directory, it is accepted even without env vars.
+    clean_env = {**dict(subprocess.os.environ), "PROBE_DIR": str(container_dir)}
+    clean_env.pop("AUTOSPIRE_REVISION", None)
+    clean_env.pop("AUTOSPIRE_IMAGE_REVISION", None)
+    clean_env.pop("AUTOSPIRE_IMAGE_REVISION_FILE", None)
     (container_dir / ".autospire-container").write_text("docker\n", encoding="utf-8")
-    accepted = subprocess.run(["bash", str(probe)], env=probe_env, capture_output=True, text=True)
+    accepted = run_bootstrap_fn('is_container_install_dir "$PROBE_DIR"', clean_env)
     assert accepted.returncode == 0, accepted.stderr
 
 
