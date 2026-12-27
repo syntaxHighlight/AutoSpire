@@ -284,6 +284,9 @@ def test_training_resume_requires_all_active_expert_layers_and_skips_frozen_para
             _optimizer(model, config, {**state, key: torch.tensor(1.0)}, expected_updates=3)
 
     marker = "optimizer.active_experts"
+    steps_marker = "optimizer.expert_steps"
+    assert state[marker].tolist() == [True, True, False]
+    assert state[steps_marker].tolist() == [2, 1, 0]
     for value in (None, torch.ones(2, dtype=torch.bool), torch.ones(3, dtype=torch.int64)):
         broken = state.copy()
         if value is None:
@@ -292,9 +295,189 @@ def test_training_resume_requires_all_active_expert_layers_and_skips_frozen_para
             broken[marker] = value
         with pytest.raises(OptimizerConfigError, match=marker):
             _optimizer(model, config, broken, expected_updates=3)
+    for value in (None, torch.ones(2, dtype=torch.int64), torch.ones(3, dtype=torch.float32)):
+        broken = state.copy()
+        if value is None:
+            del broken[steps_marker]
+        else:
+            broken[steps_marker] = value
+        with pytest.raises(OptimizerConfigError, match=steps_marker):
+            _optimizer(model, config, broken, expected_updates=3)
     for active in ([True, True, True], [False, True, False]):
         with pytest.raises(OptimizerConfigError, match="character_experts"):
             _optimizer(model, config, {**state, marker: torch.tensor(active)}, expected_updates=3)
+    for bad_steps in ([2, 1, 1], [0, 1, 0], [4, 1, 0], [1, 1, 0]):
+        with pytest.raises(OptimizerConfigError, match="character_experts"):
+            _optimizer(model, config, {**state, steps_marker: torch.tensor(bad_steps, dtype=torch.int64)}, expected_updates=3)
+
+
+def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -> None:
+    from autospire.training._support import _optimizer, _training_optimizer_state
+
+    class _DualExpertModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Module()
+            self.scene.shared = nn.Linear(2, 2)
+            self.scene.character_experts = nn.ModuleDict({
+                "Ironclad": nn.Linear(2, 2),
+                "Silent": nn.Linear(2, 2),
+            })
+            self.scene.scene_experts = nn.ModuleDict({
+                "combat": nn.Linear(2, 2),
+                "map": nn.Linear(2, 2),
+                "meta": nn.Linear(2, 2),
+            })
+            self.critic = nn.Module()
+            self.critic.shared = nn.Linear(2, 2)
+            self.critic.character_experts = nn.ModuleDict({
+                "Ironclad": nn.Linear(2, 2),
+                "Silent": nn.Linear(2, 2),
+            })
+            self.critic.scene_experts = nn.ModuleDict({
+                "combat": nn.Linear(2, 2),
+                "map": nn.Linear(2, 2),
+                "meta": nn.Linear(2, 2),
+            })
+
+    config = _optimizer_settings({"learningRate": 0.01})
+    torch.manual_seed(11)
+    model = _DualExpertModel()
+    optimizer = make_optimizer(model, config)
+
+    expected_keys = (
+        ("actor", "character_experts", "Ironclad"),
+        ("actor", "character_experts", "Silent"),
+        ("actor", "scene_experts", "combat"),
+        ("actor", "scene_experts", "map"),
+        ("actor", "scene_experts", "meta"),
+        ("critic", "character_experts", "Ironclad"),
+        ("critic", "character_experts", "Silent"),
+        ("critic", "scene_experts", "combat"),
+        ("critic", "scene_experts", "map"),
+        ("critic", "scene_experts", "meta"),
+    )
+    assert optimizer.expert_keys == expected_keys
+
+    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor (auxiliary successor only);
+    # combat gets actor+critic; map gets ONLY actor; meta gets neither.
+    def step_selected(target: nn.Module, opt: MoonlightOptimizer, active_keys: set[tuple[str, str, str]]) -> None:
+        from autospire.training.optimizing import expert_key_for_parameter
+
+        opt.zero_grad()
+        for name, param in target.named_parameters():
+            key = expert_key_for_parameter(name)
+            if key is None or key in active_keys:
+                param.grad = torch.ones_like(param)
+        opt.step()
+
+    round1_keys = {
+        ("actor", "character_experts", "Ironclad"),
+        ("critic", "character_experts", "Ironclad"),
+        ("actor", "character_experts", "Silent"),
+        ("actor", "scene_experts", "combat"),
+        ("critic", "scene_experts", "combat"),
+        ("actor", "scene_experts", "map"),
+    }
+    step_selected(model, optimizer, round1_keys)
+    state = _training_optimizer_state(model, optimizer)
+    assert state["optimizer.active_experts"].tolist() == [k in round1_keys for k in expected_keys]
+    assert state["optimizer.expert_steps"].tolist() == [1 if k in round1_keys else 0 for k in expected_keys]
+
+    # Restore into a fresh model + optimizer cleanly despite Silent/map only activating on actor side.
+    restored_model = _DualExpertModel()
+    restored_model.load_state_dict(model.state_dict())
+    restored_opt = _optimizer(restored_model, config, state, expected_updates=1)
+    assert restored_opt.expert_steps == {k: (1 if k in round1_keys else 0) for k in expected_keys}
+    torch.testing.assert_close(_training_optimizer_state(restored_model, restored_opt), state, rtol=0, atol=0)
+
+    # Strict error detection: losing an entire active group or single slot is rejected.
+    with pytest.raises(OptimizerConfigError, match="scene_experts"):
+        _optimizer(
+            restored_model, config,
+            {k: v for k, v in state.items() if "scene.scene_experts.map." not in k},
+            expected_updates=1,
+        )
+    with pytest.raises(OptimizerConfigError, match="character_experts"):
+        _optimizer(
+            restored_model, config,
+            {k: v for k, v in state.items() if k != "muon.scene.character_experts.Silent.weight.momentum_buffer"},
+            expected_updates=1,
+        )
+    # Old 2-bool character vector is rejected (no legacy compat branch).
+    with pytest.raises(OptimizerConfigError, match=r"optimizer\.active_experts"):
+        _optimizer(
+            restored_model, config,
+            {**state, "optimizer.active_experts": torch.tensor([True, True], dtype=torch.bool)},
+            expected_updates=1,
+        )
+
+    # Round 2: both Ironclad and Silent (plus all scenes) update on both actor and critic -> exact numerical equivalence.
+    all_keys = set(expected_keys)
+    step_selected(model, optimizer, all_keys)
+    step_selected(restored_model, restored_opt, all_keys)
+    torch.testing.assert_close(restored_model.state_dict(), model.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        _training_optimizer_state(restored_model, restored_opt),
+        _training_optimizer_state(model, optimizer),
+        rtol=0, atol=0,
+    )
+    assert restored_opt.expert_steps[("actor", "character_experts", "Silent")] == 2
+    assert restored_opt.expert_steps[("critic", "character_experts", "Silent")] == 1
+
+
+def test_moonlight_dynamic_lr_scale_composes_with_warmup_schedule_and_critic_multiplier() -> None:
+    class _ActorCritic(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Linear(4, 4)
+            self.critic = nn.Module()
+            self.critic.hidden = nn.Linear(4, 4)
+
+    model = _ActorCritic()
+    config = _optimizer_settings({
+        "learningRate": 0.02,
+        "criticLearningRateMultiplier": 2.5,
+        "learningRateSchedule": "linear",
+        "warmupUpdates": 2,
+        "decayUpdates": 2,
+        "minLearningRateRatio": 0.2,
+    })
+    optimizer = make_optimizer(model, config)
+    assert optimizer.lr_scale == 1.0
+    assert optimizer.muon is not None and optimizer.adamw is not None
+
+    # Step 0: warmup ratio = 0.5, lr_scale = 0.5 -> lr = 0.02 * 0.5 * 0.5 = 0.005, critic = 0.0125.
+    optimizer.set_lr_scale(0.5)
+    assert optimizer.lr_scale == pytest.approx(0.5)
+    assert optimizer.learning_rate == pytest.approx(0.005)
+    assert optimizer.critic_learning_rate == pytest.approx(0.0125)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert [g["lr"] for g in optimizer.muon.param_groups] == pytest.approx([0.005, 0.0125])
+    assert [g["lr"] for g in optimizer.adamw.param_groups] == pytest.approx([0.005, 0.0125])
+
+    # Step 1: warmup ratio = 1.0, lr_scale = 0.7 -> lr = 0.014, critic = 0.035.
+    optimizer.lr_scale = 0.7
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.014)
+    assert optimizer.critic_learning_rate == pytest.approx(0.035)
+
+    # Step 2 (elapsed=0 in decay -> ratio 1.0), Step 3 (elapsed=1 -> ratio 0.6) with lr_scale=0.5 -> 0.006.
+    optimizer.set_lr_scale(0.5)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.02 * 1.0 * 0.5)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.02 * 0.6 * 0.5)
+
+    for bad in (0.0, -0.5, float("nan"), float("inf")):
+        with pytest.raises(OptimizerConfigError, match="lr_scale"):
+            optimizer.set_lr_scale(bad)
+    with pytest.raises(OptimizerConfigError, match="lr_scale"):
+        optimizer.set_lr_scale(True)
 
 
 def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:

@@ -23,7 +23,7 @@ DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
 DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
 DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
 DEFAULT_FLOOR_ANNEAL_THRESHOLD = 0.45
-DEFAULT_EFFICIENCY_PENALTY = 0.03
+DEFAULT_EFFICIENCY_PENALTY = 0.0
 DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
 DEFAULT_SCENE_ENCODER_EMA_DECAY = 0.98
 DEFAULT_ADVANTAGE_NORM_FLOOR = 0.02
@@ -725,6 +725,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
     "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
+    "adaptiveLr", "pureVictory",
     "combatPolicyShare", "adaptiveEntropy",
     "criticLambda", "combatLambda", "combatTerminalMix",
     "differenceGradCap", "differenceMinColdStartRounds", "differenceAnnealRounds",
@@ -733,21 +734,206 @@ _TRAINING_CONFIG_FIELDS = frozenset({
 })
 
 
+_ADAPTIVE_LR_CONFIG_KEYS = frozenset({
+    "enabled",
+    "desiredKl",
+    "klLowRatio",
+    "klHighRatio",
+    "scaleUp",
+    "scaleDown",
+    "minLrRatio",
+    "maxLrRatio",
+    "plateauPatience",
+    "plateauMinDelta",
+    "plateauLrDecay",
+    "plateauKlDecay",
+    "klEmaDecay",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveLrConfig:
+    enabled: bool = True
+    desired_kl: float = 0.004
+    kl_low_ratio: float = 0.5
+    kl_high_ratio: float = 2.0
+    scale_up: float = 1.05
+    scale_down: float = 0.90
+    min_lr_ratio: float = 0.15
+    max_lr_ratio: float = 2.0
+    plateau_patience: int = 5
+    plateau_min_delta: float = 0.005
+    plateau_lr_decay: float = 0.70
+    plateau_kl_decay: float = 0.75
+    kl_ema_decay: float = 0.80
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("adaptiveLr.enabled must be a boolean")
+        if isinstance(self.desired_kl, bool) or not isfinite(self.desired_kl) or self.desired_kl <= 0.0:
+            raise ValueError("adaptiveLr.desiredKl must be a positive finite number")
+        if isinstance(self.kl_low_ratio, bool) or not isfinite(self.kl_low_ratio) or self.kl_low_ratio <= 0.0:
+            raise ValueError("adaptiveLr.klLowRatio must be a positive finite number")
+        if (
+            isinstance(self.kl_high_ratio, bool)
+            or not isfinite(self.kl_high_ratio)
+            or self.kl_high_ratio <= self.kl_low_ratio
+        ):
+            raise ValueError("adaptiveLr.klHighRatio must be finite and greater than klLowRatio")
+        if isinstance(self.scale_up, bool) or not isfinite(self.scale_up) or self.scale_up <= 1.0:
+            raise ValueError("adaptiveLr.scaleUp must be finite and greater than 1.0")
+        if isinstance(self.scale_down, bool) or not isfinite(self.scale_down) or not (0.0 < self.scale_down < 1.0):
+            raise ValueError("adaptiveLr.scaleDown must be in (0, 1)")
+        if (
+            isinstance(self.min_lr_ratio, bool)
+            or not isfinite(self.min_lr_ratio)
+            or not (0.0 < self.min_lr_ratio <= 1.0)
+        ):
+            raise ValueError("adaptiveLr.minLrRatio must be in (0, 1]")
+        if (
+            isinstance(self.max_lr_ratio, bool)
+            or not isfinite(self.max_lr_ratio)
+            or self.max_lr_ratio < 1.0
+        ):
+            raise ValueError("adaptiveLr.maxLrRatio must be finite and at least 1.0")
+        if type(self.plateau_patience) is not int or self.plateau_patience < 1:
+            raise ValueError("adaptiveLr.plateauPatience must be an integer of at least 1")
+        if (
+            isinstance(self.plateau_min_delta, bool)
+            or not isfinite(self.plateau_min_delta)
+            or self.plateau_min_delta < 0.0
+        ):
+            raise ValueError("adaptiveLr.plateauMinDelta must be a finite nonnegative number")
+        if (
+            isinstance(self.plateau_lr_decay, bool)
+            or not isfinite(self.plateau_lr_decay)
+            or not (0.0 < self.plateau_lr_decay < 1.0)
+        ):
+            raise ValueError("adaptiveLr.plateauLrDecay must be in (0, 1)")
+        if (
+            isinstance(self.plateau_kl_decay, bool)
+            or not isfinite(self.plateau_kl_decay)
+            or not (0.0 < self.plateau_kl_decay <= 1.0)
+        ):
+            raise ValueError("adaptiveLr.plateauKlDecay must be in (0, 1]")
+        if (
+            isinstance(self.kl_ema_decay, bool)
+            or not isfinite(self.kl_ema_decay)
+            or not (0.0 <= self.kl_ema_decay < 1.0)
+        ):
+            raise ValueError("adaptiveLr.klEmaDecay must be in [0, 1)")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> Self:
+        unknown = sorted(set(fields) - _ADAPTIVE_LR_CONFIG_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown adaptiveLr config keys: {', '.join(unknown)}")
+        defaults = cls()
+        return cls(
+            enabled=flag(fields, "enabled", defaults.enabled),
+            desired_kl=real(fields, "desiredKl", defaults.desired_kl),
+            kl_low_ratio=real(fields, "klLowRatio", defaults.kl_low_ratio),
+            kl_high_ratio=real(fields, "klHighRatio", defaults.kl_high_ratio),
+            scale_up=real(fields, "scaleUp", defaults.scale_up),
+            scale_down=real(fields, "scaleDown", defaults.scale_down),
+            min_lr_ratio=real(fields, "minLrRatio", defaults.min_lr_ratio),
+            max_lr_ratio=real(fields, "maxLrRatio", defaults.max_lr_ratio),
+            plateau_patience=integer(fields, "plateauPatience", defaults.plateau_patience, minimum=1),
+            plateau_min_delta=real(fields, "plateauMinDelta", defaults.plateau_min_delta),
+            plateau_lr_decay=real(fields, "plateauLrDecay", defaults.plateau_lr_decay),
+            plateau_kl_decay=real(fields, "plateauKlDecay", defaults.plateau_kl_decay),
+            kl_ema_decay=real(fields, "klEmaDecay", defaults.kl_ema_decay),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "enabled": self.enabled,
+            "desiredKl": self.desired_kl,
+            "klLowRatio": self.kl_low_ratio,
+            "klHighRatio": self.kl_high_ratio,
+            "scaleUp": self.scale_up,
+            "scaleDown": self.scale_down,
+            "minLrRatio": self.min_lr_ratio,
+            "maxLrRatio": self.max_lr_ratio,
+            "plateauPatience": self.plateau_patience,
+            "plateauMinDelta": self.plateau_min_delta,
+            "plateauLrDecay": self.plateau_lr_decay,
+            "plateauKlDecay": self.plateau_kl_decay,
+            "klEmaDecay": self.kl_ema_decay,
+        }
+
+
+def _decode_adaptive_lr(raw: JSONValue) -> AdaptiveLrConfig | None:
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return AdaptiveLrConfig()
+    if isinstance(raw, dict):
+        return AdaptiveLrConfig.from_json(raw)
+    raise ValueError("adaptiveLr must be a boolean or an object")
+
+
 _ADAPTIVE_ENTROPY_CONFIG_KEYS = frozenset({"combatTarget", "betweenCombatTarget"})
+
+
+def _finite_number(value: JSONValue, key: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    return float(value)
+
+
+def _decode_entropy_target(
+    fields: JSONObject,
+    key: str,
+    *,
+    default_target: float,
+    default_min: float | None,
+) -> tuple[float, float | None]:
+    if key not in fields:
+        return default_target, default_min
+    raw = fields[key]
+    if isinstance(raw, list):
+        if len(raw) != 2:
+            raise ValueError(f"{key} must be a number in (0, 1) or a 2-element [start, min] list")
+        return _finite_number(raw[0], f"{key}[0]"), _finite_number(raw[1], f"{key}[1]")
+    return _finite_number(raw, key), None
 
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveEntropyConfig:
-    combat_target: float = 0.42
+    combat_target: float = 0.40
     between_combat_target: float = 0.35
+    combat_target_min: float | None = 0.22
+    between_combat_target_min: float | None = 0.20
 
     def __post_init__(self) -> None:
         for name, value in (
             ("combat_target", self.combat_target),
             ("between_combat_target", self.between_combat_target),
         ):
-            if not isfinite(value) or not (0.0 < value < 1.0):
+            if isinstance(value, bool) or not isfinite(value) or not (0.0 < value < 1.0):
                 raise ValueError(f"{name} must be in (0, 1)")
+        for name, low, high in (
+            ("combat_target_min", self.combat_target_min, self.combat_target),
+            ("between_combat_target_min", self.between_combat_target_min, self.between_combat_target),
+        ):
+            if low is not None and (isinstance(low, bool) or not isfinite(low) or not (0.0 < low <= high)):
+                raise ValueError(f"{name} must be in (0, {high}]")
+
+    def effective_targets(self, cooldown_progress: float = 0.0) -> tuple[float, float]:
+        if isinstance(cooldown_progress, bool) or not isfinite(cooldown_progress):
+            raise ValueError("cooldown_progress must be a finite number")
+        progress = min(max(float(cooldown_progress), 0.0), 1.0)
+        combat_low = self.combat_target if self.combat_target_min is None else self.combat_target_min
+        between_low = (
+            self.between_combat_target
+            if self.between_combat_target_min is None
+            else self.between_combat_target_min
+        )
+        return (
+            self.combat_target + progress * (combat_low - self.combat_target),
+            self.between_combat_target + progress * (between_low - self.between_combat_target),
+        )
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> Self:
@@ -755,23 +941,39 @@ class AdaptiveEntropyConfig:
         if unknown:
             raise ValueError(f"Unknown adaptive entropy config keys: {', '.join(unknown)}")
         defaults = cls()
+        combat_target, combat_min = _decode_entropy_target(
+            fields,
+            "combatTarget",
+            default_target=defaults.combat_target,
+            default_min=defaults.combat_target_min,
+        )
+        between_target, between_min = _decode_entropy_target(
+            fields,
+            "betweenCombatTarget",
+            default_target=defaults.between_combat_target,
+            default_min=defaults.between_combat_target_min,
+        )
         return cls(
-            combat_target=(
-                real(fields, "combatTarget")
-                if "combatTarget" in fields
-                else defaults.combat_target
-            ),
-            between_combat_target=(
-                real(fields, "betweenCombatTarget")
-                if "betweenCombatTarget" in fields
-                else defaults.between_combat_target
-            ),
+            combat_target=combat_target,
+            between_combat_target=between_target,
+            combat_target_min=combat_min,
+            between_combat_target_min=between_min,
         )
 
     def to_json(self) -> JSONObject:
+        combat_val: JSONValue = (
+            self.combat_target
+            if self.combat_target_min is None
+            else [self.combat_target, self.combat_target_min]
+        )
+        between_val: JSONValue = (
+            self.between_combat_target
+            if self.between_combat_target_min is None
+            else [self.between_combat_target, self.between_combat_target_min]
+        )
         return {
-            "combatTarget": self.combat_target,
-            "betweenCombatTarget": self.between_combat_target,
+            "combatTarget": combat_val,
+            "betweenCombatTarget": between_val,
         }
 
 
@@ -781,8 +983,8 @@ class RLOOError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RLOOOptions:
-    critic_lambda: float = 0.985
-    combat_lambda: float = 0.985
+    critic_lambda: float | None = 0.985
+    combat_lambda: float | None = 0.985
     combat_terminal_mix: float = 0.0
     combat_policy_share: float = 0.65
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
@@ -792,6 +994,8 @@ class RLOOOptions:
     difference_min_cold_start_rounds: int | None = 128
     difference_anneal_rounds: int = 256
     adaptive_entropy: AdaptiveEntropyConfig | None = None
+    adaptive_lr: AdaptiveLrConfig | None = None
+    pure_victory: bool = False
     ppo_epochs: int = 1
     target_kl: float | None = None
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
@@ -815,7 +1019,11 @@ class RLOOOptions:
             raise RLOOError("Invalid RLOO loss, entropy, or behavior tolerance")
         if not isfinite(self.combat_policy_share) or not 0.0 <= self.combat_policy_share <= 1.0:
             raise RLOOError("combatPolicyShare must be in [0, 1]")
-        if not 0 <= self.critic_lambda <= 1:
+        if self.critic_lambda is not None and (
+            isinstance(self.critic_lambda, bool)
+            or not isfinite(self.critic_lambda)
+            or not 0 <= self.critic_lambda <= 1
+        ):
             raise RLOOError("criticLambda must be in [0, 1]")
         if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
             raise RLOOError("floorAnnealThreshold must be in [0, 1]")
@@ -833,10 +1041,16 @@ class RLOOOptions:
             not isfinite(b) or not 0.0 <= b <= 1.0 for b in self.progress_betas
         ):
             raise RLOOError("progress_betas must be a 4-tuple of numbers in [0, 1]")
-        if not 0 <= self.combat_lambda <= 1:
+        if self.combat_lambda is not None and (
+            isinstance(self.combat_lambda, bool)
+            or not isfinite(self.combat_lambda)
+            or not 0 <= self.combat_lambda <= 1
+        ):
             raise RLOOError("combatLambda must be in [0, 1]")
         if not isfinite(self.combat_terminal_mix) or not 0.0 <= self.combat_terminal_mix <= 1.0:
             raise RLOOError("combatTerminalMix must be in [0, 1]")
+        if not isinstance(self.pure_victory, bool):
+            raise RLOOError("pureVictory must be a boolean")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
             raise RLOOError("maxGradNorm must be positive and finite")
         if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
@@ -872,6 +1086,19 @@ class RLOOOptions:
             if raw_ae is not None
             else None
         )
+        adaptive_lr = _decode_adaptive_lr(fields.get("adaptiveLr"))
+        if "criticLambda" not in fields:
+            critic_lambda: float | None = 0.985
+        elif fields["criticLambda"] is None:
+            critic_lambda = None
+        else:
+            critic_lambda = real(fields, "criticLambda")
+        if "combatLambda" not in fields:
+            combat_lambda: float | None = 0.985
+        elif fields["combatLambda"] is None:
+            combat_lambda = None
+        else:
+            combat_lambda = real(fields, "combatLambda")
         if "differenceMinColdStartRounds" not in fields:
             min_cold_start: int | None = 128
         elif fields["differenceMinColdStartRounds"] is None:
@@ -879,8 +1106,8 @@ class RLOOOptions:
         else:
             min_cold_start = integer(fields, "differenceMinColdStartRounds", minimum=0)
         return cls(
-            critic_lambda=real(fields, "criticLambda", 0.985),
-            combat_lambda=real(fields, "combatLambda", 0.985),
+            critic_lambda=critic_lambda,
+            combat_lambda=combat_lambda,
             combat_terminal_mix=real(fields, "combatTerminalMix", 0.0),
             combat_policy_share=real(fields, "combatPolicyShare", 0.65),
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
@@ -890,6 +1117,8 @@ class RLOOOptions:
             difference_min_cold_start_rounds=min_cold_start,
             difference_anneal_rounds=integer(fields, "differenceAnnealRounds", 256, minimum=1),
             adaptive_entropy=adaptive_entropy,
+            adaptive_lr=adaptive_lr,
+            pure_victory=flag(fields, "pureVictory", False),
             ppo_epochs=integer(fields, "ppoEpochs", 1, minimum=1),
             target_kl=real(fields, "targetKl") if fields.get("targetKl") is not None else None,
         )
@@ -991,6 +1220,10 @@ class TrainingConfig:
     @property
     def engine_ascension(self) -> int | None:
         return self.engine.ascension
+
+    @property
+    def adaptive_lr(self) -> AdaptiveLrConfig | None:
+        return self.rloo_options.adaptive_lr
 
     def optimizer_configuration(self) -> JSONObject:
         return self.optimizer.to_json()

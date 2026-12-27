@@ -24,12 +24,31 @@ from autospire.training.checkpoint import valid_checkpoint_values
 
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _ACTIVE_EXPERTS = "optimizer.active_experts"
+_EXPERT_STEPS = "optimizer.expert_steps"
+_EXPERT_GROUPS = ("character_experts", "scene_experts")
 LEARNING_RATE_SCHEDULE_FIELDS = (
     ("learningRateSchedule", "learning_rate_schedule"), ("warmupUpdates", "warmup_updates"),
     ("decayUpdates", "decay_updates"), ("minLearningRateRatio", "min_learning_rate_ratio"),
 )
 type _Schedule = Callable[[int], float]
+type ExpertKey = tuple[str, str, str]
 type _SlotGroup = tuple[Optimizer, nn.Parameter, dict[str, torch.Tensor]]
+
+
+def expert_key_for_parameter(name: str) -> ExpertKey | None:
+    """Return ``(branch, expert_group, expert_name)`` for an expert parameter, or ``None``."""
+    branch = "critic" if (name == "critic" or name.startswith("critic.")) else "actor"
+    for group in _EXPERT_GROUPS:
+        marker = f".{group}."
+        if marker in name:
+            expert_name = name.partition(marker)[2].partition(".")[0]
+            if expert_name:
+                return (branch, group, expert_name)
+        elif name.startswith(f"{group}."):
+            expert_name = name.removeprefix(f"{group}.").partition(".")[0]
+            if expert_name:
+                return (branch, group, expert_name)
+    return None
 
 
 class OptimizerConfigError(ValueError):
@@ -193,6 +212,7 @@ class MoonlightOptimizer:
         self._base_lr = float(base_lr)
         self._critic_lr_multiplier = float(critic_lr_multiplier)
         self._ratio = ratio
+        self._lr_scale = 1.0
         self.step_count = 0
         self._last_lr = self._scheduled_lr(0)
 
@@ -203,20 +223,23 @@ class MoonlightOptimizer:
         self._param_to_name: dict[int, str] = {}
         self._name_to_param: dict[str, nn.Parameter] = {}
         self._muon_names = muon_names
-        self._expert_by_name: dict[str, str] = {}
+        self._expert_by_name: dict[str, ExpertKey] = {}
+        self._params_by_expert: dict[ExpertKey, list[nn.Parameter]] = defaultdict(list)
         for name, param in model.named_parameters():
             if not param.requires_grad:
                 continue
             self._param_to_name[id(param)] = name
             self._name_to_param[name] = param
-            if ".character_experts." in name:
-                self._expert_by_name[name] = name.partition(".character_experts.")[2].partition(".")[0]
+            if (expert_key := expert_key_for_parameter(name)) is not None:
+                self._expert_by_name[name] = expert_key
+                self._params_by_expert[expert_key].append(param)
             is_critic = name == "critic" or name.startswith("critic.")
             if name in muon_names:
                 (critic_muon_params if is_critic else base_muon_params).append(param)
             else:
                 (critic_adamw_params if is_critic else base_adamw_params).append(param)
-        self._expert_characters = tuple(sorted(set(self._expert_by_name.values())))
+        self._expert_keys: tuple[ExpertKey, ...] = tuple(sorted(self._params_by_expert))
+        self._expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
 
         muon_groups = _optimizer_param_groups(base_muon_params, critic_muon_params, self._critic_lr_multiplier)
         adamw_groups = _optimizer_param_groups(base_adamw_params, critic_adamw_params, self._critic_lr_multiplier)
@@ -243,7 +266,8 @@ class MoonlightOptimizer:
         self._apply_lr(self._last_lr)
 
     def _scheduled_lr(self, completed_updates: int) -> float:
-        return self._base_lr if self._ratio is None else self._base_lr * self._ratio(completed_updates)
+        base = self._base_lr if self._ratio is None else self._base_lr * self._ratio(completed_updates)
+        return base * self._lr_scale
 
     def _apply_lr(self, lr: float) -> None:
         self._last_lr = lr
@@ -251,6 +275,35 @@ class MoonlightOptimizer:
             if sub is not None:
                 for group in sub.param_groups:
                     group["lr"] = lr * float(group.get("lr_scale", 1.0))
+
+    @property
+    def lr_scale(self) -> float:
+        return self._lr_scale
+
+    @lr_scale.setter
+    def lr_scale(self, scale: float) -> None:
+        self.set_lr_scale(scale)
+
+    def set_lr_scale(self, scale: float) -> None:
+        """Dynamically scale the scheduled learning rate (for external AdaptiveLrState control)."""
+        if (
+            isinstance(scale, bool)
+            or not isfinite(scale)
+            or scale <= 0.0
+            or self._base_lr * scale > _FLOAT32_MAX
+            or self._base_lr * scale * self._critic_lr_multiplier > _FLOAT32_MAX
+        ):
+            raise OptimizerConfigError("lr_scale must be a positive finite number")
+        self._lr_scale = float(scale)
+        self._apply_lr(self._scheduled_lr(self.step_count))
+
+    @property
+    def expert_keys(self) -> tuple[ExpertKey, ...]:
+        return self._expert_keys
+
+    @property
+    def expert_steps(self) -> dict[ExpertKey, int]:
+        return dict(self._expert_steps)
 
     @property
     def learning_rate(self) -> float:
@@ -268,6 +321,11 @@ class MoonlightOptimizer:
     def step(self) -> None:
         lr = self._scheduled_lr(self.step_count)
         self._apply_lr(lr)
+        active_this_step = [
+            key
+            for key, params in self._params_by_expert.items()
+            if any(param.grad is not None for param in params)
+        ]
         if self.muon is not None:
             if self._batched_muon:
                 _batched_muon_step(self.muon)
@@ -275,6 +333,8 @@ class MoonlightOptimizer:
                 self.muon.step()
         if self.adamw is not None:
             self.adamw.step()
+        for key in active_this_step:
+            self._expert_steps[key] += 1
         self.step_count += 1
 
     def state_tensors(self, *, training_checkpoint: bool = False) -> dict[str, torch.Tensor]:
@@ -282,7 +342,7 @@ class MoonlightOptimizer:
         return {name: value.clone() for name, value in views.items()}
 
     def state_views(self, *, training_checkpoint: bool = False) -> dict[str, torch.Tensor]:
-        """Borrow live slots until the next update, including expert presence for durable checkpoints."""
+        """Borrow live slots until the next update, including per-expert presence and steps for durable checkpoints."""
         tensors: dict[str, torch.Tensor] = {
             "optimizer.step": torch.tensor(self.step_count, dtype=torch.int64),
         }
@@ -298,50 +358,75 @@ class MoonlightOptimizer:
                 for key, value in state.items():
                     if isinstance(value, torch.Tensor):
                         tensors[f"adamw.{name}.{key}"] = value.detach()
-        if training_checkpoint and self._expert_characters:
-            # A separate presence bit survives loss of every slot for an active character.
+        if training_checkpoint and self._expert_keys:
+            # Separate per-(branch, expert_group, expert_name) presence and local step vectors
+            # survive loss of every slot for an active expert while allowing asymmetric branch updates.
             active = {
-                character for name, character in self._expert_by_name.items()
+                key for name, key in self._expert_by_name.items()
                 if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors
             }
-            tensors[_ACTIVE_EXPERTS] = torch.tensor([name in active for name in self._expert_characters], dtype=torch.bool)
+            tensors[_ACTIVE_EXPERTS] = torch.tensor(
+                [key in active for key in self._expert_keys], dtype=torch.bool,
+            )
+            tensors[_EXPERT_STEPS] = torch.tensor(
+                [self._expert_steps[key] if key in active else 0 for key in self._expert_keys],
+                dtype=torch.int64,
+            )
         return tensors
 
     def _validate_slots(
         self, tensors: Mapping[str, torch.Tensor], step: int, *, training_checkpoint: bool, check_values: bool,
-    ) -> list[_SlotGroup]:
+    ) -> tuple[list[_SlotGroup], dict[ExpertKey, int]]:
         remaining = dict(tensors)
         del remaining["optimizer.step"]
-        active: set[str] = set()
-        if training_checkpoint and self._expert_characters:
-            characters = self._expert_characters
+        active: set[ExpertKey] = set()
+        counts: dict[ExpertKey | None, int] = {None: step}
+        restored_expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
+        if training_checkpoint and self._expert_keys:
+            keys = self._expert_keys
             mask = remaining.pop(_ACTIVE_EXPERTS, None)
-            if mask is None or mask.dtype != torch.bool or mask.shape != (len(characters),):
-                raise OptimizerConfigError(f"Expected {_ACTIVE_EXPERTS} to be a boolean vector for {characters}")
-            active = {name for name, used in zip(characters, mask.tolist(), strict=True) if used}
-            if not step and active:
-                raise OptimizerConfigError(f"Unexpected {_ACTIVE_EXPERTS} at optimizer.step=0")
+            if mask is None or mask.dtype != torch.bool or mask.shape != (len(keys),):
+                raise OptimizerConfigError(f"Expected {_ACTIVE_EXPERTS} to be a boolean vector for {keys}")
+            step_vec = remaining.pop(_EXPERT_STEPS, None)
+            if step_vec is None or step_vec.dtype != torch.int64 or step_vec.shape != (len(keys),):
+                raise OptimizerConfigError(f"Expected {_EXPERT_STEPS} to be an int64 vector for {keys}")
+            for key, used, local_step in zip(keys, mask.tolist(), step_vec.tolist(), strict=True):
+                if not used:
+                    if local_step != 0:
+                        raise OptimizerConfigError(
+                            f"Checkpoint {_EXPERT_STEPS} for {key} must be 0 when inactive, got {local_step}"
+                        )
+                    continue
+                if not step:
+                    raise OptimizerConfigError(f"Unexpected {_ACTIVE_EXPERTS} at optimizer.step=0")
+                if not 1 <= local_step <= step:
+                    raise OptimizerConfigError(
+                        f"Checkpoint {_EXPERT_STEPS} for {key} is {local_step}, expected in [1, {step}]"
+                    )
+                active.add(key)
+                counts[key] = local_step
+                restored_expert_steps[key] = local_step
 
         groups: list[_SlotGroup] = []
-        counts: dict[str | None, int] = {None: step}
         for name, param in self._name_to_param.items():
             muon = name in self._muon_names
             prefix = f"{'muon' if muon else 'adamw'}.{name}"
             slots = ("momentum_buffer",) if muon else ("exp_avg", "exp_avg_sq", "step")
-            character = self._expert_by_name.get(name)
+            expert_key = self._expert_by_name.get(name)
             # RLOO fills missing ordinary gradients with zeros. Only absent experts
             # and annealed-off successor parameters may skip a step.
             is_successor = name.startswith("successor_head.") or name == "removed"
-            if not step or (training_checkpoint and character is not None and character not in active):
+            if not step or (training_checkpoint and expert_key is not None and expert_key not in active):
                 continue
             if (not training_checkpoint or is_successor) and not any(f"{prefix}.{slot}" in remaining for slot in slots):
                 continue
+            local = 0
             if not muon:
                 local = _read_adamw_step(remaining, f"{prefix}.step")
                 if not 1 <= local <= step:
                     raise OptimizerConfigError(f"Checkpoint {prefix}.step={local} must be in [1, {step}]")
-                if training_checkpoint and not is_successor and local != counts.setdefault(character, local):
-                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {counts[character]}")
+                if training_checkpoint and not is_successor and local != counts.setdefault(expert_key, local):
+                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {counts[expert_key]}")
             values: dict[str, torch.Tensor] = {}
             for slot in slots:
                 key = f"{prefix}.{slot}"
@@ -357,19 +442,24 @@ class MoonlightOptimizer:
                     required = "finite and nonnegative" if second_moment else "finite"
                     raise OptimizerConfigError(f"Expected {key} to be {required}")
                 values[slot] = value
+            if not training_checkpoint and expert_key is not None:
+                if not muon:
+                    restored_expert_steps[expert_key] = local
+                elif restored_expert_steps[expert_key] == 0:
+                    restored_expert_steps[expert_key] = step
             sub = self.muon if muon else self.adamw
             assert sub is not None
             groups.append((sub, param, values))
         if remaining:
             raise OptimizerConfigError(f"Unexpected optimizer slot {min(remaining)}")
-        return groups
+        return groups, restored_expert_steps
 
     def load_state_tensors(
         self, tensors: Mapping[str, torch.Tensor], *, expected_updates: int | None = None, rollback_lr: float | None = None,
         training_checkpoint: bool = False,
     ) -> None:
         step = _optimizer_step(tensors, expected_updates)
-        groups = self._validate_slots(
+        groups, restored_expert_steps = self._validate_slots(
             tensors, step, training_checkpoint=training_checkpoint, check_values=rollback_lr is None,
         )
         for _, param, slots in groups:
@@ -381,6 +471,7 @@ class MoonlightOptimizer:
         if self.adamw is not None:
             self.adamw.state.clear()
         self.step_count = step
+        self._expert_steps = restored_expert_steps
         for sub, param, slots in groups:
             sub.state[param] = slots
         self._apply_lr(self._scheduled_lr(self.step_count) if rollback_lr is None else rollback_lr)

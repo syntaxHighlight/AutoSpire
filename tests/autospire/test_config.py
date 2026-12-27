@@ -490,11 +490,13 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
         "base.yaml",
         "rloo-48x4-g4-v2.yaml",
         "rloo-64x4-g4-v2.yaml",
+        "rloo-64x4-g4-v3.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     expected_trainings = [
         "rloo-48x4-g4-v2.yaml",
         "rloo-64x4-g4-v2.yaml",
+        "rloo-64x4-g4-v3.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
@@ -517,7 +519,71 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     assert g4_v2.rloo_options.ppo_epochs == 1
     assert g4_v2.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert g4_v2.optimizer.learning_rate == pytest.approx(0.00075)
+    assert g4_v2.adaptive_lr is None
     assert ModelConfig.from_json(read_config(defaults["model"])).logit_softcap == pytest.approx(24.0)
+
+    g4_v3 = parsed_trainings["rloo-64x4-g4-v3.yaml"]
+    assert g4_v3.groups_per_round == 64
+    assert g4_v3.group_size == 4
+    assert g4_v3.optimizer.learning_rate == pytest.approx(0.0006)
+    assert g4_v3.adaptive_lr is not None
+    assert g4_v3.adaptive_lr.enabled is True
+    assert g4_v3.rloo_options.adaptive_lr == g4_v3.adaptive_lr
+    assert g4_v3.rloo_options.ppo_epochs == 2
+    assert g4_v3.rloo_options.target_kl == pytest.approx(0.02)
+    assert g4_v3.rloo_options.combat_policy_share == pytest.approx(0.65)
+    assert g4_v3.rloo_options.combat_terminal_mix == pytest.approx(0.15)
+    assert g4_v3.rloo_options.pure_victory is False
+    assert g4_v3.rloo_options.difference_grad_cap == pytest.approx(0.0)
+    assert g4_v3.rloo_options.difference_enabled is False
+    assert g4_v3.rloo_options.critic_lambda is None
+    assert g4_v3.rloo_options.combat_lambda is None
+    assert g4_v3.rloo_options.efficiency_penalty == pytest.approx(0.0)
+    assert g4_v3.rloo_options.adaptive_entropy is not None
+    assert g4_v3.rloo_options.adaptive_entropy.effective_targets(0.0) == pytest.approx((0.40, 0.35))
+    assert g4_v3.rloo_options.adaptive_entropy.effective_targets(1.0) == pytest.approx((0.22, 0.20))
+
+
+def test_v3_training_knobs_adaptive_lr_pure_victory_and_nullable_lambdas() -> None:
+    from autospire.config import AdaptiveLrConfig, RLOOOptions
+
+    fields = _base_training_fields()
+    default_cfg = TrainingConfig.from_json(fields)
+    assert default_cfg.adaptive_lr is None
+    assert default_cfg.rloo_options.pure_victory is False
+    assert default_cfg.rloo_options.efficiency_penalty == 0.0
+    assert default_cfg.rloo_options.critic_lambda == pytest.approx(0.985)
+    assert default_cfg.rloo_options.combat_lambda == pytest.approx(0.985)
+
+    # Boolean and dict forms for adaptiveLr.
+    assert TrainingConfig.from_json({**fields, "adaptiveLr": False}).adaptive_lr is None
+    assert TrainingConfig.from_json({**fields, "adaptiveLr": True}).adaptive_lr == AdaptiveLrConfig()
+    custom_lr = TrainingConfig.from_json({**fields, "adaptiveLr": {"desiredKl": 0.006, "plateauPatience": 3}})
+    assert custom_lr.adaptive_lr == AdaptiveLrConfig(desired_kl=0.006, plateau_patience=3)
+
+    # Nullable criticLambda / combatLambda & pureVictory.
+    v3_opts = TrainingConfig.from_json({
+        **fields,
+        "criticLambda": None,
+        "combatLambda": None,
+        "pureVictory": True,
+    }).rloo_options
+    assert v3_opts.critic_lambda is None
+    assert v3_opts.combat_lambda is None
+    assert v3_opts.pure_victory is True
+
+    # RLOOOptions() no-arg defaults stay intact.
+    assert RLOOOptions.from_config({}) == RLOOOptions()
+    assert RLOOOptions().efficiency_penalty == 0.0
+
+    with pytest.raises(ValueError, match="adaptiveLr"):
+        TrainingConfig.from_json({**fields, "adaptiveLr": "enabled"})
+    with pytest.raises(ValueError, match="pureVictory"):
+        TrainingConfig.from_json({**fields, "pureVictory": 1})
+    with pytest.raises(ValueError, match="criticLambda"):
+        TrainingConfig.from_json({**fields, "criticLambda": 1.2})
+    with pytest.raises(ValueError, match="combatLambda"):
+        TrainingConfig.from_json({**fields, "combatLambda": -0.1})
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:

@@ -526,7 +526,8 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     if updates:
         update(policy, optimizer, "Silent")
     state = _training_optimizer_state(policy, optimizer)
-    assert state["optimizer.active_experts"].tolist() == [False, bool(updates)]
+    assert state["optimizer.active_experts"].tolist() == [False, bool(updates), False, bool(updates)]
+    assert state["optimizer.expert_steps"].tolist() == [0, updates, 0, updates]
     if updates:
         assert not torch.equal(state["scene_encoder_ema.entities.embedding.weight"], policy.entities.embedding.weight)
     save_checkpoint(
@@ -545,6 +546,142 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     torch.testing.assert_close(
         _training_optimizer_state(resumed, restored_optimizer), _training_optimizer_state(policy, optimizer), rtol=0, atol=0,
     )
+
+
+def test_task033_checkpoint_resumes_after_asymmetric_auxiliary_character_update(tmp_path: Path) -> None:
+    import torch
+
+    from autospire.config import CharacterExpertsConfig
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training._support import _optimizer, _training_optimizer_state
+    from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter, make_optimizer
+
+    config = ModelConfig(
+        16, 2, "AB | C",
+        critic=CriticConfig(layers=1),
+        character_experts=CharacterExpertsConfig("AB", 8, 8, ("Ironclad", "Silent")),
+    )
+    settings = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
+
+    def apply_step(
+        model: RecipePolicy,
+        optimizer: MoonlightOptimizer,
+        active_experts: set[tuple[str, str, str]],
+        grad_scale: float,
+    ) -> None:
+        optimizer.zero_grad()
+        for name, parameter in model.named_parameters():
+            key = expert_key_for_parameter(name)
+            if key is None or key in active_experts:
+                parameter.grad = torch.full_like(parameter, grad_scale)
+        optimizer.step()
+        model.advance_scene_ema(0.75)
+
+    torch.manual_seed(17)
+    policy = recipe_policy(8, config, critic_move_count=2, device="cpu")
+    optimizer = make_optimizer(policy, settings)
+    policy.scene_ema_parameters()
+
+    # Round 1: Ironclad receives qualified actor+critic update; Silent only participates in auxiliary successor update
+    # (actor expert receives gradients, critic expert receives none).
+    round1_active = {
+        ("actor", "character_experts", "Ironclad"),
+        ("critic", "character_experts", "Ironclad"),
+        ("actor", "character_experts", "Silent"),
+    }
+    apply_step(policy, optimizer, round1_active, grad_scale=0.5)
+    state = _training_optimizer_state(policy, optimizer)
+    assert state["optimizer.active_experts"].tolist() == [True, True, True, False]
+    assert state["optimizer.expert_steps"].tolist() == [1, 1, 1, 0]
+
+    save_checkpoint(
+        tmp_path, 1,
+        model_configuration=config.to_json(),
+        vocabulary=VOCABULARY,
+        optimizer_configuration=settings,
+        weights=policy.state_dict(),
+        optimizer_state=state,
+        optimizer_updates=1,
+        online_policy_id="session:1",
+    )
+
+    loaded = load_latest_checkpoint(tmp_path, model_configuration=config.to_json(), vocabulary=VOCABULARY)
+    assert loaded is not None
+    resumed = recipe_policy(8, config, critic_move_count=2, device="cpu")
+    restored_optimizer = _optimizer(
+        resumed, settings, loaded.optimizer_state, expected_updates=loaded.metadata.optimizer_updates,
+    )
+    resumed.load_weights(loaded.weights)
+    torch.testing.assert_close(_training_optimizer_state(resumed, restored_optimizer), state, rtol=0, atol=0)
+
+    # Round 2: First joint qualified update for both Ironclad and Silent across actor + critic.
+    both_active = {
+        ("actor", "character_experts", "Ironclad"),
+        ("critic", "character_experts", "Ironclad"),
+        ("actor", "character_experts", "Silent"),
+        ("critic", "character_experts", "Silent"),
+    }
+    apply_step(policy, optimizer, both_active, grad_scale=0.25)
+    apply_step(resumed, restored_optimizer, both_active, grad_scale=0.25)
+
+    torch.testing.assert_close(resumed.state_dict(), policy.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        _training_optimizer_state(resumed, restored_optimizer),
+        _training_optimizer_state(policy, optimizer),
+        rtol=0, atol=0,
+    )
+    assert restored_optimizer.expert_steps == {
+        ("actor", "character_experts", "Ironclad"): 2,
+        ("actor", "character_experts", "Silent"): 2,
+        ("critic", "character_experts", "Ironclad"): 2,
+        ("critic", "character_experts", "Silent"): 1,
+    }
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_persists_optional_adaptive_lr_state_and_reads_legacy_v2_manifest(tmp_path: Path) -> None:
+    from autospire.config import AdaptiveLrConfig
+    from autospire.training.adaptive_lr import AdaptiveLrState
+
+    cfg = AdaptiveLrConfig(plateau_patience=2)
+    lr_state = AdaptiveLrState.initial(cfg).observe_round(0.01).observe_evaluation(0.35)
+    saved = save_checkpoint(
+        tmp_path, 4,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=4, online_policy_id="session:4",
+        adaptive_lr_state=lr_state.to_json(),
+    )
+    loaded = read_checkpoint_metadata(tmp_path, 4)
+    assert loaded == saved
+    assert loaded.adaptive_lr_state == lr_state.to_json()
+    assert AdaptiveLrState.from_json(cfg, loaded.adaptive_lr_state) == lr_state
+
+    # Progress update preserves adaptive_lr_state when omitted and updates it when provided.
+    preserved = update_checkpoint_progress(
+        tmp_path, 4, online_policy_id="session:4", optimizer_updates=4, curriculum_state=None, evaluated_round=4,
+    )
+    assert preserved.adaptive_lr_state == lr_state.to_json()
+
+    cooled = lr_state.observe_evaluation(0.35).observe_evaluation(0.35)
+    updated = update_checkpoint_progress(
+        tmp_path, 4, online_policy_id="session:4", optimizer_updates=4, curriculum_state=None, evaluated_round=4,
+        adaptive_lr_state=cooled.to_json(),
+    )
+    assert updated.adaptive_lr_state == cooled.to_json()
+    assert read_checkpoint_metadata(tmp_path, 4).adaptive_lr_state == cooled.to_json()
+
+    # Legacy V2 manifest without adaptiveLrState loads cleanly as None.
+    legacy = _publish_without_tensors(tmp_path, 1, optimizer_updates=1)
+    raw = json.loads((legacy.directory / "checkpoint.json").read_bytes())
+    assert "adaptiveLrState" not in raw
+    assert read_checkpoint_metadata(tmp_path, 1).adaptive_lr_state is None
+
+    # Malformed adaptiveLrState is rejected.
+    raw["adaptiveLrState"] = []
+    (legacy.directory / "checkpoint.json").write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
+        read_checkpoint_metadata(tmp_path, 1)
 
 
 def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:

@@ -1,7 +1,7 @@
 ---
 id: task-033
 title: 按分支与角色保存和校验优化器专家活跃状态
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: [task-030]
@@ -20,9 +20,9 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] `MoonlightOptimizer` 按 `(branch, character)`（如 Actor 主干专家与 Critic 专家分支）分别记录活跃状态与局部步数，同步更新写端、读端、检查点验证与文档（无需保留旧格式分支）。
-- [ ] 保留“已激活组整组丢失或单个槽位缺失”的严格错误检测。
-- [ ] 新增端到端跨轮测试：角色 A 合格更新、角色 B 仅参与辅助后继训练后 `save_checkpoint → load_latest_checkpoint` 成功载入新模型与优化器；恢复后执行首次双角色合格更新，与无中断对照在数值上等价。
+- [x] `MoonlightOptimizer` 按 `(branch, character)`（如 Actor 主干专家与 Critic 专家分支）分别记录活跃状态与局部步数，同步更新写端、读端、检查点验证与文档（无需保留旧格式分支）。
+- [x] 保留“已激活组整组丢失或单个槽位缺失”的严格错误检测。
+- [x] 新增端到端跨轮测试：角色 A 合格更新、角色 B 仅参与辅助后继训练后 `save_checkpoint → load_latest_checkpoint` 成功载入新模型与优化器；恢复后执行首次双角色合格更新，与无中断对照在数值上等价。
 
 ## 验证入口
 

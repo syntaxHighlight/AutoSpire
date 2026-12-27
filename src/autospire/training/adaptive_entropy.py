@@ -12,9 +12,9 @@ from autospire.json_types import JSONObject, JSONValue
 DEFAULT_DUAL_LR = 0.05
 DEFAULT_COMBAT_ALPHA_INIT = 0.0025
 DEFAULT_BETWEEN_COMBAT_ALPHA_INIT = 0.006
-COMBAT_ALPHA_MIN = 0.0005
+COMBAT_ALPHA_MIN = 0.0001
 COMBAT_ALPHA_MAX = 0.02
-BETWEEN_COMBAT_ALPHA_MIN = 0.001
+BETWEEN_COMBAT_ALPHA_MIN = 0.0002
 BETWEEN_COMBAT_ALPHA_MAX = 0.05
 
 _STATE_KEYS = frozenset({"combatAlpha", "betweenCombatAlpha"})
@@ -96,13 +96,15 @@ class AdaptiveEntropyState:
         self,
         combat_normalized_entropy: float | None,
         between_combat_normalized_entropy: float | None,
+        cooldown_progress: float = 0.0,
     ) -> Self:
+        combat_target, between_combat_target = self.config.effective_targets(cooldown_progress)
         return type(self)(
             config=self.config,
             combat_alpha=_update_alpha(
                 self.combat_alpha,
                 combat_normalized_entropy,
-                target=self.config.combat_target,
+                target=combat_target,
                 dual_lr=DEFAULT_DUAL_LR,
                 min_alpha=COMBAT_ALPHA_MIN,
                 max_alpha=COMBAT_ALPHA_MAX,
@@ -111,7 +113,7 @@ class AdaptiveEntropyState:
             between_combat_alpha=_update_alpha(
                 self.between_combat_alpha,
                 between_combat_normalized_entropy,
-                target=self.config.between_combat_target,
+                target=between_combat_target,
                 dual_lr=DEFAULT_DUAL_LR,
                 min_alpha=BETWEEN_COMBAT_ALPHA_MIN,
                 max_alpha=BETWEEN_COMBAT_ALPHA_MAX,

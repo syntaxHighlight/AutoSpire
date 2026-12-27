@@ -18,26 +18,13 @@ curriculum:
 rolloutBatchSize: 64
 
 criticLearningRateMultiplier: 2.0
-weightDecay: 0.01
-maxGradNorm: 1.2
-criticMaxGradNorm: 1.5
-criticTrunkGradScale: 0.5
-# WSD (Warmup-Stable-Decay)：长训/续训期间保持 Warmup + Constant，后期精调收口时再单独退火
-learningRateSchedule: constant
 warmupUpdates: 32
 
-combatPolicyShare: 0.65
 adaptiveEntropy:
   combatTarget: 0.42
   betweenCombatTarget: 0.35
 
-criticLambda: 0.985
-combatLambda: 0.985
-combatTerminalMix: 0.0
-
 differenceGradCap: 0.2
-differenceMinColdStartRounds: 128
-differenceAnnealRounds: 256
 
 engine:
   fork: vendor/spire-sim
