@@ -149,9 +149,58 @@ class ActClearRates:
 
 @dataclass(frozen=True, slots=True)
 class ValueWeights:
-    boss: tuple[float, float, float]
+    boss: tuple[float, float, float] | tuple[float, float, float, float]
     floor: tuple[float, float, float]
-    floor_scale: float = 0.15
+    floor_scale: float = 0.02
+
+    def __post_init__(self) -> None:
+        if len(self.boss) not in (3, 4):
+            raise ValueError(f"ValueWeights.boss must have length 3 or 4, got {len(self.boss)}")
+        if len(self.floor) != 3:
+            raise ValueError(f"ValueWeights.floor must have length 3, got {len(self.floor)}")
+
+
+def milestone_value_weights(
+    *,
+    pure_victory: bool = False,
+    dual_boss: bool = False,
+) -> ValueWeights:
+    """Stationary milestone value weights for 3-head (A0-A9) or 4-head (A10 dual boss)."""
+    if pure_victory:
+        boss: tuple[float, float, float] | tuple[float, float, float, float] = (
+            (0.0, 0.0, 0.0, 1.0) if dual_boss else (0.0, 0.0, 1.0)
+        )
+        return ValueWeights(boss=boss, floor=(0.0, 0.0, 0.0), floor_scale=0.0)
+    boss = (0.03, 0.07, 0.18, 0.72) if dual_boss else (0.03, 0.07, 0.90)
+    return ValueWeights(boss=boss, floor=(1.0, 1.0, 1.0), floor_scale=0.02)
+
+
+def _boss_weights_for_heads(
+    boss_weights: tuple[float, ...],
+    num_heads: int,
+) -> tuple[float, ...]:
+    if len(boss_weights) == num_heads:
+        return boss_weights
+    if len(boss_weights) == 3 and num_heads == 4:
+        return (boss_weights[0], boss_weights[1], 0.0, boss_weights[2])
+    if len(boss_weights) == 4 and num_heads == 3:
+        return (boss_weights[0], boss_weights[1], boss_weights[2] + boss_weights[3])
+    raise ValueError(f"Unsupported boss weights length {len(boss_weights)} for {num_heads} heads")
+
+
+def _normalize_boss_cleared(
+    boss_cleared: tuple[bool, bool, bool] | tuple[bool, bool, bool, bool],
+    num_heads: int,
+) -> tuple[bool, ...]:
+    if len(boss_cleared) not in (3, 4):
+        raise ValueError(f"boss_cleared must have length 3 or 4, got {len(boss_cleared)}")
+    if len(boss_cleared) == num_heads:
+        return boss_cleared
+    if len(boss_cleared) == 3 and num_heads == 4:
+        return (boss_cleared[0], boss_cleared[1], boss_cleared[2], boss_cleared[2])
+    if len(boss_cleared) == 4 and num_heads == 3:
+        return (boss_cleared[0], boss_cleared[1], boss_cleared[3])
+    raise ValueError(f"Unsupported boss_cleared length {len(boss_cleared)} for {num_heads} heads")
 
 
 def adaptive_value_weights(
@@ -184,30 +233,52 @@ def adaptive_value_weights(
 def conditional_to_marginal_numpy(
     q_probs: NDArray[np.floating],
     acts: NDArray[np.integer],
+    *,
+    dual_boss: bool | NDArray[np.bool_] = True,
 ) -> NDArray[np.float64]:
-    """Vectorized NumPy conversion from conditional (..., 3) probs to monotonic marginals."""
+    """Vectorized NumPy conversion from conditional (..., 3 or 4) probs to monotonic marginals."""
     q = np.asarray(q_probs, dtype=np.float64)
+    num_heads = int(q.shape[-1])
+    if num_heads not in (3, 4):
+        raise ValueError(f"Expected 3 or 4 conditional probability heads, got {num_heads}")
     a = np.asarray(acts)
     p = np.empty(q.shape, dtype=np.float64)
     p1 = np.where(a >= 1, 1.0, q[..., 0])
     p2 = np.where(a >= 2, 1.0, p1 * q[..., 1])
-    p3 = p2 * q[..., 2]
+    p3 = np.where(a >= 3, 1.0, p2 * q[..., 2])
     p[..., 0] = p1
     p[..., 1] = p2
     p[..., 2] = p3
+    if num_heads == 4:
+        p[..., 3] = np.where(dual_boss, p3 * q[..., 3], p3)
     return p
 
 
-def conditional_to_marginal_torch(q_probs: torch.Tensor, acts: torch.Tensor) -> torch.Tensor:
-    """Vectorized, differentiable conversion from conditional (..., 3) probs to marginals."""
+def conditional_to_marginal_torch(
+    q_probs: torch.Tensor,
+    acts: torch.Tensor,
+    *,
+    dual_boss: bool | torch.Tensor = True,
+) -> torch.Tensor:
+    """Vectorized, differentiable conversion from conditional (..., 3 or 4) probs to marginals."""
+    num_heads = int(q_probs.shape[-1])
+    if num_heads not in (3, 4):
+        raise ValueError(f"Expected 3 or 4 conditional probability heads, got {num_heads}")
     q1 = q_probs[..., 0]
     q2 = q_probs[..., 1]
     q3 = q_probs[..., 2]
     ones = torch.ones_like(q1)
     p1 = torch.where(acts >= 1, ones, q1)
     p2 = torch.where(acts >= 2, ones, p1 * q2)
-    p3 = p2 * q3
-    return torch.stack((p1, p2, p3), dim=-1)
+    p3 = torch.where(acts >= 3, ones, p2 * q3)
+    if num_heads == 3:
+        return torch.stack((p1, p2, p3), dim=-1)
+    if isinstance(dual_boss, bool):
+        p4 = p3 * q_probs[..., 3] if dual_boss else p3
+    else:
+        dual_mask = dual_boss.to(device=q_probs.device, dtype=torch.bool)
+        p4 = torch.where(dual_mask, p3 * q_probs[..., 3], p3)
+    return torch.stack((p1, p2, p3, p4), dim=-1)
 
 
 def state_value_numpy(
@@ -215,9 +286,16 @@ def state_value_numpy(
     acts: NDArray[np.integer],
     act_floor_fractions: NDArray[np.floating],
     weights: ValueWeights,
+    *,
+    dual_boss: bool | NDArray[np.bool_] | None = None,
 ) -> NDArray[np.float64]:
     """Vectorized NumPy state value strictly isomorphic to terminal_return."""
-    p = conditional_to_marginal_numpy(q_probs, acts)
+    q = np.asarray(q_probs, dtype=np.float64)
+    num_heads = int(q.shape[-1])
+    effective_dual: bool | NDArray[np.bool_] = (
+        (len(weights.boss) == 4) if dual_boss is None else dual_boss
+    )
+    p = conditional_to_marginal_numpy(q, acts, dual_boss=effective_dual)
     a = np.asarray(acts)
     frac = np.asarray(act_floor_fractions, dtype=np.float64)
     p0, p1, p2 = p[..., 0], p[..., 1], p[..., 2]
@@ -225,9 +303,11 @@ def state_value_numpy(
     f0 = np.where(a > 0, 1.0, np.where(a == 0, frac + one_minus_frac * p0, p0))
     f1 = np.where(a > 1, 1.0, np.where(a == 1, frac + one_minus_frac * p1, p1))
     f2 = np.where(a > 2, 1.0, np.where(a == 2, frac + one_minus_frac * p2, p2))
-    w = weights.boss
+    w = _boss_weights_for_heads(weights.boss, num_heads)
     u = weights.floor
     boss_term = w[0] * p0 + w[1] * p1 + w[2] * p2
+    if num_heads == 4:
+        boss_term = boss_term + w[3] * p[..., 3]
     floor_term = u[0] * f0 + u[1] * f1 + u[2] * f2
     den = 1.0 + weights.floor_scale * (u[0] + u[1] + u[2])
     return (boss_term + weights.floor_scale * floor_term) / den
@@ -239,20 +319,31 @@ def state_value_torch(
     act_floor_fractions: torch.Tensor,
     boss_weights: torch.Tensor,
     floor_weights: torch.Tensor,
-    floor_scale: float = 0.15,
+    floor_scale: float = 0.02,
+    *,
+    dual_boss: bool | torch.Tensor = True,
 ) -> torch.Tensor:
-    """Vectorized state value strictly differentiable through q_probs."""
-    p = conditional_to_marginal_torch(q_probs, acts)
+    """Vectorized state value strictly differentiable through q_probs (3 or 4 heads)."""
+    num_heads = int(q_probs.shape[-1])
+    p = conditional_to_marginal_torch(q_probs, acts, dual_boss=dual_boss)
+    p_acts = p[..., :3]
     act_idx = torch.arange(3, device=q_probs.device, dtype=acts.dtype)
     acts_exp = acts.unsqueeze(-1)
     frac_exp = act_floor_fractions.unsqueeze(-1).to(dtype=p.dtype)
-    f_current = frac_exp + (1.0 - frac_exp) * p
+    f_current = frac_exp + (1.0 - frac_exp) * p_acts
     f_est = torch.where(
         act_idx < acts_exp,
-        torch.ones_like(p),
-        torch.where(act_idx == acts_exp, f_current, p),
+        torch.ones_like(p_acts),
+        torch.where(act_idx == acts_exp, f_current, p_acts),
     )
     bw = boss_weights.to(dtype=p.dtype)
+    if bw.shape[-1] == 3 and num_heads == 4:
+        zeros = torch.zeros_like(bw[..., :1])
+        bw = torch.cat((bw[..., :2], zeros, bw[..., 2:3]), dim=-1)
+    elif bw.shape[-1] == 4 and num_heads == 3:
+        bw = torch.cat((bw[..., :2], bw[..., 2:3] + bw[..., 3:4]), dim=-1)
+    elif bw.shape[-1] != num_heads:
+        raise ValueError(f"Unsupported boss_weights last dim {bw.shape[-1]} for {num_heads} heads")
     fw = floor_weights.to(dtype=p.dtype)
     num = (bw * p).sum(dim=-1) + floor_scale * (fw * f_est).sum(dim=-1)
     den = 1.0 + floor_scale * fw.sum(dim=-1)
@@ -260,22 +351,21 @@ def state_value_torch(
 
 
 def terminal_return(
-    boss_cleared: tuple[bool, bool, bool],
+    boss_cleared: tuple[bool, bool, bool] | tuple[bool, bool, bool, bool],
     final_floor_fractions: tuple[float, float, float],
     decisions: int,
     decision_budget: int,
     weights: ValueWeights,
     *,
-    efficiency_penalty: float = 0.03,
+    efficiency_penalty: float = 0.0,
 ) -> float:
     """Terminal trajectory return isomorphic to state_value with optional efficiency factor."""
-    w = weights.boss
+    n_boss = len(boss_cleared)
+    if n_boss not in (3, 4):
+        raise ValueError(f"boss_cleared must have length 3 or 4, got {n_boss}")
+    w = _boss_weights_for_heads(weights.boss, n_boss)
     u = weights.floor
-    boss_term = (
-        w[0] * float(boss_cleared[0])
-        + w[1] * float(boss_cleared[1])
-        + w[2] * float(boss_cleared[2])
-    )
+    boss_term = sum(wi * float(bi) for wi, bi in zip(w, boss_cleared, strict=True))
     floor_term = (
         u[0] * final_floor_fractions[0]
         + u[1] * final_floor_fractions[1]
@@ -293,30 +383,36 @@ def macro_step_gae_targets_numpy(
     acts: NDArray[np.integer],
     in_combat: NDArray[np.bool_],
     q_frozen: NDArray[np.floating],
-    boss_cleared: tuple[bool, bool, bool],
+    boss_cleared: tuple[bool, bool, bool] | tuple[bool, bool, bool, bool],
     *,
     critic_lambda: float = 0.985,
+    dual_boss: bool | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Vectorized NumPy macro-step TD(lambda) targets and per-head active masks."""
+    """Vectorized NumPy macro-step TD(lambda) targets and per-head active masks (3 or 4 heads)."""
     count = int(acts.shape[0])
-    if q_frozen.ndim != 2 or q_frozen.shape != (count, 3):
+    if q_frozen.ndim != 2 or q_frozen.shape[0] != count or q_frozen.shape[1] not in (3, 4):
         raise ValueError("Expected one frozen Critic prediction tuple per settled step")
+    num_heads = int(q_frozen.shape[1])
     if in_combat.shape != (count,):
         raise ValueError("Expected in_combat mask to match settled step count")
+    outcomes = _normalize_boss_cleared(boss_cleared, num_heads)
     if count == 0:
-        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.bool_)
+        return np.empty((0, num_heads), dtype=np.float64), np.empty((0, num_heads), dtype=np.bool_)
 
-    masks = np.empty((count, 3), dtype=np.bool_)
+    is_dual = (len(boss_cleared) == 4) if dual_boss is None else bool(dual_boss)
+    masks = np.empty((count, num_heads), dtype=np.bool_)
     masks[:, 0] = acts == 0
-    masks[:, 1] = (acts <= 1) & bool(boss_cleared[0])
-    masks[:, 2] = bool(boss_cleared[1])
+    masks[:, 1] = (acts <= 1) & bool(outcomes[0])
+    masks[:, 2] = (acts <= 2) & bool(outcomes[1])
+    if num_heads == 4:
+        masks[:, 3] = bool(outcomes[2]) & is_dual
 
-    targets = np.empty((count, 3), dtype=np.float64)
+    targets = np.empty((count, num_heads), dtype=np.float64)
     not_combat = ~in_combat
     q = np.asarray(q_frozen, dtype=np.float64)
     one_minus_lambda = 1.0 - critic_lambda
-    for head in range(3):
-        outcome = float(boss_cleared[head])
+    for head in range(num_heads):
+        outcome = float(outcomes[head])
         if critic_lambda == 1.0:
             targets[:, head] = outcome
             continue

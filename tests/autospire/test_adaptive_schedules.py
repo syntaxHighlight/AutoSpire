@@ -6,7 +6,14 @@ import math
 
 import pytest
 
-from autospire.training.adaptive_schedules import AdaptiveScheduleState
+from autospire.training.adaptive_schedules import (
+    LAMBDA_MAX,
+    LAMBDA_MIN,
+    AdaptiveScheduleState,
+    EpisodeStepScaleObservation,
+    observe_episode_step_scales,
+)
+from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.rloo_math import RLOOOptions
 
 
@@ -182,3 +189,112 @@ def test_json_roundtrip_and_validation() -> None:
 
     with pytest.raises(ValueError, match="critic_ev_peak"):
         AdaptiveScheduleState.from_json({**encoded, "criticEvPeak": -0.1})
+
+
+def test_causal_step_scale_observation_and_per_opening_adaptive_lambdas() -> None:
+    s0 = AdaptiveScheduleState.initial()
+    assert s0.act_macro_steps_ema == ()
+    assert s0.battle_steps_ema == ()
+
+    # Default horizons when unobserved: critic H=45.0, combat H=2*30.0=60.0.
+    assert s0.effective_critic_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / 45.0))
+    assert s0.effective_combat_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / 60.0))
+    # Explicit override always takes precedence.
+    assert s0.effective_critic_lambda_for("Ironclad", 10, explicit=0.97) == pytest.approx(0.97)
+    assert s0.effective_combat_lambda_for("Ironclad", 10, explicit=0.94) == pytest.approx(0.94)
+
+    # Extract observations from a finished episode:
+    # Act 0 has 30 non-combat steps (completed), Act 1 has 5 non-combat steps (died before boss2 -> excluded).
+    # Battles 1 and 2 have 20 and 40 combat steps -> mean 30.0.
+    steps_ironclad = (
+        *(CriticCreditStep(0.0, False, battle=0, act=0) for _ in range(30)),
+        *(CriticCreditStep(0.1, True, battle=1, act=0) for _ in range(20)),
+        *(CriticCreditStep(0.3, False, battle=1, act=1) for _ in range(5)),
+        *(CriticCreditStep(0.4, True, battle=2, act=1) for _ in range(40)),
+    )
+    obs_ironclad = observe_episode_step_scales(
+        "Ironclad", 10, steps_ironclad, boss_cleared=(True, False, False, False),
+    )
+    assert obs_ironclad == AdaptiveScheduleState.observe_episode_step_scales(
+        "Ironclad", 10, steps_ironclad, boss_cleared=(True, False, False, False),
+    )
+    assert obs_ironclad.act_macro_steps == pytest.approx(30.0)
+    assert obs_ironclad.battle_steps == pytest.approx(30.0)
+
+    # Early death with no cleared act yields None for act_macro_steps (does not bias EMA downward).
+    obs_early_death = observe_episode_step_scales(
+        "Ironclad", 10,
+        (CriticCreditStep(0.0, False, battle=0, act=0), CriticCreditStep(0.05, True, battle=1, act=0)),
+        boss_cleared=(False, False, False, False),
+    )
+    assert obs_early_death.act_macro_steps is None
+    assert obs_early_death.battle_steps == pytest.approx(1.0)
+
+    # Strict causality: committing round 1 produces a new state for round 2 without mutating round 1.
+    obs_silent = EpisodeStepScaleObservation("Silent", 10, act_macro_steps=80.0, battle_steps=60.0)
+    obs_a5 = EpisodeStepScaleObservation("Ironclad", 5, act_macro_steps=20.0, battle_steps=10.0)
+    s1 = s0.update(1, step_scale_observations=[obs_ironclad, obs_silent, obs_a5], ema_decay=0.9)
+    assert s0.act_macro_steps_ema == ()  # s0 untouched
+    assert s1.effective_critic_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / 30.0))
+    assert s1.effective_combat_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / 60.0))
+    assert s1.effective_critic_lambda_for("Silent", 10) == pytest.approx(0.5 ** (1.0 / 80.0))
+    assert s1.effective_combat_lambda_for("Silent", 10) == pytest.approx(0.5 ** (1.0 / 120.0))
+    assert s1.effective_critic_lambda_for("Ironclad", 5) == pytest.approx(0.5 ** (1.0 / 20.0))
+    assert s1.effective_combat_lambda_for("Ironclad", 5) == pytest.approx(0.5 ** (1.0 / 20.0))
+    # Unseen (character, ascension) still falls back to default horizons.
+    assert s1.effective_critic_lambda_for("Defect", 10) == pytest.approx(0.5 ** (1.0 / 45.0))
+
+    # Subsequent round applies EMA decay to the round mean.
+    s2 = s1.update(
+        2,
+        step_scale_observations=[
+            EpisodeStepScaleObservation("Ironclad", 10, act_macro_steps=50.0, battle_steps=10.0),
+            EpisodeStepScaleObservation("Ironclad", 10, act_macro_steps=70.0, battle_steps=30.0),
+        ],
+        ema_decay=0.8,
+    )
+    expected_macro = 0.8 * 30.0 + 0.2 * 60.0  # 36.0
+    expected_battle = 0.8 * 30.0 + 0.2 * 20.0  # 28.0
+    assert s2.effective_critic_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / expected_macro))
+    assert s2.effective_combat_lambda_for("Ironclad", 10) == pytest.approx(0.5 ** (1.0 / (2.0 * expected_battle)))
+
+    # Extreme short / long horizons clamp strictly to [LAMBDA_MIN, LAMBDA_MAX] = [0.92, 0.995].
+    clamped = AdaptiveScheduleState(
+        act_macro_steps_ema=((("Short", 0), 2.0), (("Long", 10), 500.0)),
+        battle_steps_ema=((("Short", 0), 1.0), (("Long", 10), 500.0)),
+    )
+    assert clamped.effective_critic_lambda_for("Short", 0) == pytest.approx(LAMBDA_MIN)
+    assert clamped.effective_critic_lambda_for("Long", 10) == pytest.approx(LAMBDA_MAX)
+    assert clamped.effective_combat_lambda_for("Short", 0) == pytest.approx(LAMBDA_MIN)
+    assert clamped.effective_combat_lambda_for("Long", 10) == pytest.approx(LAMBDA_MAX)
+
+
+def test_step_scale_ema_json_roundtrip_and_legacy_compat() -> None:
+    state = AdaptiveScheduleState(
+        diff_cos_ema=0.01,
+        diff_conflict_ema=0.2,
+        diff_anneal_triggered_round=64,
+        progress_beta_ema=(0.8, 0.6, 0.4, 0.2),
+        critic_ev_ema=0.35,
+        critic_ev_peak=0.45,
+        act_macro_steps_ema=((("Ironclad", 10), 42.5), (("Silent", 9), 51.0)),
+        battle_steps_ema=((("Ironclad", 10), 24.0), (("Silent", 9), 38.5)),
+    )
+    encoded = state.to_json()
+    assert encoded["actMacroStepsEma"] == {"Ironclad:10": 42.5, "Silent:9": 51.0}
+    assert encoded["battleStepsEma"] == {"Ironclad:10": 24.0, "Silent:9": 38.5}
+    assert AdaptiveScheduleState.from_json(encoded) == state
+
+    # Legacy JSON lacking actMacroStepsEma / battleStepsEma loads cleanly with empty defaults.
+    legacy = dict(encoded)
+    legacy.pop("actMacroStepsEma")
+    legacy.pop("battleStepsEma")
+    restored_legacy = AdaptiveScheduleState.from_json(legacy)
+    assert restored_legacy.act_macro_steps_ema == ()
+    assert restored_legacy.battle_steps_ema == ()
+    assert restored_legacy.critic_ev_peak == pytest.approx(0.45)
+
+    with pytest.raises(ValueError, match="<character>:<ascension>"):
+        AdaptiveScheduleState.from_json({**encoded, "actMacroStepsEma": {"Ironclad": 40.0}})
+    with pytest.raises(ValueError, match="must be positive"):
+        AdaptiveScheduleState.from_json({**encoded, "battleStepsEma": {"Ironclad:10": 0.0}})

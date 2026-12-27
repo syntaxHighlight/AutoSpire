@@ -16,12 +16,16 @@ from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.rollouts.trajectory import act_floor_fractions, native_progress_score
 from autospire.training._support import Emit, FloorStats, PolicyVersion
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
-from autospire.training.adaptive_schedules import AdaptiveScheduleState
+from autospire.training.adaptive_schedules import (
+    AdaptiveScheduleState,
+    EpisodeStepScaleObservation,
+    observe_episode_step_scales,
+)
 from autospire.training.checkpoint import CheckpointMetadata, validate_evaluation_counts
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_LABELS,
     ActClearRates,
-    adaptive_value_weights,
+    milestone_value_weights,
     terminal_return,
 )
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
@@ -123,7 +127,11 @@ def _round_options(
         min_cold_start_rounds=options.difference_min_cold_start_rounds,
         anneal_rounds=options.difference_anneal_rounds,
     )
-    eff_critic_lambda = schedules.effective_critic_lambda(options.critic_lambda)
+    eff_critic_lambda = (
+        schedules.effective_critic_lambda(options.critic_lambda)
+        if options.critic_lambda is not None
+        else None
+    )
     progress_betas = schedules.progress_betas()
     combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
     between_ent = (
@@ -155,7 +163,11 @@ def _round_objectives(
     decision_budget: int = 1500,
     act_clear_rates: ActClearRates | None = None,
     floor_anneal_threshold: float = 0.45,
-    efficiency_penalty: float = 0.03,
+    efficiency_penalty: float = 0.0,
+    pure_victory: bool = False,
+    adaptive_schedules: AdaptiveScheduleState | None = None,
+    explicit_critic_lambda: float | None = None,
+    explicit_combat_lambda: float | None = None,
 ) -> tuple[
     list[list[Rollout[RecipeStep]]],
     list[Sequence[RecipeStep]],
@@ -177,6 +189,10 @@ def _round_objectives(
             act_clear_rates=act_clear_rates,
             floor_anneal_threshold=floor_anneal_threshold,
             efficiency_penalty=efficiency_penalty,
+            pure_victory=pure_victory,
+            adaptive_schedules=adaptive_schedules,
+            explicit_critic_lambda=explicit_critic_lambda,
+            explicit_combat_lambda=explicit_combat_lambda,
         )
         if collection.scores is not None:
             groups.append(group)
@@ -198,22 +214,32 @@ def _group_objectives(
     decision_budget: int = 1500,
     act_clear_rates: ActClearRates | None = None,
     floor_anneal_threshold: float = 0.45,
-    efficiency_penalty: float = 0.03,
+    efficiency_penalty: float = 0.0,
+    pure_victory: bool = False,
+    adaptive_schedules: AdaptiveScheduleState | None = None,
+    explicit_critic_lambda: float | None = None,
+    explicit_combat_lambda: float | None = None,
 ) -> list[Rollout[RecipeStep]]:
+    del act_clear_rates, floor_anneal_threshold
     scores: list[float] = []
     native_progress_scores: list[float] = []
     group_floors = FloorStats()
     group_wins = group_act1_boss_wins = group_act2_boss_wins = group_decisions = 0
-    group = []
+    group: list[Rollout[RecipeStep]] = []
     eligible = collection.scores is not None
-    r1, r2, r3 = (
-        act_clear_rates.rates(plan.start.character, plan.start.ascension)
-        if act_clear_rates is not None
-        else (0.0, 0.0, 0.0)
-    )
-    value_weights = adaptive_value_weights(
-        r1, r2, r3, floor_anneal_threshold=floor_anneal_threshold,
-    )
+    ascension = plan.start.ascension
+    dual_boss = ascension >= 10
+    value_weights = milestone_value_weights(pure_victory=pure_victory, dual_boss=dual_boss)
+    if adaptive_schedules is not None:
+        ep_critic_lambda: float | None = adaptive_schedules.effective_critic_lambda_for(
+            plan.start.character, ascension, explicit=explicit_critic_lambda,
+        )
+        ep_combat_lambda: float | None = adaptive_schedules.effective_combat_lambda_for(
+            plan.start.character, ascension, explicit=explicit_combat_lambda,
+        )
+    else:
+        ep_critic_lambda = explicit_critic_lambda
+        ep_combat_lambda = explicit_combat_lambda
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if report.failure_code is not None or report.score is None:
             if episode is not None:
@@ -221,9 +247,19 @@ def _group_objectives(
             continue
         assert episode is not None and episode.progress is not None
         victory = bool(episode.outcome.victory_score)
+        raw_act3_first = getattr(episode.outcome, "cleared_act3_first_boss", None)
+        if raw_act3_first is None:
+            cleared_act3_first_boss = (
+                bool(episode.progress.bosses_by_act[2] >= 1 or victory)
+                if dual_boss
+                else victory
+            )
+        else:
+            cleared_act3_first_boss = bool(raw_act3_first)
         boss_cleared = (
             episode.progress.bosses_by_act[0] > 0,
             episode.progress.bosses_by_act[1] > 0,
+            cleared_act3_first_boss,
             victory,
         )
         final_floors = act_floor_fractions(episode.progress, victory=victory)
@@ -231,10 +267,10 @@ def _group_objectives(
             boss_cleared, final_floors, len(episode.steps), decision_budget, value_weights,
             efficiency_penalty=efficiency_penalty,
         )
-        native_progress = native_progress_score(episode.progress, plan.start.ascension)
+        native_progress = native_progress_score(episode.progress, ascension)
         if act_clear_obs is not None:
             act_clear_obs.append((
-                plan.start.character, plan.start.ascension, boss_cleared[0], boss_cleared[1], victory,
+                plan.start.character, ascension, boss_cleared[0], boss_cleared[1], victory,
             ))
         scores.append(reward)
         native_progress_scores.append(native_progress)
@@ -250,6 +286,9 @@ def _group_objectives(
                 boss_cleared=boss_cleared,
                 value_weights=value_weights,
                 character=plan.start.character,
+                ascension=ascension,
+                critic_lambda=ep_critic_lambda,
+                combat_lambda=ep_combat_lambda,
             ))
             if sources is not None:
                 sources.append(episode.run_id)
@@ -261,6 +300,26 @@ def _group_objectives(
         group_wins, group_act1_boss_wins, group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
     ))
     return group
+
+
+def extract_round_step_scales(
+    groups: Sequence[Sequence[Rollout[RecipeStep]]],
+) -> list[EpisodeStepScaleObservation]:
+    """Extract causal per-episode macro and battle step scales from committed rollouts."""
+    observations: list[EpisodeStepScaleObservation] = []
+    for group in groups:
+        for run in group:
+            if run.character is None or run.ascension is None or not run.critic_credit:
+                continue
+            observations.append(
+                observe_episode_step_scales(
+                    run.character,
+                    run.ascension,
+                    run.critic_credit,
+                    boss_cleared=run.boss_cleared,
+                )
+            )
+    return observations
 
 
 def _round_summary(
@@ -408,6 +467,7 @@ def _committed_state(
     act_clear_observations: Sequence[tuple[str, int, bool, bool, bool]],
     policy_id: Callable[[int], str],
     ready: torch.cuda.Event | None,
+    step_scale_observations: Sequence[EpisodeStepScaleObservation] | None = None,
 ) -> TrainingState:
     current = state.version
     step_delta = metrics.optimizer_steps_performed if metrics.optimizer_steps_performed else int(metrics.did_update)
@@ -429,6 +489,7 @@ def _committed_state(
         diff_grad_conflict=metrics.difference_grad_conflict_fraction,
         critic_ev=metrics.critic_explained_variance,
         progress_betas=_extract_progress_betas(metrics.credit_diagnostics),
+        step_scale_observations=step_scale_observations,
         min_cold_start_rounds=options.difference_min_cold_start_rounds,
         conflict_threshold=options.difference_conflict_threshold,
     )

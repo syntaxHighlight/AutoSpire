@@ -640,3 +640,230 @@ def test_train_rloo_disables_difference_when_precomputed_had_difference_enabled(
     for name, before in successor_before.items():
         after = dict(model.named_parameters())[name].detach()
         assert torch.equal(after, before), f"successor parameter {name} updated despite difference_grad_cap=0.0"
+
+
+def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() -> None:
+    from autospire.training.adaptive_schedules import AdaptiveScheduleState
+    from autospire.training.critic_credit import milestone_value_weights
+
+    model = _tiny_model(seed=611)
+    routes = RecipeRoutes((
+        RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
+    ))
+    frame = _decode(_rows(1, 2), routes)
+    prepared = model.prepare_decision(frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
+    credit_steps = (
+        CriticCreditStep(0.05, False, battle=0, act=0, act_floor_fraction=0.2),
+        CriticCreditStep(0.20, True, battle=1, act=1, act_floor_fraction=0.5),
+        CriticCreditStep(0.50, True, battle=1, act=2, act_floor_fraction=0.7),
+        CriticCreditStep(0.80, False, battle=2, act=2, act_floor_fraction=1.0),
+    )
+    steps = (step_choice,) * 4
+    with torch.no_grad():
+        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
+
+    # Group 1: A9 single-boss episodes (q4 must stay masked out and zero-grad).
+    w_a9 = milestone_value_weights(pure_victory=False, dual_boss=False)
+    # Group 2: A10 dual-boss episodes (one wins, one clears Act 3 Boss 1 and loses Boss 2, one dies before Boss 1).
+    w_a10 = milestone_value_weights(pure_victory=False, dual_boss=True)
+    group_a9 = (
+        Rollout(
+            steps, 1.0, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps,
+            boss_cleared=(True, True, True, True), value_weights=w_a9, character="Ironclad", ascension=9,
+        ),
+        Rollout(
+            steps, 0.2, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps,
+            boss_cleared=(True, False, False, False), value_weights=w_a9, character="Ironclad", ascension=9,
+        ),
+    )
+    group_a10 = (
+        Rollout(
+            steps, 1.0, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps,
+            boss_cleared=(True, True, True, True), value_weights=w_a10, character="Silent", ascension=10,
+        ),
+        Rollout(
+            steps, 0.3, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps,
+            boss_cleared=(True, True, True, False), value_weights=w_a10, character="Silent", ascension=10,
+        ),
+        Rollout(
+            steps, 0.1, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps,
+            boss_cleared=(True, True, False, False), value_weights=w_a10, character="Silent", ascension=10,
+        ),
+    )
+
+    options = RLOOOptions(critic_lambda=None, combat_lambda=None)
+    episodes, _, _ = rloo._prepare((group_a9, group_a10), (), options, debug_validation=False)
+    plan = rloo._plan_recipe_update(
+        model, episodes, memory=model.training_memory(0, 0),
+        budget_bytes=memory_active() + _LARGE_BUDGET, optimizer_peak_bytes=0,
+    )
+
+    schedules = AdaptiveScheduleState(
+        act_macro_steps_ema=((("Ironclad", 9), 20.0), (("Silent", 10), 80.0)),
+        battle_steps_ema=((("Ironclad", 9), 10.0), (("Silent", 10), 60.0)),
+    )
+    # 5 episodes * 4 steps = 20 rows, 4 heads.
+    logits = torch.tensor(
+        [
+            # ep0 (A9 win)
+            [1.0, 0.8, 0.6, -2.0], [1.1, 0.9, 0.7, 2.0], [1.2, 1.0, 0.8, -1.5], [1.3, 1.1, 0.9, 1.5],
+            # ep1 (A9 boss1 only)
+            [-0.2, -0.5, -0.8, 0.5], [-0.1, -0.4, -0.7, -0.5], [0.0, -0.3, -0.6, 0.2], [0.1, -0.2, -0.5, -0.2],
+            # ep2 (A10 victory: high q4)
+            [1.2, 1.0, 0.9, 1.4], [1.3, 1.1, 1.0, 1.5], [1.4, 1.2, 1.1, 1.6], [1.5, 1.3, 1.2, 1.7],
+            # ep3 (A10 boss1 cleared, boss2 lost: low q4)
+            [0.8, 0.6, 0.4, -1.2], [0.9, 0.7, 0.5, -1.1], [1.0, 0.8, 0.6, -1.0], [1.1, 0.9, 0.7, -0.9],
+            # ep4 (A10 boss1 lost: q4 masked out)
+            [0.4, 0.2, -0.5, 0.3], [0.5, 0.3, -0.4, 0.3], [0.6, 0.4, -0.3, 0.3], [0.7, 0.5, -0.2, 0.3],
+        ],
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+
+    credit = rloo_credit._RoundCredit()
+    credit.add(plan.episodes, torch.sigmoid(logits.detach()), options, adaptive_schedules=schedules)
+    stats = credit.round_stats
+    assert stats is not None
+    assert stats.num_heads == 4
+    assert len(stats.head_scales) == 4
+    # A9 episodes (0, 1) and A10 boss1-failed episode (4) have all-False q4 masks;
+    # A10 boss1-cleared episodes (2, 3) have all-True q4 masks (8 rows total).
+    assert not bool(credit.macro_masks[0][:, 3].any())
+    assert not bool(credit.macro_masks[1][:, 3].any())
+    assert bool(credit.macro_masks[2][:, 3].all())
+    assert bool(credit.macro_masks[3][:, 3].all())
+    assert not bool(credit.macro_masks[4][:, 3].any())
+    assert stats.q_counts[3] == 8
+    assert stats.q_mc_counts[3] == 4  # act >= 2 rows in ep2 (2 rows) and ep3 (2 rows)
+
+    # Per-opening lambdas actually flowed into stats and differed between Ironclad:9 and Silent:10.
+    lam_ironclad = schedules.effective_critic_lambda_for("Ironclad", 9)
+    lam_silent = schedules.effective_critic_lambda_for("Silent", 10)
+    assert lam_ironclad != pytest.approx(lam_silent)
+    assert stats.effective_critic_lambda == pytest.approx((8 * lam_ironclad + 12 * lam_silent) / 20)
+
+    # Explicit critic_lambdas lookup table overrides adaptive_schedules.
+    credit_override = rloo_credit._RoundCredit()
+    credit_override.add(
+        plan.episodes,
+        torch.sigmoid(logits.detach()),
+        options,
+        critic_lambdas={("Silent", 10): 0.5},
+        combat_lambdas={("Silent", 10): 0.5},
+        adaptive_schedules=schedules,
+    )
+    assert not np.allclose(credit_override.macro_targets[2], credit.macro_targets[2])
+    assert credit_override.advantages[2] != credit.advantages[2]
+
+    # _critic_value_report computes 4-head loss + 26-element stats row; A9 rows have zero q4 grad!
+    loss, report_row = rloo_credit._critic_value_report(
+        plan.episodes, logits, stats.head_scales, credit, batch_index=0,
+    )
+    assert report_row.shape == (1, 26)
+    loss.backward()
+    assert logits.grad is not None
+    # Rows 0..7 (A9) and 16..19 (A10 boss1 failed) must have exact zero gradient on head 3 (q4).
+    assert torch.all(logits.grad[:8, 3] == 0.0)
+    assert torch.all(logits.grad[16:, 3] == 0.0)
+    # Rows 8..15 (A10 boss1 cleared) must have nonzero gradient on head 3 (q4).
+    assert torch.all(logits.grad[8:16, 3].abs() > 0.0)
+
+    summary = rloo_credit.unpack_critic_report_stats(report_row[0].cpu().tolist(), stats)
+    assert summary.q4_loss is not None and summary.q4_loss > 0.0
+    assert summary.q4_ev is not None and summary.q4_ev > 0.5
+    assert summary.q4_mc_ev is not None and summary.q4_mc_ev > 0.5
+    assert summary.value_loss == pytest.approx(
+        (summary.q1_loss or 0.0) + (summary.q2_loss or 0.0) + (summary.q3_loss or 0.0) + (summary.q4_loss or 0.0),
+        abs=1e-6,
+    )
+
+
+def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scales(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.qualification import GroupPlan, SlotReport
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
+    from autospire.training.adaptive_schedules import AdaptiveScheduleState
+    from autospire.training.critic_credit import ActClearRates, milestone_value_weights, terminal_return
+    from autospire.training.online_outcomes import _round_objectives, extract_round_step_scales
+
+    start_a10 = EffectiveStart(seed="SEED-A10", character="Silent", ascension=10)
+    plan_a10 = GroupPlan.create(start_a10, policy_id="sess:1", group_size=2, policy_seed=7)
+
+    credit_b1 = (
+        *(CriticCreditStep(0.05, False, battle=0, act=0) for _ in range(10)),
+        *(CriticCreditStep(0.20, True, battle=1, act=0) for _ in range(12)),
+        *(CriticCreditStep(0.60, False, battle=1, act=1) for _ in range(14)),
+        *(CriticCreditStep(0.80, True, battle=2, act=2) for _ in range(18)),
+    )
+    # Outcome WITH explicit cleared_act3_first_boss=True (simulating task-043) vs fallback on bosses_by_act[2]==1.
+    outcome_explicit = SimpleNamespace(result="defeat", source="native", victory_score=0, cleared_act3_first_boss=True)
+    outcome_fallback = ArchiveOutcome(result="defeat", source="native")
+    progress_b1 = NativeMilestones(floors_by_act=(16, 16, 15), bosses_by_act=(1, 1, 1))
+    dummy_steps = [SimpleNamespace()] * len(credit_b1)
+    ep0 = SimpleNamespace(
+        run_id="run-0", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),
+        critic_inputs=(None,) * len(dummy_steps), critic_credit=credit_b1,
+        progress=progress_b1, outcome=outcome_explicit,
+    )
+    ep1 = SimpleNamespace(
+        run_id="run-1", steps=dummy_steps, behavior_logps=(0.0,) * len(dummy_steps),
+        critic_inputs=(None,) * len(dummy_steps), critic_credit=credit_b1,
+        progress=progress_b1, outcome=outcome_fallback,
+    )
+    reports = tuple(
+        SlotReport(slot=slot, stop="terminal", steps=len(dummy_steps), policy_decisions=len(dummy_steps), outcome=outcome_fallback, score=0.5)
+        for slot in plan_a10.slots
+    )
+    collection = RecipeGroupResult(manifest={}, reports=reports, episodes=(ep0, ep1), scores=(0.5, 0.5))  # type: ignore[arg-type]
+
+    rates_high = ActClearRates.initial().observe("Silent", 10, cleared_act1=True, cleared_act2=True, victory=True)
+    sched = AdaptiveScheduleState(
+        act_macro_steps_ema=((("Silent", 10), 40.0),),
+        battle_steps_ema=((("Silent", 10), 25.0),),
+    )
+
+    groups_zero, _, _, _, _, _ = _round_objectives(
+        [collection], [plan_a10], evidence=tmp_path / "g0.json", round_index=1,
+        emit=lambda _: None, track_curriculum=False,
+        act_clear_rates=ActClearRates.initial(), adaptive_schedules=sched,
+    )
+    groups_high, _, _, _, _, _ = _round_objectives(
+        [collection], [plan_a10], evidence=tmp_path / "g1.json", round_index=2,
+        emit=lambda _: None, track_curriculum=False,
+        act_clear_rates=rates_high, adaptive_schedules=sched,
+    )
+
+    # Stationary milestone weights do NOT drift with ActClearRates and default efficiency_penalty=0.0.
+    expected_w = milestone_value_weights(pure_victory=False, dual_boss=True)
+    expected_r = terminal_return((True, True, True, False), (1.0, 1.0, 1.0), len(dummy_steps), 1500, expected_w)
+    assert len(groups_zero) == 1 and len(groups_zero[0]) == 2
+    for run in (*groups_zero[0], *groups_high[0]):
+        assert run.boss_cleared == (True, True, True, False)
+        assert run.value_weights == expected_w
+        assert run.reward == pytest.approx(expected_r)
+        assert run.ascension == 10
+        assert run.critic_lambda == pytest.approx(sched.effective_critic_lambda_for("Silent", 10))
+        assert run.combat_lambda == pytest.approx(sched.effective_combat_lambda_for("Silent", 10))
+
+    # pure_victory=True gives 0.0 reward for clearing only Act 3 Boss 1.
+    groups_pure, _, _, _, _, _ = _round_objectives(
+        [collection], [plan_a10], evidence=tmp_path / "g2.json", round_index=3,
+        emit=lambda _: None, track_curriculum=False, pure_victory=True,
+    )
+    assert all(run.reward == pytest.approx(0.0) for run in groups_pure[0])
+    assert groups_pure[0][0].value_weights == milestone_value_weights(pure_victory=True, dual_boss=True)
+
+    # Causal step scale extraction feeds next round's AdaptiveScheduleState.
+    step_obs = extract_round_step_scales(groups_zero)
+    assert len(step_obs) == 2
+    assert step_obs[0].act_macro_steps == pytest.approx(12.0)  # mean of act 0 (10) and act 1 (14)
+    assert step_obs[0].battle_steps == pytest.approx(15.0)  # mean of battle 1 (12) and battle 2 (18)
+    next_sched = sched.update(1, step_scale_observations=step_obs, ema_decay=0.9)
+    assert next_sched.effective_critic_lambda_for("Silent", 10) != pytest.approx(
+        sched.effective_critic_lambda_for("Silent", 10)
+    )

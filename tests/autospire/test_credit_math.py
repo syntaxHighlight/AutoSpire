@@ -7,11 +7,17 @@ import numpy as np
 import pytest
 
 from autospire.critic_inputs import CriticInputs
-from autospire.training.critic_credit import CriticCreditStep, extract_credit_step_arrays, policy_advantages_v2_numpy
+from autospire.training.critic_credit import (
+    CriticCreditStep,
+    extract_credit_step_arrays,
+    milestone_value_weights,
+    policy_advantages_v2_numpy,
+)
 from autospire.training.rloo_math import (
     AuxiliaryEpisode,
     PreparedEpisode,
     RLOOError,
+    RLOOMetrics,
     RLOOOptions,
     Rollout,
     build_policy_advantages,
@@ -143,3 +149,51 @@ def test_zero_rloo_advantages_still_count_in_the_policy_denominators(entropy: fl
     assert scales.combat_policy == pytest.approx(0.65 / 3)
     assert scales.between_policy == pytest.approx(0.35 / 5)
     assert all(advantages[i][0] == 0 for i in (1, 3, 4))
+
+
+def test_prepare_episodes_preserves_ascension_dual_boss_four_head_outcomes_and_lambdas() -> None:
+    options = RLOOOptions()
+    a9 = replace(
+        _run(0.3),
+        character="Ironclad",
+        ascension=9,
+        boss_cleared=(True, True, False, False),
+        value_weights=milestone_value_weights(dual_boss=False),
+        critic_lambda=0.97,
+        combat_lambda=0.96,
+    )
+    a10 = replace(
+        _run(0.8),
+        character="Silent",
+        ascension=10,
+        boss_cleared=(True, True, True, False),
+        value_weights=milestone_value_weights(dual_boss=True),
+        critic_lambda=0.99,
+        combat_lambda=0.98,
+    )
+    episodes, _, _ = prepare_episodes(((a9, a10),), (), options, debug_validation=False)
+    ep_a9, ep_a10 = episodes
+    assert isinstance(ep_a9, PreparedEpisode) and isinstance(ep_a10, PreparedEpisode)
+    assert ep_a9.ascension == 9 and ep_a9.critic is not None
+    assert ep_a9.critic.dual_boss is False
+    assert ep_a9.critic.critic_lambda == pytest.approx(0.97)
+    assert ep_a9.critic.combat_lambda == pytest.approx(0.96)
+    assert ep_a10.ascension == 10 and ep_a10.critic is not None
+    assert ep_a10.critic.dual_boss is True
+    assert ep_a10.critic.boss_cleared == (True, True, True, False)
+    assert ep_a10.critic.critic_lambda == pytest.approx(0.99)
+    assert ep_a10.critic.combat_lambda == pytest.approx(0.98)
+
+    bad_lambda = replace(a9, critic_lambda=1.5)
+    with pytest.raises(RLOOError, match="critic_lambda"):
+        prepare_episodes(((bad_lambda, a10),), (), options, debug_validation=False)
+
+    payload = RLOOMetrics(
+        1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True,
+        critic_q4_loss=0.12, critic_q4_ev=0.45, critic_q4_mc_ev=0.40,
+        effective_combat_lambda=0.981,
+    ).to_json()
+    assert payload["critic_q4_loss"] == pytest.approx(0.12)
+    assert payload["critic_q4_ev"] == pytest.approx(0.45)
+    assert payload["critic_q4_mc_ev"] == pytest.approx(0.40)
+    assert payload["effective_combat_lambda"] == pytest.approx(0.981)

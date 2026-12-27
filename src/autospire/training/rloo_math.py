@@ -25,7 +25,7 @@ from autospire.json_types import JSONObject
 from autospire.training.critic_credit import (
     CriticCreditStep,
     ValueWeights,
-    adaptive_value_weights,
+    milestone_value_weights,
 )
 
 __all__ = [
@@ -61,7 +61,7 @@ __all__ = [
 
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _EXPLAINED_VARIANCE_MIN_TARGET_VARIANCE = 1e-24
-_DEFAULT_VALUE_WEIGHTS = adaptive_value_weights(0.0, 0.0, 0.0)
+_DEFAULT_VALUE_WEIGHTS = milestone_value_weights(pure_victory=False, dual_boss=False)
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
 
 
@@ -112,9 +112,12 @@ class Rollout[Step: RLOOStep]:
     behavior_log_probabilities: Sequence[float]
     critic_inputs: Sequence[CriticInputs | None] | None = None
     critic_credit: Sequence[CriticCreditStep] | None = None
-    boss_cleared: tuple[bool, bool, bool] = (False, False, False)
+    boss_cleared: tuple[bool, bool, bool] | tuple[bool, bool, bool, bool] = (False, False, False)
     value_weights: ValueWeights = _DEFAULT_VALUE_WEIGHTS
     character: str | None = None
+    ascension: int | None = None
+    critic_lambda: float | None = None
+    combat_lambda: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,12 +151,15 @@ class RLOOMetrics:
     critic_q1_loss: float | None = None
     critic_q2_loss: float | None = None
     critic_q3_loss: float | None = None
+    critic_q4_loss: float | None = None
     critic_q1_ev: float | None = None
     critic_q2_ev: float | None = None
     critic_q3_ev: float | None = None
+    critic_q4_ev: float | None = None
     critic_q1_mc_ev: float | None = None
     critic_q2_mc_ev: float | None = None
     critic_q3_mc_ev: float | None = None
+    critic_q4_mc_ev: float | None = None
     actor_gradient_norm: float | None = None
     actor_gradient_clip_scale: float | None = None
     critic_gradient_norm: float | None = None
@@ -165,6 +171,7 @@ class RLOOMetrics:
     difference_grad_effective_ratio: float | None = None
     effective_difference_grad_cap: float | None = None
     effective_critic_lambda: float | None = None
+    effective_combat_lambda: float | None = None
     between_causal_beta: float | None = None
     combat_entropy: float | None = None
     between_combat_entropy: float | None = None
@@ -215,12 +222,15 @@ class RLOOMetrics:
             "critic_q1_loss": self.critic_q1_loss,
             "critic_q2_loss": self.critic_q2_loss,
             "critic_q3_loss": self.critic_q3_loss,
+            "critic_q4_loss": self.critic_q4_loss,
             "critic_q1_ev": self.critic_q1_ev,
             "critic_q2_ev": self.critic_q2_ev,
             "critic_q3_ev": self.critic_q3_ev,
+            "critic_q4_ev": self.critic_q4_ev,
             "critic_q1_mc_ev": self.critic_q1_mc_ev,
             "critic_q2_mc_ev": self.critic_q2_mc_ev,
             "critic_q3_mc_ev": self.critic_q3_mc_ev,
+            "critic_q4_mc_ev": self.critic_q4_mc_ev,
             "actor_gradient_norm": self.actor_gradient_norm,
             "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
             "critic_gradient_norm": self.critic_gradient_norm,
@@ -243,6 +253,7 @@ class RLOOMetrics:
             "credit_diagnostics": self.credit_diagnostics,
         }
         for key, value in (
+            ("effective_combat_lambda", self.effective_combat_lambda),
             ("approx_kl", self.approx_kl),
             ("clip_fraction", self.clip_fraction),
         ):
@@ -275,10 +286,14 @@ def group_advantages(rewards: Sequence[float]) -> tuple[float, ...]:
 class CriticEpisodeData:
     inputs: tuple[CriticInputs, ...]
     credit: Sequence[CriticCreditStep]
-    boss_cleared: tuple[bool, bool, bool]
+    boss_cleared: tuple[bool, bool, bool] | tuple[bool, bool, bool, bool]
     value_weights: ValueWeights
     terminal_y: float
     mean_other_y: float
+    dual_boss: bool = False
+    ascension: int | None = None
+    critic_lambda: float | None = None
+    combat_lambda: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +312,7 @@ class PreparedEpisode[Step: RLOOStep]:
     # lets the Actor skip a forward.
     normalization_choices: tuple[bool, ...] = ()
     character: str | None = None
+    ascension: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,8 +369,19 @@ def prepare_episodes[Step: RLOOStep](
                 inputs = tuple(value for value in run.critic_inputs if value is not None)
                 if len(inputs) != len(run.steps) or len(run.critic_inputs) != len(inputs) or len(run.critic_credit) != len(inputs):
                     raise RLOOError("Critic rollout data must match every settled step")
+                if len(run.boss_cleared) not in (3, 4):
+                    raise RLOOError(f"Rollout boss_cleared must have length 3 or 4, got {len(run.boss_cleared)}")
+                if run.critic_lambda is not None and (not isfinite(run.critic_lambda) or not 0.0 <= run.critic_lambda <= 1.0):
+                    raise RLOOError("Rollout critic_lambda must be finite and in [0, 1]")
+                if run.combat_lambda is not None and (not isfinite(run.combat_lambda) or not 0.0 <= run.combat_lambda <= 1.0):
+                    raise RLOOError("Rollout combat_lambda must be finite and in [0, 1]")
                 terminal_y = float(run.reward)
                 mean_other_y = terminal_y - advantage
+                dual_boss = (
+                    run.ascension >= 10
+                    if run.ascension is not None
+                    else len(run.value_weights.boss) == 4
+                )
                 critic = CriticEpisodeData(
                     inputs=inputs,
                     credit=run.critic_credit,
@@ -362,6 +389,10 @@ def prepare_episodes[Step: RLOOStep](
                     value_weights=run.value_weights,
                     terminal_y=terminal_y,
                     mean_other_y=mean_other_y,
+                    dual_boss=dual_boss,
+                    ascension=run.ascension,
+                    critic_lambda=run.critic_lambda,
+                    combat_lambda=run.combat_lambda,
                 )
             # The frozen Critic can assign combat credit even in a tied group.
             # Without Critic phase data, all choices use the combat scales.
@@ -379,7 +410,7 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, actor_choices,
                 covered,
                 run.behavior_log_probabilities, advantage, policy_signal, critic,
-                normalization_choices=choices, character=run.character,
+                normalization_choices=choices, character=run.character, ascension=run.ascension,
             ))
     if use_difference:
         for steps in auxiliary:

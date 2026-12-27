@@ -15,6 +15,7 @@ from autospire.training.critic_credit import (
     conditional_to_marginal_torch,
     extract_credit_step_arrays,
     macro_step_gae_targets_numpy,
+    milestone_value_weights,
     policy_advantages_v2_numpy,
     state_value_numpy,
     state_value_torch,
@@ -459,3 +460,205 @@ def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_betwee
                 scores, in_combat, battle, v_frozen,
                 terminal_y=1.0, rloo_advantage=0.25, combat_terminal_mix=bad,
             )
+
+
+def test_milestone_value_weights_stationary_and_pure_victory_modes() -> None:
+    std_single = milestone_value_weights(pure_victory=False, dual_boss=False)
+    assert std_single.boss == pytest.approx((0.03, 0.07, 0.90))
+    assert std_single.floor == pytest.approx((1.0, 1.0, 1.0))
+    assert std_single.floor_scale == pytest.approx(0.02)
+
+    std_dual = milestone_value_weights(pure_victory=False, dual_boss=True)
+    assert std_dual.boss == pytest.approx((0.03, 0.07, 0.18, 0.72))
+    assert std_dual.floor == pytest.approx((1.0, 1.0, 1.0))
+    assert std_dual.floor_scale == pytest.approx(0.02)
+
+    pure_single = milestone_value_weights(pure_victory=True, dual_boss=False)
+    assert pure_single.boss == pytest.approx((0.0, 0.0, 1.0))
+    assert pure_single.floor == pytest.approx((0.0, 0.0, 0.0))
+    assert pure_single.floor_scale == 0.0
+
+    pure_dual = milestone_value_weights(pure_victory=True, dual_boss=True)
+    assert pure_dual.boss == pytest.approx((0.0, 0.0, 0.0, 1.0))
+    assert pure_dual.floor == pytest.approx((0.0, 0.0, 0.0))
+    assert pure_dual.floor_scale == 0.0
+
+
+def test_four_head_conditional_to_marginal_monotonicity_dual_boss_and_torch_parity() -> None:
+    q_np = np.array(
+        [
+            [0.6, 0.5, 0.4, 0.3],
+            [0.6, 0.5, 0.4, 0.3],
+            [0.6, 0.5, 0.4, 0.3],
+            [0.6, 0.5, 0.4, 0.3],
+            [0.0, 0.8, 0.9, 0.7],
+        ],
+        dtype=np.float64,
+    )
+    acts_np = np.array([0, 1, 2, 3, 0], dtype=np.int64)
+
+    # A10 dual boss: p4 = p3 * q4, strictly monotonic 1 >= p1 >= p2 >= p3 >= p4 >= 0.
+    p_dual_np = conditional_to_marginal_numpy(q_np, acts_np, dual_boss=True)
+    p_dual_torch = conditional_to_marginal_torch(
+        torch.tensor(q_np, dtype=torch.float32),
+        torch.tensor(acts_np, dtype=torch.long),
+        dual_boss=True,
+    )
+    for idx in range(len(acts_np)):
+        p1, p2, p3, p4 = p_dual_np[idx].tolist()
+        assert 1.0 >= p1 >= p2 >= p3 >= p4 >= 0.0
+        assert p4 == pytest.approx(p3 * q_np[idx, 3])
+        assert p_dual_torch[idx].tolist() == pytest.approx([p1, p2, p3, p4], abs=1e-6)
+    # Act 3 (past first Act 3 boss): p3 = 1.0, p4 = q4.
+    assert p_dual_np[3].tolist() == pytest.approx([1.0, 1.0, 1.0, 0.3])
+
+    # A0-A9 single boss: p4 == p3 identically, zero gradient wrt q4.
+    q_t = torch.tensor(q_np[:3], dtype=torch.float32, requires_grad=True)
+    acts_t = torch.tensor(acts_np[:3], dtype=torch.long)
+    p_single_np = conditional_to_marginal_numpy(q_np[:3], acts_np[:3], dual_boss=False)
+    p_single_t = conditional_to_marginal_torch(q_t, acts_t, dual_boss=False)
+    assert np.allclose(p_single_np[:, 3], p_single_np[:, 2])
+    assert np.allclose(p_single_t.detach().numpy(), p_single_np, atol=1e-6)
+    p_single_t.sum().backward()
+    assert q_t.grad is not None
+    assert torch.all(q_t.grad[:, 3] == 0.0)
+
+    # Mixed-ascension batch via per-row dual_boss mask.
+    mixed_mask = np.array([False, True, False], dtype=np.bool_)
+    p_mixed_np = conditional_to_marginal_numpy(q_np[:3], acts_np[:3], dual_boss=mixed_mask)
+    p_mixed_t = conditional_to_marginal_torch(
+        torch.tensor(q_np[:3], dtype=torch.float32),
+        acts_t,
+        dual_boss=torch.tensor(mixed_mask),
+    )
+    assert p_mixed_np[0].tolist() == pytest.approx(p_single_np[0].tolist())
+    assert p_mixed_np[1].tolist() == pytest.approx(p_dual_np[1].tolist())
+    assert p_mixed_np[2].tolist() == pytest.approx(p_single_np[2].tolist())
+    assert np.allclose(p_mixed_t.numpy(), p_mixed_np, atol=1e-6)
+
+
+def test_four_head_a10_ladder_zero_efficiency_penalty_and_strict_isomorphism() -> None:
+    w_std = milestone_value_weights(pure_victory=False, dual_boss=True)
+    w_pure = milestone_value_weights(pure_victory=True, dual_boss=True)
+
+    # Default efficiency_penalty is 0.0: decision count does not bias normal terminal returns.
+    r_fast = terminal_return((True, True, True, True), (1.0, 1.0, 1.0), 100, 1500, w_std)
+    r_slow = terminal_return((True, True, True, True), (1.0, 1.0, 1.0), 1400, 1500, w_std)
+    assert r_fast == pytest.approx(1.0)
+    assert r_slow == pytest.approx(1.0)
+
+    # Strict 5-step A10 milestone ladder: die Act1 < boss1 < boss2 < act3_boss1 < victory.
+    ladder_cases = (
+        ((False, False, False, False), 0, 0.5, (0.5, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)),
+        ((True, False, False, False), 1, 0.25, (1.0, 0.25, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        ((True, True, False, False), 2, 0.4, (1.0, 1.0, 0.4), (1.0, 1.0, 0.0, 0.0)),
+        ((True, True, True, False), 2, 1.0, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0)),
+        ((True, True, True, True), 2, 1.0, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0)),
+    )
+    std_returns: list[float] = []
+    for bosses, act, frac, final_floors, q_row in ladder_cases:
+        y_std = terminal_return(bosses, final_floors, 400, 1500, w_std)
+        v_np = state_value_numpy(
+            np.array([q_row], dtype=np.float64),
+            np.array([act], dtype=np.int64),
+            np.array([frac], dtype=np.float64),
+            w_std,
+            dual_boss=True,
+        )[0]
+        v_torch = state_value_torch(
+            torch.tensor([q_row], dtype=torch.float32),
+            torch.tensor([act], dtype=torch.long),
+            torch.tensor([frac], dtype=torch.float32),
+            torch.tensor(w_std.boss, dtype=torch.float32),
+            torch.tensor(w_std.floor, dtype=torch.float32),
+            floor_scale=w_std.floor_scale,
+            dual_boss=True,
+        ).item()
+        assert v_np == pytest.approx(y_std, abs=1e-12)
+        assert v_torch == pytest.approx(y_std, abs=1e-6)
+        std_returns.append(y_std)
+
+        # pure_victory mode: 1.0 iff victory, 0.0 otherwise (even after Act 3 first boss).
+        y_pure = terminal_return(bosses, final_floors, 400, 1500, w_pure)
+        v_pure_np = state_value_numpy(
+            np.array([q_row], dtype=np.float64),
+            np.array([act], dtype=np.int64),
+            np.array([frac], dtype=np.float64),
+            w_pure,
+            dual_boss=True,
+        )[0]
+        expected_pure = 1.0 if bosses[3] else 0.0
+        assert y_pure == pytest.approx(expected_pure)
+        assert v_pure_np == pytest.approx(expected_pure)
+
+    assert all(a < b for a, b in zip(std_returns, std_returns[1:], strict=False))
+    assert std_returns[-1] == pytest.approx(1.0)
+
+    # A0-A9 single-boss with a 4-head Critic: q4 has zero effect on state_value and matches terminal_return.
+    w_a9 = milestone_value_weights(pure_victory=False, dual_boss=False)
+    q_a9_low = np.array([[0.7, 0.5, 0.4, 0.01]], dtype=np.float64)
+    q_a9_high = np.array([[0.7, 0.5, 0.4, 0.99]], dtype=np.float64)
+    v_low = state_value_numpy(q_a9_low, np.array([0]), np.array([0.2]), w_a9, dual_boss=False)[0]
+    v_high = state_value_numpy(q_a9_high, np.array([0]), np.array([0.2]), w_a9, dual_boss=False)[0]
+    v_3head = state_value_numpy(q_a9_low[:, :3], np.array([0]), np.array([0.2]), w_a9)[0]
+    assert v_low == pytest.approx(v_high, abs=1e-15)
+    assert v_low == pytest.approx(v_3head, abs=1e-15)
+
+
+@pytest.mark.parametrize("critic_lambda", [0.5, 0.95, 1.0])
+def test_four_head_macro_step_gae_targets_a0_a9_mask_and_a10_strict_conditional(
+    critic_lambda: float,
+) -> None:
+    steps = (
+        CriticCreditStep(0.0, False, battle=0, act=0),
+        CriticCreditStep(0.1, True, battle=1, act=0),
+        CriticCreditStep(0.2, False, battle=1, act=1),
+        CriticCreditStep(0.4, False, battle=2, act=2),
+        CriticCreditStep(0.6, True, battle=3, act=2),
+        CriticCreditStep(0.8, False, battle=3, act=2),
+    )
+    arr = extract_credit_step_arrays(steps)
+    q_frozen = np.array(
+        [
+            [0.2, 0.3, 0.4, 0.5],
+            [0.9, 0.9, 0.9, 0.9],
+            [0.6, 0.5, 0.4, 0.6],
+            [0.8, 0.7, 0.6, 0.7],
+            [0.3, 0.2, 0.1, 0.4],
+            [0.7, 0.6, 0.5, 0.8],
+        ],
+        dtype=np.float64,
+    )
+
+    # A0-A9 (dual_boss=False): q4 mask is identically False even on a victory.
+    _, masks_a9 = macro_step_gae_targets_numpy(
+        arr.act, arr.in_combat, q_frozen, (True, True, True, True),
+        critic_lambda=critic_lambda, dual_boss=False,
+    )
+    assert masks_a9.shape == (6, 4)
+    assert not bool(masks_a9[:, 3].any())
+    assert masks_a9[:, 0].tolist() == [True, True, False, False, False, False]
+    assert masks_a9[:, 1].tolist() == [True, True, True, False, False, False]
+    assert masks_a9[:, 2].tolist() == [True] * 6
+
+    # A10 died on Act 3 Boss 1: q3 active, q4 strictly masked out.
+    _, masks_a10_b1_fail = macro_step_gae_targets_numpy(
+        arr.act, arr.in_combat, q_frozen, (True, True, False, False),
+        critic_lambda=critic_lambda, dual_boss=True,
+    )
+    assert bool(masks_a10_b1_fail[:, 2].all())
+    assert not bool(masks_a10_b1_fail[:, 3].any())
+
+    # A10 cleared Act 3 Boss 1, lost Boss 2: all 4 heads active on their conditional domains.
+    targets_a10, masks_a10 = macro_step_gae_targets_numpy(
+        arr.act, arr.in_combat, q_frozen, (True, True, True, False),
+        critic_lambda=critic_lambda, dual_boss=True,
+    )
+    assert bool(masks_a10[:, 3].all())
+    if critic_lambda == 1.0:
+        assert np.allclose(targets_a10[:, 3], 0.0)
+    elif critic_lambda == 0.5:
+        # Active non-combat indices for head 3: 0, 2, 3, 5.
+        # T[5]=0.0, T[4]=0.0, T[3]=0.5*0.8 + 0.5*0.0=0.4,
+        # T[2]=0.5*0.7 + 0.5*0.4=0.55, T[1]=0.55, T[0]=0.5*0.6 + 0.5*0.55=0.575.
+        assert targets_a10[:, 3].tolist() == pytest.approx([0.575, 0.55, 0.55, 0.4, 0.0, 0.0])
