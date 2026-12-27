@@ -14,7 +14,7 @@ from autospire.representation.planning import WORK_COLUMN
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.training.critic_credit import adaptive_value_weights
+from autospire.training.critic_credit import milestone_value_weights
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode
 from autospire.training.rloo_plan import round_work
 from tests.autospire.conftest import native_decision, native_step
@@ -47,7 +47,7 @@ def _check_plan(model: RecipePolicy, steps: tuple[RecipeStep, ...]) -> tuple[Cri
         0, steps, tuple(step.has_choice for step in steps), (False,) * len(steps),
         (0.0,) * len(steps), 1.0, True,
         CriticEpisodeData(
-            private, (), (False, False, False), adaptive_value_weights(0.0, 0.0, 0.0), 0.0, 0.0,
+            private, (), (False, False, False), milestone_value_weights(), 0.0, 0.0,
         ),
     )
     shapes = round_work(model, [episode], model.training_memory(0, 0)).shapes

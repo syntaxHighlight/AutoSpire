@@ -168,7 +168,8 @@ def test_summary_evidence_does_not_require_a_materializable_slot() -> None:
     slot = SimpleNamespace(
         run_id="run", seed="summary", character="SILENT", ascension=3, wall_ms=1, failure=None,
         substantive=4, native_steps=7, native_forced_steps=3, slot=0, attempt=0,
-        victory=True, outcome_source="native", floors=(10, 12, 14), bosses=(1, 1, 1),
+        victory=True, outcome_source="native", cleared_act3_first_boss=True,
+        floors=(10, 12, 14), bosses=(1, 1, 1),
     )
 
     def materialize():
@@ -178,7 +179,8 @@ def test_summary_evidence_does_not_require_a_materializable_slot() -> None:
         )
 
     assert materialize().summary == native_steps.EvaluationRun(
-        "run", ArchiveOutcome("victory", "native"), NativeMilestones(slot.floors, slot.bosses), 3,
+        "run", ArchiveOutcome("victory", "native", cleared_act3_first_boss=True),
+        NativeMilestones(slot.floors, slot.bosses), 3,
     )
     slot.substantive = 0
     empty = materialize()

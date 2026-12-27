@@ -22,7 +22,7 @@ from autospire.training.online import train_configured_online
 
 
 def _model_config() -> ModelConfig:
-    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1))
+    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1, act_boss_heads=4))
 
 
 def _training_fields(**overrides: JSONValue) -> JSONObject:

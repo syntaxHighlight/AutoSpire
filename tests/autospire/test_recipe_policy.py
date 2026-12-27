@@ -716,7 +716,7 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
     torch.manual_seed(236)
-    model = RecipePolicy(8, 8, critic=CriticConfig(layers=1))
+    model = RecipePolicy(8, 8, critic=CriticConfig(layers=1, act_boss_heads=4))
     actions = [RecipeAction("end_turn", 0, ())]
     if choice:
         actions.append(RecipeAction("play_card", 1, ()))
@@ -1140,6 +1140,7 @@ def test_pcgrad_distinguishes_roundoff_from_orthogonal_signal_at_unequal_scales(
 
 def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemetry() -> None:
 
+    from autospire.config import CriticConfig
     from autospire.torch_model.recipe_policy import _PCGradSplit
     from autospire.training._support import memory_active
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
@@ -1183,7 +1184,7 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
 
     # End-to-end RLOO update populates PCGrad telemetry and respects difference_grad_cap=0.
     torch.manual_seed(812)
-    model = RecipePolicy(8, 16, heads=2, schedule="AB | C")
+    model = RecipePolicy(8, 16, heads=2, schedule="AB | C", critic=CriticConfig(act_boss_heads=4))
     frame = _decode(_rows(0, 1, 2), RecipeRoutes((
         RecipeAction("end_turn", 0, ()),
         RecipeAction("use_potion", 1, ()),
@@ -1497,7 +1498,7 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
 
 
 def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_characters(tmp_path: Path) -> None:
-    from autospire.config import CharacterExpertsConfig
+    from autospire.config import CharacterExpertsConfig, CriticConfig
     from autospire.json_types import JSONObject
     from autospire.training._support import _optimizer, _training_optimizer_state
     from autospire.training.checkpoint import load_latest_checkpoint, save_checkpoint
@@ -1511,7 +1512,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     )
     model = RecipePolicy(
         16, 32, heads=4, schedule="[A-D] | E",
-        compute_dtype="bfloat16", character_experts=experts,
+        compute_dtype="bfloat16", character_experts=experts, critic=CriticConfig(act_boss_heads=4),
     )
     # Give all experts non-zero initial weights so weight decay would visibly shrink any untouched expert!
     with torch.no_grad():

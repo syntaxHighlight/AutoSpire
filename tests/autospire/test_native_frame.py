@@ -56,6 +56,8 @@ class _FakeRawFrame:
         battles: int = 0,
         floors: tuple[int, int, int] = (0, 0, 0),
         bosses: tuple[int, int, int] = (0, 0, 0),
+        scene_kind: int = 0,
+        cleared_act3_first_boss: bool = False,
     ) -> None:
         self._cols: dict[int, np.ndarray] = {
             0: np.array(offsets or [0], dtype=np.uint32),
@@ -83,6 +85,8 @@ class _FakeRawFrame:
         self.floor = 0
         self.in_combat = 0
         self.player_hp_fraction = -1.0
+        self.scene_kind = scene_kind
+        self.cleared_act3_first_boss = cleared_act3_first_boss
 
     @property
     def row_count(self) -> int:
@@ -284,16 +288,23 @@ def test_scene_kind_and_cleared_act3_first_boss_exposure_and_fallback(
         prepared = prepare_decision(decision, operation_ids=ops, role_ids=roles)
         assert prepared.scene_kind == kind
 
-    # Fallback inference when raw frame lacks scene_kind (e.g. legacy/live Bridge stub)
-    combat_stub = BorrowedFrame(_FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(1, 1)]))
+    # BorrowedFrame reads scene_kind and cleared_act3_first_boss directly from the raw frame.
+    combat_stub = BorrowedFrame(_FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(1, 1)], scene_kind=0))
     assert combat_stub.scene_kind == 0
+    assert combat_stub.cleared_act3_first_boss is False
     assert infer_scene_kind(combat_stub.decision("c")) == 0
 
-    meta_stub = BorrowedFrame(_FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(0, 1)]))
+    meta_stub = BorrowedFrame(
+        _FakeRawFrame(offsets=[0, 1], indices=[1], sections=[(0, 1)], scene_kind=3, cleared_act3_first_boss=True),
+    )
     assert meta_stub.scene_kind == 3
+    assert meta_stub.cleared_act3_first_boss is True
     assert infer_scene_kind(meta_stub.decision("m")) == 3
 
+    # Pure-Python DecisionRecipes without native_frame infer scene_kind from sections and routes.
     rows = RecipeRows(1, np.array([0, 1], np.uint32), np.array([1], np.uint32), None)
+    meta_dec = DecisionRecipes("meta", rows, (("player", 1),), (), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
+    assert infer_scene_kind(meta_dec) == 3
     map_dec = DecisionRecipes("map", rows, (("player", 1),), (), RecipeRoutes((RecipeAction("travel", 0, ()),)))
     assert infer_scene_kind(map_dec) == 2
     sel_dec = DecisionRecipes("sel", rows, (("player", 1),), (), RecipeRoutes((RecipeAction("select_one", 0, ()),)))

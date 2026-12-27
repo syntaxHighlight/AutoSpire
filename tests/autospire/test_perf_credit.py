@@ -84,7 +84,7 @@ def test_frozen_prefetch_covers_first_split_and_later_cohorts_in_order(debug: bo
             calibrator=None, executor=worker,
         )
     assert len(staged) == 3
-    assert transfers == [(4, 3)]
+    assert transfers == [(4, 4)]
     assert visible.compared_rows == (2 * visible.used if debug else 0)
     for index, reference in expected.advantages.items():
         assert result.advantages[index] == pytest.approx(reference, abs=1e-6)

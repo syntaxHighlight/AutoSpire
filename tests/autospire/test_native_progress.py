@@ -10,7 +10,7 @@ from autospire.rollouts.trajectory import (
     act_floor_fractions,
     native_score,
 )
-from autospire.training.critic_credit import adaptive_value_weights, terminal_return
+from autospire.training.critic_credit import milestone_value_weights, terminal_return
 
 
 @pytest.mark.parametrize(("ascension", "progress", "points", "max_points"), [
@@ -26,7 +26,7 @@ def test_boss_victory_scores_smoothly_without_cliff(
 
 
 def test_terminal_return_rewards_victory_and_efficiency_without_suicide() -> None:
-    weights = adaptive_value_weights(0.0, 0.0, 0.0)
+    weights = milestone_value_weights()
     r_loss = terminal_return((True, True, False), (1.0, 1.0, 1.0), 500, 1500, weights, efficiency_penalty=0.03)
     r_win_fast = terminal_return((True, True, True), (1.0, 1.0, 1.0), 400, 1500, weights, efficiency_penalty=0.03)
     r_win_slow = terminal_return((True, True, True), (1.0, 1.0, 1.0), 900, 1500, weights, efficiency_penalty=0.03)

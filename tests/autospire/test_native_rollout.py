@@ -542,7 +542,6 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
             auxiliary=[episode.steps],
             sources=["r0", "r0"],
             curriculum_observations=[],
-            act_clear_observations=[],
             visible_round=VisibleRound(model.device, 16, 8),
             precomputed=work,
         )

@@ -25,7 +25,8 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
 
     torch.manual_seed(174)
     model = RecipePolicy(
-        16, 32, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2, critic=CriticConfig(layers=3),
+        16, 32, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2,
+        critic=CriticConfig(layers=3, act_boss_heads=4),
     ).to(default_device())
     frame = _decode(_rows(1, 2), RecipeRoutes((
         RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
@@ -85,7 +86,8 @@ def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> No
     torch.manual_seed(498)
     model = RecipePolicy(
         8, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C", heads=2,
-        critic=CriticConfig(layers=1), character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
+        critic=CriticConfig(layers=1, act_boss_heads=4),
+        character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
     )
     frame = _decode(_rows(1, 2), RecipeRoutes((
         RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()),
@@ -175,7 +177,7 @@ def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> 
 def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:
     torch.manual_seed(497)
     model = RecipePolicy(
-        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1),
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1, act_boss_heads=4),
     )
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.0005))
     frame = _decode(_rows(1, 2), RecipeRoutes((

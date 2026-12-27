@@ -30,7 +30,10 @@ def _model() -> RecipePolicy:
     from autospire.representation.scene_schema import OPERATIONS, ROLES
 
     torch.manual_seed(905)
-    return RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1), critic_move_count=2)
+    return RecipePolicy(
+        8, 8, operations=OPERATIONS, roles=ROLES,
+        critic=CriticConfig(layers=1, act_boss_heads=4), critic_move_count=2,
+    )
 
 
 def test_frozen_visible_rows_and_anchors_follow_learner_order() -> None:

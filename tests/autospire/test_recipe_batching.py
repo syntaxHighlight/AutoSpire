@@ -13,9 +13,9 @@ from autospire.representation.planning import PlanningCounts, RecipeDecisionWork
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory
-from autospire.training.critic_credit import adaptive_value_weights
+from autospire.training.critic_credit import milestone_value_weights
 
-_DEFAULT_WEIGHTS = adaptive_value_weights(0.0, 0.0, 0.0)
+_DEFAULT_WEIGHTS = milestone_value_weights()
 
 
 def test_online_stage_model_converges_and_clamps_under_collinearity() -> None:

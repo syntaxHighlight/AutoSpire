@@ -8,8 +8,8 @@ import pytest
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
     CriticCreditStep,
-    adaptive_value_weights,
     extract_credit_step_arrays,
+    milestone_value_weights,
     policy_advantages_v2_numpy,
 )
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode, RLOOMetrics
@@ -26,7 +26,7 @@ def _episode(
 ) -> PreparedEpisode[_Step]:
     data = CriticEpisodeData(
         (), credit, (False, False, False),
-        adaptive_value_weights(0.0, 0.0, 0.0), reward, reward,
+        milestone_value_weights(), reward, reward,
     )
     return PreparedEpisode(
         0, tuple(_Step(choice) for choice in choices), choices, (False,) * len(choices), (), 0.0, True, data,

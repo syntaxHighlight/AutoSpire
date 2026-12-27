@@ -77,18 +77,30 @@ test("computes dynamic active window and completed status", async () => {
     AUTOSPIRE_STORAGE: "s3://demo-bucket",
     AUTOSPIRE_BUCKET: {
       async list() {
-        return { objects: [{ key: "dashboard/meta/R_LIVE.json" }, { key: "dashboard/meta/R_DONE.json" }] };
+        return {
+          objects: [
+            { key: "dashboard/meta/R_LIVE.json" },
+            { key: "dashboard/meta/R_DONE.json" },
+            { key: "dashboard/meta/R_AT_TARGET.json" },
+          ],
+        };
       },
       async get(key) {
         if (key.endsWith("R_LIVE.json")) {
           // 5 minutes ago (> 120s old window, <= 600s dynamic window) -> still active!
           return Response.json({
-            id: "R_LIVE", latest_round: 100, target_rounds: 4096, updated_at: now - 300,
+            id: "R_LIVE", latest_round: 100, target_rounds: 4096, completed: false, updated_at: now - 300,
             dashboard_every_rounds: 16, kpi: { round_interval_s: 20 },
           });
         }
+        if (key.endsWith("R_AT_TARGET.json")) {
+          // Reaching target_rounds without explicit completed: true must not be marked completed.
+          return Response.json({
+            id: "R_AT_TARGET", latest_round: 4096, target_rounds: 4096, updated_at: now - 10,
+          });
+        }
         return Response.json({
-          id: "R_DONE", latest_round: 4096, target_rounds: 4096, updated_at: now - 10,
+          id: "R_DONE", latest_round: 4096, target_rounds: 4096, completed: true, updated_at: now - 10,
         });
       },
     },
@@ -100,6 +112,8 @@ test("computes dynamic active window and completed status", async () => {
   assert.equal(byId.R_LIVE.completed, false);
   assert.equal(byId.R_DONE.completed, true);
   assert.equal(byId.R_DONE.active, false);
+  assert.equal(byId.R_AT_TARGET.completed, false);
+  assert.equal(byId.R_AT_TARGET.active, true);
 });
 
 test("polls every metadata page, reuses unchanged JSON and refreshes activity, edits and deletions by root", async (t) => {
@@ -139,7 +153,7 @@ test("polls every metadata page, reuses unchanged JSON and refreshes activity, e
 
   const r1 = files.get("a/dashboard/meta/R1.json");
   r1.version = "v2";
-  r1.data = { id: "R1", updated_at: now, target_rounds: 5, latest_round: 5 };
+  r1.data = { id: "R1", updated_at: now, target_rounds: 5, latest_round: 5, completed: true };
   assert.equal((await poll("a"))[0].completed, true);
   assert.deepEqual(reads.slice(2), ["b/dashboard/meta/R1.json", "a/dashboard/meta/R1.json"]);
   const r2 = files.get("a/dashboard/meta/R2.json");
