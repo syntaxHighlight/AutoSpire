@@ -2947,6 +2947,7 @@ function applyChartUpdate(entry, update) {
   entry.chart.setOption(update.option, { notMerge: false, replaceMerge: ['series', 'legend', 'xAxis', 'yAxis'] });
   entry.dataSig = update.dataSig;
   entry.theme = update.theme;
+  entry.gridTop = update.option.grid?.top || 24;
   if (entry.isPointerInside && entry.lastPointer) {
     entry.chart.dispatchAction({ type: 'showTip', x: entry.lastPointer.x, y: entry.lastPointer.y });
   }
@@ -3115,7 +3116,9 @@ function releaseChartInteractions() {
     if (entry.pendingUpdate) {
       const pending = entry.pendingUpdate;
       entry.pendingUpdate = null;
-      applyChartUpdate(entry, pending);
+      if (pending.dataSig !== entry.dataSig) {
+        applyChartUpdate(entry, pending);
+      }
     }
   }
 }
@@ -3366,20 +3369,48 @@ function renderAuthGate({ message, authUrl, variant = 'compact' }) {
     </div>`;
 }
 
+function isBenchmarkRun(run) {
+  return Boolean(run && run.benchmark && Object.keys(run.benchmark).length > 0);
+}
+
+function findTrainingRunByExperiment(runs, exp) {
+  if (!Array.isArray(runs) || !exp) return null;
+  const trainingRuns = runs.filter(r => !isBenchmarkRun(r));
+  const exactExp = trainingRuns.find(r => r.experiment === exp);
+  if (exactExp) return exactExp;
+  return trainingRuns.find(
+    r => !r.experiment && !String(r.id || '').startsWith('bench--') && r.id === exp,
+  ) || null;
+}
+
+async function openCheckpointsForExperiment(openExp) {
+  if (!openExp) return null;
+  const match = findTrainingRunByExperiment(state.runs, openExp);
+  if (match) {
+    state.selected = [match.id];
+    renderSidebar();
+    await fetchSeriesAndRender();
+  }
+  state.sideTab = 'ckpt';
+  await syncSidePanelTabs(true);
+  return match;
+}
+
 function syncSidePanelTabs(forceCkptReload = false) {
   const cfgBtn = document.getElementById('sideTabCfg');
   const ckptBtn = document.getElementById('sideTabCkpt');
   const refBtn = document.getElementById('ckptRefreshBtn');
   const cfgGrid = document.getElementById('cfgGrid');
   const ckptBody = document.getElementById('ckptSideBody');
-  if (!cfgBtn || !ckptBtn || !cfgGrid || !ckptBody) return;
+  if (!cfgBtn || !ckptBtn || !cfgGrid || !ckptBody) return Promise.resolve();
   const isCkpt = state.sideTab === 'ckpt';
   cfgBtn.classList.toggle('active', !isCkpt);
   ckptBtn.classList.toggle('active', isCkpt);
   cfgGrid.style.display = isCkpt ? 'none' : '';
   ckptBody.style.display = isCkpt ? '' : 'none';
   if (refBtn) refBtn.style.display = isCkpt ? '' : 'none';
-  if (isCkpt) loadSidebarCheckpoints(forceCkptReload);
+  if (isCkpt) return loadSidebarCheckpoints(forceCkptReload);
+  return Promise.resolve();
 }
 
 let _lastCkptExp = '';
@@ -3392,7 +3423,7 @@ async function loadSidebarCheckpoints(force = false) {
     _lastCkptExp = '';
     return;
   }
-  if (primary.benchmark && Object.keys(primary.benchmark).length > 0) {
+  if (isBenchmarkRun(primary)) {
     bodyEl.innerHTML = '<div class="empty" style="padding:16px">无可用检查点</div>';
     _lastCkptExp = primary.id;
     return;
@@ -4655,13 +4686,15 @@ function renderCharts() {
           containerWidth,
           yZoomRange: entry.yZoomRange,
         });
-        entry.gridTop = option.grid?.top || 24;
         const update = { option, dataSig, theme };
         if (entry.isInteracting) {
           entry.pendingUpdate = update;
         } else {
+          entry.pendingUpdate = null;
           applyChartUpdate(entry, update);
         }
+      } else if (entry.pendingUpdate) {
+        entry.pendingUpdate = null;
       }
     }
   }
@@ -5497,14 +5530,7 @@ loadDashboardConfig().then(async () => {
       const qs = params.toString();
       window.history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
     }
-    const match = state.runs.find(r => r.id === openExp || r.experiment === openExp);
-    if (match) {
-      state.selected = [match.id];
-      renderSidebar();
-      await fetchSeriesAndRender();
-    }
-    state.sideTab = 'ckpt';
-    syncSidePanelTabs(true);
+    await openCheckpointsForExperiment(openExp);
   }
 });
 </script>

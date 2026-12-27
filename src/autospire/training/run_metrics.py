@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 from bisect import bisect_left
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from math import isfinite
@@ -141,6 +142,10 @@ def _finite(value: object) -> float | None:
     return None
 
 
+def _is_finite_number(value: object) -> bool:
+    return type(value) is int or (isinstance(value, float) and isfinite(value))
+
+
 def _encode_distill_phase(value: object) -> float | None:
     if isinstance(value, str):
         return _DISTILL_PHASE_CODES.get(value)
@@ -166,11 +171,15 @@ def _sanitize_config_list(items: list[Any]) -> list[str | int | float | bool] | 
     return sanitized
 
 
-def _downsample_indices(length: int, max_points: int | None, values: list[float | None] | None = None) -> list[int]:
+def _downsample_indices(length: int, max_points: int | None, values: Sequence[float | None] | None = None) -> list[int]:
     if max_points is None or max_points < 2 or length <= max_points:
         return list(range(length))
     if values is not None and len(values) == length:
-        finite_pts = [(i, v) for i, v in enumerate(values) if v is not None]
+        finite_pts: list[tuple[int, float]] = []
+        for i, v in enumerate(values):
+            fv = _finite(v)
+            if fv is not None:
+                finite_pts.append((i, fv))
         if len(finite_pts) > max_points:
             if max_points == 2:
                 return [finite_pts[0][0], finite_pts[-1][0]]
@@ -213,6 +222,90 @@ def _downsample_indices(length: int, max_points: int | None, values: list[float 
             deduped.append(idx)
             last = idx
     return deduped
+
+
+def _round_base_endpoints(
+    length: int,
+    max_points: int,
+    primary_values: Sequence[float | None] | None,
+) -> tuple[int, int]:
+    if primary_values is not None and len(primary_values) == length:
+        first_idx: int | None = None
+        last_idx = -1
+        finite_count = 0
+        for i, v in enumerate(primary_values):
+            if _is_finite_number(v):
+                if first_idx is None:
+                    first_idx = i
+                last_idx = i
+                finite_count += 1
+        if finite_count > max_points and first_idx is not None:
+            return first_idx, last_idx
+    return 0, length - 1
+
+
+def _downsample_round_indices(
+    length: int,
+    max_points: int | None,
+    round_metrics: Mapping[str, Sequence[float | None]],
+    train_chars: Mapping[str, Mapping[str, Sequence[float | None]]] | None = None,
+) -> list[int]:
+    if max_points is None or max_points < 2 or length <= max_points:
+        return list(range(length))
+    primary = round_metrics.get("core/mean_floors")
+    base_first, base_last = _round_base_endpoints(length, max_points, primary)
+    pinned: set[int] = {base_first, base_last}
+    pin_budget = max_points - len(pinned)
+
+    # Keep first/last valid points of sparse series within the point budget.
+    # Sparser series (fewer finite points) take priority, breaking ties deterministically
+    # by group (round_metrics before train_chars) and column name.
+    columns: list[tuple[int, int, str, int, int]] = []
+
+    def _scan_column(group_order: int, name: str, values: Sequence[float | None]) -> None:
+        limit = min(len(values), length)
+        first_idx: int | None = None
+        last_idx = -1
+        count = 0
+        for i in range(limit):
+            if _is_finite_number(values[i]):
+                if first_idx is None:
+                    first_idx = i
+                last_idx = i
+                count += 1
+        if count > 0 and first_idx is not None:
+            columns.append((count, group_order, name, first_idx, last_idx))
+
+    for key in sorted(round_metrics):
+        _scan_column(0, key, round_metrics[key])
+    if train_chars is not None:
+        for field_name in sorted(train_chars):
+            bag = train_chars[field_name]
+            for char_name in sorted(bag):
+                _scan_column(1, f"{field_name}/{char_name}", bag[char_name])
+
+    columns.sort()
+    extra_pins: list[int] = []
+    # Tier 1: retain the latest valid point for each series so late-stage metrics survive.
+    for _, _, _, _, last_idx in columns:
+        if len(extra_pins) >= pin_budget:
+            break
+        if last_idx not in pinned:
+            pinned.add(last_idx)
+            extra_pins.append(last_idx)
+    # Tier 2: retain the earliest valid point while budget remains.
+    for _, _, _, first_idx, _ in columns:
+        if len(extra_pins) >= pin_budget:
+            break
+        if first_idx not in pinned:
+            pinned.add(first_idx)
+            extra_pins.append(first_idx)
+
+    remaining = max_points - len(extra_pins)
+    base_indices = _downsample_indices(length, remaining, primary)
+    if not extra_pins:
+        return base_indices
+    return sorted(set(base_indices) | set(extra_pins))
 
 
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
@@ -264,6 +357,8 @@ class RunCache:
     adjustments: list[dict[str, Any]] = field(default_factory=list)
 
     synced_round: int | None = None
+    completed: bool = False
+    completed_round: int | None = None
     benchmark: dict[str, Any] = field(default_factory=dict)
     gpu: dict[str, float | None] = field(default_factory=dict)
     archive_stats: dict[str, tuple[int, int, int]] = field(default_factory=dict)
@@ -273,6 +368,8 @@ class RunCache:
         self.ino = ino
         self.offset = 0
         self.synced_round = None
+        self.completed = False
+        self.completed_round = None
         self.config.clear()
         self.model_configuration = None
         self.round_steps.clear()
@@ -388,10 +485,17 @@ class RunCache:
         raw_adj = series.get("adjustments")
         if isinstance(raw_adj, list):
             self.adjustments = [dict(item) for item in raw_adj if isinstance(item, dict)]
+        self.completed = False
+        self.completed_round = None
         if isinstance(meta, dict):
             synced = meta.get("synced_round")
             if type(synced) is int:
                 self.synced_round = synced
+            if isinstance(meta.get("completed"), bool):
+                self.completed = meta["completed"]
+            completed_round = meta.get("completed_round")
+            if type(completed_round) is int and completed_round >= 0:
+                self.completed_round = completed_round
         self._rebuild_latest_kpi()
 
     def refresh(self) -> bool:
@@ -434,10 +538,20 @@ class RunCache:
             self._ingest_round(event)
         elif kind == "rloo_checkpoint_synced" and type(event.get("round")) is int:
             self.synced_round = event["round"]
+        elif kind == "rloo_completed":
+            self._ingest_completed(event)
         elif kind in ("rloo_evaluation", "rloo_evaluation_restored"):
             self._ingest_evaluation(event)
 
+    def _ingest_completed(self, event: dict[str, Any]) -> None:
+        self.completed = True
+        raw_round = event.get("round")
+        if type(raw_round) is int and raw_round >= 0:
+            self.completed_round = raw_round
+
     def _ingest_started(self, event: dict[str, Any]) -> None:
+        self.completed = False
+        self.completed_round = None
         completed = event.get("completed_rounds")
         start_round = completed if type(completed) is int and completed >= 0 else 0
         if type(completed) is int and completed >= 0:
@@ -610,6 +724,8 @@ class RunCache:
         return char_series, latest_by_char
 
     def _truncate_from_step(self, cutoff_step: int) -> None:
+        self.completed = False
+        self.completed_round = None
         cut = bisect_left(self.round_steps, cutoff_step)
         if cut < len(self.round_steps):
             del self.round_steps[cut:]
@@ -630,6 +746,8 @@ class RunCache:
         summary = event.get("summary")
         if type(step) is not int or not isinstance(summary, dict):
             return
+        self.completed = False
+        self.completed_round = None
         if self.round_steps and step <= self.round_steps[-1]:
             self._truncate_from_step(step)
         idx = len(self.round_steps)
@@ -777,20 +895,20 @@ class RunCache:
         eval_steps = self.eval_steps
         eval_metrics = self.eval_metrics
         _, latest_eval_by_char = self._build_eval_char_views()
-        latest_round = self.round_steps[-1] if self.round_steps else (eval_steps[-1] if eval_steps else 0)
-        target_rounds = self.config.get("rounds")
-        completed = (
-            not self.benchmark
-            and isinstance(target_rounds, int)
-            and target_rounds > 0
-            and latest_round >= target_rounds
+        latest_round = (
+            self.round_steps[-1]
+            if self.round_steps
+            else (eval_steps[-1] if eval_steps else (self.completed_round or 0))
         )
+        target_rounds = self.config.get("rounds")
+        completed = not self.benchmark and self.completed
         return {
             "id": self.run_id,
             "name": self.run_id,
             "path": str(self.path.parent),
             "latest_round": latest_round,
             "synced_round": self.synced_round,
+            "completed_round": self.completed_round,
             "benchmark": self.benchmark,
             "gpu": self.gpu,
             "round_count": len(self.round_steps),
@@ -811,7 +929,7 @@ class RunCache:
         }
 
     def series_payload(self, *, max_points: int | None = 1500) -> dict[str, Any]:
-        r_idx = _downsample_indices(len(self.round_steps), max_points, self.round_metrics.get("core/mean_floors"))
+        r_idx = _downsample_round_indices(len(self.round_steps), max_points, self.round_metrics, self.train_chars)
         eval_steps = self.eval_steps
         eval_metrics = self.eval_metrics
         eval_char_series, latest_eval_by_char = self._build_eval_char_views()

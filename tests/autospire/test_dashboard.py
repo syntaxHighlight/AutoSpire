@@ -1267,3 +1267,136 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "distill_aligned_critic_heads",
     ):
         assert required_cfg_key in cfg["config_labels"], f"Missing config_label for {required_cfg_key}"
+
+
+def test_sparse_a10_metrics_keep_first_and_last_valid_points_within_budget(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache, _downsample_round_indices
+
+    # Shared 4,096-round sparse fixture: flat mean floors (22.0), single late A10 q4_mc_ev at R4095,
+    # and two-point sparse q4_ev at R3500 & R4095.
+    total_rounds = 4096
+    round_steps = list(range(1, total_rounds + 1))
+    mean_floors: list[float | None] = [22.0] * total_rounds
+    q4_mc_ev: list[float | None] = [None] * total_rounds
+    q4_mc_ev[4094] = 0.25  # R4095
+    q4_ev: list[float | None] = [None] * total_rounds
+    q4_ev[3499] = 0.15  # R3500
+    q4_ev[4094] = 0.35  # R4095
+
+    events_path = tmp_path / "sparse-a10" / "events.jsonl"
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    events_path.write_text("", encoding="utf-8")
+    cache = RunCache(run_id="sparse-a10", path=events_path)
+    cache.seed_from_snapshot({
+        "round_steps": round_steps,
+        "round_metrics": {
+            "core/mean_floors": mean_floors,
+            "critic/critic_q4_mc_ev": q4_mc_ev,
+            "critic/critic_q4_ev": q4_ev,
+        },
+    })
+
+    for budget in (1200, 480):
+        series = cache.series_payload(max_points=budget)
+        steps = series["round_steps"]
+        assert len(steps) <= budget
+        assert steps == sorted(steps)
+        assert len(set(steps)) == len(steps)
+        assert steps[0] == 1
+        assert steps[-1] == total_rounds
+
+        assert 4095 in steps
+        r4095_pos = steps.index(4095)
+        mc_vals = series["round_metrics"]["critic/critic_q4_mc_ev"]
+        assert len(mc_vals) == len(steps)
+        assert mc_vals[r4095_pos] == pytest.approx(0.25)
+        assert all(v is None for i, v in enumerate(mc_vals) if i != r4095_pos)
+
+        assert 3500 in steps
+        r3500_pos = steps.index(3500)
+        ev_vals = series["round_metrics"]["critic/critic_q4_ev"]
+        assert len(ev_vals) == len(steps)
+        assert ev_vals[r3500_pos] == pytest.approx(0.15)
+        assert ev_vals[r4095_pos] == pytest.approx(0.35)
+        assert all(v is None for i, v in enumerate(ev_vals) if i not in (r3500_pos, r4095_pos))
+
+    # Over-budget deterministic priority: budget=6 reserves endpoints (0, 99) + 4 rarest metrics first.
+    metrics: dict[str, list[float | None]] = {
+        "core/mean_floors": [10.0] * 100,
+    }
+    for k in range(8):
+        col: list[float | None] = [None] * 100
+        col[10 + k * 5] = float(k + 1)
+        if k >= 4:
+            # Make metrics 4..7 denser (2 points) than metrics 0..3 (1 point).
+            col[11 + k * 5] = float(k + 10)
+        metrics[f"sparse/m{k}"] = col
+    idx = _downsample_round_indices(100, 6, metrics)
+    assert len(idx) == 6
+    assert idx == sorted(idx)
+    assert idx[0] == 0 and idx[-1] == 99
+    # Single-point metrics m0..m3 must win the 4 interior slots over 2-point metrics m4..m7.
+    assert set(idx[1:-1]) == {10, 15, 20, 25}
+
+
+def test_mean_return_takes_precedence_over_legacy_mean_progress(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache
+
+    events_path = tmp_path / "return-compat" / "events.jsonl"
+    _write_events(events_path, [
+        {"type": "rloo_round_committed", "round": 1, "summary": {"mean_progress": 0.31}},
+        {"type": "rloo_round_committed", "round": 2, "summary": {"mean_return": 0.62, "mean_progress": 0.11}},
+    ])
+    cache = RunCache(run_id="return-compat", path=events_path)
+    assert cache.refresh()
+    vals = cache.series_payload(max_points=None)["round_metrics"]["core/mean_progress"]
+    assert vals == [pytest.approx(0.31), pytest.approx(0.62)]
+
+
+def test_run_cache_requires_explicit_rloo_completed_event_for_completion(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache
+
+    events_path = tmp_path / "explicit-done" / "events.jsonl"
+    # Reaching target round without rloo_completed (e.g. evaluation_error or interrupt) must NOT mark completed.
+    _write_events(events_path, [
+        {"type": "rloo_started", "completed_rounds": 0, "rounds": 128},
+        _sample_round(128, floors=25.0),
+        {"type": "rloo_checkpoint_saved", "round": 128, "reason": "evaluation_error"},
+    ])
+    cache = RunCache(run_id="explicit-done", path=events_path)
+    assert cache.refresh()
+    summary_after_error = cache.summary_payload(now=cache.mtime + 1000.0)
+    assert summary_after_error["latest_round"] == 128
+    assert summary_after_error["target_rounds"] == 128
+    assert summary_after_error["completed"] is False
+    assert summary_after_error["active"] is False
+
+    # Explicit rloo_completed marks the run completed and inactive even within the active window.
+    _write_events(events_path, [
+        {"type": "rloo_completed", "round": 128, "target_rounds": 128, "policy_id": "sess:128"},
+        {"type": "rloo_checkpoint_synced", "round": 128},
+    ], append=True)
+    assert cache.refresh()
+    summary_done = cache.summary_payload(now=cache.mtime)
+    assert summary_done["completed"] is True
+    assert summary_done["completed_round"] == 128
+    assert summary_done["active"] is False
+
+    # Snapshot restore preserves completion until a resumed rloo_started clears it.
+    snap = cache.series_payload(max_points=None)
+    resumed_path = tmp_path / "explicit-done-resumed" / "events.jsonl"
+    resumed_path.parent.mkdir(parents=True, exist_ok=True)
+    resumed_path.write_text("", encoding="utf-8")
+    restored = RunCache(run_id="explicit-done", path=resumed_path)
+    restored.seed_from_snapshot(snap, summary_done)
+    assert restored.summary_payload(now=0.0)["completed"] is True
+
+    _write_events(resumed_path, [
+        {"type": "rloo_started", "completed_rounds": 128, "rounds": 256},
+        _sample_round(129, floors=26.0),
+    ])
+    assert restored.refresh()
+    summary_resumed = restored.summary_payload(now=restored.mtime)
+    assert summary_resumed["completed"] is False
+    assert summary_resumed["completed_round"] is None
+    assert summary_resumed["active"] is True

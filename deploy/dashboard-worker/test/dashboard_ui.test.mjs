@@ -778,22 +778,25 @@ test("checkpoint sidebar labels complete checkpoints only when all three files a
   const cards = remoteBox.innerHTML.split('<div class="ckpt-round">').slice(1);
   assert.equal(cards.length, 3);
 
+  const groupLabelsOf = (cardHtml) =>
+    Array.from(cardHtml.matchAll(/<div class="ckpt-group-label">([^<]+)<\/div>/g), (m) => m[1]);
+  const pillsOf = (cardHtml) =>
+    Array.from(cardHtml.matchAll(/<span class="status-pill">([^<]+)<\/span>/g), (m) => m[1]);
+
   // R128 missing optimizer.pt: must NOT display 完整检查点 even though shared training.json exists
   assert.match(cards[0], /R128/);
-  assert.match(cards[0], /不完整检查点/);
-  assert.match(cards[0], /optimizer\.pt/);
-  assert.equal(cards[0].includes("完整检查点") && !cards[0].includes("不完整检查点"), false);
+  assert.deepEqual(groupLabelsOf(cards[0]), ["推理权重", "不完整检查点"]);
+  assert.deepEqual(pillsOf(cards[0]), ["不完整", "缺件：optimizer.pt"]);
 
   // R96 only has optimizer.pt (without worker complete flag): must still detect missing files
   assert.match(cards[1], /R96/);
-  assert.match(cards[1], /不完整检查点/);
-  assert.match(cards[1], /checkpoint\.json/);
-  assert.match(cards[1], /model\.pt/);
+  assert.deepEqual(groupLabelsOf(cards[1]), ["推理权重", "不完整检查点"]);
+  assert.deepEqual(pillsOf(cards[1]), ["不完整", "缺件：checkpoint.json、model.pt"]);
 
   // R64 has all 3 files: must display 完整检查点 and NOT 不完整检查点
   assert.match(cards[2], /R64/);
-  assert.match(cards[2], /<div class="ckpt-group-label">完整检查点<\/div>/);
-  assert.equal(cards[2].includes("不完整"), false);
+  assert.deepEqual(groupLabelsOf(cards[2]), ["推理权重", "完整检查点"]);
+  assert.deepEqual(pillsOf(cards[2]), []);
 });
 
 test("computeChartDataSig detects middle-point replacement and adjustment round changes while preserving deferred interaction refresh", () => {
@@ -939,6 +942,46 @@ test("computeChartDataSig detects middle-point replacement and adjustment round 
   assert.equal(entry.pendingUpdate, null);
   assert.equal(setOptionCalls.length, 2, "Pending update must flush once interaction ends");
   assert.equal(setOptionCalls[1].opt.series[0].markLine.data[0].xAxis, 2);
+
+  // 4. A -> B -> A while interacting: returning to A clears pending B so releasing interaction never replays stale B
+  const dataA = [0.4, 0.3, 0.8];
+  const dataB = [0.1, 0.9, 0.8];
+  const dataC = [0.5, 0.6, 0.9];
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(setOptionCalls.at(-1).opt.series[0].data)),
+    [[1, 0.4], [2, 0.3], [3, 0.8]],
+  );
+  entry.isInteracting = true;
+  state.seriesByRun.R1.round_metrics["core/win_rate"] = dataB;
+  ctx.renderCharts();
+  assert.equal(setOptionCalls.length, 2, "B must stay deferred while interacting");
+  assert.ok(entry.pendingUpdate, "B enters pendingUpdate slot");
+
+  state.seriesByRun.R1.round_metrics["core/win_rate"] = dataA;
+  ctx.renderCharts();
+  assert.equal(entry.pendingUpdate, null, "Returning to displayed signature A must clear stale pendingUpdate B");
+
+  ctx.releaseChartInteractions();
+  assert.equal(entry.isInteracting, false);
+  assert.equal(entry.pendingUpdate, null);
+  assert.equal(setOptionCalls.length, 2, "Releasing interaction after A->B->A must not replay stale B");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(setOptionCalls.at(-1).opt.series[0].data)),
+    [[1, 0.4], [2, 0.3], [3, 0.8]],
+  );
+
+  // 5. A -> B -> C while interacting: releasing interaction applies latest C (not B)
+  entry.isInteracting = true;
+  state.seriesByRun.R1.round_metrics["core/win_rate"] = dataB;
+  ctx.renderCharts();
+  state.seriesByRun.R1.round_metrics["core/win_rate"] = dataC;
+  ctx.renderCharts();
+  ctx.releaseChartInteractions();
+  assert.equal(setOptionCalls.length, 3);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(setOptionCalls.at(-1).opt.series[0].data)),
+    [[1, 0.5], [2, 0.6], [3, 0.9]],
+  );
 });
 
 test("cross-platform shortcut labels adapt to Mac vs Windows/Linux and wheel helpers handle Shift+Wheel & line-mode mice", () => {
@@ -1049,4 +1092,68 @@ test("V3 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, a
   assert.ok(ctx.searchCommandItems("lr_scale").some((it) => it.kind === "chart" && it.spec.key === "opt/lr_scale"));
   assert.ok(ctx.searchCommandItems("三幕第二首领").some((it) => it.kind === "chart" && it.spec.key === "critic/critic_q4_ev"));
   assert.ok(ctx.searchCommandItems("蒸馏策略").some((it) => it.kind === "chart" && it.spec.key === "distill/policy_kl"));
+});
+
+test("checkpoint auth redirect selects the exact training experiment regardless of benchmark ordering", async () => {
+  const ctx = loadUiSandbox();
+  await new Promise((resolve) => setImmediate(resolve));
+  const { state } = ctx.__test;
+
+  const benchRun = {
+    id: "bench--trial",
+    name: "bench/trial",
+    benchmark: { measured_rounds: 4, warmup_rounds: 1 },
+  };
+  const trainRun = {
+    id: "exp--bench--trial",
+    name: "bench--trial",
+    experiment: "bench--trial",
+    benchmark: {},
+  };
+
+  const remoteBox = { innerHTML: "" };
+  const ckptBody = ctx.document.getElementById("ckptSideBody");
+  ckptBody.querySelector = (sel) => (sel === "#ckptRemoteBox" ? remoteBox : null);
+
+  for (const orderedRuns of [
+    [benchRun, trainRun],
+    [trainRun, benchRun],
+  ]) {
+    state.runs = orderedRuns;
+    state.selected = ["bench--trial"];
+    state.sideTab = "cfg";
+    const fetchedUrls = [];
+    ctx.fetch = async (url) => {
+      const str = String(url);
+      fetchedUrls.push(str);
+      if (str.startsWith("/api/series")) {
+        return { ok: true, status: 200, json: async () => ({ series: {} }) };
+      }
+      if (str.startsWith("/api/checkpoints")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get() { return "application/json"; } },
+          json: async () => ({ experiment: "bench--trial", shared_files: [], rounds: [], archived_logs: [] }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const matched = await ctx.openCheckpointsForExperiment("bench--trial");
+    assert.equal(matched?.id, "exp--bench--trial");
+    assert.deepEqual(Array.from(state.selected), ["exp--bench--trial"]);
+    assert.equal(state.sideTab, "ckpt");
+    assert.ok(
+      fetchedUrls.some((u) => u.includes("/api/series?runs=exp--bench--trial")),
+      `Expected /api/series for exp--bench--trial, got ${JSON.stringify(fetchedUrls)}`,
+    );
+    assert.ok(
+      fetchedUrls.some((u) => u === "/api/checkpoints?exp=bench--trial"),
+      `Expected /api/checkpoints?exp=bench--trial, got ${JSON.stringify(fetchedUrls)}`,
+    );
+  }
+
+  // Benchmark-only list must never match as a training experiment.
+  assert.equal(ctx.findTrainingRunByExperiment([benchRun], "bench--trial"), null);
 });

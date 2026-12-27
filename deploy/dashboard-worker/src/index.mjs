@@ -219,10 +219,13 @@ async function handleRuns(bucket, root, prefix) {
         const { data } = metadata;
         const updated = typeof data.updated_at === "number" ? data.updated_at : 0;
         const isBench = Boolean(data.benchmark && Object.keys(data.benchmark).length > 0);
-        const completed = !isBench
-          && typeof data.target_rounds === "number"
-          && data.target_rounds > 0
-          && (data.latest_round || 0) >= data.target_rounds;
+        const completed = !isBench && (
+          typeof data.completed === "boolean"
+            ? data.completed
+            : (typeof data.target_rounds === "number"
+              && data.target_rounds > 0
+              && (data.latest_round || 0) >= data.target_rounds)
+        );
         return {
           ...data,
           completed,
