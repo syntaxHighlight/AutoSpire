@@ -1,4 +1,4 @@
-"""Unit tests for Wave 1 Slice C learner optimizations."""
+"""Unit tests for learner performance and coalescing optimizations."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from autospire.training._support import memory_active
 from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.optimizing import make_optimizer
 from autospire.training.rloo import RLOOError, RLOOOptions, Rollout, train_rloo
-from autospire.training.rloo_update import _clip_gradient_groups, _clip_gradients, commit_gradient_step
+from autospire.training.rloo_update import _clip_gradient_groups, commit_gradient_step
 from kernels import v4_ops
 from kernels.torch_device import ColumnTransfer
 
@@ -53,7 +53,7 @@ def _attend(
     return qkv.mean(1)
 
 
-def _v3_model(seed: int = 31, *, schedule: str = "AB") -> RecipePolicy:
+def _learner_model(seed: int = 31, *, schedule: str = "AB") -> RecipePolicy:
     torch.manual_seed(seed)
     return RecipePolicy(
         8,
@@ -72,7 +72,7 @@ def _v3_model(seed: int = 31, *, schedule: str = "AB") -> RecipePolicy:
     )
 
 
-def _make_v3_group(
+def _make_learner_group(
     model: RecipePolicy,
     rewards: tuple[float, ...],
     *,
@@ -210,13 +210,13 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
 
 
 def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches() -> None:
-    model_cached = _v3_model(seed=43)
+    model_cached = _learner_model(seed=43)
     opt_cached = make_optimizer(model_cached, OptimizerConfig(learning_rate=0.05))
-    group_cached = _make_v3_group(model_cached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
+    group_cached = _make_learner_group(model_cached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
 
-    model_uncached = _v3_model(seed=43)
+    model_uncached = _learner_model(seed=43)
     opt_uncached = make_optimizer(model_uncached, OptimizerConfig(learning_rate=0.05))
-    group_uncached = _make_v3_group(model_uncached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
+    group_uncached = _make_learner_group(model_uncached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
 
     options = RLOOOptions(
         ppo_epochs=2, ppo_clip_eps=0.2, target_kl=None,
@@ -352,7 +352,7 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
 
 
 def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
-    model = _v3_model(seed=59)
+    model = _learner_model(seed=59)
     frame = _decode(
         _rows(0, 1, 2, 3),
         RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
@@ -437,7 +437,7 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
 
 def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients() -> None:
     torch.manual_seed(61)
-    model = _v3_model(seed=61, schedule="AB")
+    model = _learner_model(seed=61, schedule="AB")
     frame = _decode(
         _rows(0, 1, 2, 3),
         RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
@@ -555,7 +555,7 @@ def test_cuda_critic_hidden_entities_stay_bf16_without_fp32_roundtrip() -> None:
 
 
 def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 1) Exact match between coalesced _clip_gradient_groups and sequential _clip_gradients.
+    # 1) Exact match between coalesced _clip_gradient_groups and sequential per-group calls.
     torch.manual_seed(71)
     actor_a = [torch.randn(8, 8) * 3.0, torch.randn(8) * 2.0]
     critic_a = [torch.randn(8, 4) * 5.0, torch.randn(4) * 4.0]
@@ -578,8 +578,8 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
     # Single coalesced .cpu() transfer for both Actor and Critic!
     assert cpu_sync_calls == 1
 
-    ref_a_norm, ref_a_scale = _clip_gradients(actor_b, 1.5, False)
-    ref_c_norm, ref_c_scale = _clip_gradients(critic_b, 2.0, False)
+    ref_a_norm, ref_a_scale = _clip_gradient_groups(((actor_b, 1.5),), False)[0]
+    ref_c_norm, ref_c_scale = _clip_gradient_groups(((critic_b, 2.0),), False)[0]
     assert a_norm == pytest.approx(ref_a_norm, rel=0, abs=0)
     assert a_scale == pytest.approx(ref_a_scale, rel=0, abs=0)
     assert c_norm == pytest.approx(ref_c_norm, rel=0, abs=0)
@@ -615,7 +615,7 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
     assert tscale == pytest.approx(0.5, rel=1e-5)
 
     # 5) End-to-end commit_gradient_step syncs actor+critic norm once before optimizer step.
-    model = _v3_model(seed=73)
+    model = _learner_model(seed=73)
     opt = make_optimizer(model, OptimizerConfig(learning_rate=0.01))
     for p in model.parameters():
         p.grad = torch.full_like(p, 0.5)
@@ -631,7 +631,7 @@ def test_coalesced_actor_critic_grad_norm_sync_and_clipping(monkeypatch: pytest.
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-def _make_v3_8layer_layout(
+def _make_8layer_layout(
     *,
     include_absent: bool = False,
     tail_pad: int = 0,
@@ -784,7 +784,7 @@ def test_scene_perm_plan_and_v4_8layer_transformer_stack_packed_parity(
     tail_pad: int,
     include_absent: bool,
 ) -> None:
-    chars, scenes, char_slices, scene_slices, total_rows = _make_v3_8layer_layout(
+    chars, scenes, char_slices, scene_slices, total_rows = _make_8layer_layout(
         include_absent=include_absent, tail_pad=tail_pad,
     )
     scene_to_idx = {name: i for i, name in enumerate(scenes)}
@@ -936,7 +936,7 @@ def test_cuda_v4_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     use_training: bool, tail_pad: int,
 ) -> None:
     torch.manual_seed(20261231)
-    chars, scenes, char_slices, scene_slices, total_rows = _make_v3_8layer_layout(
+    chars, scenes, char_slices, scene_slices, total_rows = _make_8layer_layout(
         include_absent=False, tail_pad=tail_pad,
     )
     assert len(char_slices) == 6 and len(scene_slices) == 24

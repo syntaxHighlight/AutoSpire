@@ -534,46 +534,6 @@ class TransformerLayer(nn.Module):
             )
         return tokens, base_delta, scene_delta
 
-    def forward_packed(
-        self,
-        tokens: torch.Tensor,
-        attention: PackedSelfAttention | PackedReadout,
-        *,
-        compute_dtype: torch.dtype,
-        character: str | None = None,
-        character_slices: Sequence[tuple[str, int, int]] | None = None,
-        scene: str | None = None,
-        scene_slices: Sequence[tuple[str, int, int]] | None = None,
-        grouped_slice_meta: _GraphExperts | None = None,
-        grouped_scene_meta: _GraphExperts | None = None,
-        output_fp32: bool = False,
-    ) -> torch.Tensor:
-        if tokens.is_cuda and tokens.dtype != compute_dtype:
-            tokens = tokens.to(compute_dtype)
-        normalized = policy_norm(self.self_norm, tokens, out_dtype=compute_dtype)
-        scene_perm_plan: _ScenePermPlan | None = None
-        if (
-            self.scene_experts is not None
-            and grouped_scene_meta is None
-            and scene_slices is not None
-            and (len(scene_slices) > 1 or (len(scene_slices) == 1 and scene_slices[0][2] < len(tokens)))
-        ):
-            target_rows = len(attention.rows) if isinstance(attention, PackedReadout) else len(tokens)
-            scene_perm_plan = _build_scene_perm_plan(
-                scene_slices, target_rows, tokens.device,
-                expert_names=self.scene_experts.names,
-                name_to_index=self.scene_experts.name_to_index,
-            )
-        tokens, base_delta, scene_delta = self.forward_branches(
-            tokens, attention, normalized,
-            character=character, character_slices=character_slices,
-            scene=scene, scene_slices=scene_slices,
-            grouped_slice_meta=grouped_slice_meta, grouped_scene_meta=grouped_scene_meta,
-            scene_perm_plan=scene_perm_plan, keep_scene_permuted=False,
-        )
-        delta = base_delta if scene_delta is None else base_delta + scene_delta
-        return (tokens.float() if output_fp32 else tokens) + delta
-
 
 class TransformerStack(nn.Module):
     def __init__(

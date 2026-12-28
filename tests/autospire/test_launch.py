@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -960,3 +960,30 @@ def test_build_campaign_mid_build_source_drift_staging_interrupt_and_slim_image_
     prepare_script = (Path(__file__).resolve().parents[2] / "scripts/prepare_colab.sh").read_text(encoding="utf-8")
     assert "restore_to" in prepare_script
     assert "--publish-staging" in prepare_script
+
+
+def test_list_sessions_returns_none_on_timeout_and_oserror() -> None:
+    with patch("autospire.launcher.subprocess.run", side_effect=subprocess.TimeoutExpired(["colab", "sessions"], 30)):
+        assert launcher._list_sessions() is None
+    with patch("autospire.launcher.subprocess.run", side_effect=OSError("missing colab")):
+        assert launcher._list_sessions() is None
+
+
+def test_list_sessions_returns_none_on_unrecognized_nonempty_output() -> None:
+    proc = subprocess.CompletedProcess(["colab", "sessions"], 0, stdout="Unexpected CLI banner\n", stderr="")
+    with patch("autospire.launcher.subprocess.run", return_value=proc):
+        assert launcher._list_sessions() is None
+
+
+def test_list_sessions_parses_empty_and_active_sessions() -> None:
+    empty = subprocess.CompletedProcess(
+        ["colab", "sessions"], 0, stdout="No active sessions found on server.\n", stderr="",
+    )
+    with patch("autospire.launcher.subprocess.run", return_value=empty):
+        assert launcher._list_sessions() == []
+
+    active = subprocess.CompletedProcess(
+        ["colab", "sessions"], 0, stdout="[my-gpu] gpu-12345 | Hardware: L4\n", stderr="",
+    )
+    with patch("autospire.launcher.subprocess.run", return_value=active):
+        assert launcher._list_sessions() == [("my-gpu", "gpu-12345")]

@@ -958,29 +958,26 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
     assert charts_by_key["eval/mean_progress"]["title"] == "评估原生进度"
 
 
-def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
+def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
-    # 1. V3 RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
-    rl_events = tmp_path / "v3-rl" / "events.jsonl"
+    # 1. RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
+    rl_events = tmp_path / "rl-run" / "events.jsonl"
     _write_events(rl_events, [
         {
             "type": "rloo_started",
             "mode": "train",
-            "run_id": "v3-rl-001",
+            "run_id": "rl-001",
             "completed_rounds": 0,
             "rounds": 4096,
             "learning_rate": 0.0006,
             "pure_victory": False,
-            "init_from": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+            "init_from": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
             "scene_experts": {
                 "layers": "ABCDEFGH",
                 "expertWidth": 256,
                 "scenes": ["combat", "card_select", "map", "meta"],
             },
-            "scene_action_heads": True,
-            "critic_act_boss_heads": 4,
-            "critic_domain_readouts": True,
             "adaptive_lr": {
                 "enabled": True,
                 "desiredKl": 0.004,
@@ -998,8 +995,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
                 "sceneLayers": "[A-H]",
                 "characterExperts": {"layers": "[A-H]", "sharedWidth": 256, "expertWidth": 384},
                 "sceneExperts": {"layers": "[A-H]", "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
-                "sceneActionHeads": True,
-                "critic": {"layers": 3, "actBossHeads": 4, "domainReadouts": True},
+                "critic": {"layers": 3},
             },
         },
         {
@@ -1027,7 +1023,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         {
             "type": "rloo_started",
             "mode": "resume",
-            "run_id": "v3-rl-002",
+            "run_id": "rl-002",
             "completed_rounds": 1,
             "rounds": 4096,
             "learning_rate": 0.0006,
@@ -1037,9 +1033,6 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
                 "expertWidth": 256,
                 "scenes": ["combat", "card_select", "map", "meta"],
             },
-            "scene_action_heads": True,
-            "critic_act_boss_heads": 4,
-            "critic_domain_readouts": True,
             "adaptive_lr": {
                 "enabled": True,
                 "desiredKl": 0.003,
@@ -1076,7 +1069,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         },
     ])
 
-    rl_cache = RunCache(run_id="v3-rl", path=rl_events)
+    rl_cache = RunCache(run_id="rl-run", path=rl_events)
     assert rl_cache.refresh()
     rl_cfg = rl_cache.summary_payload(now=0.0)["config"]
     assert rl_cfg["model_spec"] == "L8·D256·H4"
@@ -1088,9 +1081,6 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "expertWidth": 256,
         "scenes": ["combat", "card_select", "map", "meta"],
     }
-    assert rl_cfg["scene_action_heads"] is True
-    assert rl_cfg["critic_act_boss_heads"] == 4
-    assert rl_cfg["critic_domain_readouts"] is True
     assert rl_cfg["pure_victory"] is True
     assert rl_cfg["adaptive_lr"]["desiredKl"] == pytest.approx(0.003)
     assert rl_cfg["adaptive_entropy"] == {"combatTarget": [0.35, 0.18], "betweenCombatTarget": [0.30, 0.16]}
@@ -1110,13 +1100,13 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert not any(k.startswith("distill/") for k in rl_metrics)
     assert not any(k.startswith("bootstrap/") for k in rl_metrics)
 
-    # Adjustment diff captures V3 config transitions cleanly.
+    # Adjustment diff captures config transitions cleanly.
     assert len(rl_cache.adjustments) == 2
     changes_by_key = {c["key"]: c for c in rl_cache.adjustments[1]["changes"]}
     assert changes_by_key["pure_victory"] == {"key": "pure_victory", "before": False, "after": True}
     assert changes_by_key["init_from"] == {
         "key": "init_from",
-        "before": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+        "before": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
         "after": None,
     }
     assert changes_by_key["adaptive_entropy"]["before"] == {
@@ -1128,7 +1118,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "betweenCombatTarget": [0.30, 0.16],
     }
 
-    # 2. Verify configs/dashboard.json declares all V3/V4 charts and Chinese config labels (and no distill/successor).
+    # 2. Verify configs/dashboard.json declares all active charts and Chinese config labels (and no removed keys).
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
     for required_key in (

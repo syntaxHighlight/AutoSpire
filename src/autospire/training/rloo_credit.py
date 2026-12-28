@@ -19,7 +19,7 @@ from autospire.training.critic_credit import (
     _boss_weights_for_4heads,
     _normalize_boss_cleared_4,
     macro_step_gae_targets_numpy,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
     state_value_numpy,
     state_value_torch,
 )
@@ -535,7 +535,7 @@ class _RoundCredit:
                 step_arr.act, step_arr.in_combat, q_ep, data.boss_cleared,
                 critic_lambda=ep_critic_lambda, dual_boss=data.dual_boss,
             )
-            adv_ep = policy_advantages_v2_numpy(
+            adv_ep = policy_advantages_numpy(
                 step_arr.score_before, step_arr.in_combat, step_arr.battle, v_ep,
                 terminal_y=data.terminal_y,
                 rloo_advantage=episode.advantage,

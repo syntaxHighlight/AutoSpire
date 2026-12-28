@@ -359,7 +359,7 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
     )
     assert optimizer.expert_keys == expected_keys
 
-    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor (auxiliary successor only);
+    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor;
     # combat gets actor+critic; map gets ONLY actor; meta gets neither.
     def step_selected(target: nn.Module, opt: MoonlightOptimizer, active_keys: set[tuple[str, str, str]]) -> None:
         from autospire.training.optimizing import expert_key_for_parameter

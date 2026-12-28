@@ -19,7 +19,7 @@ from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
     CriticCreditStep,
     extract_credit_step_arrays,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
 )
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.rloo import (
@@ -32,7 +32,7 @@ from autospire.training.rloo import (
     train_rloo,
 )
 from autospire.training.rloo_math import explained_variance_from_moments
-from autospire.training.rloo_update import _clip_gradients, _gradient_norm
+from autospire.training.rloo_update import _clip_gradient_groups
 
 _LARGE_BUDGET = 128 << 20
 
@@ -190,14 +190,14 @@ def test_tied_group_still_trains_critic_and_gae_combat_credit() -> None:
     # Pure noncombat with Bayes-optimal V(s) = Y produces zero policy advantage for all steps.
     steps = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, False, 0))
     arr = extract_credit_step_arrays(steps)
-    assert policy_advantages_v2_numpy(
+    assert policy_advantages_numpy(
         arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.5], dtype=np.float64),
         terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95,
     ).tolist() == pytest.approx((0.0, 0.0))
 
     # Semantic #4: tied group (terminal_y == mean_other_y == 0.5, rloo_advantage == 0.0) with
     # non-constant frozen values [0.5, 0.7] and beta=1.0 yields causal residual advantages [0.0, -0.2].
-    assert policy_advantages_v2_numpy(
+    assert policy_advantages_numpy(
         arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.7], dtype=np.float64),
         terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95, progress_betas=(1.0, 1.0, 1.0, 1.0),
     ).tolist() == pytest.approx((0.0, -0.2))
@@ -259,9 +259,9 @@ def test_rloo_debug_validation_rolls_back_weights_and_optimizer_on_step_failure(
 def test_rloo_clips_large_finite_gradient_without_norm_overflow() -> None:
     large = nextafter(torch.finfo(torch.float32).max, 0.0) / 4.0
     grad = torch.tensor([large, large], dtype=torch.float32)
-    norm = _gradient_norm([grad])
-    assert norm > 0 and norm < inf
-    clipped_norm, scale = _clip_gradients([grad], limit=1.0, debug=True)
+    norm, _ = _clip_gradient_groups((([grad], None),), True)[0]
+    assert norm is not None and norm > 0 and norm < inf
+    clipped_norm, scale = _clip_gradient_groups((([grad], 1.0),), True)[0]
     assert clipped_norm == pytest.approx(norm)
     assert scale is not None and scale < 1.0
     assert torch.isfinite(grad).all()
@@ -825,7 +825,7 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     )
 
 
-def test_v3_rloo_four_head_critic_scene_experts_and_successor_free_checkpoint_roundtrip(tmp_path) -> None:
+def test_rloo_four_head_critic_scene_experts_and_checkpoint_roundtrip(tmp_path) -> None:
     from autospire.config import CharacterExpertsConfig, SceneExpertsConfig
     from autospire.representation.scene_schema import SCENE_KINDS
     from autospire.training._support import _optimizer, _training_optimizer_state

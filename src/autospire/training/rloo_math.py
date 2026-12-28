@@ -46,7 +46,6 @@ __all__ = [
     "TrainingBatchLosses",
     "TrainingLossRequest",
     "build_policy_advantage_arrays",
-    "build_policy_advantages",
     "checked_objective",
     "compute_policy_scales",
     "explained_variance_from_moments",
@@ -483,33 +482,6 @@ def build_policy_advantage_arrays[Step: RLOOStep](
         index: arr.astype(np.float32, copy=False)
         for index, arr in scaled_f64.items()
     }
-
-
-def build_policy_advantages[Step: RLOOStep](
-    episodes: Sequence[PreparedEpisode[Step]],
-    raw_advantages: Mapping[int, AdvantageSequence],
-    options: RLOOOptions,
-) -> dict[int, tuple[float, ...]]:
-    if options.advantage_norm_floor is None:
-        base: dict[int, tuple[float, ...]] = {}
-        for episode in episodes:
-            if not episode.policy_signal:
-                continue
-            if episode.critic is not None:
-                advantages = raw_advantages.get(episode.index)
-                if advantages is None or len(advantages) != len(episode.steps):
-                    raise RLOOError("Expected one policy advantage per settled step")
-                if isinstance(advantages, tuple):
-                    base[episode.index] = advantages
-                elif isinstance(advantages, np.ndarray):
-                    base[episode.index] = tuple(float(v) for v in advantages.tolist())
-                else:
-                    base[episode.index] = tuple(float(v) for v in advantages)
-            else:
-                base[episode.index] = (episode.advantage,) * len(episode.steps)
-        return base
-    scaled_f64 = _build_policy_advantage_arrays_f64(episodes, raw_advantages, options)
-    return {index: tuple(arr.tolist()) for index, arr in scaled_f64.items()}
 
 
 def compute_policy_scales[Step: RLOOStep](

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_native_scene import check_native_scene
+from test_native_frame import check_native_scene
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.engine.native import default_extension_path, load_native_extension

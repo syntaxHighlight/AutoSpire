@@ -4,7 +4,7 @@ from torch import nn
 
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo import RLOOError
-from autospire.training.rloo_update import _all_finite, _clip_gradients, _gradient_norm, _publish_update
+from autospire.training.rloo_update import _all_finite, _clip_gradient_groups, _publish_update
 
 
 @pytest.fixture(params=[
@@ -80,18 +80,18 @@ def test_publish_rolls_back_existing_and_new_slots(device: str, failure: str, mo
 def test_gradient_norm_and_nonfinite_validation(device: str) -> None:
     values = [torch.tensor([0.0, 3e37], device=device), torch.tensor(4e37, device=device)]
     assert _all_finite(values)
-    assert _gradient_norm(values) == pytest.approx(5e37)
+    assert _clip_gradient_groups(((values, None),), True)[0][0] == pytest.approx(5e37)
     for invalid in (float("nan"), float("inf")):
         values[0][0] = invalid
         assert not _all_finite(values)
         with pytest.raises(RLOOError, match="Nonfinite RLOO gradient"):
-            _gradient_norm(values)
+            _clip_gradient_groups(((values, None),), True)
 
 
 def test_clipping_subnormal_gradients() -> None:
     model = nn.Linear(2, 1, bias=False)
     model.weight.grad = torch.tensor([[3e-40, 4e-40]])
-    norm, scale = _clip_gradients([model.weight.grad], 2.5e-40, False)
+    norm, scale = _clip_gradient_groups((([model.weight.grad], 2.5e-40),), False)[0]
     assert norm == pytest.approx(5e-40, rel=1e-5, abs=0)
     assert scale == pytest.approx(0.5, rel=1e-5)
     torch.testing.assert_close(model.weight.grad, torch.tensor([[1.5e-40, 2e-40]]), rtol=1e-5, atol=0)
