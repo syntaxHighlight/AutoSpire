@@ -1477,4 +1477,22 @@ test("groupChartsForTab buckets charts by tab config, falls back to flat on sing
   state.selected = ["r1"];
   state.seriesByRun = { r1: { round_steps: [1], round_metrics: { "critic/critic_q1_mc_ev": [0.4] } } };
   assert.ok(ctx.searchCommandItems("真实终局").some((it) => it.kind === "chart" && it.spec.id === "cr_q1_mc_ev"));
+
+  // Column count slider normalizes 0/auto and 1..4 cleanly and toggles cols-fixed + --grid-cols.
+  assert.equal(ctx.normalizeCols("0"), "auto");
+  assert.equal(ctx.normalizeCols("4"), "4");
+  assert.equal(ctx.normalizeCols("9"), "4");
+  assert.equal(ctx.formatColsLabel("auto"), "自动");
+  assert.equal(ctx.formatColsLabel("4"), "4 列");
+  const cssProps = new Map();
+  ctx.document.documentElement.style.setProperty = (k, v) => { cssProps.set(k, v); };
+  ctx.document.documentElement.style.removeProperty = (k) => { cssProps.delete(k); };
+  state.cols = "4";
+  ctx.applyGridLayout(false);
+  assert.equal(ctx.document.getElementById("chartsGrid").classList.contains("cols-fixed"), true);
+  assert.equal(cssProps.get("--grid-cols"), "4");
+  state.cols = "auto";
+  ctx.applyGridLayout(false);
+  assert.equal(ctx.document.getElementById("chartsGrid").classList.contains("cols-fixed"), false);
+  assert.equal(cssProps.has("--grid-cols"), false);
 });

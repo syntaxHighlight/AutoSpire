@@ -953,9 +953,7 @@ html, body {
 .char-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
 .charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); gap: 12px; }
-.charts-grid.cols-1 { grid-template-columns: 1fr; }
-.charts-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.charts-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.charts-grid.cols-fixed { grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr)); }
 .charts-grid.grouped { display: flex; flex-direction: column; gap: 18px; }
 .chart-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .chart-group-head {
@@ -1380,7 +1378,7 @@ html, body {
   .content { padding: 12px 10px 24px; gap: 10px; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-value { font-size: 17px; }
-  .charts-grid, .charts-grid.cols-2, .charts-grid.cols-3 { grid-template-columns: 1fr; gap: 10px; }
+  .charts-grid, .charts-grid.cols-fixed { grid-template-columns: 1fr; gap: 10px; }
   .chart-card { padding: 10px 10px 6px; }
 }
 </style>
@@ -1463,13 +1461,8 @@ html, body {
       </div>
       <span class="view-settings-sep" aria-hidden="true"></span>
       <div class="view-settings-group">
-        <label class="ctrl">图表列数
-          <select id="colsSelect">
-            <option value="auto" selected>自动适配</option>
-            <option value="1">1 列</option>
-            <option value="2">2 列</option>
-            <option value="3">3 列</option>
-          </select>
+        <label class="ctrl" title="0 为自动适配，1–4 为固定列数">图表列数
+          <span class="ctrl-right"><input id="colsSlider" type="range" min="0" max="4" step="1" value="0"><span class="val-num" id="colsVal">自动</span></span>
         </label>
         <label class="ctrl">图表高度
           <select id="heightSelect">
@@ -1773,6 +1766,18 @@ async function loadDashboardConfig() {
   }
 }
 
+function normalizeCols(raw) {
+  if (raw === 'auto' || raw === '0' || raw === 0 || raw == null || raw === '') return 'auto';
+  const n = parseInt(String(raw), 10);
+  if (!Number.isFinite(n) || n < 1) return 'auto';
+  return String(Math.min(4, n));
+}
+
+function formatColsLabel(cols) {
+  const norm = normalizeCols(cols);
+  return norm === 'auto' ? '自动' : `${norm} 列`;
+}
+
 const state = {
   runs: [],
   selected: [],
@@ -1785,7 +1790,7 @@ const state = {
     return Number.isFinite(saved) ? Math.max(0, Math.min(9, saved)) : 2;
   })(),
   search: '',
-  cols: localStorage.getItem('autospire.cols') || 'auto',
+  cols: normalizeCols(localStorage.getItem('autospire.cols')),
   chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
   themeMode: (() => {
     const saved = localStorage.getItem('autospire.theme');
@@ -3108,14 +3113,20 @@ function buildYAxis(spec, mutedCol, gridCol, { log = false } = {}) {
 
 function applyGridLayout(doResize = true) {
   const grid = document.getElementById('chartsGrid');
+  const normCols = normalizeCols(state.cols);
+  state.cols = normCols;
   const targets = [grid];
   if (grid && typeof grid.querySelectorAll === 'function') {
     for (const sub of grid.querySelectorAll('.chart-group-grid')) targets.push(sub);
   }
+  const fixed = normCols !== 'auto';
   for (const el of targets) {
     if (!el || !el.classList) continue;
-    el.classList.remove('cols-1', 'cols-2', 'cols-3');
-    if (state.cols !== 'auto') el.classList.add('cols-' + state.cols);
+    el.classList.toggle('cols-fixed', fixed);
+  }
+  if (fixed) document.documentElement.style.setProperty('--grid-cols', normCols);
+  else if (typeof document.documentElement.style.removeProperty === 'function') {
+    document.documentElement.style.removeProperty('--grid-cols');
   }
   document.documentElement.style.setProperty('--chart-h', state.chartHeight + 'px');
   if (doResize) {
@@ -4854,7 +4865,7 @@ function renderCharts() {
         existingSections.delete(k);
       }
     }
-    const colsClass = state.cols !== 'auto' ? (' cols-' + state.cols) : '';
+    const colsClass = normalizeCols(state.cols) !== 'auto' ? ' cols-fixed' : '';
     groups.forEach((group, gIdx) => {
       let section = existingSections.get(group.key);
       let groupGrid = section?.querySelector?.('.chart-group-grid') || null;
@@ -4890,8 +4901,7 @@ function renderCharts() {
         const countText = String(group.items.length);
         if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
         if (groupGrid && groupGrid.classList) {
-          groupGrid.classList.remove('cols-1', 'cols-2', 'cols-3');
-          if (state.cols !== 'auto') groupGrid.classList.add('cols-' + state.cols);
+          groupGrid.classList.toggle('cols-fixed', normalizeCols(state.cols) !== 'auto');
         }
       }
       const refSec = grid.children ? (grid.children[gIdx] || null) : null;
@@ -5980,15 +5990,20 @@ document.getElementById('sideTabCkpt').addEventListener('click', () => {
 document.getElementById('ckptRefreshBtn').addEventListener('click', () => {
   loadSidebarCheckpoints(true);
 });
-const colsSelect = document.getElementById('colsSelect');
-colsSelect.value = state.cols;
-colsSelect.addEventListener('change', (e) => {
-  state.cols = e.target.value;
-  localStorage.setItem('autospire.cols', state.cols);
-  syncSettingsSummary();
-  applyGridLayout();
-  renderCharts();
-});
+const colsSlider = document.getElementById('colsSlider');
+const colsVal = document.getElementById('colsVal');
+if (colsSlider && colsVal) {
+  colsSlider.value = state.cols === 'auto' ? '0' : state.cols;
+  colsVal.textContent = formatColsLabel(state.cols);
+  colsSlider.addEventListener('input', (e) => {
+    state.cols = normalizeCols(e.target.value);
+    colsVal.textContent = formatColsLabel(state.cols);
+    localStorage.setItem('autospire.cols', state.cols);
+    syncSettingsSummary();
+    applyGridLayout();
+    scheduleRenderCharts();
+  });
+}
 const heightSelect = document.getElementById('heightSelect');
 heightSelect.value = String(state.chartHeight);
 heightSelect.addEventListener('change', (e) => {
