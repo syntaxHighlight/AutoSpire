@@ -956,6 +956,46 @@ html, body {
 .charts-grid.cols-1 { grid-template-columns: 1fr; }
 .charts-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .charts-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.charts-grid.grouped { display: flex; flex-direction: column; gap: 18px; }
+.chart-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.chart-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.chart-group-head:hover .chart-group-title { color: var(--accent); }
+.chart-group-head:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; border-radius: 6px; }
+.chart-group-chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 0.16s ease, color 0.14s ease;
+}
+.chart-group.collapsed .chart-group-chevron { transform: rotate(-90deg); }
+.chart-group-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.01em; color: var(--text); transition: color 0.14s ease; }
+.chart-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 0 7px;
+  line-height: 18px;
+}
+.chart-group-rule { flex: 1; height: 1px; background: var(--border-subtle); }
+.chart-group.collapsed .chart-group-grid { display: none; }
 .chart-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1681,6 +1721,7 @@ let TABS = [
   { id: 'model', label: '模型结构', group: 'archive' },
 ];
 let CHARTS = [];
+let CHART_GROUPS = {};
 let FORMAT_RULES = [];
 let CONFIG_LABELS = {};
 let CONFIG_VALUE_LABELS = {};
@@ -1692,9 +1733,10 @@ let METRIC_LABELS = {};
 function applyDashboardConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
   if (Array.isArray(cfg.tabs) && cfg.tabs.length) TABS = cfg.tabs;
+  CHART_GROUPS = (cfg.chart_groups && typeof cfg.chart_groups === 'object') ? cfg.chart_groups : {};
   const charts = Array.isArray(cfg.charts) ? cfg.charts.slice() : [];
-  for (const [tab, field, title, fmt = 'num4', overview = false] of (cfg.credit_charts || [])) {
-    charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview });
+  for (const [tab, field, title, fmt = 'num4', overview = false, group = null] of (cfg.credit_charts || [])) {
+    charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview, ...(group ? { group } : {}) });
   }
   for (const spec of (cfg.progress_charts || [])) {
     charts.push(spec);
@@ -1751,6 +1793,14 @@ const state = {
   })(),
   xScale: localStorage.getItem('autospire.xScale') === 'log' ? 'log' : 'linear',
   yScale: localStorage.getItem('autospire.yScale') === 'log' ? 'log' : 'linear',
+  collapsedGroups: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('autospire.collapsedGroups') || '[]');
+      return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : []);
+    } catch (_) {
+      return new Set();
+    }
+  })(),
   pollMs: 5000,
   pollTimer: null,
   charts: new Map(),
@@ -3058,8 +3108,15 @@ function buildYAxis(spec, mutedCol, gridCol, { log = false } = {}) {
 
 function applyGridLayout(doResize = true) {
   const grid = document.getElementById('chartsGrid');
-  grid.classList.remove('cols-1', 'cols-2', 'cols-3');
-  if (state.cols !== 'auto') grid.classList.add('cols-' + state.cols);
+  const targets = [grid];
+  if (grid && typeof grid.querySelectorAll === 'function') {
+    for (const sub of grid.querySelectorAll('.chart-group-grid')) targets.push(sub);
+  }
+  for (const el of targets) {
+    if (!el || !el.classList) continue;
+    el.classList.remove('cols-1', 'cols-2', 'cols-3');
+    if (state.cols !== 'auto') el.classList.add('cols-' + state.cols);
+  }
   document.documentElement.style.setProperty('--chart-h', state.chartHeight + 'px');
   if (doResize) {
     for (const inst of getChartInstances()) inst.resize();
@@ -3265,6 +3322,112 @@ window.addEventListener('pointerup', releaseChartInteractions);
 window.addEventListener('pointercancel', releaseChartInteractions);
 window.addEventListener('blur', releaseChartInteractions);
 
+function inferAutoChartGroup(tab, key) {
+  const low = String(key || '').toLowerCase();
+  if (tab === 'opt') {
+    if (low.includes('bootstrap')) return 'bootstrap';
+    if (low.includes('grad')) return 'grad';
+    if (low.includes('lr') || low.includes('learning_rate') || low.includes('desired_kl')) return 'lr';
+    return 'policy';
+  }
+  if (tab === 'critic') {
+    if (low.includes('decision') || low.includes('batch') || low.includes('lambda') || low.includes('learning_rate')) return 'schedule';
+    if (low.includes('mc_ev')) return 'mc_ev';
+    if (/_q[1-4]_ev/.test(low)) return 'td_ev';
+    if (/_q[1-4]_loss/.test(low)) return 'head_loss';
+    return 'overall';
+  }
+  if (tab === 'signal') {
+    if (low.includes('entropy') || low.includes('prob')) return 'entropy';
+    if (low.includes('decision') || low.includes('count')) return 'volume';
+    return 'advantage';
+  }
+  if (tab === 'sys') {
+    if (low.includes('seconds') || low.endsWith('_s') || low.includes('throughput')) return 'perf';
+    if (low.includes('gpu') || low.includes('memory') || low.includes('power') || low.includes('clock') || low.includes('temp') || low.includes('fan')) return 'gpu';
+    return 'cpu_batch';
+  }
+  return 'other';
+}
+
+function resolveChartGroupId(tabId, spec) {
+  if (tabId === 'overview') return spec.overview_group || spec.group || 'other';
+  return spec.group || 'other';
+}
+
+function getChartGroupLabel(tabId, groupId) {
+  const defs = Array.isArray(CHART_GROUPS[tabId]) ? CHART_GROUPS[tabId] : [];
+  const found = defs.find(g => g.id === groupId);
+  if (found && found.label) return found.label;
+  if (groupId === 'other') return '其他指标';
+  return groupId;
+}
+
+function groupChartsForTab(tabId, activeItems) {
+  const defs = Array.isArray(CHART_GROUPS[tabId]) ? CHART_GROUPS[tabId] : [];
+  if (!defs.length || activeItems.length <= 1) {
+    return {
+      grouped: false,
+      groups: activeItems.length ? [{ id: 'all', label: '', key: `${tabId}:all`, items: activeItems }] : [],
+    };
+  }
+  const buckets = new Map();
+  for (const def of defs) {
+    buckets.set(def.id, { id: def.id, label: def.label || def.id, key: `${tabId}:${def.id}`, items: [] });
+  }
+  for (const item of activeItems) {
+    const gid = resolveChartGroupId(tabId, item.spec);
+    if (!buckets.has(gid)) {
+      buckets.set(gid, { id: gid, label: getChartGroupLabel(tabId, gid), key: `${tabId}:${gid}`, items: [] });
+    }
+    buckets.get(gid).items.push(item);
+  }
+  const groups = Array.from(buckets.values()).filter(g => g.items.length > 0);
+  return { grouped: groups.length >= 2, groups };
+}
+
+function persistCollapsedGroups() {
+  try {
+    localStorage.setItem('autospire.collapsedGroups', JSON.stringify(Array.from(state.collapsedGroups)));
+  } catch (_) {}
+}
+
+function setChartGroupCollapsed(groupKey, collapsed, sectionEl = null) {
+  if (collapsed) state.collapsedGroups.add(groupKey);
+  else state.collapsedGroups.delete(groupKey);
+  persistCollapsedGroups();
+  const grid = document.getElementById('chartsGrid');
+  const targetSection = sectionEl || (grid && typeof grid.querySelector === 'function'
+    ? grid.querySelector(`.chart-group[data-group-key="${groupKey}"]`)
+    : null);
+  if (targetSection) {
+    targetSection.classList.toggle('collapsed', collapsed);
+    const head = targetSection.querySelector?.('.chart-group-head');
+    if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  if (!collapsed) {
+    const resizeGroupCharts = () => {
+      for (const entry of state.charts.values()) {
+        if (entry.card?.closest?.(`.chart-group[data-group-key="${groupKey}"]`) || !targetSection) {
+          try { entry.chart.resize(); } catch (_) {}
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resizeGroupCharts);
+    else resizeGroupCharts();
+  }
+}
+
+function expandChartGroupForSpec(spec) {
+  if (!spec) return;
+  const tabId = state.tab;
+  const gid = resolveChartGroupId(tabId, spec);
+  const key = `${tabId}:${gid}`;
+  if (state.collapsedGroups.has(key)) {
+    setChartGroupCollapsed(key, false);
+  }
+}
+
 function getEffectiveCharts() {
   const knownRoundKeys = new Set();
   const knownCreditFields = new Set();
@@ -3301,7 +3464,7 @@ function getEffectiveCharts() {
     const suffix = slash > 0 ? key.slice(slash + 1) : key;
     const tab = validTabs.has(prefix) ? prefix : (prefix === 'by_progress' ? 'critic' : 'sys');
     const title = METRIC_LABELS[key] || METRIC_LABELS[suffix] || suffix;
-    const spec = { id: 'auto:' + key, tab, title, kind: 'round', key, fmt: 'num4' };
+    const spec = { id: 'auto:' + key, tab, group: inferAutoChartGroup(tab, key), title, kind: 'round', key, fmt: 'num4' };
     for (const rule of FORMAT_RULES) {
       const matched = (rule.match_contains && suffix.includes(rule.match_contains))
         || (rule.match_suffix && suffix.endsWith(rule.match_suffix));
@@ -4634,11 +4797,12 @@ function renderCharts() {
 
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
   const isMobile = window.matchMedia('(max-width: 900px)').matches;
+  const { grouped, groups } = groupChartsForTab(state.tab, activeItems);
+  grid.classList.toggle('grouped', grouped);
 
   // Pass 1: batch all DOM insertions/reorders before reading layout widths to avoid layout thrashing.
-  const workItems = new Array(activeItems.length);
-  for (let idx = 0; idx < activeItems.length; idx++) {
-    const { spec, series } = activeItems[idx];
+  const workItems = [];
+  const syncCardIntoContainer = (container, idx, { spec, series }) => {
     let latestText = '';
     if (series.length === 1) {
       const ys = series[0].ys;
@@ -4658,18 +4822,92 @@ function renderCharts() {
         </div>
         <div class="echart-box"></div>
       `;
-      const refNode = grid.children[idx] || null;
-      grid.insertBefore(card, refNode);
-      workItems[idx] = { spec, series, latestText, card, entry: null };
+      const refNode = container.children ? (container.children[idx] || null) : null;
+      if (typeof container.insertBefore === 'function') container.insertBefore(card, refNode);
+      else container.appendChild(card);
+      workItems.push({ spec, series, latestText, card, entry: null });
     } else {
       if (existing.latestEl.textContent !== latestText) {
         existing.latestEl.textContent = latestText;
       }
-      if (grid.children[idx] !== existing.card) {
-        grid.insertBefore(existing.card, grid.children[idx] || null);
+      const curAtIdx = container.children ? container.children[idx] : null;
+      if (existing.card.parentNode !== container || curAtIdx !== existing.card) {
+        const refNode = container.children ? (container.children[idx] || null) : null;
+        if (typeof container.insertBefore === 'function') container.insertBefore(existing.card, refNode);
+        else container.appendChild(existing.card);
       }
-      workItems[idx] = { spec, series, latestText, card: existing.card, entry: existing };
+      workItems.push({ spec, series, latestText, card: existing.card, entry: existing });
     }
+  };
+
+  if (grouped) {
+    const existingSections = new Map();
+    if (typeof grid.querySelectorAll === 'function') {
+      for (const sec of grid.querySelectorAll(':scope > .chart-group')) {
+        if (sec.dataset?.groupKey) existingSections.set(sec.dataset.groupKey, sec);
+      }
+    }
+    const activeGroupKeys = new Set(groups.map(g => g.key));
+    for (const [k, sec] of existingSections.entries()) {
+      if (!activeGroupKeys.has(k)) {
+        if (sec.parentNode) sec.parentNode.removeChild(sec);
+        existingSections.delete(k);
+      }
+    }
+    const colsClass = state.cols !== 'auto' ? (' cols-' + state.cols) : '';
+    groups.forEach((group, gIdx) => {
+      let section = existingSections.get(group.key);
+      let groupGrid = section?.querySelector?.('.chart-group-grid') || null;
+      const isCollapsed = state.collapsedGroups.has(group.key);
+      if (!section) {
+        section = document.createElement('section');
+        section.className = 'chart-group' + (isCollapsed ? ' collapsed' : '');
+        section.dataset.groupKey = group.key;
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = 'chart-group-head';
+        head.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+        head.innerHTML = `
+          <svg class="chart-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          <span class="chart-group-title">${esc(group.label)}</span>
+          <span class="chart-group-count">${group.items.length}</span>
+          <span class="chart-group-rule" aria-hidden="true"></span>
+        `;
+        head.onclick = () => {
+          setChartGroupCollapsed(group.key, !state.collapsedGroups.has(group.key), section);
+        };
+        groupGrid = document.createElement('div');
+        groupGrid.className = 'chart-group-grid charts-grid' + colsClass;
+        section.appendChild(head);
+        section.appendChild(groupGrid);
+      } else {
+        section.classList.toggle('collapsed', isCollapsed);
+        const head = section.querySelector?.('.chart-group-head');
+        if (head) head.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+        const titleEl = section.querySelector?.('.chart-group-title');
+        if (titleEl && titleEl.textContent !== group.label) titleEl.textContent = group.label;
+        const countEl = section.querySelector?.('.chart-group-count');
+        const countText = String(group.items.length);
+        if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+        if (groupGrid && groupGrid.classList) {
+          groupGrid.classList.remove('cols-1', 'cols-2', 'cols-3');
+          if (state.cols !== 'auto') groupGrid.classList.add('cols-' + state.cols);
+        }
+      }
+      const refSec = grid.children ? (grid.children[gIdx] || null) : null;
+      if (refSec !== section) {
+        if (typeof grid.insertBefore === 'function') grid.insertBefore(section, refSec);
+        else grid.appendChild(section);
+      }
+      group.items.forEach((item, idx) => syncCardIntoContainer(groupGrid, idx, item));
+    });
+  } else {
+    if (typeof grid.querySelectorAll === 'function') {
+      for (const sec of grid.querySelectorAll(':scope > .chart-group')) {
+        if (sec.parentNode) sec.parentNode.removeChild(sec);
+      }
+    }
+    activeItems.forEach((item, idx) => syncCardIntoContainer(grid, idx, item));
   }
 
   // Pass 2: measure widths once and initialize/update ECharts instances.
@@ -5133,6 +5371,8 @@ function buildCommandCatalog() {
   const items = [];
   for (const spec of getEffectiveCharts()) {
     const tabLabel = getTabLabel(spec.tab);
+    const groupId = spec.group || '';
+    const groupLabel = groupId ? getChartGroupLabel(spec.tab, groupId) : '';
     const keyPart = spec.key || spec.field || '';
     const series = state.selected.length ? buildChartSeries(spec) : [];
     const hasData = series.length > 0;
@@ -5143,7 +5383,7 @@ function buildCommandCatalog() {
         if (ys[i] !== null && Number.isFinite(ys[i])) { latestText = fmtVal(ys[i], spec.fmt); break; }
       }
     }
-    const subtitle = [tabLabel, keyPart].filter(Boolean).join(' · ');
+    const subtitle = [tabLabel, groupLabel, keyPart].filter(Boolean).join(' · ');
     items.push({
       kind: 'chart',
       id: 'chart:' + spec.id,
@@ -5154,7 +5394,7 @@ function buildCommandCatalog() {
       spec,
       tabId: spec.tab,
       hasData,
-      searchText: `${spec.title} ${keyPart} ${spec.id} ${tabLabel} ${spec.tab} 指标 图表`.toLowerCase(),
+      searchText: `${spec.title} ${keyPart} ${spec.id} ${tabLabel} ${groupLabel} ${spec.tab} 指标 图表`.toLowerCase(),
     });
   }
 
@@ -5225,6 +5465,7 @@ function jumpToChart(spec) {
   if (!stayOnOverview && spec.tab && state.tab !== spec.tab) {
     switchTabById(spec.tab);
   }
+  expandChartGroupForSpec(spec);
   const focusCard = () => {
     const grid = document.getElementById('chartsGrid');
     const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(spec.id) : spec.id;

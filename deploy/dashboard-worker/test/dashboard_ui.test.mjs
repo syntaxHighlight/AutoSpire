@@ -1425,3 +1425,56 @@ test("selectRun updates tabs immediately on selection, deduplicates background p
   assert.equal(seriesFetchCount, 1, "Cached rl-1 switch must not trigger /api/series");
   assert.equal(renderedTabLabels().includes("留出评估"), true);
 });
+
+test("groupChartsForTab buckets charts by tab config, falls back to flat on single group, and persists collapse state", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+
+  const sampleItems = (specs) => specs.map((spec) => ({ spec, series: [{ label: "r1", xs: [1], ys: [0.5], color: "--c-run-0" }] }));
+
+  // Critic tab has 6 configured groups; items across multiple groups must stay ordered by dashboard.json chart_groups.
+  const criticSpecs = DASHBOARD_CFG.charts.filter((c) => c.tab === "critic");
+  const criticGrouped = ctx.groupChartsForTab("critic", sampleItems(criticSpecs));
+  assert.equal(criticGrouped.grouped, true);
+  assert.deepEqual(
+    Array.from(criticGrouped.groups, (g) => g.id),
+    ["overall", "mc_ev", "td_ev", "head_loss", "schedule"],
+  );
+  assert.equal(criticGrouped.groups[1].label, "分幕真实终局解释方差 (MC EV)");
+
+  // Overview tab uses overview_group to group progress / diag / sys cleanly.
+  const overviewSpecs = DASHBOARD_CFG.charts.filter((c) => c.overview);
+  const overviewGrouped = ctx.groupChartsForTab("overview", sampleItems(overviewSpecs));
+  assert.equal(overviewGrouped.grouped, true);
+  assert.deepEqual(Array.from(overviewGrouped.groups, (g) => g.id), ["progress", "diag", "sys"]);
+
+  // Single-group tab (chars) stays flat without redundant group headers.
+  const charSpecs = DASHBOARD_CFG.charts.filter((c) => c.tab === "chars");
+  const charsGrouped = ctx.groupChartsForTab("chars", sampleItems(charSpecs));
+  assert.equal(charsGrouped.grouped, false);
+
+  // Auto-discovered dynamic metrics map into semantic groups via inferAutoChartGroup.
+  assert.equal(ctx.inferAutoChartGroup("critic", "critic/critic_decisions"), "schedule");
+  assert.equal(ctx.inferAutoChartGroup("opt", "opt/ppo_epochs_completed"), "policy");
+  assert.equal(ctx.inferAutoChartGroup("sys", "sys/gpu.temperature.gpu"), "gpu");
+  assert.equal(ctx.inferAutoChartGroup("sys", "sys/replay_seconds"), "perf");
+
+  // Collapsing and expanding a group persists to localStorage and expandChartGroupForSpec auto-expands it.
+  const store = new Map();
+  ctx.localStorage.setItem = (k, v) => { store.set(k, String(v)); };
+  ctx.localStorage.getItem = (k) => (store.has(k) ? store.get(k) : null);
+  ctx.setChartGroupCollapsed("critic:td_ev", true);
+  assert.equal(state.collapsedGroups.has("critic:td_ev"), true);
+  assert.match(store.get("autospire.collapsedGroups") || "", /critic:td_ev/);
+  state.tab = "critic";
+  const q1TdSpec = DASHBOARD_CFG.charts.find((c) => c.id === "cr_q1_ev");
+  ctx.expandChartGroupForSpec(q1TdSpec);
+  assert.equal(state.collapsedGroups.has("critic:td_ev"), false);
+
+  // Cmd+K search matches Chinese group labels too.
+  state.runs = [{ id: "r1", name: "r1", active: true, completed: false }];
+  state.selected = ["r1"];
+  state.seriesByRun = { r1: { round_steps: [1], round_metrics: { "critic/critic_q1_mc_ev": [0.4] } } };
+  assert.ok(ctx.searchCommandItems("真实终局").some((it) => it.kind === "chart" && it.spec.id === "cr_q1_mc_ev"));
+});
