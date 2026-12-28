@@ -15,10 +15,6 @@ _ENTITY_EMBEDDING_KEYS = frozenset({"entities.embedding.weight"})
 _CRITIC_MOVE_KEY = "critic.enemy_move.weight"
 
 
-class CheckpointError(ValueError):
-    """Checkpoint metadata, compatibility, or tensor loading failed."""
-
-
 @dataclass(frozen=True, slots=True)
 class VocabMigrationReport:
     migrated: bool
@@ -216,3 +212,8 @@ def remap_checkpoint_vocabulary(
         moves_dropped=tuple(moves_dropped),
     )
     return out_weights, out_opt, report
+
+
+from autospire.training.checkpoint import CheckpointError  # noqa: E402
+
+__all__ = ["CheckpointError", "VocabMigrationReport", "remap_checkpoint_vocabulary"]

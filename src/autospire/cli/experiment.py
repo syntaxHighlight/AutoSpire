@@ -8,7 +8,9 @@ import json
 import os
 import shutil
 import sys
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -28,16 +30,198 @@ from autospire.cli.common import (
     resolve_storage_backends,
 )
 from autospire.config import preset_paths
-from autospire.json_types import JSONValue
+from autospire.json_types import JSONObject, JSONValue
 from autospire.runtime import require_free_threaded_runtime
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 
 if TYPE_CHECKING:
-    from autospire.storage import S3Backend
-    from autospire.training.checkpoint import CheckpointMetadata
+    from autospire.storage import S3Backend, StorageLocation
+    from autospire.training.checkpoint import CheckpointMetadata, ExperimentLock
     from autospire.training.checkpoint_store import RestoredCheckpoint
     from autospire.training.dashboard_publish import DashboardPublisher
     from autospire.training.publication import CheckpointMirror
+
+
+@dataclass(slots=True)
+class _ExperimentRunContext:
+    name: str
+    directory: Path
+    run_id: str
+    storage: StorageLocation | None
+    remote: S3Backend | None
+    dashboard_remote: S3Backend | None
+    local_root: Path | None
+    mirror_dir: Path | None
+    archive: Path | None
+    store: Path | None
+
+    def experiment_lock(self) -> ExperimentLock:
+        from autospire.training.checkpoint import ExperimentLock
+
+        # Separate working directories may still refer to the same persistent store.
+        if self.remote is not None:
+            lock_key = sha256(self.remote.target(f"experiments/{self.name}/checkpoints").encode("utf-8")).hexdigest()
+        else:
+            assert self.store is not None
+            lock_key = sha256(os.fsencode(self.store.resolve())).hexdigest()
+        return ExperimentLock(Path(".local/runtime/locks") / lock_key)
+
+    def already_exists(self) -> bool:
+        from autospire.training.checkpoint_store import remote_experiment_exists
+
+        store_exists = (
+            remote_experiment_exists(self.remote, self.name)
+            if self.remote is not None
+            else (self.store is not None and self.store.exists())
+        )
+        return store_exists or (self.directory / "checkpoints").exists()
+
+
+def _resolve_run_context(
+    args: argparse.Namespace,
+    *,
+    mode: str,
+    explicit_mirror: Path | None = None,
+) -> _ExperimentRunContext:
+    from autospire.storage import validate_experiment_name
+
+    name: str = args.experiment
+    directory = _run_directory("train", name)
+    mirror_dir = explicit_mirror
+    run_id = f"{mode}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
+    archive: Path | None = None
+    ctx = resolve_storage_backends(args.storage, getattr(args, "dashboard_storage", None))
+    storage = ctx.storage
+    remote = ctx.archive_remote
+
+    if storage is not None:
+        name = validate_experiment_name(name)
+        if mirror_dir is not None:
+            raise ValueError("--storage already provides a checkpoint store")
+        directory = directory.with_name(f"{name}-{run_id}")
+        if not storage.is_remote:
+            assert ctx.local_root is not None
+            base = ctx.local_root / name
+            mirror_dir = base / "checkpoints"
+            archive = base / "runs" / run_id
+
+    store: Path | None = None if remote is not None else (mirror_dir or directory / "checkpoints")
+    return _ExperimentRunContext(
+        name=name,
+        directory=directory,
+        run_id=run_id,
+        storage=storage,
+        remote=remote,
+        dashboard_remote=ctx.dashboard_remote,
+        local_root=ctx.local_root,
+        mirror_dir=mirror_dir,
+        archive=archive,
+        store=store,
+    )
+
+
+@contextmanager
+def _training_event_sink(
+    publisher: DashboardPublisher | None,
+) -> Generator[Callable[[JSONValue], None]]:
+    from autospire.training.console import TrainingConsole
+
+    json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
+    send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
+    with TrainingConsole() as console:
+        def report(event: JSONValue) -> None:
+            console.handle(event)
+            if isinstance(event, dict):
+                kind = event.get("type")
+                if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
+                    send(event)
+                if publisher is not None:
+                    publisher.notify_event(event)
+
+        yield report
+
+
+@contextmanager
+def _experiment_session(
+    run_ctx: _ExperimentRunContext,
+    *,
+    mode: str,
+    training_fields: Callable[[], JSONObject],
+    restored: CheckpointMetadata | None = None,
+    sync_training: bool = False,
+    wrap_local_mirror: bool = False,
+    dashboard_every_rounds: int,
+    seed_existing: bool,
+    fallback_label: str,
+    note_in_version: str | None = None,
+) -> Generator[tuple[Path | CheckpointMirror | None, DashboardPublisher | None]]:
+    from autospire.storage_watch import archive_run_to_remote
+    from autospire.training.checkpoint_store import CheckpointStore, S3CheckpointStore
+    from autospire.training.dashboard_publish import DashboardPublisher
+
+    version: dict[str, Any] = {
+        "commit": os.environ.get("AUTOSPIRE_REVISION"),
+        "mode": mode,
+        "run": run_ctx.name,
+        "run_id": run_ctx.run_id,
+        **({"note": note_in_version} if note_in_version is not None else {}),
+    }
+    mirror: Path | CheckpointMirror | None
+    if run_ctx.remote is not None:
+        fields = training_fields()
+        run_ctx.directory.mkdir(parents=True, exist_ok=True)
+        (run_ctx.directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+        if restored is not None or sync_training:
+            mirror = S3CheckpointStore(
+                run_ctx.remote, run_ctx.name, fields, restored=restored, sync_training=sync_training,
+            )
+        else:
+            mirror = S3CheckpointStore(run_ctx.remote, run_ctx.name, fields)
+    else:
+        if run_ctx.archive is not None:
+            run_ctx.archive.mkdir(parents=True)
+            (run_ctx.archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
+        if run_ctx.mirror_dir is not None and (wrap_local_mirror or sync_training):
+            fields = training_fields()
+            mirror = (
+                CheckpointStore(run_ctx.mirror_dir, run_ctx.directory, fields, sync_training=sync_training)
+                if sync_training
+                else CheckpointStore(run_ctx.mirror_dir, run_ctx.directory, fields)
+            )
+        else:
+            mirror = run_ctx.mirror_dir
+            if run_ctx.archive is None and note_in_version is not None:
+                run_ctx.directory.mkdir(parents=True, exist_ok=True)
+                (run_ctx.directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+
+    publisher: DashboardPublisher | None = None
+    if run_ctx.dashboard_remote is not None:
+        run_ctx.directory.mkdir(parents=True, exist_ok=True)
+        exp_label = (
+            run_ctx.name
+            if (run_ctx.remote is not None or run_ctx.storage is not None)
+            else (Path(run_ctx.name).name or fallback_label)
+        )
+        display_path = None if run_ctx.remote is not None else str(run_ctx.archive or run_ctx.directory)
+        publisher = DashboardPublisher(
+            run_ctx.dashboard_remote, exp_label, run_ctx.run_id, run_ctx.directory,
+            display_path=display_path,
+            every_rounds=dashboard_every_rounds,
+            seed_existing=seed_existing,
+        )
+        publisher.start()
+
+    try:
+        yield mirror, publisher
+    finally:
+        if publisher is not None:
+            publisher.close()
+        if run_ctx.remote is not None:
+            archive_run_to_remote(run_ctx.remote, run_ctx.name, run_ctx.run_id, run_ctx.directory)
+        elif run_ctx.archive is not None:
+            for filename in ("events.jsonl", "gpu-summary.json"):
+                if (run_ctx.directory / filename).is_file():
+                    shutil.copyfile(run_ctx.directory / filename, run_ctx.archive / filename)
 
 
 def _restore(
@@ -69,21 +253,9 @@ def _train(
     commit: str | None = None,
     adjustment_note: str | None = None,
 ) -> None:
-    from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
 
-    json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-    send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
-    with TrainingConsole() as console:
-        def report(event: JSONValue) -> None:
-            console.handle(event)
-            if isinstance(event, dict):
-                kind = event.get("type")
-                if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
-                    send(event)
-                if publisher is not None:
-                    publisher.notify_event(event)
-
+    with _training_event_sink(publisher) as report:
         extra: dict[str, Any] = {}
         if init_from is not None:
             extra["init_from"] = init_from
@@ -102,61 +274,37 @@ def _train(
 
 def _experiment(args: argparse.Namespace) -> None:
     from autospire.config import read_config
-    from autospire.storage import archive_run_to_remote, validate_experiment_name
-    from autospire.training.checkpoint import ExperimentLock
     from autospire.training.checkpoint_store import (
-        CheckpointStore,
-        S3CheckpointStore,
         latest_complete_checkpoint,
         open_readonly_checkpoint,
-        remote_experiment_exists,
     )
-    from autospire.training.dashboard_publish import DashboardPublisher
 
-    name: str = args.experiment
-    directory = _run_directory("train", name)
-    mirror: Path | None = args.checkpoint_store
-    run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
-    archive: Path | None = None
-    ctx = resolve_storage_backends(args.storage, getattr(args, "dashboard_storage", None))
-    storage = ctx.storage
-    remote = ctx.archive_remote
-
-    if storage is not None:
-        name = validate_experiment_name(name)
-        if mirror is not None:
-            raise ValueError("--storage already provides a checkpoint store")
-        directory = directory.with_name(f"{name}-{run_id}")
-        if not storage.is_remote:
-            assert ctx.local_root is not None
-            base = ctx.local_root / name
-            mirror = base / "checkpoints"
-            archive = base / "runs" / run_id
+    run_ctx = _resolve_run_context(args, mode=args.command, explicit_mirror=args.checkpoint_store)
 
     if args.command == "eval":
         from autospire.training.evaluate import evaluate_checkpoint
 
         # Panel writers use local hard links and directory fsync. Publish ordinary
         # files to mounted storage only once the evaluation is complete.
-        output = args.output or (directory if storage else directory / "eval" / run_id)
-        remote_output = f"experiments/{name}/eval/{run_id}"
+        output = args.output or (run_ctx.directory if run_ctx.storage else run_ctx.directory / "eval" / run_ctx.run_id)
+        remote_output = f"experiments/{run_ctx.name}/eval/{run_ctx.run_id}"
         with ExitStack() as cleanup:
-            if remote is not None:
-                restored_dir = directory.with_name(f"{directory.name}-ckpt")
-                source = _restore(remote, name, restored_dir, purpose="eval")
+            if run_ctx.remote is not None:
+                restored_dir = run_ctx.directory.with_name(f"{run_ctx.directory.name}-ckpt")
+                source = _restore(run_ctx.remote, run_ctx.name, restored_dir, purpose="eval")
                 cleanup.callback(shutil.rmtree, restored_dir)
-                print(f"Evaluation: {remote.target(remote_output)}", file=sys.stderr)
+                print(f"Evaluation: {run_ctx.remote.target(remote_output)}", file=sys.stderr)
             else:
-                source = mirror or directory / "checkpoints"
-                print(f"Evaluation: {archive or output}", file=sys.stderr)
+                source = run_ctx.mirror_dir or run_ctx.directory / "checkpoints"
+                print(f"Evaluation: {run_ctx.archive or output}", file=sys.stderr)
             asyncio.run(evaluate_checkpoint(
                 source, output, characters=args.character, ascension=args.ascension,
                 seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
             ))
-            if remote is not None:
-                remote.upload_dir(output, remote_output)
-            elif archive:
-                shutil.copytree(output, archive, copy_function=shutil.copyfile)
+            if run_ctx.remote is not None:
+                run_ctx.remote.upload_dir(output, remote_output)
+            elif run_ctx.archive:
+                shutil.copytree(output, run_ctx.archive, copy_function=shutil.copyfile)
         return
 
     raw_dash = getattr(args, "dashboard_every_rounds", None)
@@ -177,32 +325,20 @@ def _experiment(args: argparse.Namespace) -> None:
         raise ValueError("--checkpoint-archive-every-rounds must be >= 0")
 
     metadata: CheckpointMetadata | None = None
-    store: Path | None = None if remote is not None else (mirror or directory / "checkpoints")
-    # Separate working directories may still refer to the same persistent store.
-    if remote is not None:
-        lock_key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
-    else:
-        assert store is not None
-        lock_key = sha256(os.fsencode(store.resolve())).hexdigest()
-    lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
-
     with ExitStack() as stack:
-        stack.enter_context(lock)
+        stack.enter_context(run_ctx.experiment_lock())
         init_from_metadata: CheckpointMetadata | None = None
         init_from_source: str | None = None
         if args.command == "train":
-            already_exists = (
-                remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
-            )
-            if already_exists or (directory / "checkpoints").exists():
-                raise ValueError(f"Experiment already exists. Use resume {name} or choose a new name.")
+            if run_ctx.already_exists():
+                raise ValueError(f"Experiment already exists. Use resume {run_ctx.name} or choose a new name.")
             paths = preset_paths(args.config, model=args.model, training=args.training)
             model, training = paths["model"], paths["training"]
             raw_init_from = getattr(args, "init_from", None)
             if raw_init_from is not None:
                 init_from_source = str(raw_init_from)
                 init_from_metadata = stack.enter_context(open_readonly_checkpoint(
-                    init_from_source, remote=remote, local_root=ctx.local_root,
+                    init_from_source, remote=run_ctx.remote, local_root=run_ctx.local_root,
                 ))
             raw_critic_warmup = getattr(args, "critic_warmup_rounds", None)
             if raw_critic_warmup is not None or (raw_init_from is not None and training.is_file()):
@@ -215,26 +351,26 @@ def _experiment(args: argparse.Namespace) -> None:
                 elif "criticWarmupRounds" not in training_data:
                     training_data["criticWarmupRounds"] = 8
                 TrainingConfig.from_json(training_data)
-                directory.mkdir(parents=True, exist_ok=True)
-                training = directory / "training.json"
+                run_ctx.directory.mkdir(parents=True, exist_ok=True)
+                training = run_ctx.directory / "training.json"
                 write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
-        elif remote is not None or mirror is not None:
-            if directory.exists():
-                directory = directory.with_name(f"{directory.name}-{run_id}")
-            if remote is not None:
-                restored = _restore(remote, name, directory)
+        elif run_ctx.remote is not None or run_ctx.mirror_dir is not None:
+            if run_ctx.directory.exists():
+                run_ctx.directory = run_ctx.directory.with_name(f"{run_ctx.directory.name}-{run_ctx.run_id}")
+            if run_ctx.remote is not None:
+                restored = _restore(run_ctx.remote, run_ctx.name, run_ctx.directory)
             else:
-                assert store is not None
-                restored = _restore(store, name, directory)
+                assert run_ctx.store is not None
+                restored = _restore(run_ctx.store, run_ctx.name, run_ctx.directory)
             model, training, metadata = restored.model_path, restored.training_path, restored.metadata
         else:
-            assert store is not None
-            metadata = latest_complete_checkpoint(store)
-            model, training = store / "model.json", store / "training.json"
+            assert run_ctx.store is not None
+            metadata = latest_complete_checkpoint(run_ctx.store)
+            model, training = run_ctx.store / "model.json", run_ctx.store / "training.json"
 
         if args.command == "resume" and metadata is not None and metadata.experiment_kind == "bootstrap":
             raise ValueError(
-                f"Cannot resume bootstrap experiment '{name}'. "
+                f"Cannot resume bootstrap experiment '{run_ctx.name}'. "
                 "Start RL from this checkpoint with `autospire train <new-experiment> --init-from <source>`."
             )
 
@@ -255,66 +391,34 @@ def _experiment(args: argparse.Namespace) -> None:
                 raise ValueError(
                     f"Target rounds ({validated.rounds}) must be greater than completed rounds ({completed})"
                 )
-            directory.mkdir(parents=True, exist_ok=True)
-            training = directory / "training.json"
+            run_ctx.directory.mkdir(parents=True, exist_ok=True)
+            training = run_ctx.directory / "training.json"
             write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
             sync_training = True
 
-        version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
-        if remote is not None:
-            training_fields = read_config(training)
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            train_mirror: Path | CheckpointMirror | None = S3CheckpointStore(
-                remote, name, training_fields, restored=metadata, sync_training=sync_training,
-            )
-        else:
-            if archive:
-                archive.mkdir(parents=True)
-                (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            if mirror is not None and sync_training:
-                training_fields = read_config(training)
-                train_mirror = CheckpointStore(
-                    mirror, directory, training_fields, sync_training=sync_training,
-                )
-            else:
-                train_mirror = mirror
-
-        publisher: DashboardPublisher | None = None
-        if ctx.dashboard_remote is not None:
-            directory.mkdir(parents=True, exist_ok=True)
-            exp_label = name if (remote is not None or storage is not None) else (Path(name).name or "train")
-            display_path = None if remote is not None else str(archive or directory)
-            publisher = DashboardPublisher(
-                ctx.dashboard_remote, exp_label, run_id, directory,
-                display_path=display_path,
-                every_rounds=dashboard_every_rounds,
-                seed_existing=(args.command == "resume"),
-            )
-            publisher.start()
         raw_note = getattr(args, "note", None)
         adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
         raw_init_asc = getattr(args, "init_curriculum_ascension", None) if args.command == "train" else None
-        try:
+        with _experiment_session(
+            run_ctx,
+            mode=args.command,
+            training_fields=lambda: read_config(training),
+            restored=metadata,
+            sync_training=sync_training,
+            dashboard_every_rounds=dashboard_every_rounds,
+            seed_existing=(args.command == "resume"),
+            fallback_label="train",
+        ) as (train_mirror, publisher):
             _train(
-                model, training, directory, train_mirror, args.debug_validation,
+                model, training, run_ctx.directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata,
                 init_from=init_from_metadata, init_from_source=init_from_source,
                 init_curriculum_ascension=raw_init_asc,
                 checkpoint_every_rounds=checkpoint_every_rounds,
                 checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
-                run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
+                run_id=run_ctx.run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
                 adjustment_note=adjustment_note,
             )
-        finally:
-            if publisher is not None:
-                publisher.close()
-            if remote is not None:
-                archive_run_to_remote(remote, name, run_id, directory)
-            elif archive:
-                for filename in ("events.jsonl", "gpu-summary.json"):
-                    if (directory / filename).is_file():
-                        shutil.copyfile(directory / filename, archive / filename)
 
 
 def _run_export_bootstrap(args: argparse.Namespace) -> int:
@@ -385,43 +489,9 @@ def _run_export_bootstrap(args: argparse.Namespace) -> int:
 
 def _bootstrap(args: argparse.Namespace) -> None:
     from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
-    from autospire.storage import archive_run_to_remote, validate_experiment_name
     from autospire.training.bootstrap import BootstrapConfig, bootstrap_online, initial_curriculum_state
-    from autospire.training.checkpoint import ExperimentLock
-    from autospire.training.checkpoint_store import (
-        CheckpointStore,
-        S3CheckpointStore,
-        remote_experiment_exists,
-    )
-    from autospire.training.console import TrainingConsole
-    from autospire.training.dashboard_publish import DashboardPublisher
 
-    name: str = args.experiment
-    directory = _run_directory("train", name)
-    run_id = f"bootstrap-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
-    archive: Path | None = None
-    mirror_dir: Path | None = None
-    ctx = resolve_storage_backends(args.storage, getattr(args, "dashboard_storage", None))
-    storage = ctx.storage
-    remote = ctx.archive_remote
-
-    if storage is not None:
-        name = validate_experiment_name(name)
-        directory = directory.with_name(f"{name}-{run_id}")
-        if not storage.is_remote:
-            assert ctx.local_root is not None
-            base = ctx.local_root / name
-            mirror_dir = base / "checkpoints"
-            archive = base / "runs" / run_id
-
-    store: Path | None = None if remote is not None else (mirror_dir or directory / "checkpoints")
-    if remote is not None:
-        lock_key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
-    else:
-        assert store is not None
-        lock_key = sha256(os.fsencode(store.resolve())).hexdigest()
-    lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
-
+    run_ctx = _resolve_run_context(args, mode="bootstrap")
     config = BootstrapConfig(
         epochs=args.epochs,
         learning_rate=args.lr,
@@ -438,81 +508,34 @@ def _bootstrap(args: argparse.Namespace) -> None:
     raw_note = getattr(args, "note", None)
     adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
 
-    with lock:
-        already_exists = (
-            remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
-        )
-        if already_exists or (directory / "checkpoints").exists():
-            raise ValueError(f"Experiment already exists: {name}. Choose a new name.")
-
-        version: dict[str, Any] = {
-            "commit": os.environ.get("AUTOSPIRE_REVISION"),
-            "mode": "bootstrap",
-            "run": name,
-            "run_id": run_id,
-            **({"note": adjustment_note} if adjustment_note is not None else {}),
-        }
-        checkpoint_mirror: CheckpointMirror | None = None
-        if remote is not None:
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            checkpoint_mirror = S3CheckpointStore(remote, name, config.to_json())
-        else:
-            if archive is not None:
-                archive.mkdir(parents=True)
-                (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            if mirror_dir is not None:
-                checkpoint_mirror = CheckpointStore(mirror_dir, directory, config.to_json())
-            elif adjustment_note is not None:
-                directory.mkdir(parents=True, exist_ok=True)
-                (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-
-        publisher: DashboardPublisher | None = None
-        if ctx.dashboard_remote is not None:
-            directory.mkdir(parents=True, exist_ok=True)
-            exp_label = name if (remote is not None or storage is not None) else (Path(name).name or "bootstrap")
-            display_path = None if remote is not None else str(archive or directory)
-            publisher = DashboardPublisher(
-                ctx.dashboard_remote, exp_label, run_id, directory,
-                display_path=display_path,
-                every_rounds=1,
+    with run_ctx.experiment_lock():
+        if run_ctx.already_exists():
+            raise ValueError(f"Experiment already exists: {run_ctx.name}. Choose a new name.")
+        with (
+            _experiment_session(
+                run_ctx,
+                mode="bootstrap",
+                training_fields=config.to_json,
+                wrap_local_mirror=True,
+                dashboard_every_rounds=1,
                 seed_existing=False,
+                fallback_label="bootstrap",
+                note_in_version=adjustment_note,
+            ) as (checkpoint_mirror, publisher),
+            _training_event_sink(publisher) as report,
+        ):
+            assert not isinstance(checkpoint_mirror, Path)
+            bootstrap_online(
+                args.model,
+                args.dataset,
+                run_ctx.directory,
+                config=config,
+                emit=report,
+                s3_store=run_ctx.remote,
+                checkpoint_mirror=checkpoint_mirror,
+                curriculum_state=curriculum_state,
+                debug_validation=args.debug_validation,
             )
-            publisher.start()
-
-        json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-        send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
-        try:
-            with TrainingConsole() as console:
-                def report(event: JSONValue) -> None:
-                    console.handle(event)
-                    if isinstance(event, dict):
-                        kind = event.get("type")
-                        if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
-                            send(event)
-                        if publisher is not None:
-                            publisher.notify_event(event)
-
-                bootstrap_online(
-                    args.model,
-                    args.dataset,
-                    directory,
-                    config=config,
-                    emit=report,
-                    s3_store=remote,
-                    checkpoint_mirror=checkpoint_mirror,
-                    curriculum_state=curriculum_state,
-                    debug_validation=args.debug_validation,
-                )
-        finally:
-            if publisher is not None:
-                publisher.close()
-            if remote is not None:
-                archive_run_to_remote(remote, name, run_id, directory)
-            elif archive is not None:
-                for filename in ("events.jsonl", "gpu-summary.json"):
-                    if (directory / filename).is_file():
-                        shutil.copyfile(directory / filename, archive / filename)
 
 
 def _run_bootstrap(args: argparse.Namespace) -> int:

@@ -14,21 +14,25 @@ from typing import Literal
 
 from autospire.json_types import JSONObject, _sync_directory, load_json, write_json
 from autospire.storage import (
-    _CHECKPOINT_FILES_SET,
-    _ROUND_DIR_RE,
     S3Backend,
     StorageError,
     run_batch,
     validate_experiment_name,
 )
 from autospire.training.checkpoint import (
+    CHECKPOINT_FILES,
+    CHECKPOINT_FILES_SET,
     MANIFEST_NAME,
     OPTIMIZER_NAME,
+    READONLY_FILES_SET,
+    ROUND_DIR_RE,
     WEIGHTS_NAME,
     ArchiveStatus,
     CheckpointError,
     CheckpointMetadata,
     classify_checkpoint_archive,
+    commit_staged_into_incomplete,
+    inspect_checkpoint_round,
     inspect_checkpoint_rounds,
     parse_checkpoint_metadata,
     publish_progress,
@@ -39,8 +43,6 @@ from autospire.training.checkpoint import (
     verify_checkpoint_progress_update,
 )
 
-_CHECKPOINT_FILES = (WEIGHTS_NAME, OPTIMIZER_NAME, MANIFEST_NAME)
-_READONLY_FILES_SET = frozenset({WEIGHTS_NAME, MANIFEST_NAME})
 _COPY_BLOCK = 1024 * 1024
 
 
@@ -51,7 +53,7 @@ def _remote_checkpoint_prefix(experiment: str) -> str:
 def _remote_round_numbers(backend: S3Backend, prefix: str) -> list[int]:
     rounds: list[int] = []
     for name in backend.list_prefixes(prefix):
-        match = _ROUND_DIR_RE.fullmatch(name)
+        match = ROUND_DIR_RE.fullmatch(name)
         if match:
             rounds.append(int(match.group(1)))
     return sorted(rounds, reverse=True)
@@ -105,35 +107,8 @@ def _copy_durable(source: Path, destination: Path) -> None:
 
 
 def _copy_round(source: Path, destination: Path) -> None:
-    for name in _CHECKPOINT_FILES:
+    for name in CHECKPOINT_FILES:
         _copy_durable(source / name, destination / name)
-
-
-def _incomplete_round(directory: Path) -> bool:
-    if not directory.is_dir(follow_symlinks=False):
-        raise CheckpointError(f"Checkpoint is not a directory: {directory}")
-    members = [entry for entry in directory.iterdir() if entry.name in _CHECKPOINT_FILES_SET]
-    for entry in members:
-        if not entry.is_file(follow_symlinks=False):
-            raise CheckpointError(f"Checkpoint entry is not a regular file: {entry}")
-    return len(members) != len(_CHECKPOINT_FILES)
-
-
-def _repair_round(source: Path, destination: Path) -> None:
-    """Stage the whole copy before replacing only checkpoint files in an incomplete directory."""
-    with tempfile.TemporaryDirectory(prefix=".checkpoint-repair-", dir=destination.parent) as temporary:
-        stage = Path(temporary)
-        _copy_round(source, stage)
-        _sync_directory(stage)
-        # Retire any stale commit marker before a missing tensor can make the round discoverable.
-        manifest = destination / MANIFEST_NAME
-        manifest.unlink(missing_ok=True)
-        _sync_directory(destination)
-        for name in (WEIGHTS_NAME, OPTIMIZER_NAME):
-            os.replace(stage / name, destination / name)
-        _sync_directory(destination)
-        os.replace(stage / MANIFEST_NAME, manifest)
-        _sync_directory(destination)
 
 
 def save_configuration(directory: Path, model: JSONObject, training: JSONObject) -> None:
@@ -209,24 +184,38 @@ class CheckpointStore:
         if not os.path.lexists(destination):
             with stage_checkpoint(destination) as stage:
                 _copy_round(checkpoint.directory, stage)
-        elif _incomplete_round(destination):
-            archive_status, archive_error, archive_errno = classify_checkpoint_archive(
-                self.directory, checkpoint.completed_rounds,
-            )
-            if archive_status == "unknown":
-                if archive_errno is not None:
-                    raise OSError(
-                        archive_errno,
-                        archive_error or f"Could not inspect incomplete checkpoint round-{checkpoint.completed_rounds}",
-                    )
-                raise CheckpointError(
-                    f"Refusing to overwrite incomplete checkpoint with unreadable manifest: "
-                    f"{destination} ({archive_error})"
-                )
-            _repair_round(checkpoint.directory, destination)
         else:
-            previous = read_checkpoint_metadata(self.directory, checkpoint.completed_rounds)
-            publish_progress(previous, checkpoint)
+            inspection = inspect_checkpoint_round(self.directory, checkpoint.completed_rounds)
+            if inspection.status == "read_error":
+                if inspection.errno is not None:
+                    raise OSError(
+                        inspection.errno,
+                        inspection.error or f"Could not read checkpoint round-{checkpoint.completed_rounds}",
+                    )
+                raise OSError(inspection.error or f"Could not read checkpoint round-{checkpoint.completed_rounds}")
+            if inspection.status == "corrupt":
+                raise CheckpointError(inspection.error or f"Corrupt checkpoint directory: {destination}")
+            if inspection.status == "incomplete":
+                archive_status, archive_error, archive_errno = classify_checkpoint_archive(
+                    self.directory, checkpoint.completed_rounds,
+                )
+                if archive_status == "unknown":
+                    if archive_errno is not None:
+                        raise OSError(
+                            archive_errno,
+                            archive_error or f"Could not inspect incomplete checkpoint round-{checkpoint.completed_rounds}",
+                        )
+                    raise CheckpointError(
+                        f"Refusing to overwrite incomplete checkpoint with unreadable manifest: "
+                        f"{destination} ({archive_error})"
+                    )
+                with tempfile.TemporaryDirectory(prefix=".checkpoint-repair-", dir=destination.parent) as temporary:
+                    stage = Path(temporary)
+                    _copy_round(checkpoint.directory, stage)
+                    commit_staged_into_incomplete(destination, stage)
+            else:
+                assert inspection.metadata is not None
+                publish_progress(inspection.metadata, checkpoint)
         if self._sync_training:
             write_json(self.directory / "training.json", self.training, durable=True, overwrite=True, sort_keys=True)
             self._sync_training = False
@@ -311,7 +300,7 @@ class S3CheckpointStore:
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
         files = _remote_round_files(self.backend, self.prefix, checkpoint.completed_rounds)
-        if not _CHECKPOINT_FILES_SET.issubset(files):
+        if not CHECKPOINT_FILES_SET.issubset(files):
             # A stale marker could otherwise expose replacement tensors before their new manifest commits.
             if MANIFEST_NAME in files:
                 self.backend.delete_file(f"{round_prefix}/{MANIFEST_NAME}")
@@ -386,7 +375,7 @@ class S3CheckpointStore:
             return found
 
         def is_complete(index: int) -> bool:
-            return _CHECKPOINT_FILES_SET.issubset(round_files(index))
+            return CHECKPOINT_FILES_SET.issubset(round_files(index))
 
         def archive_status(index: int) -> ArchiveStatus:
             status, reason = self._remote_archive_status(index, round_files(index))
@@ -440,7 +429,7 @@ def restore_remote_checkpoint(
     if os.path.lexists(local_dir):
         raise CheckpointError(f"Restore destination already exists: {local_dir}")
     prefix = _remote_checkpoint_prefix(experiment)
-    required = _READONLY_FILES_SET if purpose in ("weights", "play") else _CHECKPOINT_FILES_SET
+    required = READONLY_FILES_SET if purpose in ("weights", "play") else CHECKPOINT_FILES_SET
     chosen: int | None = None
     if round_number is not None:
         if type(round_number) is not int or round_number < 0:
@@ -462,7 +451,7 @@ def restore_remote_checkpoint(
         target = round_directory(stage / "checkpoints", chosen)
         target.mkdir(parents=True)
         # The manifest embeds the model configuration. Only resume needs optimizer.pt and standalone configs.
-        files = _CHECKPOINT_FILES if purpose == "resume" else (WEIGHTS_NAME, MANIFEST_NAME)
+        files = CHECKPOINT_FILES if purpose == "resume" else (WEIGHTS_NAME, MANIFEST_NAME)
         downloads = [(f"{prefix}/round-{chosen}/{name}", target / name) for name in files]
         if purpose == "resume":
             downloads.append((f"{prefix}/model.json", stage / "model.json"))
@@ -498,7 +487,7 @@ def _resolve_local_readonly_checkpoint(path: Path) -> CheckpointMetadata:
     """Resolve a local round-N/, checkpoints/, or experiment directory without reading optimizer.pt."""
     if not path.is_dir():
         raise CheckpointError(f"Checkpoint source directory does not exist: {path}")
-    match = _ROUND_DIR_RE.fullmatch(path.name)
+    match = ROUND_DIR_RE.fullmatch(path.name)
     if match is not None and (path / MANIFEST_NAME).is_file(follow_symlinks=False):
         return _read_local_weights_round(path, int(match.group(1)))
     checkpoints_dir = path / "checkpoints" if (path / "checkpoints").is_dir() else path
@@ -513,9 +502,9 @@ def _parse_experiment_source(source: str) -> tuple[str, int | None]:
     parts = [part for part in source.strip().strip("/").split("/") if part]
     if len(parts) == 1:
         return validate_experiment_name(parts[0]), None
-    if len(parts) == 2 and (match := _ROUND_DIR_RE.fullmatch(parts[1])) is not None:
+    if len(parts) == 2 and (match := ROUND_DIR_RE.fullmatch(parts[1])) is not None:
         return validate_experiment_name(parts[0]), int(match.group(1))
-    if len(parts) == 3 and parts[1] == "checkpoints" and (match := _ROUND_DIR_RE.fullmatch(parts[2])) is not None:
+    if len(parts) == 3 and parts[1] == "checkpoints" and (match := ROUND_DIR_RE.fullmatch(parts[2])) is not None:
         return validate_experiment_name(parts[0]), int(match.group(1))
     raise CheckpointError(
         f"Invalid checkpoint experiment source {source!r}: expected local path, <experiment>, or <experiment>/round-N"
@@ -540,7 +529,7 @@ def open_readonly_checkpoint(
         yield _resolve_local_readonly_checkpoint(candidate)
         return
     # Also handle `<exp>/round-N` when checkpoints live under `<exp>/checkpoints/round-N`.
-    if (match := _ROUND_DIR_RE.fullmatch(candidate.name)) is not None:
+    if (match := ROUND_DIR_RE.fullmatch(candidate.name)) is not None:
         nested = candidate.parent / "checkpoints" / candidate.name
         if nested.is_dir():
             yield _read_local_weights_round(nested, int(match.group(1)))

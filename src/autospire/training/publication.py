@@ -14,7 +14,13 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 
-from autospire.training._support import Emit, PolicyVersion, _cpu_snapshot, _training_optimizer_state
+from autospire.training._support import (
+    Emit,
+    PolicyVersion,
+    _cpu_snapshot,
+    _training_optimizer_state,
+    require_finite_tensors,
+)
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.checkpoint import (
     CheckpointError,
@@ -203,8 +209,6 @@ class CheckpointPublisher:
         self, state: TrainingState, *, training_configuration: JSONObject | None = None,
     ) -> _CheckpointSnapshot:
         """Clone model and optimizer tensors onto CPU on their owning learner thread and verify finiteness."""
-        import torch
-
         version = state.version
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
@@ -213,16 +217,11 @@ class CheckpointPublisher:
         )
         weights = _cpu_snapshot(self.model.state_dict())
         optimizer_state = _training_optimizer_state(self.model, self.optimizer)
-        for group_name, tensors in (("model weights", weights), ("optimizer state", optimizer_state)):
-            for key, tensor in tensors.items():
-                if (
-                    tensor.numel()
-                    and (tensor.is_floating_point() or tensor.is_complex())
-                    and not bool(torch.isfinite(tensor).all().item())
-                ):
-                    raise CheckpointError(
-                        f"Nonfinite tensor in {group_name} ({key}) before checkpoint publication",
-                    )
+        require_finite_tensors(
+            (("model weights", weights), ("optimizer state", optimizer_state)),
+            error_type=CheckpointError,
+            context="before checkpoint publication",
+        )
         return _CheckpointSnapshot(
             completed_rounds=completed,
             online_policy_id=version.policy_id,

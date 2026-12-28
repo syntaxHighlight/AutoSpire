@@ -48,7 +48,7 @@ from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend
-from autospire.torch_model.action_head import _root_segment_log_softmax, score_packed_actions
+from autospire.torch_model.action_head import _root_segment_log_softmax
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.training._support import (
@@ -56,22 +56,21 @@ from autospire.training._support import (
     _configure_memory,
     _cpu_snapshot,
     _training_optimizer_state,
+    forward_packed_batch,
     materialize,
+    require_finite_tensors,
 )
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     ExperimentLock,
-    load_checkpoint_weights,
-    remap_checkpoint_vocabulary,
+    load_model_weights_with_vocab_migration,
     save_checkpoint,
     verify_checkpoint_compatibility,
-    verify_checkpoint_tensors,
 )
 from autospire.training.online_runtime import _write_model_graph_preview
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.publication import CheckpointMirror
 from autospire.training.rloo_update import GradientStepStats, _zero_all_grads, commit_gradient_step
-from kernels.actor import use_scene_kernels
 from kernels.torch_device import default_device, to_device
 
 _CANONICAL_CHARACTERS = {normalize_character_name(n): n for n in DEFAULT_CHARACTER_EXPERT_CHARACTERS}
@@ -262,63 +261,6 @@ def _replay_shard_frames(
     return steps, critic_inputs, dual_boss
 
 
-def _forward_packed_batch(
-    model: RecipePolicy, batch: PreparedTrainingBatch, *, critic_trunk_grad_scale: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    device = model.device
-    assert (
-        batch.scene is not None and batch.plan is not None and batch.entities is not None
-        and batch.actions is not None and batch.critic is not None
-        and batch.policy_scene_kinds is not None
-    )
-    uploaded = (
-        batch.uploaded if batch.uploaded is not None else (None if batch.transfer is None else batch.transfer.bind(device))
-    )
-    if device.type == "cuda" and torch.is_grad_enabled():
-        if model.entities.compute_dtype != torch.bfloat16:
-            raise RuntimeError(
-                f"CUDA training requires bfloat16 compute precision, got {model.entities.compute_dtype}",
-            )
-        if not use_scene_kernels(device):
-            raise RuntimeError("CUDA training requires fused Triton scene kernels")
-        if uploaded is None:
-            raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
-    entities = model.entities.encode_prepared(batch.entities, uploaded)
-    encoded_entities, cold_tokens, _ = model.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
-    pack = model._gather_scene(
-        batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention, pad=False, scene_slices=batch.scene_slices,
-    )
-    packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
-    scores = score_packed_actions(
-        model.action_head,
-        batch.actions,
-        device=device,
-        compute_dtype=model.entities.compute_dtype,
-        final_norm=model.scene.final_norm,
-        operation_embeddings=model.operation_embeddings,
-        role_embeddings=model.role_embeddings,
-        scalar_weight=model.scalar_weight,
-        position_weight=model.position_weight,
-        packed_keys=encoded_entities,
-        packed_output=packed_output,
-        compute_entropy=False,
-        uploaded=uploaded,
-        scene_kinds=batch.policy_scene_kinds,
-    )
-    owners = (
-        uploaded[batch.actions.root_owners] if uploaded is not None
-        else to_device(batch.actions.root_owners, device, dtype=torch.long)
-    )
-    critic_inputs = model._bind_critic_inputs(
-        batch.critic,
-        scores.context,
-        trunk_grad_scale=critic_trunk_grad_scale,
-        pre_normalized=True,
-        uploaded=uploaded if batch.critic.transfer is None else None,
-    )
-    return scores.log_probs, owners, model._critic_from_prepared(critic_inputs)
-
-
 def _phase_weights(combat_count: int, between_count: int, combat_share: float) -> tuple[float, float]:
     if combat_count > 0 and between_count > 0:
         return combat_share / combat_count, (1.0 - combat_share) / between_count
@@ -423,8 +365,12 @@ def _train_update_batch(
                     policy_scales=policy_scales, head_scales=head_scales,
                 ))
                 next_mb += 1
-            student_logp, owners, critic_logits = _forward_packed_batch(
-                model, mb.batch, critic_trunk_grad_scale=config.critic_trunk_grad_scale,
+            forwarded = forward_packed_batch(
+                model, mb.batch, critic_trunk_grad_scale=config.critic_trunk_grad_scale, include_owners=True,
+            )
+            assert forwarded.root_owners is not None
+            student_logp, owners, critic_logits = (
+                forwarded.log_probs, forwarded.root_owners, forwarded.critic_logits,
             )
             t_logp = _root_segment_log_softmax(to_device(mb.teacher_logp, device), owners, mb.size)
             t_prob = torch.exp(t_logp)
@@ -476,18 +422,16 @@ def _init_student_model(
     )
     if init_from is not None:
         verify_checkpoint_compatibility(init_from, model_configuration=model_config.to_json(), vocabulary=checkpoint_vocabulary)
-        weights = load_checkpoint_weights(init_from)
-        if (
-            init_from.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
-            or init_from.vocabulary.get("tableSize") != vocabulary.table_size
-            or init_from.vocabulary.get("criticMoveVocabularyID") != move_id
-            or init_from.vocabulary.get("criticMoveCount") != critic_move_count
-        ):
-            weights, _, _ = remap_checkpoint_vocabulary(
-                weights, None, old_vocabulary=init_from.vocabulary, new_symbols=vocabulary_symbols(vocabulary.message),
-                new_moves=vocabulary.message.moves, new_move_id=move_id, expected_weights=model.state_dict(),
-            )
-        verify_checkpoint_tensors(weights, model.state_dict())
+        weights, _, _ = load_model_weights_with_vocab_migration(
+            init_from,
+            model.state_dict(),
+            vocabulary_id=vocabulary.message.vocabulary_id,
+            table_size=vocabulary.table_size,
+            new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+            move_id=move_id,
+            critic_move_count=critic_move_count,
+            new_moves=vocabulary.message.moves,
+        )
         model.load_weights(weights)
     model.train()
     model.refresh_training_weights()
@@ -689,14 +633,11 @@ def bootstrap_online(
         checkpoints.mkdir(parents=True, exist_ok=True)
         weights = _cpu_snapshot(model.state_dict())
         optimizer_state = _training_optimizer_state(model, optimizer)
-        for group_name, tensors in (("model weights", weights), ("optimizer state", optimizer_state)):
-            for key, tensor in tensors.items():
-                if (
-                    tensor.numel()
-                    and (tensor.is_floating_point() or tensor.is_complex())
-                    and not bool(torch.isfinite(tensor).all().item())
-                ):
-                    raise BootstrapError(f"Refusing to publish checkpoint with non-finite {group_name} ({key})")
+        require_finite_tensors(
+            (("model weights", weights), ("optimizer state", optimizer_state)),
+            error_type=BootstrapError,
+            context="before checkpoint publication",
+        )
         write_json(checkpoints / "model.json", model_configuration, durable=True, overwrite=True, sort_keys=True)
         metadata = save_checkpoint(
             checkpoints, cfg.epochs, model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,

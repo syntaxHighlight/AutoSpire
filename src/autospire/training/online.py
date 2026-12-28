@@ -220,15 +220,8 @@ async def train_configured_online(
 
             vocab_numeric_ids = numeric_symbol_ids(vocabulary.message)
 
-            def make_learner_model() -> RecipePolicy:
+            def make_model() -> RecipePolicy:
                 # Each owner starts construction with a local key graph. Sampling has per-slot keys.
-                torch.manual_seed(training_seed)
-                return recipe_policy(
-                    vocabulary.table_size, model_config, critic_move_count=critic_move_count,
-                    numeric_symbol_ids=vocab_numeric_ids,
-                )
-
-            def make_actor_model() -> RecipePolicy:
                 torch.manual_seed(training_seed)
                 return recipe_policy(
                     vocabulary.table_size, model_config, critic_move_count=critic_move_count,
@@ -239,7 +232,7 @@ async def train_configured_online(
                 return f"{learner_session}:{optimizer_updates}"
 
             model, optimizer, version = await run_learner(partial(
-                _initialize_learner_state, make_learner_model, checkpoint,
+                _initialize_learner_state, make_model, checkpoint,
                 vocabulary=vocabulary, move_id=move_id, critic_move_count=critic_move_count,
                 checkpoint_vocabulary=checkpoint_vocabulary, optimizer_config=optimizer_config,
                 policy_id=policy_id, emit=emit, init_from=init_from,
@@ -275,7 +268,7 @@ async def train_configured_online(
 
             target_width = configuration.rollout.target_batch_width
             actor_context = RecipeActor(
-                make_actor_model, width=min(target_width, concurrency), concurrency=concurrency,
+                make_model, width=min(target_width, concurrency), concurrency=concurrency,
                 wait_seconds=configuration.rollout.wait_seconds, work_limit=configuration.rollout.work_limit,
             )
 
@@ -475,7 +468,7 @@ async def train_configured_online(
 
                     groups, sources, summary, observations, precomputed = (
                         await asyncio.get_running_loop().run_in_executor(
-                            collector._host_executor, _finalize_and_plan,
+                            host_pool, _finalize_and_plan,
                         )
                     )
                     for event in events_buffer:

@@ -36,11 +36,9 @@ from autospire.training.checkpoint import (
     CheckpointMetadata,
     LoadedCheckpoint,
     load_checkpoint_tensors,
-    load_checkpoint_weights,
     load_latest_checkpoint,
-    remap_checkpoint_vocabulary,
+    load_model_weights_with_vocab_migration,
     verify_checkpoint_compatibility,
-    verify_checkpoint_tensors,
 )
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.online_outcomes import _resume_curriculum, _round_options
@@ -192,7 +190,10 @@ class _OnlineBatch:
         update_lag = current.optimizer_updates - self.behavior.optimizer_updates
         round_lag = current.completed_rounds - self.behavior.completed_rounds
         if not (0 <= update_lag <= options.ppo_epochs and 0 <= round_lag <= 1):
-            raise ValueError("Training batch exceeded configured asyncPipelineLag")
+            raise ValueError(
+                f"Training batch exceeded lag-1 pipeline bounds "
+                f"(round_lag={round_lag}, update_lag={update_lag}, ppo_epochs={options.ppo_epochs})"
+            )
         off_policy = current.optimizer_updates != self.behavior.optimizer_updates
         round_opts = _round_options(round_index, options, state.adaptive_entropy, state.adaptive_schedules)
         if not self.groups:
@@ -399,70 +400,43 @@ def _initialize_learner_state(
     init_from: CheckpointMetadata | None = None,
 ) -> tuple[RecipePolicy, Optimizer, PolicyVersion]:
     model = make_model()
+    allow_migration = "symbols" in checkpoint_vocabulary
     if checkpoint is None:
         if init_from is not None:
-            weights = load_checkpoint_weights(init_from)
-            if "symbols" in checkpoint_vocabulary and (
-                init_from.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
-                or init_from.vocabulary.get("tableSize") != vocabulary.table_size
-                or init_from.vocabulary.get("criticMoveVocabularyID") != move_id
-                or init_from.vocabulary.get("criticMoveCount") != critic_move_count
-            ):
-                weights, _, report = remap_checkpoint_vocabulary(
-                    weights,
-                    None,
-                    old_vocabulary=init_from.vocabulary,
-                    new_symbols=vocabulary_symbols(vocabulary.message),
-                    new_moves=vocabulary.message.moves,
-                    new_move_id=move_id,
-                    expected_weights=model.state_dict(),
-                )
-                if report.migrated:
-                    emit({
-                        "type": "vocabulary_migrated",
-                        "round": 0,
-                        "old_table_size": report.old_table_size,
-                        "new_table_size": report.new_table_size,
-                        "preserved": report.preserved,
-                        "added": list(report.added),
-                        "dropped": list(report.dropped),
-                    })
-            verify_checkpoint_tensors(weights, model.state_dict())
+            weights, _, _ = load_model_weights_with_vocab_migration(
+                init_from,
+                model.state_dict(),
+                vocabulary_id=vocabulary.message.vocabulary_id,
+                table_size=vocabulary.table_size,
+                new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+                move_id=move_id,
+                critic_move_count=critic_move_count,
+                new_moves=vocabulary.message.moves,
+                allow_migration=allow_migration,
+                emit=emit,
+                migration_round=0,
+            )
             model.load_weights(weights)
         optimizer = make_optimizer(model, optimizer_config)
         materialize()
         return model, optimizer, PolicyVersion(0, 0, policy_id(0))
     metadata = checkpoint.metadata
-    weights = checkpoint.weights
-    opt_state = checkpoint.optimizer_state
-    if "symbols" in checkpoint_vocabulary and (
-        metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
-        or metadata.vocabulary.get("tableSize") != vocabulary.table_size
-        or metadata.vocabulary.get("criticMoveVocabularyID") != move_id
-        or metadata.vocabulary.get("criticMoveCount") != critic_move_count
-    ):
-        weights, remapped_opt, report = remap_checkpoint_vocabulary(
-            weights,
-            opt_state,
-            old_vocabulary=metadata.vocabulary,
-            new_symbols=vocabulary_symbols(vocabulary.message),
-            new_moves=vocabulary.message.moves,
-            new_move_id=move_id,
-            expected_weights=model.state_dict(),
-        )
-        assert remapped_opt is not None
-        opt_state = remapped_opt
-        if report.migrated:
-            emit({
-                "type": "vocabulary_migrated",
-                "round": metadata.completed_rounds,
-                "old_table_size": report.old_table_size,
-                "new_table_size": report.new_table_size,
-                "preserved": report.preserved,
-                "added": list(report.added),
-                "dropped": list(report.dropped),
-            })
-    verify_checkpoint_tensors(weights, model.state_dict())
+    weights, opt_state, _ = load_model_weights_with_vocab_migration(
+        metadata,
+        model.state_dict(),
+        vocabulary_id=vocabulary.message.vocabulary_id,
+        table_size=vocabulary.table_size,
+        new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+        weights=checkpoint.weights,
+        optimizer_state=checkpoint.optimizer_state,
+        move_id=move_id,
+        critic_move_count=critic_move_count,
+        new_moves=vocabulary.message.moves,
+        allow_migration=allow_migration,
+        emit=emit,
+        migration_round=metadata.completed_rounds,
+    )
+    assert opt_state is not None
     optimizer = _optimizer(
         model, optimizer_config, opt_state, expected_updates=metadata.optimizer_updates,
     )
@@ -474,6 +448,29 @@ def _initialize_learner_state(
         metadata.online_policy_id or policy_id(metadata.optimizer_updates),
     )
     return model, optimizer, version
+
+
+def _build_fresh_curriculum_state(
+    configuration: TrainingConfig,
+    ascensions: Mapping[str, int],
+) -> CurriculumState:
+    settings = configuration.curriculum
+    assert settings is not None
+    normalized: JSONObject = {
+        "progress": {
+            character: {"ascension": ascensions[character], "evalHistory": []}
+            for character in configuration.rollout_characters
+        },
+        "observations": {character: {} for character in configuration.rollout_characters},
+    }
+    if settings.role_exploration_fraction is not None:
+        normalized["roleSampling"] = {
+            character: {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+            for character in configuration.rollout_characters
+        }
+    if settings.frontier_preview_fraction > 0:
+        normalized["previewVisits"] = dict.fromkeys(configuration.rollout_characters, 0)
+    return CurriculumState.from_json(configuration, normalized)
 
 
 def _inherit_curriculum(
@@ -490,10 +487,7 @@ def _inherit_curriculum(
         return CurriculumState.initial(configuration)
     initial_asc = configuration.engine_ascension or 0
     max_asc = settings.max_ascension
-    progress_out: JSONObject = {}
-    observations_out: JSONObject = {}
-    role_sampling_out: JSONObject = {}
-    preview_out: JSONObject = {}
+    ascensions: dict[str, int] = {}
     for character in configuration.rollout_characters:
         entry = raw_progress.get(character)
         asc = initial_asc
@@ -501,23 +495,8 @@ def _inherit_curriculum(
             raw_asc = entry.get("ascension")
             if type(raw_asc) is int:
                 asc = min(max(raw_asc, initial_asc), max_asc)
-        progress_out[character] = {"ascension": asc, "evalHistory": []}
-        observations_out[character] = {}
-        role_sampling_out[character] = {
-            "assignedGroups": 0,
-            "lastGroup": 0,
-            "decisionHistory": {},
-        }
-        preview_out[character] = 0
-    normalized: JSONObject = {
-        "progress": progress_out,
-        "observations": observations_out,
-    }
-    if settings.role_exploration_fraction is not None:
-        normalized["roleSampling"] = role_sampling_out
-    if settings.frontier_preview_fraction > 0:
-        normalized["previewVisits"] = preview_out
-    return CurriculumState.from_json(configuration, normalized)
+        ascensions[character] = asc
+    return _build_fresh_curriculum_state(configuration, ascensions)
 
 
 def _curriculum_at_ascension(
@@ -533,23 +512,10 @@ def _curriculum_at_ascension(
         raise ValueError(
             f"--init-curriculum-ascension ({ascension}) must be in [{initial_asc}, {settings.max_ascension}]"
         )
-    progress_out: JSONObject = {
-        character: {"ascension": ascension, "evalHistory": []}
-        for character in configuration.rollout_characters
-    }
-    observations_out: JSONObject = {character: {} for character in configuration.rollout_characters}
-    normalized: JSONObject = {
-        "progress": progress_out,
-        "observations": observations_out,
-    }
-    if settings.role_exploration_fraction is not None:
-        normalized["roleSampling"] = {
-            character: {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
-            for character in configuration.rollout_characters
-        }
-    if settings.frontier_preview_fraction > 0:
-        normalized["previewVisits"] = dict.fromkeys(configuration.rollout_characters, 0)
-    return CurriculumState.from_json(configuration, normalized)
+    return _build_fresh_curriculum_state(
+        configuration,
+        dict.fromkeys(configuration.rollout_characters, ascension),
+    )
 
 
 def _initial_training_state(

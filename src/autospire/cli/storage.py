@@ -16,8 +16,8 @@ def _run_storage(args: argparse.Namespace) -> int:
         remove_benchmark,
         remove_experiment,
         remove_panel_entry,
-        watch_remote_experiment,
     )
+    from autospire.storage_watch import watch_remote_experiment
 
     location = parse_storage(args.storage)
     if location is None:

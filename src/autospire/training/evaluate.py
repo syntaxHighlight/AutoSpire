@@ -23,8 +23,7 @@ from autospire.training._support import Emit, FloorStats, PolicyVersion, _config
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     _sync_directory,
-    load_checkpoint_weights,
-    remap_checkpoint_vocabulary,
+    load_model_weights_with_vocab_migration,
     validate_evaluation_counts,
     verify_checkpoint_compatibility,
 )
@@ -66,20 +65,14 @@ def load_sampling_policy(
         device=device,
         numeric_symbol_ids=numeric_symbol_ids(vocabulary),
     )
-    weights = load_checkpoint_weights(metadata)
-    if (
-        metadata.vocabulary.get("recipeVocabularyID") != vocabulary.vocabulary_id
-        or metadata.vocabulary.get("tableSize") != vocabulary.table_size
-    ):
-        weights, _, _ = remap_checkpoint_vocabulary(
-            weights,
-            None,
-            old_vocabulary=metadata.vocabulary,
-            new_symbols=vocabulary_symbols(vocabulary),
-            new_moves=None,
-            new_move_id=None,
-            expected_weights=model.state_dict(),
-        )
+    weights, _, _ = load_model_weights_with_vocab_migration(
+        metadata,
+        model.state_dict(),
+        vocabulary_id=vocabulary.vocabulary_id,
+        table_size=vocabulary.table_size,
+        new_symbols=lambda: vocabulary_symbols(vocabulary),
+        verify_tensors=False,
+    )
     return model.load_weights(weights)
 
 

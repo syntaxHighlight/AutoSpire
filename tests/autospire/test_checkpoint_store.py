@@ -1142,10 +1142,10 @@ def test_store_does_not_overwrite_three_file_target_on_read_error_corrupt_or_con
         (target_dir / "checkpoint.json").write_bytes(b"{not valid json")
     before = {name: (target_dir / name).read_bytes() for name in ("model.pt", "optimizer.pt", "checkpoint.json")}
 
-    def forbid_repair(source: Path, destination: Path) -> None:
-        pytest.fail(f"Unexpected _repair_round({source}, {destination}) on 3-file target")
+    def forbid_repair(directory: Path, stage: Path) -> None:
+        pytest.fail(f"Unexpected commit_staged_into_incomplete({directory}, {stage}) on 3-file target")
 
-    monkeypatch.setattr(checkpoint_store, "_repair_round", forbid_repair)
+    monkeypatch.setattr(checkpoint_store, "commit_staged_into_incomplete", forbid_repair)
 
     candidate = replace(original, online_policy_id="different:1") if fault == "identity_conflict" else original
     if fault in ("io_error", "permission_error"):
