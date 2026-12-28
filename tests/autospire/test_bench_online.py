@@ -45,11 +45,10 @@ def _write(path: Path, events: list[dict[str, Any]]) -> None:
     (path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
-@pytest.mark.parametrize("mode", ["online", "frozen", "timeline"])
+@pytest.mark.parametrize("mode", ["online", "timeline"])
 def test_benchmark_storage_keeps_results_across_fresh_workspaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    from autospire.bench import frozen as bench_frozen
     from autospire.bench import timeline as bench_timeline
     from autospire.cli import main
 
@@ -60,18 +59,15 @@ def test_benchmark_storage_keeps_results_across_fresh_workspaces(
         _run(root)
         (root / "self_cpu_time_total.txt").write_text("profile")
 
-    run = AsyncMock(side_effect=collect) if mode != "frozen" else AsyncMock(return_value={"games": 1})
+    run = AsyncMock(side_effect=collect)
     monkeypatch.setattr(training_online, "train_configured_online", run)
-    monkeypatch.setattr(bench_frozen, "measure_frozen", run)
     monkeypatch.setattr(bench_timeline, "timeline", lambda: nullcontext([{"name": "span"}]))
-    args = ["bench", "frozen" if mode == "frozen" else "online"]
+    args = ["bench", "online"]
     options = ["--storage", str(drive), *(["--timeline"] if mode == "timeline" else [])]
     assert main([*args, str(root), "--rounds", "3", "--warmup", "1", *options]) == 0
     archived = drive / "bench/trial"
     result = "timeline.json" if mode == "timeline" else "benchmark.json"
-    expected = {result, "setup.json"}
-    if mode != "frozen":
-        expected.update({"events.jsonl", "self_cpu_time_total.txt"})
+    expected = {result, "setup.json", "events.jsonl", "self_cpu_time_total.txt"}
     if mode == "online":
         expected.add("summary.txt")
     assert {entry.name for entry in archived.iterdir()} == expected
@@ -105,10 +101,9 @@ def _run(path: Path) -> list[dict[str, Any]]:
                        critic_gradient_norm=3, critic_gradient_clip_scale=0.5,
                        critic_trunk_grad_cos=-0.3, critic_trunk_grad_ratio=1.2)
         actor = {
-            "batch_triggers": {"full_width": n, "wait_timeout": 10 - n},
-            "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
-            "root_prepare_service_ms": 2, "settled_prepare_service_ms": 1, "settled_prepare_await_ms": 3, "settled_prepare_overlap_ms": 1,
-            "sample_service_ms": 5, "host_prepare_service_ms": 5, "device_service_ms": 6,
+            "batch_triggers": {"native": 10},
+            "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10},
+            "sample_service_ms": 5, "host_prepare_service_ms": 5,
             "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
             "graph_buckets": {}, "resident_eager_batches": 0,
         }
@@ -161,11 +156,10 @@ def test_commit_intervals_include_skips_and_exclude_warmup(tmp_path: Path) -> No
     assert result["committed_policy_decisions_per_second"] == 18 / (12)
     assert result["update_decisions_per_second"] == 9
     assert result["memory"] == {"round_peak_active_bytes": 240, "estimated_peak_active_bytes": 300}
-    assert result["actor"]["mean_queue_wait_ms"] == 2.6
     assert result["actor"]["batch_widths"] == {"2": 10, "3": 10}
-    assert result["actor"]["batch_triggers"] == {"full_width": 5, "wait_timeout": 15}
-    assert result["actor"]["device_service_ms"] == 12
-    assert result["actor"]["settled_prepare_overlap_ms"] == 2
+    assert result["actor"]["batch_triggers"] == {"native": 20}
+    assert result["actor"]["sample_service_ms"] == 10
+    assert result["actor"]["host_prepare_service_ms"] == 10
     assert result["actor"]["graph_fill_fraction"] is None
     assert result["actor"]["native_take_ms"] is None
     assert summarize_online(tmp_path, 2)["committed_policy_decisions_per_second"] == 0
@@ -178,9 +172,8 @@ def test_native_services_and_graph_fill_use_measured_totals(tmp_path: Path) -> N
         data = json.loads(path.read_text())
         actor = data["onlineRecipeBatching"]
         actor.update(
-            batch_triggers={"native": 10}, mean_queue_wait_ms=None, root_prepare_service_ms=None,
-            settled_prepare_service_ms=None, settled_prepare_await_ms=None, settled_prepare_overlap_ms=None,
-            device_service_ms=None, native_take_ms=2 * n, native_wait_ms=4 * n, native_submit_ms=n,
+            batch_triggers={"native": 10},
+            native_take_ms=2 * n, native_wait_ms=4 * n, native_submit_ms=n,
             resident_eager_batches=10 - n,
             graph_buckets={"4": {"replays": n, "valid_rows": 128, "capacity_rows": n * 256}},
         )
@@ -194,8 +187,6 @@ def test_native_services_and_graph_fill_use_measured_totals(tmp_path: Path) -> N
     assert summary["native_wait_ms"] == 20
     assert summary["native_submit_ms"] == 5
     assert summary["host_prepare_service_ms"] == summary["sample_service_ms"] == 10
-    assert summary["mean_queue_wait_ms"] is summary["device_service_ms"] is None
-    assert summary["root_prepare_service_ms"] is summary["settled_prepare_service_ms"] is None
     assert summary["resident_eager_batches"] == 14
     assert summary["graph_buckets"]["4"] == {
         "replays": 5, "valid_rows": 256, "capacity_rows": 1280, "fill_fraction": 0.2,
@@ -525,11 +516,9 @@ def test_summarize_online_supports_async_pipeline_and_multi_epoch(tmp_path: Path
                        difference_loss=0.3, difference_grad_cos=-0.1, difference_grad_conflict_fraction=0.5,
                        difference_grad_raw_ratio=0.8, difference_grad_effective_ratio=0.2)
         actor = {
-            "batch_triggers": {"full_width": 10}, "requests": 10 * n, "batches": 10,
-            "batch_widths": {str(n): 10}, "mean_queue_wait_ms": 1.0,
-            "root_prepare_service_ms": 1, "settled_prepare_service_ms": 1,
-            "settled_prepare_await_ms": 1, "settled_prepare_overlap_ms": 1,
-            "sample_service_ms": 1, "host_prepare_service_ms": 1, "device_service_ms": 1,
+            "batch_triggers": {"native": 10}, "requests": 10 * n, "batches": 10,
+            "batch_widths": {str(n): 10},
+            "sample_service_ms": 1, "host_prepare_service_ms": 1,
             "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
             "graph_buckets": {}, "resident_eager_batches": 0,
         }
@@ -608,11 +597,9 @@ def test_ab_summary_validates_segment_rounds_after_checkpoint_resume(tmp_path: P
                 difference_grad_raw_ratio=0.8, difference_grad_effective_ratio=0.2,
             )
             actor = {
-                "batch_triggers": {"full_width": 10}, "requests": 10 * step, "batches": 10,
-                "batch_widths": {str(step): 10}, "mean_queue_wait_ms": 1.0,
-                "root_prepare_service_ms": 1, "settled_prepare_service_ms": 1,
-                "settled_prepare_await_ms": 1, "settled_prepare_overlap_ms": 1,
-                "sample_service_ms": 1, "host_prepare_service_ms": 1, "device_service_ms": 1,
+                "batch_triggers": {"native": 10}, "requests": 10 * step, "batches": 10,
+                "batch_widths": {str(step): 10},
+                "sample_service_ms": 1, "host_prepare_service_ms": 1,
                 "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
                 "graph_buckets": {}, "resident_eager_batches": 0,
             }

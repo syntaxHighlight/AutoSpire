@@ -192,9 +192,7 @@ def test_benchmark_cli_rejects_invalid_profiling_combinations(tmp_path: Path) ->
             "--cuda-profile-range", "round", "--cuda-profile-round", "5",
         ])
     with pytest.raises(SystemExit, match="2"):
-        benchmark.main(["frozen", str(tmp_path / "d"), "--nvtx"])
-    with pytest.raises(SystemExit, match="2"):
-        benchmark.main(["frozen", str(tmp_path / "e"), "--checkpoint", str(tmp_path / "ckpt")])
+        benchmark.main(["frozen", str(tmp_path / "d")])
 
 
 def test_benchmark_checkpoint_offsets_rounds_and_profilers(

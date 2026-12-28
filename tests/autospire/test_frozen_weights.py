@@ -123,7 +123,8 @@ def test_migration_rebuilds_active_cache_on_destination() -> None:
 def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
-    from autospire.torch_model.recipe_runtime import RecipeActor, _Request, _RootInputs
+    from autospire.torch_model.recipe_runtime import RecipeActor
+    from autospire.torch_model.sampling_policy import draw_key
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
     from autospire.representation.scene_schema import OPERATIONS, ROLES
@@ -136,25 +137,33 @@ def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pyte
 
     async def exercise() -> None:
         async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128, concurrency=1) as actor:
-            root = _RootInputs(policy.prepare_decision(step.decision))
-            requests = [_Request(root, 42, 1, 0, lambda _: None, lambda _: None, lambda: False)]
-            prepared_capture = actor._prepare_batch(requests)
-            assert prepared_capture.static is not None
+            assert actor.graphs is not None
+            graphs = actor.graphs
+            prepared = policy.prepare_decision(step.decision)
+            policy.scene_encoder.precompile(prepared.encoding)
+            keys = [draw_key(42)]
+            static_capture = graphs.prepare(policy.prepare_root_batch([prepared], keys, resident=True))
+            assert static_capture is not None
 
             def profile() -> None:
                 with _WeightCasts(policy) as capture:
-                    reference, = actor._sample(requests, prepared_capture)
+                    out = graphs.sample(static_capture, (prepared,))
+                    assert out is not None
+                    ref_ordinal, ref_logp, _ = out[0]
                 assert not capture.casts
                 policy.scene.seal_cuda_graphs()
-                prepared_replay = actor._prepare_batch(requests)
+                static_replay = graphs.prepare(policy.prepare_root_batch([prepared], keys, resident=True))
+                assert static_replay is not None
                 hits = policy.scene.cuda_graph_stats()["hits"]
                 with torch.no_grad(), torch.profiler.profile() as profiler, _WeightCasts(policy) as replay:
-                    sample, = actor._sample(requests, prepared_replay)
+                    out_replay = graphs.sample(static_replay, (prepared,))
+                    assert out_replay is not None
+                    rep_ordinal, rep_logp, _ = out_replay[0]
                     _forwards(policy, step)
                 assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
                 assert policy.scene.cuda_graph_stats()["hits"] > hits
-                assert sample.ordinal == reference.ordinal
-                assert sample.logp == pytest.approx(reference.logp, abs=0.005)
+                assert rep_ordinal == ref_ordinal
+                assert rep_logp == pytest.approx(ref_logp, abs=0.005)
                 assert not replay.casts
 
             await actor.run(profile)

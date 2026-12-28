@@ -13,8 +13,7 @@ from autospire.json_types import json_object, load_json
 type Row = dict[str, Any]
 
 _SERVICE_MS = (
-    "root_prepare_service_ms", "settled_prepare_service_ms", "settled_prepare_await_ms", "settled_prepare_overlap_ms",
-    "sample_service_ms", "host_prepare_service_ms", "device_service_ms",
+    "sample_service_ms", "host_prepare_service_ms",
     "native_take_ms", "native_wait_ms", "native_submit_ms",
 )
 
@@ -178,7 +177,6 @@ def _actor(rows: list[Row]) -> Row:
     valid: Counter[str] = Counter()
     capacity: Counter[str] = Counter()
     eager = 0
-    wait: float | None = 0.0
     for row in rows:
         actor = row["actor"]
         histogram = actor["batch_widths"]
@@ -191,10 +189,6 @@ def _actor(rows: list[Row]) -> Row:
             raise ValueError("Inconsistent actor batch triggers")
         triggers.update(actor["batch_triggers"])
         widths.update(histogram)
-        if actor["mean_queue_wait_ms"] is None:
-            wait = None
-        elif wait is not None:
-            wait += real(actor, "mean_queue_wait_ms") * requests
         fallback = integer(actor, "resident_eager_batches", minimum=0)
         eager += fallback
         replay_count = 0
@@ -218,7 +212,6 @@ def _actor(rows: list[Row]) -> Row:
         "requests": total, "batches": batches, "batch_widths": dict(widths),
         "batch_triggers": dict(triggers),
         "mean_batch_width": total / batches if batches else 0.0,
-        "mean_queue_wait_ms": wait / total if wait is not None and total else None,
         "width_le_4_fraction": sum(n for w, n in widths.items() if int(w) <= 4) / batches if batches else 0.0,
         "resident_eager_batches": eager,
         "graph_replays": replays.total(), "graph_valid_rows": graph_rows, "graph_capacity_rows": graph_capacity,

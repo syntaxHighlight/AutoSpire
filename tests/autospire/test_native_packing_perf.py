@@ -1,8 +1,6 @@
 """Native Actor inputs must agree with the CPU reference after the rollout closes."""
 
-import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -14,7 +12,7 @@ from autospire.engine.native import default_extension_path, load_native_extensio
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.representation.recipe_steps import RecipeStep
-from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.torch_model.scene_encoder import _scene_bucket
 from autospire.torch_model.static_actions import prepare_actions_direct, static_actions_layout
 
@@ -98,7 +96,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
     assert actions is not None
 
 
-def test_resident_actor_splits_travel_burst_to_fit_static_map_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_travel_burst_packs_cleanly_into_static_scene_buckets() -> None:
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
     model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
     run = NativeRollout(
@@ -121,31 +119,6 @@ def test_resident_actor_splits_travel_burst_to_fit_static_map_columns(monkeypatc
     dense = _scene_bucket(128 * 96)
     dense_out = np.empty(sum(dense.lengths), np.int32), np.empty(sum(dense.sizes), np.float32)
     assert model.scene_encoder.prepare_static_into([item.encoding] * 32, 128 * 96, dense_out) is not None
-
-    async def exercise() -> None:
-        async with asyncio.timeout(5), RecipeActor(
-            model, width=64, concurrency=32, wait_seconds=0, work_limit=65536,
-        ) as actor:
-            actor.set_producers(32)
-            # Exercise the real scheduler and Rust packer without allocating a CUDA graph.
-            def prepare(plan):
-                columns = np.empty_like(out[0]), np.empty_like(out[1])
-                assert model.scene_encoder.prepare_static_into(plan.raw_scene_layouts, rows, columns) is not None
-                return list(range(len(plan.sampling.uniforms)))
-
-            graphs = SimpleNamespace(
-                prepare=prepare, launch=lambda slots, items: (slots, items),
-                finish=lambda flight: [(0, float(-slot), root) for slot, root in zip(*flight, strict=True)],
-            )
-            monkeypatch.setattr(actor, "graphs", graphs)
-            with actor._cond:
-                pending = [actor._enqueue_root(str(i), item.decision, (), i, None, (item, 0.0)) for i in range(32)]
-            draws = await asyncio.gather(*pending)
-            assert [draw.logp for draw in draws] == [-i for i in range(32)]
-            assert actor.metrics()["batches"] == 1
-            assert actor.metrics()["resident_eager_batches"] == 0
-
-    asyncio.run(exercise())
 
 
 def test_native_actor_batch_pack_static_into_invariants() -> None:

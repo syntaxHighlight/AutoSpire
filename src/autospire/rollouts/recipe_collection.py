@@ -25,7 +25,6 @@ from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
-from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.rollouts import native_round
 from autospire.rollouts.native_steps import (
     EvaluationRun,
@@ -52,7 +51,6 @@ if TYPE_CHECKING:
 __all__ = [
     "CollectionError",
     "EvaluationRun",
-    "PreparedRoot",
     "RecipeCollector",
     "RecipeEpisode",
     "RecipeEvaluation",
@@ -63,8 +61,6 @@ __all__ = [
     "materialize_completed_slot",
     "recipe_vocabulary",
 ]
-
-type PreparedRoot = tuple[PreparedRecipeDecision, float]
 
 
 @dataclass(frozen=True, slots=True)

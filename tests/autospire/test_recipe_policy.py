@@ -1559,7 +1559,7 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
     from autospire.config import CriticConfig
     from autospire.torch_model.actor_graph import install_actor_weights
     from autospire.torch_model.recipe_runtime import RecipeActor
-    from autospire.torch_model.sampling_policy import SamplingPolicy
+    from autospire.torch_model.sampling_policy import SamplingPolicy, draw_key
 
     def make_learner() -> _RealRecipePolicy:
         torch.manual_seed(314)
@@ -1579,8 +1579,15 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
         async with RecipeActor(make_actor, width=1, concurrency=1, wait_seconds=0.0, work_limit=1) as actor:
             assert type(actor.model) is SamplingPolicy
             await actor.run(lambda: install_actor_weights(actor.model, learner))
-            choice = await actor("run-0", frame, (), 7)
-            return choice[0], choice[1]
+
+            def sample() -> tuple[int, float]:
+                prepared = actor.model.prepare_decision(frame)
+                with torch.inference_mode():
+                    decisions = actor.model.decisions((prepared,))
+                    ordinals, logps = actor.model.sample_roots_arrays(decisions, [draw_key(7)])
+                return int(ordinals[0].item()), float(logps[0].item())
+
+            return await actor.run(sample)
 
     action_index, online_logp = asyncio.run(run())
     step = _self_step(frame, action_index, prepared=learner.prepare_decision(frame))

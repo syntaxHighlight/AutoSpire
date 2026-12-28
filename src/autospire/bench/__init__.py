@@ -1,4 +1,4 @@
-"""Measure one independent training or frozen collection experiment per process."""
+"""Measure one independent online training benchmark per process."""
 
 import argparse
 import asyncio
@@ -149,54 +149,41 @@ def run_benchmark(
     if args.seed is None or not 0 <= args.seed < 2**63:
         parser.error("provide --seed in [0, 2**63) or set trainingSeed in --training")
 
-    if args.mode == "online":
-        args.gpu_telemetry = args.gpu_telemetry or os.getenv("AUTOSPIRE_GPU_TELEMETRY") == "1"
-        if args.diagnostics and not args.gpu_telemetry:
-            parser.error("--diagnostics requires --gpu-telemetry")
-        args.nvtx = args.nvtx or os.getenv("AUTOSPIRE_NVTX") == "1"
-        if args.concurrency is None or args.batch is None:
-            parsed_defaults = TrainingConfig.from_json(fields)
-            if args.concurrency is None:
-                args.concurrency = parsed_defaults.rollout.concurrency
-            if args.batch is None:
-                args.batch = parsed_defaults.rollout.batch_size
-        if args.rounds is None:
-            args.rounds = integer(fields, "rounds") if "rounds" in fields else 10
-        if args.groups is None:
-            args.groups = integer(fields, "groupsPerRound")
-        if args.timeline and args.profile_update:
-            parser.error("--timeline requires online mode without --profile-update")
-        if args.profile_update and args.warmup < 1:
-            parser.error("--profile-update requires at least one warmup round")
-        if args.memory_snapshot and args.warmup < 1:
-            parser.error("--memory-snapshot requires at least one warmup round")
-        if (args.cuda_profile_round is not None or args.cuda_profile_end_round is not None) and args.cuda_profile_range is None:
-            parser.error("--cuda-profile-round and --cuda-profile-end-round require --cuda-profile-range")
-        if args.cuda_profile_range is not None:
-            if args.timeline or args.profile_update or args.memory_snapshot or args.cpu_profile:
-                parser.error("--cuda-profile-range cannot be combined with --timeline, --profile-update, --memory-snapshot, or --cpu-profile")
-            if args.cuda_profile_round is None:
-                args.cuda_profile_round = args.warmup + 1
-            if args.cuda_profile_end_round is None:
-                args.cuda_profile_end_round = args.cuda_profile_round
-            if not 1 <= args.cuda_profile_round <= args.rounds:
-                parser.error("--cuda-profile-round must be within [1, rounds]")
-            if not args.cuda_profile_round <= args.cuda_profile_end_round <= args.rounds:
-                parser.error("--cuda-profile-end-round must be within [cuda_profile_round, rounds]")
-        if args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain:
-            parser.error("warmup and drain must leave at least one measured round")
-    else:
-        if (
-            args.timeline or args.profile_update or args.nvtx
-            or args.cuda_profile_range is not None or args.cuda_profile_round is not None
-            or args.cuda_profile_end_round is not None
-            or args.memory_snapshot or args.cpu_profile or args.checkpoint is not None
-        ):
-            parser.error("profiling and checkpoint options require online mode")
+    args.gpu_telemetry = args.gpu_telemetry or os.getenv("AUTOSPIRE_GPU_TELEMETRY") == "1"
+    if args.diagnostics and not args.gpu_telemetry:
+        parser.error("--diagnostics requires --gpu-telemetry")
+    args.nvtx = args.nvtx or os.getenv("AUTOSPIRE_NVTX") == "1"
+    if args.concurrency is None or args.batch is None:
+        parsed_defaults = TrainingConfig.from_json(fields)
         if args.concurrency is None:
-            args.concurrency = 4
+            args.concurrency = parsed_defaults.rollout.concurrency
         if args.batch is None:
-            args.batch = 4
+            args.batch = parsed_defaults.rollout.batch_size
+    if args.rounds is None:
+        args.rounds = integer(fields, "rounds") if "rounds" in fields else 10
+    if args.groups is None:
+        args.groups = integer(fields, "groupsPerRound")
+    if args.timeline and args.profile_update:
+        parser.error("--timeline requires online mode without --profile-update")
+    if args.profile_update and args.warmup < 1:
+        parser.error("--profile-update requires at least one warmup round")
+    if args.memory_snapshot and args.warmup < 1:
+        parser.error("--memory-snapshot requires at least one warmup round")
+    if (args.cuda_profile_round is not None or args.cuda_profile_end_round is not None) and args.cuda_profile_range is None:
+        parser.error("--cuda-profile-round and --cuda-profile-end-round require --cuda-profile-range")
+    if args.cuda_profile_range is not None:
+        if args.timeline or args.profile_update or args.memory_snapshot or args.cpu_profile:
+            parser.error("--cuda-profile-range cannot be combined with --timeline, --profile-update, --memory-snapshot, or --cpu-profile")
+        if args.cuda_profile_round is None:
+            args.cuda_profile_round = args.warmup + 1
+        if args.cuda_profile_end_round is None:
+            args.cuda_profile_end_round = args.cuda_profile_round
+        if not 1 <= args.cuda_profile_round <= args.rounds:
+            parser.error("--cuda-profile-round must be within [1, rounds]")
+        if not args.cuda_profile_round <= args.cuda_profile_end_round <= args.rounds:
+            parser.error("--cuda-profile-end-round must be within [cuda_profile_round, rounds]")
+    if args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain:
+        parser.error("warmup and drain must leave at least one measured round")
 
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch)
@@ -208,17 +195,16 @@ def run_benchmark(
 
     restored = None
     start_round = 0
-    if args.mode == "online":
-        if args.checkpoint is not None:
-            from autospire.training.checkpoint_store import restore_checkpoint
+    if args.checkpoint is not None:
+        from autospire.training.checkpoint_store import restore_checkpoint
 
-            restored = restore_checkpoint(args.checkpoint, root)
-            start_round = restored.completed_rounds
-        if isinstance(evaluation := fields.get("evaluation"), dict):
-            evaluation["everyRounds"] = start_round + args.rounds + 1
-        if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
-            curriculum["roleExplorationFraction"] = None
-        fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups)
+        restored = restore_checkpoint(args.checkpoint, root)
+        start_round = restored.completed_rounds
+    if isinstance(evaluation := fields.get("evaluation"), dict):
+        evaluation["everyRounds"] = start_round + args.rounds + 1
+    if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
+        curriculum["roleExplorationFraction"] = None
+    fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups)
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
@@ -256,12 +242,12 @@ def run_benchmark(
     start = perf_counter()
 
     recorder = None
-    if args.mode == "online" and args.gpu_telemetry:
+    if args.gpu_telemetry:
         from autospire.bench.gpu_diagnostics import GpuTelemetryRecorder
         recorder = GpuTelemetryRecorder()
 
     cuda_window = None
-    if args.mode == "online" and args.cuda_profile_range is not None:
+    if args.cuda_profile_range is not None:
         from autospire.bench.profiling import CudaProfileWindow
         if args.cuda_profile_end_round != args.cuda_profile_round:
             cuda_window = CudaProfileWindow(
@@ -273,7 +259,7 @@ def run_benchmark(
             cuda_window = CudaProfileWindow(args.cuda_profile_range, start_round + args.cuda_profile_round)
 
     cpu_sampler = None
-    if args.mode == "online" and args.cpu_profile:
+    if args.cpu_profile:
         from autospire.bench.profiling import CpuSampler
         cpu_sampler = CpuSampler(start_round + args.warmup + 1)
 
@@ -307,56 +293,37 @@ def run_benchmark(
             )
 
     gpu_summary: dict[str, Any] | None = None
-    if args.mode == "online":
-        from autospire.bench.gpu_diagnostics import save_gpu_summary
-        from autospire.bench.profiling import memory_snapshot_update, nvtx_instrument
-        from autospire.bench.timeline import timeline
-        from autospire.gpu_telemetry import monitor_gpu
+    from autospire.bench.gpu_diagnostics import save_gpu_summary
+    from autospire.bench.profiling import memory_snapshot_update, nvtx_instrument
+    from autospire.bench.timeline import timeline
+    from autospire.gpu_telemetry import monitor_gpu
 
-        diag_ctx = recorder.diagnostics() if recorder is not None and args.diagnostics else nullcontext()
-        with (
-            monitor_gpu() if recorder is not None else nullcontext() as gpu_samples,
-            diag_ctx,
-            nvtx_instrument(enabled=args.nvtx),
-            cuda_window.context() if cuda_window is not None else nullcontext(),
-            cpu_sampler.context(root) if cpu_sampler is not None else nullcontext(),
-            profile_update(root, args.warmup) if args.profile_update else nullcontext(),
-            memory_snapshot_update(root, args.warmup) if args.memory_snapshot else nullcontext(),
-            timeline() if args.timeline else nullcontext() as trace,
-        ):
-            asyncio.run(training_online.train_configured_online(model, config, root, emit=progress_emit, restored=restored))
-        from autospire.bench.online import _summarize, format_run_summary
-        result = _summarize(root, args.warmup, args.drain)
-        if trace is not None:
-            save(root / "timeline.json", {"spans": trace})
-            finish("timeline.json")
-            return
-        result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
-        save(root / "benchmark.json", result)
-        if recorder is not None and gpu_samples is not None:
-            gpu_summary = save_gpu_summary(root, recorder.snapshot(gpu_samples))
-        label = args.label or root.name
-        summary_text = format_run_summary(label, result, gpu_summary, setup_payload)
-        (root / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
-        print("\n" + summary_text, file=sys.stderr, flush=True)
-        finish("benchmark.json")
+    diag_ctx = recorder.diagnostics() if recorder is not None and args.diagnostics else nullcontext()
+    with (
+        monitor_gpu() if recorder is not None else nullcontext() as gpu_samples,
+        diag_ctx,
+        nvtx_instrument(enabled=args.nvtx),
+        cuda_window.context() if cuda_window is not None else nullcontext(),
+        cpu_sampler.context(root) if cpu_sampler is not None else nullcontext(),
+        profile_update(root, args.warmup) if args.profile_update else nullcontext(),
+        memory_snapshot_update(root, args.warmup) if args.memory_snapshot else nullcontext(),
+        timeline() if args.timeline else nullcontext() as trace,
+    ):
+        asyncio.run(training_online.train_configured_online(model, config, root, emit=progress_emit, restored=restored))
+    from autospire.bench.online import _summarize, format_run_summary
+    result = _summarize(root, args.warmup, args.drain)
+    if trace is not None:
+        save(root / "timeline.json", {"spans": trace})
+        finish("timeline.json")
         return
-    else:
-        from autospire.bench.frozen import measure_frozen
-        print(
-            f"[bench] frozen start games={args.games} concurrency={args.concurrency} "
-            f"batch={args.batch} widths={args.widths}",
-            file=sys.stderr, flush=True,
-        )
-        result = asyncio.run(measure_frozen(model, config, args.games, args.widths, args.repeats))
-        steady = result.get("phases", {}).get("steady", {}) if isinstance(result, dict) else {}
-        print(
-            f"[bench] frozen done steady_dec_s={steady.get('decisions_per_second') or 0.0:.1f}/s "
-            f"elapsed={perf_counter() - start:.1f}s peak_rss={peak_rss_bytes() / 2**20:.0f}MiB",
-            file=sys.stderr, flush=True,
-        )
     result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
     save(root / "benchmark.json", result)
+    if recorder is not None and gpu_samples is not None:
+        gpu_summary = save_gpu_summary(root, recorder.snapshot(gpu_samples))
+    label = args.label or root.name
+    summary_text = format_run_summary(label, result, gpu_summary, setup_payload)
+    (root / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
+    print("\n" + summary_text, file=sys.stderr, flush=True)
     finish("benchmark.json")
 
 

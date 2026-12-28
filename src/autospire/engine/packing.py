@@ -1,4 +1,4 @@
-"""Synchronous native host batching, slab packing, and ready queue via PyO3."""
+"""Synchronous native host batching and slab packing via PyO3."""
 
 from __future__ import annotations
 
@@ -91,25 +91,6 @@ def relocate(parts: Sequence[Segment], *, readonly: bool = True) -> NDArray[np.i
         raise RecipeError(f"Row reference outside local span {failed - 1}")
     output.setflags(write=not readonly)
     return output
-
-
-class ReadyQueue:
-    """FIFO owned by the dispatch event loop, backed by PyO3 PyReadyQueue."""
-
-    __slots__ = ("_raw",)
-
-    def __init__(self) -> None:
-        self._raw = load_native_extension().PyReadyQueue()
-
-    def push(self, key: int, work: int, queued: float) -> None:
-        self._raw.push(key, work, queued)
-
-    def take(self, width: int, budget: int, cutoff: float) -> list[int]:
-        return self._raw.take(width, budget, cutoff)
-
-
-def ready_queue() -> ReadyQueue:
-    return ReadyQueue()
 
 
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:

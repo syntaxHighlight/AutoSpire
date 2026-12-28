@@ -9,7 +9,6 @@ use crate::training::{
     catalog_json,
     frame::Frame,
     inspect_entity, install,
-    ready::Ready,
     rollout::{
         root_uniform_f32, BatchedStart, CompletedSlot, Config as RolloutConfig, NativeActorBatch,
         Rollout, Sample as RolloutSample,
@@ -2160,29 +2159,6 @@ impl PyCompletedSlot {
     }
 }
 
-#[pyclass(frozen, name = "PyReadyQueue")]
-pub struct PyReadyQueue {
-    inner: Mutex<Ready>,
-}
-
-#[pymethods]
-impl PyReadyQueue {
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: Mutex::new(Ready::new()),
-        }
-    }
-
-    fn push(&self, key: usize, work: usize, queued: f64) {
-        self.inner.lock().push(key, work, queued);
-    }
-
-    fn take(&self, width: usize, budget: usize, cutoff: f64) -> Vec<usize> {
-        self.inner.lock().take(width, budget, cutoff)
-    }
-}
-
 // ============================================================================
 // Pure #[pyfunction] APIs
 // ============================================================================
@@ -3125,7 +3101,6 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRollout>()?;
     m.add_class::<PyActorBatch>()?;
     m.add_class::<PyCompletedSlot>()?;
-    m.add_class::<PyReadyQueue>()?;
     m.add_class::<PyPackedCriticBatch>()?;
 
     m.add_function(wrap_pyfunction!(abi_info, m)?)?;
