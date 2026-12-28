@@ -28,26 +28,23 @@ from autospire.bootstrap_data import (
     write_bootstrap_shard,
 )
 from autospire.config import EngineConfig, ModelConfig, normalize_character_name
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import EffectiveStart, EngineOptions, critic_move_vocabulary
 from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.host_workers import host_workers
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts import native_round, recipe_collection
 from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupSlot, SinglePlan
 from autospire.storage import S3Backend
-from autospire.torch_model.action_head import score_packed_actions
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
-from autospire.training._support import _configure_memory
+from autospire.training._support import _configure_memory, forward_packed_batch
 from autospire.training.checkpoint import (
     CheckpointMetadata,
-    load_checkpoint_weights,
-    remap_checkpoint_vocabulary,
+    load_model_weights_with_vocab_migration,
     verify_checkpoint_compatibility,
-    verify_checkpoint_tensors,
 )
 
 _ALL_CHARACTERS: tuple[str, ...] = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
@@ -107,24 +104,16 @@ def _load_teacher_policy(
         device=device,
         numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
     )
-    weights = load_checkpoint_weights(teacher_metadata)
-    old_vocab = teacher_metadata.vocabulary
-    if (
-        old_vocab.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
-        or old_vocab.get("tableSize") != vocabulary.table_size
-        or old_vocab.get("criticMoveVocabularyID") != move_id
-        or old_vocab.get("criticMoveCount") != critic_move_count
-    ):
-        weights, _, _ = remap_checkpoint_vocabulary(
-            weights,
-            None,
-            old_vocabulary=old_vocab,
-            new_symbols=vocabulary_symbols(vocabulary.message),
-            new_moves=vocabulary.message.moves,
-            new_move_id=move_id,
-            expected_weights=model.state_dict(),
-        )
-    verify_checkpoint_tensors(weights, model.state_dict())
+    weights, _, _ = load_model_weights_with_vocab_migration(
+        teacher_metadata,
+        model.state_dict(),
+        vocabulary_id=vocabulary.message.vocabulary_id,
+        table_size=vocabulary.table_size,
+        new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+        move_id=move_id,
+        critic_move_count=critic_move_count,
+        new_moves=vocabulary.message.moves,
+    )
     model.load_weights(weights)
     model.eval()
     return model
@@ -135,51 +124,8 @@ def _score_prepared_batch(
     model: RecipePolicy,
     batch: PreparedTrainingBatch,
 ) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor]:
-    device = model.device
-    assert (
-        batch.scene is not None
-        and batch.plan is not None
-        and batch.entities is not None
-        and batch.actions is not None
-        and batch.critic is not None
-        and batch.policy_scene_kinds is not None
-    )
-    uploaded = (
-        batch.uploaded
-        if batch.uploaded is not None
-        else (None if batch.transfer is None else batch.transfer.bind(device))
-    )
-    entities = model.entities.encode_prepared(batch.entities, uploaded)
-    encoded_entities, cold_tokens, _ = model.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
-    pack = model._gather_scene(
-        batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention,
-        pad=False, scene_slices=batch.scene_slices,
-    )
-    packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
-    scores = score_packed_actions(
-        model.action_head,
-        batch.actions,
-        device=device,
-        compute_dtype=model.entities.compute_dtype,
-        final_norm=model.scene.final_norm,
-        operation_embeddings=model.operation_embeddings,
-        role_embeddings=model.role_embeddings,
-        scalar_weight=model.scalar_weight,
-        position_weight=model.position_weight,
-        packed_keys=encoded_entities,
-        packed_output=packed_output,
-        compute_entropy=False,
-        uploaded=uploaded,
-        scene_kinds=batch.policy_scene_kinds,
-    )
-    critic_inputs = model._bind_critic_inputs(
-        batch.critic,
-        scores.context,
-        pre_normalized=True,
-        uploaded=uploaded if batch.critic.transfer is None else None,
-    )
-    critic_logits = model._critic_from_prepared(critic_inputs)
-    return scores.log_probs, batch.actions.root_starts, torch.sigmoid(critic_logits.float())
+    forwarded = forward_packed_batch(model, batch)
+    return forwarded.log_probs, forwarded.root_starts, torch.sigmoid(forwarded.critic_logits.float())
 
 
 def _score_episodes_to_shard(

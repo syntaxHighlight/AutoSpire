@@ -10,7 +10,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from math import isfinite
@@ -19,21 +19,19 @@ from types import TracebackType
 from typing import TYPE_CHECKING, BinaryIO, Literal, Self
 
 from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_json, write_json
-from autospire.training.vocab_migration import (
-    CheckpointError,
-    VocabMigrationReport,
-    remap_checkpoint_vocabulary,
-)
 
 if TYPE_CHECKING:
     from torch import Tensor
 
 __all__ = [
-    "MANIFEST_NAME", "OPTIMIZER_NAME", "WEIGHTS_NAME",
+    "CHECKPOINT_FILES", "CHECKPOINT_FILES_SET", "MANIFEST_NAME", "OPTIMIZER_NAME",
+    "READONLY_FILES", "READONLY_FILES_SET", "ROUND_DIR_RE", "WEIGHTS_NAME",
     "ArchiveStatus", "CheckpointError", "CheckpointExistsError", "CheckpointInspection", "CheckpointMetadata",
     "CheckpointStatus", "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
-    "checkpoint_rounds", "classify_checkpoint_archive", "inspect_checkpoint_round", "inspect_checkpoint_rounds",
+    "checkpoint_rounds", "classify_checkpoint_archive", "commit_staged_into_incomplete",
+    "inspect_checkpoint_round", "inspect_checkpoint_rounds",
     "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
+    "load_model_weights_with_vocab_migration",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
     "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "select_latest_complete_checkpoint",
     "stage_checkpoint", "update_checkpoint_progress", "valid_checkpoint_values", "validate_evaluation_counts",
@@ -45,12 +43,18 @@ _FORMAT = "autospire-checkpoint-v6"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
-_REQUIRED_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
-_READONLY_FILES = (_WEIGHTS, _MANIFEST)
-_ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
+CHECKPOINT_FILES = _REQUIRED_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
+CHECKPOINT_FILES_SET = frozenset(_REQUIRED_FILES)
+READONLY_FILES = _READONLY_FILES = (_WEIGHTS, _MANIFEST)
+READONLY_FILES_SET = frozenset(_READONLY_FILES)
+ROUND_DIR_RE = _ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
 
 CheckpointStatus = Literal["complete", "incomplete", "corrupt", "read_error"]
 ArchiveStatus = Literal["archived", "unarchived", "unknown"]
+
+
+class CheckpointError(ValueError):
+    """Checkpoint metadata, compatibility, or tensor loading failed."""
 
 
 class CheckpointExistsError(CheckpointError):
@@ -142,9 +146,6 @@ def round_directory(checkpoints_directory: Path, completed_rounds: int) -> Path:
     if type(completed_rounds) is not int or completed_rounds < 0:
         raise CheckpointError("Checkpoint round must be a nonnegative integer")
     return checkpoints_directory / f"round-{completed_rounds}"
-
-
-_round_directory = round_directory
 
 
 def _open_regular(path: Path) -> BinaryIO:
@@ -535,7 +536,7 @@ def update_checkpoint_progress(
     return updated
 
 
-def _commit_staged_into_incomplete(directory: Path, stage: Path) -> None:
+def commit_staged_into_incomplete(directory: Path, stage: Path) -> None:
     """Replace only checkpoint files inside a verified-incomplete directory, manifest last."""
     _sync_directory(stage)
     manifest = directory / _MANIFEST
@@ -571,7 +572,7 @@ def save_checkpoint(
     training_configuration: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     if not isinstance(model_configuration, dict) or not isinstance(vocabulary, dict):
         raise CheckpointError("Checkpoint model configuration and vocabulary must be objects")
     if not isinstance(optimizer_configuration, dict):
@@ -629,7 +630,7 @@ def save_checkpoint(
             _write_arrays(stage / _WEIGHTS, weights)
             _write_arrays(stage / _OPTIMIZER, optimizer_state)
             write_json(stage / _MANIFEST, _manifest(metadata), durable=True, overwrite=True, sort_keys=True)
-            _commit_staged_into_incomplete(directory, stage)
+            commit_staged_into_incomplete(directory, stage)
         finally:
             if stage.exists():
                 shutil.rmtree(stage)
@@ -643,7 +644,7 @@ def save_checkpoint(
 
 def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:
     """Read and validate the manifest without opening PyTorch or the tensor files."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     try:
         mode = directory.lstat().st_mode
     except FileNotFoundError as error:
@@ -670,7 +671,7 @@ def classify_checkpoint_archive(
     checkpoints_directory: Path, completed_rounds: int,
 ) -> tuple[ArchiveStatus, str | None, int | None]:
     """Classify local round archive eligibility independently of file completeness."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     try:
         dir_mode = directory.lstat().st_mode
     except FileNotFoundError:
@@ -711,7 +712,7 @@ def inspect_checkpoint_round(
     checkpoints_directory: Path, completed_rounds: int, *, require_optimizer: bool = True,
 ) -> CheckpointInspection:
     """Classify one round directory into complete, incomplete, corrupt, or read_error."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     required_files = _REQUIRED_FILES if require_optimizer else _READONLY_FILES
     try:
         dir_mode = directory.lstat().st_mode
@@ -922,7 +923,7 @@ def prune_checkpoints(
             continue
         removable.append(round_index)
     for round_index in removable:
-        shutil.rmtree(_round_directory(parent, round_index))
+        shutil.rmtree(round_directory(parent, round_index))
     if removable:
         _sync_directory(parent)
 
@@ -943,3 +944,65 @@ def load_latest_checkpoint(
         vocabulary=vocabulary,
     )
     return load_checkpoint_tensors(metadata)
+
+
+def load_model_weights_with_vocab_migration(
+    metadata: CheckpointMetadata,
+    expected_weights: Mapping[str, Tensor],
+    *,
+    vocabulary_id: str,
+    table_size: int,
+    new_symbols: Sequence[str] | Callable[[], Sequence[str]],
+    weights: Mapping[str, Tensor] | None = None,
+    optimizer_state: Mapping[str, Tensor] | None = None,
+    move_id: str | None = None,
+    critic_move_count: int | None = None,
+    new_moves: Sequence[str] | None = None,
+    allow_migration: bool = True,
+    verify_tensors: bool = True,
+    emit: Callable[[JSONValue], None] | None = None,
+    migration_round: int | None = None,
+) -> tuple[dict[str, Tensor], dict[str, Tensor] | None, VocabMigrationReport | None]:
+    """Load or reuse checkpoint weights/optimizer tensors, migrate vocabulary rows if needed, and verify."""
+    resolved_weights = dict(load_checkpoint_weights(metadata) if weights is None else weights)
+    resolved_opt = dict(optimizer_state) if optimizer_state is not None else None
+    old_vocab = metadata.vocabulary
+    vocab_mismatch = (
+        old_vocab.get("recipeVocabularyID") != vocabulary_id
+        or old_vocab.get("tableSize") != table_size
+    )
+    moves_mismatch = (
+        (move_id is not None and old_vocab.get("criticMoveVocabularyID") != move_id)
+        or (critic_move_count is not None and old_vocab.get("criticMoveCount") != critic_move_count)
+    )
+    report: VocabMigrationReport | None = None
+    if allow_migration and (vocab_mismatch or moves_mismatch):
+        resolved_symbols = new_symbols if isinstance(new_symbols, Sequence) else new_symbols()
+        resolved_weights, resolved_opt, report = remap_checkpoint_vocabulary(
+            resolved_weights,
+            resolved_opt,
+            old_vocabulary=old_vocab,
+            new_symbols=resolved_symbols,
+            new_moves=new_moves,
+            new_move_id=move_id,
+            expected_weights=expected_weights,
+        )
+        if report.migrated and emit is not None:
+            emit({
+                "type": "vocabulary_migrated",
+                "round": metadata.completed_rounds if migration_round is None else migration_round,
+                "old_table_size": report.old_table_size,
+                "new_table_size": report.new_table_size,
+                "preserved": report.preserved,
+                "added": list(report.added),
+                "dropped": list(report.dropped),
+            })
+    if verify_tensors:
+        verify_checkpoint_tensors(resolved_weights, expected_weights)
+    return resolved_weights, resolved_opt, report
+
+
+from autospire.training.vocab_migration import (  # noqa: E402
+    VocabMigrationReport,
+    remap_checkpoint_vocabulary,
+)

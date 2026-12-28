@@ -2,7 +2,6 @@
 pub(crate) mod batch;
 pub(crate) mod frame;
 mod pool;
-pub(crate) mod ready;
 pub(crate) mod rollout;
 pub(crate) mod routes;
 pub(crate) mod rows;

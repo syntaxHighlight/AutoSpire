@@ -9,8 +9,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from autospire.engine.native import load_native_extension
-from autospire.engine.packing import IndexColumn
 from autospire.recipes import RecipeError
+
+type IndexColumn = tuple[int, ...] | NDArray[np.int64] | NDArray[np.int32]
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,8 +11,8 @@ import torch.nn.functional as F
 
 from autospire.recipes import RecipeRelation
 from autospire.representation.scene_layout import SceneEncoding
-from autospire.torch_model.layers import _swiglu
 from autospire.torch_model.scene_encoder import SceneEncoder
+from kernels.v4_ops import liger_swiglu
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -50,11 +50,11 @@ def test_swiglu_preserves_intermediate_bf16_roundings_in_both_passes(monkeypatch
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     monkeypatch.setattr(F, "silu", lambda *_: pytest.fail("unfused SwiGLU"))
-    actual = _swiglu(inputs)
+    actual = liger_swiglu(inputs)
     assert torch.equal(actual, reference)
     assert torch.equal(torch.autograd.grad(actual, inputs, cotangent)[0], grad)
     with torch.inference_mode():
-        assert torch.equal(_swiglu(inputs), reference)
+        assert torch.equal(liger_swiglu(inputs), reference)
 
 
 @_CUDA

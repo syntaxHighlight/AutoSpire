@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![cfg_attr(not(feature = "python"), allow(dead_code))]
 //! Model-independent native step settlement: builds non-terminal `after_layout`
 //! and records `before` planning counts without continuity tracking.
 

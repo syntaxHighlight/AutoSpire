@@ -17,11 +17,11 @@ import pytest
 from autospire.storage import (
     S3Backend,
     StorageError,
-    archive_run_to_remote,
     dashboard_run_key,
     parse_storage,
     resolve_dashboard_storage,
 )
+from autospire.storage_watch import archive_run_to_remote
 from autospire.training import checkpoint as checkpoint_mod
 from autospire.training.checkpoint import (
     _MANIFEST,
@@ -815,7 +815,7 @@ def _put_complete_ckpt(
 
 
 def test_watch_remote_experiment_completed_stopped_early_and_stalled(tmp_path: Path) -> None:
-    from autospire.storage import watch_remote_experiment
+    from autospire.storage_watch import watch_remote_experiment
 
     fake = FakeS3Client()
     location = parse_storage("s3://bucket")
@@ -912,8 +912,8 @@ def test_watch_remote_experiment_completed_stopped_early_and_stalled(tmp_path: P
 
 
 def test_watch_remote_experiment_transient_and_persistent_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire import storage as storage_mod
-    from autospire.storage import watch_remote_experiment
+    from autospire import storage_watch as storage_watch_mod
+    from autospire.storage_watch import watch_remote_experiment
 
     location = parse_storage("s3://bucket")
     assert location is not None
@@ -934,7 +934,7 @@ def test_watch_remote_experiment_transient_and_persistent_errors(monkeypatch: py
             "updated_at": 1000.0, "file_bytes": 10, "eval_count": 0, "kpi": None, "latest_eval": None,
         }
 
-    monkeypatch.setattr(storage_mod, "inspect_remote_experiment", flaky_inspect)
+    monkeypatch.setattr(storage_watch_mod, "inspect_remote_experiment", flaky_inspect)
     res = watch_remote_experiment(
         location, "exp1", interval_seconds=1.0, max_consecutive_errors=3,
         backend=backend, sleep=lambda _dt: None,
@@ -945,7 +945,7 @@ def test_watch_remote_experiment_transient_and_persistent_errors(monkeypatch: py
     def always_fail(_backend: S3Backend, _exp: str, **_kwargs: Any) -> dict[str, Any]:
         raise StorageError("s3 down")
 
-    monkeypatch.setattr(storage_mod, "inspect_remote_experiment", always_fail)
+    monkeypatch.setattr(storage_watch_mod, "inspect_remote_experiment", always_fail)
     err = watch_remote_experiment(
         location, "exp1", interval_seconds=1.0, max_consecutive_errors=2,
         backend=backend, sleep=lambda _dt: None,
@@ -1210,7 +1210,7 @@ def _write_gz_events(fake: FakeS3Client, key: str, events: list[dict[str, Any]])
 
 
 def test_watch_without_dashboard_detects_completed_from_archive_and_checkpoint(tmp_path: Path) -> None:
-    from autospire.storage import inspect_remote_experiment, watch_remote_experiment
+    from autospire.storage_watch import inspect_remote_experiment, watch_remote_experiment
 
     fake = FakeS3Client()
     location = parse_storage("s3://bucket")
@@ -1288,7 +1288,7 @@ def test_watch_without_dashboard_detects_completed_from_archive_and_checkpoint(t
 
 
 def test_watch_without_dashboard_returns_unknown_and_prevents_old_run_misclassification(tmp_path: Path) -> None:
-    from autospire.storage import watch_remote_experiment
+    from autospire.storage_watch import watch_remote_experiment
 
     location = parse_storage("s3://bucket")
     assert location is not None
@@ -1409,7 +1409,7 @@ def test_watch_without_dashboard_returns_unknown_and_prevents_old_run_misclassif
 
 
 def test_watch_caches_immutable_archive_events_and_prefers_status_json() -> None:
-    from autospire.storage import watch_remote_experiment
+    from autospire.storage_watch import watch_remote_experiment
 
     location = parse_storage("s3://bucket")
     assert location is not None
@@ -1488,7 +1488,7 @@ def test_watch_caches_immutable_archive_events_and_prefers_status_json() -> None
 def test_watch_completion_semantics_with_production_manifests_and_events(
     tmp_path: Path, with_dashboard: bool, case: str, expected_status: str, expected_exit: int,
 ) -> None:
-    from autospire.storage import watch_remote_experiment
+    from autospire.storage_watch import watch_remote_experiment
     from autospire.training import DASHBOARD_EVENT_TYPES
 
     assert "rloo_completed" in DASHBOARD_EVENT_TYPES

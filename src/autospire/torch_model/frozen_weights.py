@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from typing import Any, NamedTuple, cast
 
 import torch
 from torch import nn
@@ -51,12 +53,11 @@ class ComputeBuffer:
         source: torch.Tensor,
         dtype: torch.dtype,
         *,
-        force: bool = False,
         active: bool = True,
         training: bool = False,
         check_versions: bool = False,
     ) -> None:
-        if not force and dtype == source.dtype:
+        if dtype == source.dtype:
             self.active = False
             self.training_active = False
             return
@@ -76,11 +77,6 @@ class ComputeBuffer:
         self.version = ver
         self.active = active
         self.training_active = training
-
-    def set_active(self, active: bool) -> None:
-        if active and self.tensor is None:
-            raise RuntimeError("Cannot activate an unpublished ComputeBuffer")
-        self.active = active
 
     def clear(self, *, release: bool = False) -> None:
         self.active = False
@@ -117,6 +113,134 @@ class ComputeBuffer:
         return fallback.to(dtype)
 
 
+class ComputeBinding(NamedTuple):
+    """Binds a ComputeBuffer to its master tensor and device/training scope."""
+
+    buffer: ComputeBuffer
+    source: torch.Tensor
+    cuda_only: bool = False
+    training_managed: bool = False
+
+
+type ComputeSnapshot = tuple[tuple[ComputeBinding, bool, bool, torch.dtype | None], ...]
+
+
+def iter_compute_bindings(
+    modules: nn.Module | Sequence[nn.Module],
+    *,
+    exclude: Sequence[nn.Module] = (),
+) -> list[ComputeBinding]:
+    """Collect all ComputeBindings under one or more nn.Module subtrees."""
+    roots = (modules,) if isinstance(modules, nn.Module) else modules
+    excluded = {id(m) for m in exclude}
+    seen: set[int] = set()
+    bindings: list[ComputeBinding] = []
+
+    def visit(mod: nn.Module) -> None:
+        mid = id(mod)
+        if mid in excluded or mid in seen:
+            return
+        seen.add(mid)
+        getter = getattr(mod, "_compute_bindings", None)
+        if getter is not None:
+            bindings.extend(getter())
+        for child in mod.children():
+            visit(child)
+
+    for root in roots:
+        visit(root)
+    return bindings
+
+
+def publish_compute_weights(
+    modules: nn.Module | Sequence[nn.Module],
+    dtype: torch.dtype,
+    *,
+    active: bool = True,
+    training: bool = False,
+    check_versions: bool = False,
+    exclude: Sequence[nn.Module] = (),
+    include_cuda_only: bool = False,
+) -> None:
+    """Publish detached compute buffers across one or more module subtrees."""
+    for binding in iter_compute_bindings(modules, exclude=exclude):
+        if (binding.cuda_only and not include_cuda_only and not binding.source.is_cuda) or dtype == binding.source.dtype:
+            binding.buffer.clear(release=False)
+        else:
+            binding.buffer.publish(
+                binding.source, dtype, active=active, training=training, check_versions=check_versions,
+            )
+
+
+def clear_compute_weights(
+    modules: nn.Module | Sequence[nn.Module],
+    *,
+    release: bool = False,
+    exclude: Sequence[nn.Module] = (),
+) -> None:
+    """Clear detached compute buffers across one or more module subtrees."""
+    for binding in iter_compute_bindings(modules, exclude=exclude):
+        binding.buffer.clear(release=release)
+
+
+def snapshot_compute_weights(
+    modules: nn.Module | Sequence[nn.Module],
+    *,
+    exclude: Sequence[nn.Module] = (),
+) -> ComputeSnapshot:
+    """Capture active/training flags and compute dtypes for later in-place restoration."""
+    return tuple(
+        (
+            binding,
+            binding.buffer.active,
+            binding.buffer.training_active,
+            binding.buffer.tensor.dtype if binding.buffer.tensor is not None else None,
+        )
+        for binding in iter_compute_bindings(modules, exclude=exclude)
+    )
+
+
+def restore_compute_weights(snapshot: ComputeSnapshot) -> None:
+    """Restore ComputeBuffer states in-place without reallocating matching tensors."""
+    for binding, was_active, was_training, prev_dtype in snapshot:
+        if not was_active and not was_training:
+            binding.buffer.clear(release=False)
+        else:
+            assert prev_dtype is not None
+            binding.buffer.publish(
+                binding.source, prev_dtype, active=was_active, training=was_training, check_versions=True,
+            )
+
+
+@contextmanager
+def frozen_compute_weights(
+    modules: nn.Module | Sequence[nn.Module],
+    dtype: torch.dtype,
+    *,
+    exclude: Sequence[nn.Module] = (),
+) -> Generator[None]:
+    """Temporarily publish frozen compute buffers for a subtree and restore previous state on exit."""
+    snap = snapshot_compute_weights(modules, exclude=exclude)
+    try:
+        publish_compute_weights(modules, dtype, active=True, training=False, check_versions=True, exclude=exclude)
+        yield
+    finally:
+        restore_compute_weights(snap)
+
+
+def refresh_training_weights(model: nn.Module, dtype: torch.dtype = torch.bfloat16) -> None:
+    """Publish detached BF16 compute copies for every FrozenLinear and StaticMoEBranch once per step."""
+    for binding in iter_compute_bindings(model):
+        if binding.training_managed:
+            binding.buffer.publish(binding.source, dtype, active=False, training=True, check_versions=True)
+
+
+def clear_training_weights(model: nn.Module, *, release: bool = False) -> None:
+    for binding in iter_compute_bindings(model):
+        if binding.training_managed:
+            binding.buffer.clear_training(release=release)
+
+
 class FrozenLinear(nn.Linear):
     """A bias-free FP32 projection with optional frozen and training BF16 compute copies."""
 
@@ -127,11 +251,17 @@ class FrozenLinear(nn.Linear):
         bias: bool = False,
         device: Any = None,
         dtype: Any = None,
+        *,
+        cuda_only: bool = False,
     ) -> None:
         if bias:
             raise ValueError("FrozenLinear is bias-free")
         super().__init__(in_features, out_features, bias=False, device=device, dtype=dtype)
         self._weight_buf = ComputeBuffer()
+        self._cuda_only = cuda_only
+
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (ComputeBinding(self._weight_buf, self.weight, cuda_only=self._cuda_only, training_managed=True),)
 
     @property
     def frozen(self) -> bool:
@@ -159,9 +289,6 @@ class FrozenLinear(nn.Linear):
         self._weight_buf.publish(
             self.weight, dtype, active=False, training=True, check_versions=check_versions,
         )
-
-    def set_compute_active(self, active: bool) -> None:
-        self._weight_buf.set_active(active)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
         self._weight_buf.clear(release=release)

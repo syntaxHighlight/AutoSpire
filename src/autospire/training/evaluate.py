@@ -8,7 +8,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from autospire.config import ModelConfig, TrainingConfig, normalize_character_name, read_config, string
+from autospire.config import (
+    ModelConfig,
+    TrainingConfig,
+    normalize_character_name,
+    read_config,
+    string,
+    validate_character_experts,
+)
 from autospire.engine import EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
@@ -23,8 +30,7 @@ from autospire.training._support import Emit, FloorStats, PolicyVersion, _config
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     _sync_directory,
-    load_checkpoint_weights,
-    remap_checkpoint_vocabulary,
+    load_model_weights_with_vocab_migration,
     validate_evaluation_counts,
     verify_checkpoint_compatibility,
 )
@@ -33,7 +39,6 @@ from autospire.training.checkpoint_store import (
     latest_complete_checkpoint,
     require_distinct,
 )
-from autospire.training.online_outcomes import _validate_character_experts, validate_character_experts
 
 if TYPE_CHECKING:
     import torch
@@ -66,20 +71,14 @@ def load_sampling_policy(
         device=device,
         numeric_symbol_ids=numeric_symbol_ids(vocabulary),
     )
-    weights = load_checkpoint_weights(metadata)
-    if (
-        metadata.vocabulary.get("recipeVocabularyID") != vocabulary.vocabulary_id
-        or metadata.vocabulary.get("tableSize") != vocabulary.table_size
-    ):
-        weights, _, _ = remap_checkpoint_vocabulary(
-            weights,
-            None,
-            old_vocabulary=metadata.vocabulary,
-            new_symbols=vocabulary_symbols(vocabulary),
-            new_moves=None,
-            new_move_id=None,
-            expected_weights=model.state_dict(),
-        )
+    weights, _, _ = load_model_weights_with_vocab_migration(
+        metadata,
+        model.state_dict(),
+        vocabulary_id=vocabulary.vocabulary_id,
+        table_size=vocabulary.table_size,
+        new_symbols=lambda: vocabulary_symbols(vocabulary),
+        verify_tensors=False,
+    )
     return model.load_weights(weights)
 
 
@@ -99,7 +98,7 @@ async def evaluate_checkpoint(
     if characters is not None:
         fields["rolloutCharacters"] = list(characters)
     config = TrainingConfig.from_json(fields)
-    _validate_character_experts(model_config, config)
+    validate_character_experts(model_config, config.rollout_characters)
     assert config.evaluation is not None
     seeds = config.evaluation.seeds
     targets = [RunTarget(name, ascension) for name in config.rollout_characters]

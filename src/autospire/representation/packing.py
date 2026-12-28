@@ -16,7 +16,6 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     DEFAULT_SCENE_EXPERT_SCENES,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_batch
 from autospire.engine.native import load_native_extension
 from autospire.engine.native_frame import select_rows as native_select_rows
@@ -30,6 +29,7 @@ from autospire.recipes import (
     RecipeUnsignedColumn,
 )
 
+from .critic_inputs import CriticInputs
 from .recipe_steps import (
     ActionRoutes,
     OperandRoutes,
@@ -73,6 +73,10 @@ class PreparedRecipeBatch:
         return RecipeRows(self.row_count, cast(RecipeUnsignedColumn, offsets), cast(RecipeUnsignedColumn, indices), self.coefficients)
 
 
+type SlabInteger = NDArray[np.integer] | Sequence[int] | None
+type SlabFloat = NDArray[np.float32] | None
+
+
 class PreparedSlab(NamedTuple):
     transfer: ColumnTransfer
     recipes: PreparedRecipeBatch | None
@@ -80,8 +84,8 @@ class PreparedSlab(NamedTuple):
 
 def pack_slab(
     device: torch.device,
-    integers: Sequence[native_batch.Integer],
-    floats: Sequence[native_batch.Float] = (),
+    integers: Sequence[SlabInteger],
+    floats: Sequence[SlabFloat] = (),
     *,
     rows: Sequence[RecipeRowGroup] | None = None,
 ) -> PreparedSlab | None:
@@ -348,7 +352,7 @@ def _pack_routes(
     roles: list[native_batch.Segment] = []
     values: list[native_batch.Segment] = []
     sizes = []
-    # Keep the transfer order used by _encode_action_routes. All views below
+    # Keep the transfer order used by encode_action_routes. All views below
     # share one contiguous buffer, even when policy scenes are reordered.
     for kind in ("row", "preview", "scalar", "position"):
         size = 0
@@ -698,15 +702,3 @@ def pack_actor_critic_batches(
         raw_batches, list(output_spans), entity_offset, _ENEMIES_SECTION, _MAP_NODES_SECTION,
     )
     return _anchors_from_native_packed(raw), _batch_from_native_packed(raw)
-
-
-def plan_critic_anchors(
-    steps: Sequence[RecipeStep | PreparedRecipeDecision],
-    critic_inputs: Sequence[CriticInputs],
-    output_spans: Sequence[tuple[int, int]],
-    *,
-    entity_offset: int,
-) -> PackedCriticAnchors:
-    """Plan Actor-H visible gathers and enemy/room/hidden-map anchor lookups via Rust."""
-    anchors, _ = pack_critic_native(steps, critic_inputs, output_spans, entity_offset=entity_offset)
-    return anchors

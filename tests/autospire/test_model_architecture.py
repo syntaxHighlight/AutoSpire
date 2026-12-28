@@ -11,8 +11,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from autospire.config import ModelConfig, read_config
-from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.recipes import RecipeRows
+from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.critic import CriticHead
@@ -388,7 +388,7 @@ def test_v4_static_moe_and_shared_action_head_routing_isolation_and_backward() -
 
 
 def test_v3_critic_dual_domain_four_heads_draw_next_turn_and_room_event_ids() -> None:
-    from autospire.critic_inputs import CriticUnknownRooms
+    from autospire.representation.critic_inputs import CriticUnknownRooms
     from autospire.representation.scene_schema import SCENE_KINDS
 
     torch.manual_seed(88)

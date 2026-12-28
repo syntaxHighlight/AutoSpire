@@ -1765,7 +1765,8 @@ mod training_tests {
     #[test]
     fn winged_boots_expands_reachable_summary_cache_and_hidden_critic_rows() {
         use crate::training::static_pack::{
-            critic_hidden_map_count, plan_critic_anchors_indices, CriticAnchorEntry,
+            compute_hidden_map_locals, critic_hidden_map_count, pack_critic_batch_rust,
+            CriticBatchEntry,
         };
         use crate::training::frame::Frame;
         use crate::training::scene::Layout;
@@ -1861,6 +1862,7 @@ mod training_tests {
             // Check Critic hidden map pruning when all map nodes are hidden (combat scene simulation).
             let n = sm.len();
             let mut frame = Frame::default();
+            frame.rows.offsets = vec![0; n + 2];
             frame.sections = vec![[0, 1], [3, n as u32]];
             frame.map_reachable = Some(Arc::clone(&sm.reachable));
             let mut pos = vec![0i32];
@@ -1874,14 +1876,21 @@ mod training_tests {
                 fold_ids: Vec::new(),
                 cold_pool_slots: 0,
             };
+            let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
             let hidden_count = critic_hidden_map_count(&frame, &layout, 3);
-            let anchors = plan_critic_anchors_indices(
+            let packed = pack_critic_batch_rust(
                 &[(0, 1)],
                 1,
-                &[CriticAnchorEntry::new(&frame, &layout, 2, 3)],
+                &[Some(CriticBatchEntry {
+                    frame: &frame,
+                    layout: &layout,
+                    hidden_map_locals: &hidden_locals,
+                })],
+                2,
+                3,
             )
             .unwrap();
-            let hidden_refs: Vec<String> = anchors
+            let hidden_refs: Vec<String> = packed
                 .hidden_map_local_rows
                 .iter()
                 .map(|&local| {
@@ -1892,6 +1901,7 @@ mod training_tests {
                 })
                 .collect();
             assert_eq!(hidden_count, hidden_refs.len());
+            assert_eq!(packed.hidden_map_counts, vec![hidden_count as i32]);
             (
                 sm.unique_id,
                 travel_sources,

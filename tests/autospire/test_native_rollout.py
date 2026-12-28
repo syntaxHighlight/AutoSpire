@@ -8,11 +8,12 @@ from unittest.mock import Mock
 
 import pytest
 
+from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.engine import EngineError
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.scene_layout import unpack_native_eager_batch
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor" / "spire-sim"
@@ -29,34 +30,35 @@ def vocabulary() -> InstalledVocabulary:
 def test_close_wakes_take_before_draining_borrows(failed: bool) -> None:
     entered, stopped, awakened, resume = Event(), Event(), Event(), Event()
 
-    def take(*args: object) -> list[object]:
+    def take_batch(*args: object) -> tuple[object, list[object], bool]:
         entered.set()
         assert stopped.wait(5)
         awakened.set()
         assert resume.wait(5)
         if failed:
             raise RuntimeError("take failed")
-        return []
+        return (None, [], True)
 
     raw_rollout = Mock()
-    raw_rollout.take.side_effect = take
+    raw_rollout.take_batch.side_effect = take_batch
     raw_rollout.stop.side_effect = lambda: stopped.set()
     ext = Mock()
-    ext.PyRollout.return_value = raw_rollout
-    run = NativeRollout(
-        Mock(_ext=ext, _raw=Mock()), [("SILENT", "blocked", 0)], workers=1, capacity=1,
-        privileged=False, max_steps=1, timeout_ms=5000,
+    ext.PyRollout.new_batched.return_value = raw_rollout
+    run = NativeRollout.new_batched(
+        Mock(_ext=ext, _raw=Mock()),
+        [("SILENT", "blocked", 0, "r0", 0, 101, True, False)],
+        workers=1, capacity=1, privileged=False, max_steps=1, timeout_ms=5000,
     )
     with ThreadPoolExecutor(max_workers=2) as executor:
-        pending = executor.submit(run.take, 1, wait_for_first=True)
+        pending = executor.submit(run.take_batch, 1, 1, 65536, 5000)
         try:
             assert entered.wait(2)
             close = executor.submit(run.close)
-            assert awakened.wait(2), "close must signal stop before waiting for take"
+            assert awakened.wait(2), "close must signal stop before waiting for take_batch"
             assert not close.done()
             raw_rollout.close.assert_not_called()
             with pytest.raises(EngineError, match="closed"):
-                run.take(1)
+                run.take_batch(1, 1, 65536, 0)
         finally:
             stopped.set()
             resume.set()
@@ -64,84 +66,109 @@ def test_close_wakes_take_before_draining_borrows(failed: bool) -> None:
             with pytest.raises(EngineError, match="take failed"):
                 pending.result(timeout=2)
         else:
-            assert pending.result(timeout=2) == []
+            assert pending.result(timeout=2) == (None, [], True)
         close.result(timeout=2)
     raw_rollout.stop.assert_called_once_with()
     raw_rollout.close.assert_called_once_with()
 
 
 def test_atomic_feedback_retry_refill_and_lifetime(vocabulary: InstalledVocabulary) -> None:
-    run = NativeRollout(
-        vocabulary, [("CHARACTER.IRONCLAD", f"rollout{i}", 0) for i in range(3)],
-        workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000,
+    starts = [
+        ("CHARACTER.IRONCLAD", f"rollout{i}", 0, f"r{i}", i, 100 + i, True, False)
+        for i in range(3)
+    ]
+    run = NativeRollout.new_batched(
+        vocabulary, starts, workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000,
     )
-    a, b = run.take(3, 5000)
-    assert {a.slot, b.slot} == {0, 1}
-    assert not run.take(1) and not run.done
+    batch, ended, done = run.take_batch(3, 2, 65536, 5000)
+    assert batch is not None and not ended and not done
+    assert set(batch.slots) == {0, 1}
+    empty_batch, empty_ended, empty_done = run.take_batch(1, 1, 65536, 0)
+    assert empty_batch is None and not empty_ended and not empty_done and not run.done
     assert run.stats()["submissions"] == 1 and run.stats()["peak_jobs"] == 2
-    assert not a.view.has_critic
-    frame = a.decision().native_frame
-    assert frame is not None
-    retained = frame.column(1)[:]
-    del frame
+    items = {it.slot: it for it in unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)}
+    a = items[0]
+    assert not a.frame._raw.has_critic
+    retained = a.frame.column(1)[:]
     saved = retained.tolist()
-    with pytest.raises(EngineError, match="Duplicate"):
-        run.submit([a, a], ["retry", "retry"])
+    with pytest.raises(RuntimeError, match="Duplicate"):
+        run._raw.submit_batch(
+            batch.rollout_id, [0, 0], [a.visible_key, a.visible_key], [0, 0], [-0.5, -0.5], ["retry", "retry"],
+        )
     with pytest.raises(EngineError, match="probability"):
-        run.submit([a, b], ["retry", (0, float("nan"))])
-    run.submit([a], ["policy_failure"])
-    (retry,) = run.take(1, 5000)
-    assert (retry.slot, retry.attempt, retry.position, retry.retry_reason) == (a.slot, 1, 0, "policy_failure")
-    retry_frame = retry.decision().native_frame
-    assert retry_frame is not None and retry_frame.column(1).tolist() == saved
-    del retry_frame
+        run.submit_batch(
+            batch, [0, 0],
+            [0.0 if s == 0 else float("nan") for s in batch.slots],
+            ["retry" if s == 0 else None for s in batch.slots],
+        )
+    # Fail slot 0 (which retries cleanly) while advancing slot 1.
+    run.submit_batch(
+        batch, [0, 0], [-0.5, -0.5],
+        ["policy_failure" if s == 0 else None for s in batch.slots],
+    )
+    batch2, ended2, done2 = run.take_batch(2, 2, 65536, 5000)
+    assert batch2 is not None and not ended2 and not done2
+    items2 = {it.slot: it for it in unpack_native_eager_batch(batch2, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)}
+    retry = items2[0]
+    assert retry.reset_flag is True
+    assert retry.frame.column(1).tolist() == saved
     with pytest.raises(EngineError, match="Stale"):
-        run.submit([a], ["stale"])
-    run.submit([retry], ["exhausted"])
-    (failure,) = run.take(1)
-    assert failure.failure == "exhausted"
-    (refill,) = run.take(1, 5000)
-    assert refill.slot == 2 and refill.position == 0
-    run.submit([b, refill], ["retry", "retry"])
+        run.submit_batch(batch, [0, 0], [-0.5, -0.5], ["stale", "stale"])
+    # Exhaust slot 0's retries; slot 2 should refill the freed capacity.
+    run.submit_batch(
+        batch2, [0, 0], [-0.5, -0.5],
+        ["exhausted" if s == 0 else None for s in batch2.slots],
+    )
+    batch3, ended3, done3 = run.take_batch(2, 2, 65536, 5000)
+    assert len(ended3) == 1
+    failure = ended3[0]
+    assert (failure.slot, failure.attempt, failure.failure, failure.retry_reason) == (
+        0, 1, "exhausted", "policy_failure",
+    )
+    assert batch3 is not None and not done3 and set(batch3.slots) == {1, 2}
+    run.submit_batch(batch3, [0, 0], [-0.5, -0.5], ["retry", "retry"])
     run.close()
     run.close()
     with pytest.raises(EngineError, match="closed"):
-        run.take(1)
-    del a, b, retry, failure, refill, run
+        run.take_batch(1, 1, 65536, 0)
+    del batch, items, a, batch2, items2, retry, batch3, ended3, failure, run
     assert saved and retained.tolist() == saved and not retained.flags.writeable
 
 
 def test_budget_does_not_publish_terminal(vocabulary: InstalledVocabulary) -> None:
-    run = NativeRollout(
-        vocabulary, [("SILENT", "test2", 0), ("IRONCLAD", "test3", 0)], workers=1, capacity=1,
+    starts = [
+        ("SILENT", "test2", 0, "r0", 0, 101, True, False),
+        ("IRONCLAD", "test3", 0, "r1", 1, 202, True, False),
+    ]
+    run = NativeRollout.new_batched(
+        vocabulary, starts, workers=1, capacity=1,
         privileged=True, max_steps=1, timeout_ms=5000, retries=1,
     )
-    (root,) = run.take(1)
-    assert root.slot == 0 and root.attempt == 0 and not root.position
-    first_frame = root.decision().native_frame
-    assert first_frame is not None
-    retained = first_frame.column(1)
+    batch1, ended1, done1 = run.take_batch(1, 1, 65536, 5000)
+    assert batch1 is not None and not ended1 and not done1
+    assert list(batch1.slots) == [0]
+    (first_item,) = unpack_native_eager_batch(batch1, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+    retained = first_item.frame.column(1)[:]
     saved = retained.tolist()
-    del first_frame
-    run.submit([root], [(0, -0.3)])
-    # Budget exhaustion is deterministic: settles immediately without retry, freeing slot capacity.
-    (failed,) = run.take(1)
+    run.submit_batch(batch1, [0], [-0.3], None)
+    # Budget exhaustion is deterministic: settles immediately without retry, freeing slot capacity for slot 1.
+    batch2, ended2, done2 = run.take_batch(1, 1, 65536, 5000)
+    assert len(ended2) == 1
+    failed = ended2[0]
     assert failed.slot == 0 and failed.attempt == 0
     assert failed.failure == "budget" and failed.retry_reason is None
-    assert not failed.view.outcome and not run.done
-    with pytest.raises(EngineError, match="Incomplete"):
-        failed.trajectory([])
-    assert run.stats()["boundaries"] == 2
-    # Next slot immediately reuses the freed capacity.
-    (second,) = run.take(1, 5000)
-    assert second.slot == 1 and second.attempt == 0 and not second.position
-    run.submit([second], [(0, -0.3)])
-    (second_failed,) = run.take(1)
+    assert failed.victory is None and failed.trajectory is None and not run.done
+    assert batch2 is not None and not done2 and list(batch2.slots) == [1]
+    assert run.stats()["boundaries"] == 3
+    run.submit_batch(batch2, [0], [-0.3], None)
+    batch3, ended3, done3 = run.take_batch(1, 1, 65536, 5000)
+    assert batch3 is None and done3 and len(ended3) == 1
+    second_failed = ended3[0]
     assert second_failed.slot == 1 and second_failed.attempt == 0
     assert second_failed.failure == "budget" and second_failed.retry_reason is None
     assert run.done
     run.close()
-    del root, failed, second, second_failed, run
+    del batch1, first_item, batch2, ended2, failed, batch3, ended3, second_failed, run
     assert saved and retained.tolist() == saved and not retained.flags.writeable
 
 
@@ -149,83 +176,108 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     import torch
 
     from autospire.config import ModelConfig
+    from autospire.rollouts.native_steps import materialize_completed_slot
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     torch.manual_seed(37)
     model = recipe_policy(vocabulary.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
-    run = NativeRollout(
-        vocabulary, [("SILENT", "test2", 0)], workers=1, capacity=1, privileged=True,
-        max_steps=500, timeout_ms=5000, retries=0,
+    run = NativeRollout.new_batched(
+        vocabulary, [("SILENT", "test2", 0, "r0", 0, 101, True, True)],
+        workers=1, capacity=1, privileged=True, max_steps=500, timeout_ms=5000, retries=0,
+        scene_depth=model.noncombat_map_depth,
     )
-    steps = []
-    probabilities = []
-    selection_positions = []
-    (root,) = run.take(1)
-    total = root.view.native_steps
-    while not run.done:
-        decision = root.decision()
-        assert decision.routes is not None
-        assert len(decision.routes.actions) > 1
-        assert root.view.has_critic
-        # Follow a fixed route into the real multi-card prompt. Score each
-        # selection there as a root using only previously settled history.
-        if ("selection", 1) in decision.sections:
-            with torch.no_grad():
-                state, = model.decisions((model.prepare_decision(decision),))
-                assert len(state.root_log_probs) == len(decision.routes.actions)
-                probabilities.append(state.root_log_probs[0].item())
-                selection_positions.append(len(steps))
-        else:
-            probabilities.append(-0.01 * len(steps))
-        run.submit([root], [(0, probabilities[-1])])
-        (root,) = run.take(1)
-        assert not root.failure
-        after = root.decision()
-        assert after.native_frame is not None
-        total += root.view.native_steps
-        steps.append(RecipeStep(decision, 0, after=after))
-    run.close()
-    # An optional two-card selection produces two independent policy observations.
-    first, second = next(
-        (before, after) for before, after in pairwise(steps)
-        if before.action.operation == after.action.operation == "select_one"
-    )
-    assert first.after is second.decision and first.decision.revision != second.decision.revision
-    assert first.decision.routes is not None and second.decision.routes is not None
-    assert [a.operation for a in first.decision.routes.actions] == ["select_one"] * 6 + ["finish_selection"]
-    assert [a.operation for a in second.decision.routes.actions] == ["select_one"] * 5 + ["finish_selection"]
-    assert ("selection", 1) in second.decision.sections
-    edge, = (edge for edge in second.decision.relations if edge.kind == "selected")
-    assert edge.position == 0
-    assert all(edge.target != arg.value for action in second.decision.routes.actions for arg in action.operands)
-    assert root.view.outcome in (1, 2) and not root.view.has_critic
-    assert root.position == len(steps)
-    recorded = root.trajectory(steps).logps(steps)
-    assert recorded == tuple(probabilities)
-    with torch.no_grad():
-        request = (steps, tuple(selection_positions), (True,) * len(selection_positions))
-        replay = model.training_batch_losses((request,)).log_probs
-    assert replay.tolist() == pytest.approx([recorded[i] for i in selection_positions], abs=1e-5)
-    stats = run.stats()
-    assert stats["steps"] == total
-    assert stats["forced"] > 0 and total == len(steps) + stats["forced"]
-    assert stats["boundaries"] == len(steps) + 1
+    probabilities: list[float] = []
+    selection_positions: list[int] = []
+    completed_slots = []
+    try:
+        while True:
+            batch, ended, done = run.take_batch(1, 1, 65536, 5000)
+            completed_slots.extend(ended)
+            if batch is None:
+                if done:
+                    break
+                continue
+            (eager,) = unpack_native_eager_batch(batch, scene_depth=model.noncombat_map_depth)
+            decision = eager.decision
+            assert decision.routes is not None
+            assert len(decision.routes.actions) > 1
+            assert eager.frame._raw.has_critic
+            # Follow a fixed route into the real multi-card prompt. Score each
+            # selection there as a root using only previously settled history.
+            if ("selection", 1) in decision.sections:
+                with torch.no_grad():
+                    state, = model.decisions((model.prepare_decision(decision),))
+                    assert len(state.root_log_probs) == len(decision.routes.actions)
+                    probabilities.append(state.root_log_probs[0].item())
+                    selection_positions.append(len(probabilities) - 1)
+            else:
+                probabilities.append(-0.01 * len(probabilities))
+            run.submit_batch(batch, [0], [probabilities[-1]], None)
+        assert len(completed_slots) == 1
+        completed = completed_slots[0]
+        assert completed.failure is None
+        assert completed.victory in (True, False)
+        attempt = materialize_completed_slot(
+            completed,
+            engine=run,
+            policy_id="test",
+            privileged=True,
+            audit=True,
+            diagnostic=False,
+            scene_depth=model.noncombat_map_depth,
+        )
+        episode = attempt.run
+        assert episode is not None
+        steps = episode.steps
+        # An optional two-card selection produces two independent policy observations.
+        first, second = next(
+            (before, after) for before, after in pairwise(steps)
+            if before.action.operation == after.action.operation == "select_one"
+        )
+        assert first.after is second.decision and first.decision.revision != second.decision.revision
+        assert first.decision.routes is not None and second.decision.routes is not None
+        assert [a.operation for a in first.decision.routes.actions] == ["select_one"] * 6 + ["finish_selection"]
+        assert [a.operation for a in second.decision.routes.actions] == ["select_one"] * 5 + ["finish_selection"]
+        assert ("selection", 1) in second.decision.sections
+        edge, = (edge for edge in second.decision.relations if edge.kind == "selected")
+        assert edge.position == 0
+        assert all(edge.target != arg.value for action in second.decision.routes.actions for arg in action.operands)
+        assert completed.substantive == len(steps)
+        assert episode.native_trajectory is not None
+        recorded = episode.native_trajectory.logps(steps)
+        assert recorded == tuple(probabilities)
+        with torch.no_grad():
+            request = (steps, tuple(selection_positions), (True,) * len(selection_positions))
+            replay = model.training_batch_losses((request,)).log_probs
+        assert replay.tolist() == pytest.approx([recorded[i] for i in selection_positions], abs=1e-5)
+        stats = run.stats()
+        assert stats["steps"] == completed.native_steps
+        assert stats["forced"] > 0 and completed.native_steps == len(steps) + stats["forced"]
+        assert stats["boundaries"] == len(steps) + 1
+    finally:
+        run.close()
 
 
 def test_failed_native_open_settles_without_retry_and_refills_capacity(vocabulary: InstalledVocabulary) -> None:
-    run = NativeRollout(
-        vocabulary, [("NONEXISTENT", "bad", 0), ("SILENT", "good", 0), ("IRONCLAD", "refill", 0)],
-        workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000, retries=1,
+    starts = [
+        ("NONEXISTENT", "bad", 0, "r0", 0, 101, True, False),
+        ("SILENT", "good", 0, "r1", 1, 202, True, False),
+        ("IRONCLAD", "refill", 0, "r2", 2, 303, True, False),
+    ]
+    run = NativeRollout.new_batched(
+        vocabulary, starts, workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000, retries=1,
     )
-    failed, live = sorted(run.take(2, 5000), key=lambda root: root.slot)
-    assert failed.slot == 0 and failed.attempt == 0 and failed.retry_reason is None
-    assert failed.failure and "Unknown character" in failed.failure
-    assert failed._frame is None and not live.attempt and live._frame is not None
-    # Freed slot capacity immediately opens the third start.
-    (refill,) = run.take(1, 5000)
-    assert refill.slot == 2 and refill.attempt == 0 and refill._frame is not None
-    assert not run.done
-    run.close()
+    try:
+        batch, ended, done = run.take_batch(2, 2, 65536, 5000)
+        assert len(ended) == 1
+        failed = ended[0]
+        assert failed.slot == 0 and failed.attempt == 0 and failed.retry_reason is None
+        assert failed.failure and "Unknown character" in failed.failure
+        # Freed slot capacity immediately opens the third start alongside slot 1.
+        assert batch is not None and not done and set(batch.slots) == {1, 2}
+        assert not run.done
+    finally:
+        run.close()
 
 
 def test_online_round_isolates_failed_slot_and_releases_arena(

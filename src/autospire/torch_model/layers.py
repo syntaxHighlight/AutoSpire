@@ -4,19 +4,15 @@ from __future__ import annotations
 
 import math
 import os
-from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
-import numpy as np
 import torch
 import torch.nn.functional as F
-from numpy.typing import NDArray
 from torch import nn
 
-from kernels.actor import cuda_triton_enabled, use_scene_kernels
-from kernels.torch_device import to_device
+from kernels.actor import use_scene_kernels
 from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 from kernels.v4_ops import (
     fused_residual_norm,
@@ -26,11 +22,18 @@ from kernels.v4_ops import (
     liger_swiglu,
 )
 
-from .frozen_weights import ComputeBuffer, FrozenLinear
+from .frozen_weights import (
+    ComputeBinding,
+    ComputeBuffer,
+    FrozenLinear,
+    clear_compute_weights,
+    clear_training_weights,  # noqa: F401
+    publish_compute_weights,
+    refresh_training_weights,  # noqa: F401
+)
 
-type CudaGraphKey = tuple[int, int, tuple[int, ...], bool]
-
-_DEFAULT_MAX_CUDA_GRAPHS = 32
+if TYPE_CHECKING:
+    from .actor_graph import _CudaGraphCache, _GraphExperts
 
 
 def module_list[M: nn.Module](modules: Iterable[M]) -> Sequence[M]:
@@ -40,114 +43,6 @@ def module_list[M: nn.Module](modules: Iterable[M]) -> Sequence[M]:
 
 def _cuda_grouped_mm_enabled() -> bool:
     return os.environ.get("AUTOSPIRE_CUDA_GROUPED_MM", "1") != "0"
-
-
-def cuda_graph_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_CUDA_GRAPH", "1") != "0" and cuda_triton_enabled()
-
-
-def _max_cuda_graphs() -> int:
-    raw = os.environ.get("AUTOSPIRE_CUDA_GRAPH_MAX_ENTRIES")
-    return _DEFAULT_MAX_CUDA_GRAPHS if raw is None else max(1, int(raw))
-
-
-def pack_static_grouped_slices(
-    character_slices: Sequence[tuple[str, int, int]],
-    char_index: Mapping[str, int],
-    *,
-    bucket_len: int,
-    out: tuple[NDArray[np.int32], NDArray[np.int32]] | None = None,
-) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
-    """Map rows to dense, ordered groups and groups to the fixed expert weight table."""
-    if out is None:
-        group_ids = np.empty(bucket_len, dtype=np.int32)
-        expert_ids = np.zeros(max(len(char_index), len(character_slices)), dtype=np.int32)
-    else:
-        group_ids, expert_ids = out
-        expert_ids.fill(0)
-    for group, (name, start, stop) in enumerate(character_slices):
-        group_ids[start:stop] = group
-        expert_ids[group] = char_index[name]
-    group_ids[character_slices[-1][2]:] = len(character_slices) - 1
-    return group_ids, expert_ids
-
-
-class _CudaGraphCache:
-    """Bounded LRU cache for captured CUDA Graphs."""
-
-    def __init__(self, max_entries: int | None = None) -> None:
-        self._max_entries = max_entries
-        self._entries: OrderedDict[CudaGraphKey, Any] = OrderedDict()
-        self.hits = 0
-        self.misses = 0
-        self.evictions = 0
-        self.captures = 0
-        self.fallbacks = 0
-        self.replay_only = False
-
-    def seal(self) -> None:
-        self.replay_only = True
-
-    def _limit(self) -> int:
-        return _max_cuda_graphs() if self._max_entries is None else self._max_entries
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    def __contains__(self, key: CudaGraphKey) -> bool:
-        return key in self._entries
-
-    def get(self, key: CudaGraphKey) -> Any | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            self.misses += 1
-            return None
-        self._entries.move_to_end(key)
-        self.hits += 1
-        return entry
-
-    def put(self, key: CudaGraphKey, entry: Any) -> None:
-        if key in self._entries:
-            self._entries.move_to_end(key)
-        self.captures += 1
-        self._entries[key] = entry
-        limit = self._limit()
-        while len(self._entries) > limit:
-            self._entries.popitem(last=False)
-            self.evictions += 1
-
-    def clear(self) -> None:
-        self._entries.clear()
-
-    def stats(self) -> dict[str, int]:
-        return {
-            "entries": len(self._entries),
-            "hits": self.hits,
-            "misses": self.misses,
-            "evictions": self.evictions,
-            "captures": self.captures,
-            "fallbacks": self.fallbacks,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class _GraphExperts:
-    group_ids: torch.Tensor
-    expert_ids: torch.Tensor
-
-
-def _prepare_grouped_slices(
-    character_slices: Sequence[tuple[str, int, int]], device: torch.device,
-    char_index: Mapping[str, int], bucket_len: int,
-) -> _GraphExperts:
-    """Upload one routing table for the entire frozen eager stack, including padding."""
-    expert_slots = max(len(char_index), len(character_slices))
-    packed = np.empty(bucket_len + expert_slots, dtype=np.int32)
-    pack_static_grouped_slices(
-        character_slices, char_index, bucket_len=bucket_len, out=(packed[:bucket_len], packed[bucket_len:]),
-    )
-    columns = to_device(packed, device, dtype=torch.int32)
-    return _GraphExperts(columns[:bucket_len], columns[bucket_len:])
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,10 +102,6 @@ def sinusoidal_positions(
 def pad_tokens(tokens: torch.Tensor, length: int) -> torch.Tensor:
     missing = length - tokens.shape[0]
     return tokens if missing == 0 else F.pad(tokens, (0, 0, 0, missing))
-
-
-def _swiglu(projected: torch.Tensor) -> torch.Tensor:
-    return liger_swiglu(projected)
 
 
 class PackedMultiHeadAttention(nn.Module):
@@ -348,6 +239,12 @@ class StaticMoEBranch(nn.Module):
         self._w_in_buf = ComputeBuffer()
         self._w_out_buf = ComputeBuffer()
 
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (
+            ComputeBinding(self._w_in_buf, self.w_in, training_managed=True),
+            ComputeBinding(self._w_out_buf, self.w_out, training_managed=True),
+        )
+
     @property
     def frozen(self) -> bool:
         return self._w_in_buf.active and self._w_out_buf.active
@@ -443,7 +340,6 @@ class StaticMoEBranch(nn.Module):
             w_in.transpose(-2, -1),
             w_out.transpose(-2, -1),
             starts,
-            use_grouped_mm=True,
             offs=offs,
         )
 
@@ -485,19 +381,6 @@ class StaticMoEBranch(nn.Module):
         if expert is not None:
             return self.forward_single(x, expert)
         raise ValueError(f"StaticMoEBranch({self.names}) requires active expert routing")
-
-
-def refresh_training_weights(model: nn.Module) -> None:
-    """Publish detached BF16 compute copies for every FrozenLinear and StaticMoEBranch once per step."""
-    for module in model.modules():
-        if isinstance(module, (FrozenLinear, StaticMoEBranch)):
-            module.publish_training_weights(torch.bfloat16, check_versions=True)
-
-
-def clear_training_weights(model: nn.Module, *, release: bool = False) -> None:
-    for module in model.modules():
-        if isinstance(module, (FrozenLinear, StaticMoEBranch)):
-            module.clear_training_weights(release=release)
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,15 +457,12 @@ class TransformerLayer(nn.Module):
     def publish_compute_weights(
         self, dtype: torch.dtype, *, frozen: bool, check_versions: bool = False,
     ) -> None:
-        if dtype == self.self_attention.qkv_proj.weight.dtype:
-            self.clear_compute_weights(release=False)
-            return
-        for mod in self._managed_modules():
-            mod.publish_compute_weights(dtype, active=frozen, check_versions=check_versions)
+        publish_compute_weights(
+            self, dtype, active=frozen, training=not frozen, check_versions=check_versions,
+        )
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
-        for mod in self._managed_modules():
-            mod.clear_compute_weights(release=release)
+        clear_compute_weights(self, release=release)
 
     def _attention(
         self, normalized: torch.Tensor, attention: PackedSelfAttention | PackedReadout, weight: torch.Tensor,
@@ -654,46 +534,6 @@ class TransformerLayer(nn.Module):
             )
         return tokens, base_delta, scene_delta
 
-    def forward_packed(
-        self,
-        tokens: torch.Tensor,
-        attention: PackedSelfAttention | PackedReadout,
-        *,
-        compute_dtype: torch.dtype,
-        character: str | None = None,
-        character_slices: Sequence[tuple[str, int, int]] | None = None,
-        scene: str | None = None,
-        scene_slices: Sequence[tuple[str, int, int]] | None = None,
-        grouped_slice_meta: _GraphExperts | None = None,
-        grouped_scene_meta: _GraphExperts | None = None,
-        output_fp32: bool = False,
-    ) -> torch.Tensor:
-        if tokens.is_cuda and tokens.dtype != compute_dtype:
-            tokens = tokens.to(compute_dtype)
-        normalized = policy_norm(self.self_norm, tokens, out_dtype=compute_dtype)
-        scene_perm_plan: _ScenePermPlan | None = None
-        if (
-            self.scene_experts is not None
-            and grouped_scene_meta is None
-            and scene_slices is not None
-            and (len(scene_slices) > 1 or (len(scene_slices) == 1 and scene_slices[0][2] < len(tokens)))
-        ):
-            target_rows = len(attention.rows) if isinstance(attention, PackedReadout) else len(tokens)
-            scene_perm_plan = _build_scene_perm_plan(
-                scene_slices, target_rows, tokens.device,
-                expert_names=self.scene_experts.names,
-                name_to_index=self.scene_experts.name_to_index,
-            )
-        tokens, base_delta, scene_delta = self.forward_branches(
-            tokens, attention, normalized,
-            character=character, character_slices=character_slices,
-            scene=scene, scene_slices=scene_slices,
-            grouped_slice_meta=grouped_slice_meta, grouped_scene_meta=grouped_scene_meta,
-            scene_perm_plan=scene_perm_plan, keep_scene_permuted=False,
-        )
-        delta = base_delta if scene_delta is None else base_delta + scene_delta
-        return (tokens.float() if output_fp32 else tokens) + delta
-
 
 class TransformerStack(nn.Module):
     def __init__(
@@ -723,7 +563,9 @@ class TransformerStack(nn.Module):
         )
         self.final_norm = nn.RMSNorm(width, eps=1e-5)
         self._head_width = width // heads
-        self._cuda_graphs = _CudaGraphCache()
+        from .actor_graph import _CudaGraphCache
+
+        self._cuda_graphs: _CudaGraphCache = _CudaGraphCache()
 
     def seal_cuda_graphs(self) -> None:
         """One-way transition, including across weight refreshes and cache invalidation."""

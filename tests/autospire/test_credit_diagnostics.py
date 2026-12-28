@@ -10,7 +10,7 @@ from autospire.training.critic_credit import (
     CriticCreditStep,
     extract_credit_step_arrays,
     milestone_value_weights,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
 )
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode, RLOOMetrics
 
@@ -152,7 +152,7 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
     terminal_y = 0.85
     arr = extract_credit_step_arrays(steps)
     values = np.array([terminal_y, terminal_y], dtype=np.float64)
-    adv = policy_advantages_v2_numpy(
+    adv = policy_advantages_numpy(
         arr.score_before, arr.in_combat, arr.battle, values,
         terminal_y=terminal_y, rloo_advantage=0.1, combat_lambda=0.985,
     )

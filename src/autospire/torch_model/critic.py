@@ -13,14 +13,16 @@ from numpy.typing import NDArray
 from torch import nn
 
 from autospire.config import DEFAULT_CRITIC_LAYERS
-from autospire.critic_inputs import CriticInputs
-from autospire.engine import packing as native_slab
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     CriticTokenKind,
     PackedCriticAnchors,
     PackedCriticBatch,
+    SlabFloat,
+    SlabInteger,
     pack_critic_batch,
     pack_critic_native,
+    pack_slab,
 )
 from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
 from autospire.representation.scene_schema import SCENE_KINDS
@@ -33,7 +35,13 @@ from kernels.torch_scene_attention import (
 )
 from kernels.v4_ops import liger_swiglu
 
-from .frozen_weights import ComputeBuffer, FrozenLinear
+from .frozen_weights import (
+    ComputeBinding,
+    ComputeBuffer,
+    FrozenLinear,
+    clear_compute_weights,
+    publish_compute_weights,
+)
 from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 
@@ -96,10 +104,10 @@ class CriticLayout:
     none_combat: bool = False
 
     def stage(
-        self, device: torch.device, indices: Sequence[native_slab.Integer] = (), values: Sequence[native_slab.Float] = (),
+        self, device: torch.device, indices: Sequence[SlabInteger] = (), values: Sequence[SlabFloat] = (),
     ) -> ColumnTransfer | None:
         """Stage private records and any public or hidden anchors in the same upload."""
-        slab = native_slab.pack(device, (*self.integers, *indices), (self.packed.availability, *values))
+        slab = pack_slab(device, (*self.integers, *indices), (self.packed.availability, *values))
         return None if slab is None else slab.transfer
 
     def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> PreparedCriticBatch:
@@ -130,7 +138,7 @@ def _make_readout_mlp(
     blocks = nn.ModuleList()
     in_w = width
     for _ in range(readout_layers):
-        blocks.append(FrozenLinear(in_w, 2 * readout_width, bias=False))
+        blocks.append(FrozenLinear(in_w, 2 * readout_width, bias=False, cuda_only=True))
         in_w = readout_width
     output_width = readout_width if readout_layers else width
     return norm, blocks, output_width
@@ -173,15 +181,15 @@ class CriticHead(nn.Module):
             nn.init.normal_(self.character_embedding.weight, std=width**-0.5)
         self.definition_projection: nn.Module = (
             nn.Identity() if definition_width == width
-            else FrozenLinear(definition_width, width, bias=False)
+            else FrozenLinear(definition_width, width, bias=False, cuda_only=True)
         )
-        self.entity_projection = FrozenLinear(width, width, bias=False)
-        self.availability = FrozenLinear(2 * len(CriticTokenKind), width, bias=False)
+        self.entity_projection = FrozenLinear(width, width, bias=False, cuda_only=True)
+        self.availability = FrozenLinear(2 * len(CriticTokenKind), width, bias=False, cuda_only=True)
         self.token_kind = nn.Embedding(len(CriticTokenKind), width)
         self.draw_position = nn.Embedding(8, width)
         self.encounter_position = nn.Embedding(3, width)
-        self.upgrade_projection = FrozenLinear(1, width, bias=False)
-        self.anchor_position = FrozenLinear(1, width, bias=False)
+        self.upgrade_projection = FrozenLinear(1, width, bias=False, cuda_only=True)
+        self.anchor_position = FrozenLinear(1, width, bias=False, cuda_only=True)
         self.enemy_move = nn.Embedding(move_count, width)
         self.room_kind = nn.Embedding(5, width)
         use_experts = bool(characters) and shared_hidden is not None and expert_hidden is not None
@@ -227,27 +235,18 @@ class CriticHead(nn.Module):
             for layer in child.modules() if isinstance(layer, FrozenLinear)
         )
 
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (ComputeBinding(self._query_buf, self.query, cuda_only=True),)
+
     def publish_compute_weights(
         self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,
     ) -> None:
-        if self.query.device.type == "cuda":
-            self._query_buf.publish(self.query, dtype, check_versions=check_versions)
-            for layer in self.projections:
-                layer.publish_compute_weights(dtype, check_versions=check_versions)
-            if publish_blocks:
-                for block in self.transformer.blocks:
-                    block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
-        elif publish_blocks:
-            for block in self.transformer.blocks:
-                block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
+        exclude = () if publish_blocks else (self.transformer,)
+        publish_compute_weights(self, dtype, check_versions=check_versions, exclude=exclude)
 
     def clear_compute_weights(self, *, release: bool = False, clear_blocks: bool = True) -> None:
-        self._query_buf.clear(release=release)
-        for layer in self.projections:
-            layer.clear_compute_weights(release=release)
-        if clear_blocks:
-            for block in self.transformer.blocks:
-                block.clear_compute_weights(release=release)
+        exclude = () if clear_blocks else (self.transformer,)
+        clear_compute_weights(self, release=release, exclude=exclude)
 
     def _project(self, layer: nn.Linear, values: torch.Tensor) -> torch.Tensor:
         dtype = self._compute_dtype if values.is_cuda else torch.float32
@@ -573,24 +572,29 @@ class _CriticPlan:
     uploaded: DeviceColumns | None = None
 
 
-def critic_plan_slab_columns(
-    plan: _CriticPlan,
-) -> tuple[tuple[native_slab.Integer, ...], tuple[native_slab.Float, ...]]:
-    """Return all host integer and float columns needed to upload a _CriticPlan in a joint slab."""
-    anchors = plan.anchors
-    integers: list[native_slab.Integer] = [
-        *plan.layout.integers,
+def _anchor_slab_columns(
+    anchors: PackedCriticAnchors,
+) -> tuple[tuple[SlabInteger, ...], tuple[SlabFloat, ...]]:
+    integers: list[SlabInteger] = [
         anchors.visible_gather,
         anchors.enemy_indices,
         anchors.room_visible_src,
         anchors.room_order,
         anchors.hidden_gather,
     ]
-    values: list[native_slab.Float] = [plan.layout.packed.availability]
+    values: list[SlabFloat] = []
     if (batch := anchors.hidden_map_batch) is not None:
         integers.extend((batch.indices, batch.offsets))
         values.append(batch.coefficients)
     return tuple(integers), tuple(values)
+
+
+def critic_plan_slab_columns(
+    plan: _CriticPlan,
+) -> tuple[tuple[SlabInteger, ...], tuple[SlabFloat, ...]]:
+    """Return all host integer and float columns needed to upload a _CriticPlan in a joint slab."""
+    anchor_integers, anchor_values = _anchor_slab_columns(plan.anchors)
+    return (*plan.layout.integers, *anchor_integers), (plan.layout.packed.availability, *anchor_values)
 
 
 def plan_critic_from_native(
@@ -614,17 +618,7 @@ def plan_critic_from_native(
     )
     transfer: ColumnTransfer | None = None
     if stage:
-        extra_indices: list[native_slab.Integer] = [
-            anchors.visible_gather,
-            anchors.enemy_indices,
-            anchors.room_visible_src,
-            anchors.room_order,
-            anchors.hidden_gather,
-        ]
-        extra_values: list[native_slab.Float] = []
-        if (batch := anchors.hidden_map_batch) is not None:
-            extra_indices.extend((batch.indices, batch.offsets))
-            extra_values.append(batch.coefficients)
+        extra_indices, extra_values = _anchor_slab_columns(anchors)
         transfer = layout.stage(device, extra_indices, extra_values)
     return _CriticPlan(anchors, layout, transfer)
 

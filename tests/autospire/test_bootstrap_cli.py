@@ -356,6 +356,7 @@ def test_bootstrap_cli_wires_s3_mirror_dashboard_publisher_and_live_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     from autospire import storage as storage_mod
+    from autospire import storage_watch as storage_watch_mod
     from autospire.training import bootstrap as bootstrap_mod
     from autospire.training import checkpoint_store as store_mod
     from autospire.training import dashboard_publish as publish_mod
@@ -424,7 +425,7 @@ def test_bootstrap_cli_wires_s3_mirror_dashboard_publisher_and_live_events(
         emit({"type": "bootstrap_completed", "epochs": config.epochs})
 
     monkeypatch.setattr(storage_mod, "S3Backend", FakeS3Backend)
-    monkeypatch.setattr(storage_mod, "archive_run_to_remote", lambda b, exp, rid, d: archived.append((exp, rid)))
+    monkeypatch.setattr(storage_watch_mod, "archive_run_to_remote", lambda b, exp, rid, d: archived.append((exp, rid)))
     monkeypatch.setattr(store_mod, "remote_experiment_exists", lambda b, exp: False)
     monkeypatch.setattr(store_mod, "S3CheckpointStore", FakeS3CheckpointStore)
     monkeypatch.setattr(publish_mod, "DashboardPublisher", FakePublisher)

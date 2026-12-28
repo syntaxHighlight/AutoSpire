@@ -42,7 +42,7 @@ def _collect_opening_observations(
     decision_budget: int = 25,
     overrides: dict[str, object] | None = None,
 ) -> tuple[_ObservedFrame, ...]:
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
 
     async def _run() -> tuple[_ObservedFrame, ...]:
         async with RecipeCollector(

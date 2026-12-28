@@ -229,7 +229,7 @@ def test_shared_action_head_frozen_refresh_and_cold_start_identity() -> None:
     assert head.scorer_out_b.shape == (4,)
 
     # Publish frozen compute weights and verify in-place pointer stability across refresh.
-    policy._publish_frozen_linears(head, torch.bfloat16)
+    head.publish_compute_weights(torch.bfloat16)
     layers = (
         head.scorer_in,
         head.scene_film,
@@ -248,7 +248,7 @@ def test_shared_action_head_frozen_refresh_and_cold_start_identity() -> None:
     policy.clear_compute_weights("all", release=False)
     assert all(not layer.frozen for layer in layers)
 
-    policy._publish_frozen_linears(head, torch.bfloat16)
+    head.publish_compute_weights(torch.bfloat16)
     ptrs_after = tuple(layer.frozen_weight.data_ptr() for layer in layers if layer.frozen_weight is not None)
     assert ptrs_after == ptrs_before
     assert head.cross_attn.out.frozen_weight is not None
@@ -587,8 +587,9 @@ def test_replay_plan_copies_results_and_records_done_before_on_visible(read_logp
 
     replayed = graphs._replay_plan(plan, capture_rows=5, read_logps=read_logps)
     assert replayed is not None
-    result_entry, captured_ctx = replayed
+    result_entry, captured_ctx, captured_ready = replayed
     assert result_entry is entry
+    assert captured_ready is None
 
     expected_copy = "copy:host.results" if read_logps else "copy:host.results[0]"
     assert events == ["copy:entry.inputs", "graph.replay", expected_copy, "done.record"]

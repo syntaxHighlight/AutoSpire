@@ -10,7 +10,6 @@ from autospire.config import CharacterExpertsConfig, CriticConfig
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.layers import (
     PackedReadout,
-    TransformerLayer,
     TransformerStack,
     _cuda_grouped_mm_enabled,
     apply_qk_norm,
@@ -201,22 +200,26 @@ def test_cuda_grouped_mm_flag(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_static_moe_canonical_slices_zero_absent_grads_and_fail_fast_on_unsorted(
     dtype: torch.dtype, total_rows: int,
 ) -> None:
-    layer = TransformerLayer(16, 2, 16, expert_hidden=8, characters=("A", "B", "C", "D"))
+    stack = TransformerStack(
+        16, 2, 1, 16, expert_layers=(0,), shared_hidden=16, expert_hidden=8, characters=("A", "B", "C", "D"),
+    )
+    layer = stack.blocks[0]
     assert layer.character_experts is not None
     with torch.no_grad():
         layer.character_experts.w_out.normal_(std=0.1)
     if dtype == torch.bfloat16:
-        refresh_training_weights(layer)
+        refresh_training_weights(stack)
     tokens = torch.randn(total_rows, 16, dtype=dtype, requires_grad=True)
 
     # Non-canonical ordering fails fast instead of silently degrading to _mixed_character_ffn.
     with pytest.raises(ValueError, match="canonical expert order"):
-        layer.forward_packed(
-            tokens, _attend, compute_dtype=dtype, character_slices=(("B", 0, 5), ("A", 5, 11), ("C", 11, 16)),
+        stack.packed(
+            tokens, _attend, compute_dtype=dtype, normalize=False,
+            character_slices=(("B", 0, 5), ("A", 5, 11), ("C", 11, 16)),
         )
 
     canonical = (("A", 0, 6), ("B", 6, 11), ("C", 11, 16))
-    output = layer.forward_packed(tokens, _attend, compute_dtype=dtype, character_slices=canonical)
+    output = stack.packed(tokens, _attend, compute_dtype=dtype, normalize=False, character_slices=canonical)
     output.sum().backward()
     assert layer.character_experts.w_in.grad is not None and layer.character_experts.w_out.grad is not None
     assert torch.count_nonzero(layer.character_experts.w_in.grad[3]) == 0

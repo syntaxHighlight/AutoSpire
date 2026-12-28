@@ -233,10 +233,11 @@ def test_cold_pool_ctx_zero_init_parity_and_gradient() -> None:
 def test_cold_pool_ctx_three_path_equivalence() -> None:
     from pathlib import Path
 
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
     from autospire.engine.native import default_extension_path, load_native_extension
     from autospire.engine.rollout import NativeRollout
     from autospire.engine.training_vocabulary import InstalledVocabulary
-    from autospire.representation.scene_layout import scene_layout
+    from autospire.representation.scene_layout import scene_layout, unpack_native_eager_batch
     from autospire.torch_model.scene_encoder import _scene_bucket
     from autospire.torch_model.static_buckets import default_scene_bucket
 
@@ -253,22 +254,23 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
     }
 
     vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
-    run = NativeRollout(
-        vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
-        privileged=False, max_steps=30, timeout_ms=5000, retries=0,
+    run = NativeRollout.new_batched(
+        vocab, [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, False, False)],
+        workers=1, capacity=1, privileged=False, max_steps=30, timeout_ms=5000, retries=0,
     )
     native_encs: list[SceneEncoding] = []
     combat_cold_frames = 0
     noncombat_frames = 0
     try:
         for _ in range(25):
-            roots = run.take(1, wait_ms=5000, wait_for_first=True)
-            assert len(roots) == 1, "rollout.take returned an empty batch before reaching combat cold piles"
-            (root_handle,) = roots
-            assert root_handle.failure is None, f"Unexpected rollout failure: {root_handle.failure!r}"
-            if root_handle.view.outcome:
+            batch, ended, done = run.take_batch(1, 1, 65536, 5000)
+            for finished in ended:
+                assert finished.failure is None, f"Unexpected rollout failure: {finished.failure!r}"
+            if batch is None:
+                assert done, "rollout.take_batch returned an empty batch before reaching combat cold piles"
                 break
-            current = root_handle.decision()
+            (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+            current = eager.decision
             sec_map = dict(current.sections)
             enc = scene_layout(current).actor_encoding()
             native_encs.append(enc)
@@ -280,7 +282,7 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
                     break
             else:
                 noncombat_frames += 1
-            run.submit([root_handle], [(0, 0.0)])
+            run.submit_batch(batch, [0], None, None)
     finally:
         run.close()
 

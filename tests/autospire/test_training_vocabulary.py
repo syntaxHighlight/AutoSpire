@@ -7,7 +7,7 @@ import torch
 
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.rollout import NativeRollout
-from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
+from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary, native_inventory
 from autospire.recipes import RecipeRelation
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
 from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES
@@ -210,8 +210,15 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
         "state:counter:unknown",
         "state:effect.amount:unknown",
     }
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+    from autospire.representation.scene_layout import unpack_native_eager_batch
+
     chars = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
     starts = [(c, f"vocab-audit-test-{c}-{i}", 0) for c in chars for i in range(2)]
+    batched_starts = [
+        (c, seed, asc, f"r-{idx}", idx, 100 + idx, False, False)
+        for idx, (c, seed, asc) in enumerate(starts)
+    ]
     rng = np.random.default_rng(123)
     unexpected_cats: set[str] = set()
     unexpected_unknowns: set[str] = set()
@@ -219,26 +226,30 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
     symbols_by_slot: dict[int, int] = dict.fromkeys(range(len(starts)), 0)
     combat_by_char: dict[str, int] = dict.fromkeys(chars, 0)
     end_reason_by_slot: dict[int, str] = {}
-    rollout = NativeRollout(
-        installed, starts, workers=2, privileged=True,
+    rollout = NativeRollout.new_batched(
+        installed, batched_starts, workers=2, privileged=True,
         timeout_ms=10000, max_steps=80, retries=0, capacity=6,
     )
     try:
-        while not rollout.done:
-            roots = rollout.take(6, wait_ms=5000, wait_for_first=True)
-            assert roots, "rollout.take returned an empty batch before completion"
-            submit_roots, submit_samples = [], []
-            for root in roots:
-                slot = int(root.slot)
+        while True:
+            batch, ended, done = rollout.take_batch(6, 1, 1 << 30, 5000)
+            for finished in ended:
+                slot = int(finished.slot)
                 char = starts[slot][0]
-                if root.failure:
-                    assert root.failure == "budget", f"Unexpected rollout failure on slot {slot} ({char}): {root.failure}"
+                if finished.failure:
+                    assert finished.failure == "budget", f"Unexpected rollout failure on slot {slot} ({char}): {finished.failure}"
                     end_reason_by_slot[slot] = "budget"
-                    continue
-                if root.view.outcome:
+                else:
                     end_reason_by_slot[slot] = "terminal"
-                    continue
-                decision = root.decision()
+            if batch is None:
+                if done:
+                    break
+                continue
+            ordinals: list[int] = []
+            for eager in unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH):
+                slot = eager.slot
+                char = starts[slot][0]
+                decision = eager.decision
                 decisions_by_slot[slot] += 1
                 if "combat" in dict(decision.sections):
                     combat_by_char[char] += 1
@@ -251,10 +262,8 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
                         elif sym.startswith("state:") and sym.endswith(":unknown") and sym not in allowed_unknown_states:
                             unexpected_unknowns.add(sym)
                 assert decision.routes is not None and len(decision.routes.actions) > 0
-                submit_roots.append(root)
-                submit_samples.append((int(rng.integers(0, len(decision.routes.actions))), 0.0))
-            if submit_roots:
-                rollout.submit(submit_roots, submit_samples)
+                ordinals.append(int(rng.integers(0, len(decision.routes.actions))))
+            rollout.submit_batch(batch, ordinals, None, None)
     finally:
         rollout.close()
 
@@ -302,3 +311,65 @@ def test_stratified_two_hot_and_scaled_signed_log_numeric_encoding(installed: In
     stat_name = long_tail.removeprefix("stats.")
     stat_terms = terms({"entity_type": "card", "content_id": "CARD.BASH", "stats": {stat_name: 15}})
     assert stat_terms[ids[f"num:{long_tail}"]] == pytest.approx(np.log1p(15.0) / 4.0)
+
+
+def test_native_inventory_extracts_rust_snapshot_definitions_and_moves() -> None:
+    inventory = native_inventory(FORK)
+    assert inventory["version"] == "v0.115.0+5b7e59a8"
+    assert inventory["card_parameters"]["CARD.BASH"][0] == ["Damage", "VulnerablePower"]
+    assert inventory["sources"]["CARD.DEFEND_FOOL"] == ["cards", "characters.deck", "rewards.cards"]
+    assert "MOVE:CORPSE_SLUG.WHIP_SLAP_MOVE" in inventory["critic_moves"]
+    assert "STUNNED" not in inventory["sources"]
+    assert "Damage" not in inventory["sources"]
+    assert "RELIC.SONG_BOW" in inventory["sources"]
+    assert "POTION.BOTTLED_SONG" in inventory["sources"]
+    assert "EVENT.WUPPY_IN_TROUBLE" in inventory["sources"]
+    assert "ENCOUNTER.CORPSE_SLUGS_WEAK" in inventory["sources"]
+    assert "MONSTER.CORPSE_SLUG" in inventory["sources"]
+
+
+def test_rust_schema_metadata_and_default_vocabulary_transforms() -> None:
+    ext = load_native_extension(FORK)
+    meta = json.loads(ext.schema_metadata())
+    assert meta["version"] == 1
+    assert meta["cold_pool_slots"] == 4
+    assert len(meta["digest"]) == 64
+
+    vocab = InstalledVocabulary.load(ext, ROOT, FORK)
+    plan = json.loads(vocab.plan.payload)
+    assert plan["scaled_log_divisor"] == 4.0
+    assert plan["transforms"]["probability"] == "linear"
+    assert plan["transforms"]["cost"] == "two_hot:small_cost"
+    assert plan["transforms"]["hp"] == "two_hot:combat_val"
+    assert plan["transforms"]["gold"] == "two_hot:economy"
+    assert vocab.table_size == len(plan["ids"]) + 1
+
+
+def test_pyvocabulary_overrides_ablation_and_validation() -> None:
+    ext = load_native_extension(FORK)
+    base = InstalledVocabulary.load(ext, ROOT, FORK)
+
+    ablated = InstalledVocabulary.load(
+        ext,
+        ROOT,
+        FORK,
+        overrides={
+            "transforms": {"cost": "linear"},
+            "scaled_log_divisor": 2.0,
+            "mechanisms_enabled": False,
+        },
+    )
+    assert ablated.vocabulary_id != base.vocabulary_id
+    plan = json.loads(ablated.plan.payload)
+    assert plan["transforms"]["cost"] == "linear"
+    assert plan["scaled_log_divisor"] == 2.0
+    assert plan["effects"] == {}
+
+    with pytest.raises(ValueError, match="unknown field"):
+        InstalledVocabulary.load(ext, ROOT, FORK, overrides={"unexpected_key": 1})
+    with pytest.raises(ValueError, match="scaled_log_divisor"):
+        InstalledVocabulary.load(ext, ROOT, FORK, overrides={"scaled_log_divisor": 0.0})
+    with pytest.raises(ValueError, match="anchor profile"):
+        InstalledVocabulary.load(ext, ROOT, FORK, overrides={"anchors": {"small_cost": [0.0, 2.0, 2.0]}})
+    with pytest.raises(ValueError, match="Unknown numeric fields"):
+        InstalledVocabulary.load(ext, ROOT, FORK, overrides={"transforms": {"not_a_field": "linear"}})

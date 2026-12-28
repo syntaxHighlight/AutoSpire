@@ -1,4 +1,4 @@
-"""Shared stdlib-only argparse definitions for online and frozen benchmarks."""
+"""Shared stdlib-only argparse definitions for online benchmarks."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def add_bench_arguments(
     *,
     archive_root: Path | None = None,
 ) -> None:
-    modes = ("online", "frozen", "summarize", "summarize-ab")
+    modes = ("online", "summarize", "summarize-ab")
     parser.add_argument("mode", choices=modes)
     parser.add_argument("output", type=Path)
     parser.add_argument("candidate", nargs="?", type=Path, help="candidate directory for summarize-ab")
@@ -29,7 +29,7 @@ def add_bench_arguments(
     parser.add_argument("--batch", type=positive, help="override rolloutBatchSize from training config")
     parser.add_argument("--groups", type=positive, help="override groupsPerRound from training config")
     parser.add_argument("--rounds", type=positive, help="override rounds from training config")
-    parser.add_argument("--checkpoint", type=Path, help="resume from a saved checkpoint store directory (online mode only)")
+    parser.add_argument("--checkpoint", type=Path, help="resume from a saved checkpoint store directory")
     parser.add_argument("--warmup", type=int, default=3, help="initial online rounds to exclude")
     parser.add_argument("--drain", type=int, default=1, help="final online rounds to validate but exclude")
     parser.add_argument("--gpu-telemetry", action="store_true", help="sample nvidia-smi GPU telemetry into gpu-summary.json")
@@ -61,6 +61,3 @@ def add_bench_arguments(
     parser.add_argument("--memory-snapshot", action="store_true", help="record CUDA memory snapshot on last warmup update")
     parser.add_argument("--cpu-profile", action="store_true", help="sample all Python threads at 500 Hz during round warmup+1")
     parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
-    parser.add_argument("--games", type=positive, default=8)
-    parser.add_argument("--widths", nargs="+", type=positive, default=[1, 4, 16])
-    parser.add_argument("--repeats", type=positive, default=5, help="minimum replay batches, rounded up to full passes")

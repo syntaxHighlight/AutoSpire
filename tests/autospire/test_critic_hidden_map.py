@@ -5,13 +5,14 @@ from contextlib import closing
 import numpy as np
 import torch
 
-from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticInputs
+from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, CriticConfig
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import RecipeAction, RecipeOperand
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.planning import WORK_COLUMN
 from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training.critic_credit import milestone_value_weights
@@ -21,18 +22,23 @@ from tests.autospire.conftest import native_decision, native_step
 
 
 def _opening(vocab: InstalledVocabulary, seed: str, count: int) -> tuple[RecipeStep, ...]:
-    engine = NativeRollout(
-        vocab, [("Ironclad", seed, 0)], workers=1, capacity=1, privileged=True,
+    engine = NativeRollout.new_batched(
+        vocab, [("Ironclad", seed, 0, f"r-{seed}", 0, 101, True, False)],
+        workers=1, capacity=1, privileged=True,
         max_steps=count + 1, timeout_ms=5000, retries=0,
     )
     steps = []
     with closing(engine):
-        root, = engine.take(1)
+        batch, ended, done = engine.take_batch(1, 1, 65536, 5000)
+        assert batch is not None and not ended and not done
+        (item,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
         for _ in range(count):
-            before = root.decision()
-            engine.submit([root], [(0, 0.0)])
-            root, = engine.take(1)
-            steps.append(native_step(before, root.decision()))
+            before = item.decision
+            engine.submit_batch(batch, [0], [0.0], None)
+            batch, ended, done = engine.take_batch(1, 1, 65536, 5000)
+            assert batch is not None and not ended and not done
+            (item,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+            steps.append(native_step(before, item.decision))
     return tuple(steps)
 
 
@@ -143,7 +149,7 @@ def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: Instal
     from pathlib import Path
 
     from autospire.engine.native import load_native_extension
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.representation.scene_schema import SECTIONS
 
     ext = load_native_extension(Path("vendor/spire-sim"))

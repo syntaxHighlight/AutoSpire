@@ -231,7 +231,7 @@ def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_w
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-            assert actor._scheduler_thread is None
+            assert not hasattr(actor, "_scheduler_thread")
             assert finished_flights == [0]
             assert stopped.is_set()
             engine.close.assert_called_once()

@@ -10,7 +10,7 @@ use super::{
 };
 use std::collections::HashMap;
 
-pub const STATIC_SCENE_BUCKETS: &[usize] = &[32, 64, 128, 192, 256, 384, 512];
+const STATIC_SCENE_BUCKETS: &[usize] = &[32, 64, 128, 192, 256, 384, 512];
 
 pub fn scene_capacity(rows: usize) -> usize {
     if rows == 0 {
@@ -785,208 +785,6 @@ pub(crate) fn critic_hidden_map_count(frame: &Frame, layout: &Layout, section: u
     compute_hidden_map_locals(frame, layout, section).len()
 }
 
-#[derive(Default)]
-pub(crate) struct CriticAnchorEntry<'a> {
-    moves: &'a [[u32; 4]],
-    enemy_off: i32,
-    rooms: &'a [[u32; 4]],
-    map_off: i32,
-    map_len: u32,
-    map_version: Option<u64>,
-    map_reachable: Option<&'a [bool]>,
-    positions: Option<&'a [i32]>,
-}
-
-impl<'a> CriticAnchorEntry<'a> {
-    pub(crate) fn new(frame: &'a Frame, layout: &'a Layout, enemies: u32, nodes: u32) -> Self {
-        let (map_off, map_len) = map_span(frame, nodes);
-        let moves = critic_records(frame, CRITIC_KIND_MOVES);
-        Self {
-            moves,
-            enemy_off: if moves.is_empty() { 0 } else { section_span(frame, enemies).0 },
-            rooms: critic_records(frame, CRITIC_KIND_ROOMS),
-            map_off,
-            map_len,
-            map_version: frame.map_span.map(|span| span.version),
-            map_reachable: frame.map_reachable(),
-            positions: layout.retained.as_ref().map(|_| layout.positions.as_slice()),
-        }
-    }
-}
-
-pub(crate) struct CriticAnchorIndices {
-    pub(crate) visible_gather: Vec<i32>,
-    pub(crate) visible_starts: Vec<i32>,
-    pub(crate) enemy_indices: Vec<i32>,
-    pub(crate) room_visible_src: Vec<i32>,
-    pub(crate) room_order: Vec<i32>,
-    pub(crate) hidden_room_count: usize,
-    pub(crate) hidden_gather: Vec<i32>,
-    pub(crate) hidden_map_counts: Vec<i32>,
-    pub(crate) hidden_map_local_rows: Vec<u32>,
-    pub(crate) hidden_map_nodes: Vec<(usize, Vec<i32>)>,
-}
-
-pub(crate) fn plan_critic_anchors_indices(
-    output_spans: &[(i32, i32)],
-    entity_offset: i32,
-    entries: &[CriticAnchorEntry<'_>],
-) -> Result<CriticAnchorIndices, &'static str> {
-    if output_spans.len() != entries.len() {
-        return Err("Mismatched output_spans and critic anchor entries");
-    }
-    let n = output_spans.len();
-    let mut visible_starts = Vec::with_capacity(n + 1);
-    visible_starts.push(0i32);
-    let mut total_visible = 0i32;
-    for &(start, stop) in output_spans {
-        let len = stop - start - entity_offset + 1;
-        if len < 1 {
-            return Err("Invalid critic output span length");
-        }
-        total_visible += len;
-        visible_starts.push(total_visible);
-    }
-    let mut visible_gather = Vec::with_capacity(total_visible as usize);
-    for (i, &(start, _)) in output_spans.iter().enumerate() {
-        let len = visible_starts[i + 1] - visible_starts[i];
-        visible_gather.push(start);
-        let base = start + entity_offset;
-        for k in 0..(len - 1) {
-            visible_gather.push(base + k);
-        }
-    }
-
-    let mut enemy_indices = Vec::new();
-    let mut raw_room_sources = Vec::new();
-    let mut hidden_rooms = Vec::new();
-    let mut hidden_nodes = Vec::new();
-    let mut unique_rows = 0;
-    // A version identifies one immutable static map in a rollout's frozen
-    // vocabulary. Row offsets can move as the preceding sections change.
-    let mut sources: HashMap<u64, Vec<i32>> = HashMap::new();
-    let mut hidden_map_counts = Vec::with_capacity(n);
-    let mut hidden_map_local_rows: Vec<u32> = Vec::new();
-    let mut hidden_map_nodes: Vec<(usize, Vec<i32>)> = Vec::new();
-
-    for (i, entry) in entries.iter().enumerate() {
-        let base = visible_starts[i] + 1;
-        for &[_, row, _, _] in entry.moves {
-            let native = entry.enemy_off + row as i32;
-            let p = match entry.positions {
-                Some(pos) => *pos.get(native as usize).ok_or("Enemy row out of range")?,
-                None => native,
-            };
-            if p < 0 {
-                return Err("Missing visible enemy anchor");
-            }
-            enemy_indices.push(base + p);
-        }
-        let Some(pos) = entry.positions else {
-            raw_room_sources.extend(entry.rooms.iter().map(|r| base + entry.map_off + r[1] as i32));
-            hidden_map_counts.push(0);
-            continue;
-        };
-        let mut selected = Vec::new();
-        let mut indices = entry.map_version.map(|version| {
-            sources.entry(version).or_insert_with(|| vec![-1; entry.map_len as usize])
-        });
-        let mut source = |local: u32| {
-            if let Some(rows) = &mut indices {
-                let index = &mut rows[local as usize];
-                if *index >= 0 {
-                    return *index;
-                }
-                *index = unique_rows;
-            }
-            selected.push(entry.map_off + local as i32);
-            unique_rows += 1;
-            unique_rows - 1
-        };
-        let start = entry.map_off as usize;
-        let map = pos.get(start..start + entry.map_len as usize).ok_or("Map node row out of range")?;
-        for &[_, local, _, _] in entry.rooms {
-            let p = *map.get(local as usize).ok_or("Map node row out of range")?;
-            if p >= 0 {
-                raw_room_sources.push(base + p);
-            } else {
-                raw_room_sources.push(-1);
-                hidden_rooms.push(source(local));
-            }
-        }
-        let previous = hidden_nodes.len();
-        for (local, &p) in map.iter().enumerate() {
-            let local_u32 = local as u32;
-            if p < 0
-                && entry
-                    .map_reachable
-                    .is_none_or(|mask| mask.get(local).copied().unwrap_or(false))
-                && !entry.rooms.iter().any(|r| r[1] == local_u32)
-            {
-                hidden_map_local_rows.push(local_u32);
-                hidden_nodes.push(source(local_u32));
-            }
-        }
-        if !selected.is_empty() {
-            hidden_map_nodes.push((i, selected));
-        }
-        hidden_map_counts.push((hidden_nodes.len() - previous) as i32);
-    }
-
-    let (room_visible_src, room_order) = if hidden_rooms.is_empty() {
-        (raw_room_sources, Vec::new())
-    } else {
-        let vis_count = raw_room_sources.iter().filter(|&&s| s >= 0).count();
-        let mut visible = Vec::with_capacity(vis_count);
-        let mut order = if vis_count > 0 {
-            vec![0i32; raw_room_sources.len()]
-        } else {
-            Vec::new()
-        };
-        let mut v_cur = 0i32;
-        let mut h_cur = vis_count as i32;
-        for (idx, &src) in raw_room_sources.iter().enumerate() {
-            if src >= 0 {
-                visible.push(src);
-                if vis_count > 0 {
-                    order[idx] = v_cur;
-                    v_cur += 1;
-                }
-            } else if vis_count > 0 {
-                order[idx] = h_cur;
-                h_cur += 1;
-            }
-        }
-        (visible, order)
-    };
-
-    // Private projections consume hidden room previews before ordinary map
-    // nodes. Skip the device gather when encoding already produced that order.
-    let hidden_room_count = hidden_rooms.len();
-    let hidden_gather = if hidden_room_count + hidden_nodes.len() == unique_rows as usize
-        && (hidden_rooms.is_empty() || hidden_nodes.is_empty())
-    {
-        Vec::new()
-    } else if hidden_rooms.is_empty() {
-        hidden_nodes
-    } else {
-        hidden_rooms.extend(hidden_nodes);
-        hidden_rooms
-    };
-    Ok(CriticAnchorIndices {
-        visible_gather,
-        visible_starts,
-        enemy_indices,
-        room_visible_src,
-        room_order,
-        hidden_room_count,
-        hidden_gather,
-        hidden_map_counts,
-        hidden_map_local_rows,
-        hidden_map_nodes,
-    })
-}
-
 pub(crate) struct CriticBatchEntry<'a> {
     pub(crate) frame: &'a Frame,
     pub(crate) layout: &'a Layout,
@@ -1031,7 +829,7 @@ pub(crate) struct PackedCriticBatchData {
 }
 
 /// Single-pass Rust Critic anchor planning + private batch packing + direct hidden-map CSR
-/// assembly. Numerically identical to Python `plan_critic_anchors` + `pack_critic_batch`.
+/// assembly.
 pub(crate) fn pack_critic_batch_rust(
     output_spans: &[(i32, i32)],
     entity_offset: i32,
@@ -1416,42 +1214,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_critic_anchors_basic() {
-        let pos = [0, 1, -1, 2, -1];
-        let out = plan_critic_anchors_indices(
-            &[(0, 6)],
-            3,
-            &[CriticAnchorEntry {
-                moves: &[[CRITIC_KIND_MOVES, 0, 1, 0]],
-                enemy_off: 1,
-                rooms: &[[CRITIC_KIND_ROOMS, 0, 1, 0], [CRITIC_KIND_ROOMS, 1, 2, 0]],
-                map_off: 2,
-                map_len: 3,
-                map_version: Some(1),
-                map_reachable: None,
-                positions: Some(&pos),
-            }],
-        )
-        .unwrap();
-        assert_eq!(out.visible_starts, vec![0, 4]);
-        assert_eq!(out.visible_gather, vec![0, 3, 4, 5]);
-        assert_eq!(out.enemy_indices, vec![2]);
-        assert_eq!(out.room_visible_src, vec![3]);
-        assert_eq!(out.room_order, vec![1, 0]);
-        assert_eq!(out.hidden_room_count, 1);
-        assert_eq!(out.hidden_gather, vec![0, 1]);
-        assert_eq!(out.hidden_map_counts, vec![1]);
-        assert_eq!(out.hidden_map_local_rows, vec![2]);
-        assert_eq!(out.hidden_map_nodes, vec![(0, vec![2, 4])]);
-    }
-
-    #[test]
     fn hidden_map_prunes_unreachable_nodes_in_both_count_and_anchors() {
         // Map has 4 nodes at rows 1..5: local 0 is visible (pos 1), local 1 is hidden & unreachable,
         // local 2 is hidden & reachable, local 3 is hidden & reachable with a room preview.
         let pos = [0, 1, -1, -1, -1];
         let reachable = [false, false, true, true];
         let mut frame = Frame::default();
+        frame.rows.offsets = vec![0; 6];
         frame.sections = vec![[0, 1], [3, 4]];
         frame.critic = vec![[CRITIC_KIND_ROOMS, 3, 1, 0]];
         frame.map_reachable = Some(std::sync::Arc::new(reachable.to_vec()));
@@ -1464,11 +1233,18 @@ mod tests {
             fold_ids: Vec::new(),
             cold_pool_slots: 0,
         };
+        let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
         assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 1);
-        let out = plan_critic_anchors_indices(
+        let out = pack_critic_batch_rust(
             &[(0, 4)],
             1,
-            &[CriticAnchorEntry::new(&frame, &layout, 2, 3)],
+            &[Some(CriticBatchEntry {
+                frame: &frame,
+                layout: &layout,
+                hidden_map_locals: &hidden_locals,
+            })],
+            2,
+            3,
         )
         .unwrap();
         assert_eq!(out.hidden_map_counts, vec![1]);
@@ -1583,26 +1359,16 @@ mod tests {
         )
         .unwrap();
 
-        // Cross-check anchors against `plan_critic_anchors_indices`.
-        let ref_anchors = plan_critic_anchors_indices(
-            &spans,
-            3,
-            &[
-                CriticAnchorEntry::new(&f0, &l0, 2, 3),
-                CriticAnchorEntry::new(&f1, &l1, 2, 3),
-                CriticAnchorEntry::default(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(packed.visible_gather, ref_anchors.visible_gather);
-        assert_eq!(packed.visible_starts, ref_anchors.visible_starts);
-        assert_eq!(packed.enemy_indices, ref_anchors.enemy_indices);
-        assert_eq!(packed.room_visible_src, ref_anchors.room_visible_src);
-        assert_eq!(packed.room_order, ref_anchors.room_order);
-        assert_eq!(packed.hidden_room_count, ref_anchors.hidden_room_count);
-        assert_eq!(packed.hidden_gather, ref_anchors.hidden_gather);
-        assert_eq!(packed.hidden_map_counts, ref_anchors.hidden_map_counts);
-        assert_eq!(packed.hidden_map_local_rows, ref_anchors.hidden_map_local_rows);
+        // Verify anchor planning outputs directly.
+        assert_eq!(packed.visible_starts, vec![0, 4, 7, 9]);
+        assert_eq!(packed.visible_gather, vec![0, 3, 4, 5, 6, 9, 10, 11, 14]);
+        assert_eq!(packed.enemy_indices, vec![2]);
+        assert_eq!(packed.room_visible_src, vec![3]);
+        assert_eq!(packed.room_order, vec![1, 0]);
+        assert_eq!(packed.hidden_room_count, 1);
+        assert_eq!(packed.hidden_gather, vec![0, 1, 1]);
+        assert_eq!(packed.hidden_map_counts, vec![1, 1, 0]);
+        assert_eq!(packed.hidden_map_local_rows, vec![2, 2]);
 
         // Direct hidden-map CSR: unique rows are f0 row 2 (local 0, hidden room) and row 4 (local 2, hidden map).
         // Frame 1's local 2 is deduplicated under map_version 77!

@@ -19,7 +19,7 @@ from autospire.training.critic_credit import (
     _boss_weights_for_4heads,
     _normalize_boss_cleared_4,
     macro_step_gae_targets_numpy,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
     state_value_numpy,
     state_value_torch,
 )
@@ -61,7 +61,7 @@ def _ev_from_moments(
 def critic_report_stat_width(num_heads: int = 4) -> int:
     if num_heads == 4:
         return 26
-    raise ValueError(f"Unsupported critic head count: {num_heads} (RL training requires 4-head V3 critic)")
+    raise ValueError(f"Unsupported critic head count: {num_heads} (RL training requires 4-head V4 critic)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,14 +90,14 @@ def unpack_critic_report_stats(
     flat: Sequence[float],
     round_stats: _RoundCriticStats,
 ) -> CriticReportSummary:
-    """Unpack summed GPU critic report moments (21 floats for 3 heads, 26 for 4 heads)."""
+    """Unpack summed GPU critic report moments (26 floats for 4 heads)."""
     num_heads = round_stats.num_heads
     expected_width = critic_report_stat_width(num_heads)
     if len(flat) != expected_width:
         raise RLOOError(f"Expected {expected_width} critic report values for {num_heads} heads, got {len(flat)}")
 
-    q_losses = tuple(float(flat[h]) for h in range(num_heads))
-    pos = num_heads
+    q_losses = tuple(float(flat[h]) for h in range(4))
+    pos = 4
     combat_bce_sum = float(flat[pos])
     between_bce_sum = float(flat[pos + 1])
     combat_v_sq = float(flat[pos + 2])
@@ -106,12 +106,12 @@ def unpack_critic_report_stats(
     between_v_res = float(flat[pos + 5])
     pos += 6
 
-    q_sq = tuple(float(flat[pos + 2 * h]) for h in range(num_heads))
-    q_res = tuple(float(flat[pos + 2 * h + 1]) for h in range(num_heads))
-    pos += 2 * num_heads
+    q_sq = tuple(float(flat[pos + 2 * h]) for h in range(4))
+    q_res = tuple(float(flat[pos + 2 * h + 1]) for h in range(4))
+    pos += 8
 
-    q_mc_sq = tuple(float(flat[pos + 2 * h]) for h in range(num_heads))
-    q_mc_res = tuple(float(flat[pos + 2 * h + 1]) for h in range(num_heads))
+    q_mc_sq = tuple(float(flat[pos + 2 * h]) for h in range(4))
+    q_mc_res = tuple(float(flat[pos + 2 * h + 1]) for h in range(4))
 
     value_loss = sum(q_losses)
     combat_count = round_stats.combat_count
@@ -123,16 +123,12 @@ def unpack_critic_report_stats(
     q_mc_csq = round_stats.q_mc_centered_sq
 
     def _q_loss(head: int) -> float | None:
-        return q_losses[head] if head < num_heads and q_counts[head] else None
+        return q_losses[head] if q_counts[head] else None
 
     def _q_ev(head: int) -> float | None:
-        if head >= num_heads:
-            return None
         return _ev_from_moments(q_csq[head], q_counts[head], q_sq[head], q_res[head])
 
     def _q_mc_ev(head: int) -> float | None:
-        if head >= num_heads:
-            return None
         return _ev_from_moments(q_mc_csq[head], q_mc_counts[head], q_mc_sq[head], q_mc_res[head])
 
     return CriticReportSummary(
@@ -257,18 +253,9 @@ def _empty_round_stats(num_heads: int = 4) -> _RoundCriticStats:
     )
 
 
-def _infer_num_heads(blocks: Sequence[_Block], credit: _RoundCredit) -> int:
-    if credit.round_stats is not None:
-        return credit.round_stats.num_heads
-    for block in blocks:
-        if isinstance(block.episode, PreparedEpisode) and block.episode.index in credit.macro_targets:
-            return int(credit.macro_targets[block.episode.index].shape[1])
-    return 4
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class CriticReportHost:
-    """Pure-CPU Critic report columns staged into the Phase B single Pinned Slab."""
+    """Pure-CPU Critic report columns staged into the joint microbatch single Pinned Slab."""
 
     step_mat: NDArray[np.float32]   # (N, 10): targets[4], masks[4], combat[1], floor_frac[1]
     ep_const: NDArray[np.float32]   # (B, 13): boss_w[4], floor_w[3], terminal_y[1], outcomes[4], dual_boss[1]
@@ -314,7 +301,7 @@ def _build_critic_report_host(
         block for block in blocks
         if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None and block.positions
     ]
-    num_heads = _infer_num_heads(critic_blocks, credit)
+    num_heads = 4
     total_rows = sum(len(block.positions) for block in critic_blocks)
     num_blocks = len(critic_blocks)
     # Per-step columns: targets[4], masks[4], combat[1], floor_frac[1] -> 10 floats/step
@@ -439,14 +426,12 @@ def _critic_value_report(
         v_sq = v_res.square()
         q_res = (q_probs - targets) * masks
         q_sq = q_res.square()
-        mc_cols = [
+        mc_masks = torch.stack((
             masks[:, 0] * (acts_t == 0).float(),
             masks[:, 1] * (acts_t == 1).float(),
             masks[:, 2] * (acts_t == 2).float(),
-        ]
-        if num_heads == 4:
-            mc_cols.append(masks[:, 3] * (acts_t >= 2).float())
-        mc_masks = torch.stack(mc_cols, dim=-1)
+            masks[:, 3] * (acts_t >= 2).float(),
+        ), dim=-1)
         q_mc_res = (q_probs - outcomes) * mc_masks
         q_mc_sq = q_mc_res.square()
 
@@ -474,16 +459,12 @@ def _resolve_episode_lambdas(
     data: CriticEpisodeData,
     options: RLOOOptions,
     *,
-    critic_lambdas: Mapping[tuple[str, int], float] | None,
-    combat_lambdas: Mapping[tuple[str, int], float] | None,
     adaptive_schedules: AdaptiveScheduleState | None,
 ) -> tuple[float, float]:
     asc = episode.ascension if episode.ascension is not None else data.ascension
     key = (episode.character, asc) if episode.character is not None and asc is not None else None
 
-    if critic_lambdas is not None and key is not None and key in critic_lambdas:
-        critic_lam = float(critic_lambdas[key])
-    elif data.critic_lambda is not None:
+    if data.critic_lambda is not None:
         critic_lam = float(data.critic_lambda)
     elif options.critic_lambda is not None:
         critic_lam = float(options.critic_lambda)
@@ -492,9 +473,7 @@ def _resolve_episode_lambdas(
     else:
         critic_lam = AdaptiveScheduleState.initial().effective_critic_lambda_for("", 0)
 
-    if combat_lambdas is not None and key is not None and key in combat_lambdas:
-        combat_lam = float(combat_lambdas[key])
-    elif data.combat_lambda is not None:
+    if data.combat_lambda is not None:
         combat_lam = float(data.combat_lambda)
     elif options.combat_lambda is not None:
         combat_lam = float(options.combat_lambda)
@@ -539,8 +518,6 @@ class _RoundCredit:
         q_probs: NDArray[np.floating] | torch.Tensor,
         options: RLOOOptions,
         *,
-        critic_lambdas: Mapping[tuple[str, int], float] | None = None,
-        combat_lambdas: Mapping[tuple[str, int], float] | None = None,
         adaptive_schedules: AdaptiveScheduleState | None = None,
     ) -> None:
         q_np = q_probs.cpu().numpy() if isinstance(q_probs, torch.Tensor) else np.asarray(q_probs)
@@ -594,8 +571,6 @@ class _RoundCredit:
                 episode,
                 data,
                 options,
-                critic_lambdas=critic_lambdas,
-                combat_lambdas=combat_lambdas,
                 adaptive_schedules=adaptive_schedules,
             )
             critic_lambda_weighted += ep_critic_lambda * n
@@ -611,7 +586,7 @@ class _RoundCredit:
                 step_arr.act, step_arr.in_combat, q_ep, data.boss_cleared,
                 critic_lambda=ep_critic_lambda, dual_boss=data.dual_boss,
             )
-            adv_ep = policy_advantages_v2_numpy(
+            adv_ep = policy_advantages_numpy(
                 step_arr.score_before, step_arr.in_combat, step_arr.battle, v_ep,
                 terminal_y=data.terminal_y,
                 rloo_advantage=episode.advantage,
@@ -788,7 +763,7 @@ def _offline_critic_values(
 
 
 @torch.no_grad()
-def _frozen_credit(
+def _compute_round_credit(
     model: RecipePolicy,
     plan: _RecipeMemoryPlan,
     options: RLOOOptions,
@@ -797,8 +772,6 @@ def _frozen_credit(
     device: torch.device | None = None,
     sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None,
     cached_credit: _RoundCredit | None = None,
-    critic_lambdas: Mapping[tuple[str, int], float] | None = None,
-    combat_lambdas: Mapping[tuple[str, int], float] | None = None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> _RoundCredit:
     """Synthesize round credit purely on CPU from sampling-time q_probs (or offline fallback)."""
@@ -821,8 +794,6 @@ def _frozen_credit(
             plan.episodes,
             q_probs,
             options,
-            critic_lambdas=critic_lambdas,
-            combat_lambdas=combat_lambdas,
             adaptive_schedules=adaptive_schedules,
         )
     return credit

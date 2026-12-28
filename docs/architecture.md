@@ -70,7 +70,7 @@ flowchart TD
   - 战斗场景保留手牌、敌人、能力、药水、遗物、充能球与宠物，将 `draw_pile` / `discard_pile` / `exhaust_pile` 折入冷池（每堆 4 个固定摘要槽），隐藏 `map_nodes`、永久 `deck` 与 `run_memory`（被当前合法动作引用的实体自动提升为 `hot` token 保留精确行地址）。
   - 地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck`、`noncombatMapDepth`（默认 `5`）跳前方地图节点，并将 `run_memory` 折入冷池（4 个槽位）；同时支持 Crystal Sphere 原生挖掘交互。
 - **统一 `StaticMoEBranch`、共享条件化 `ActionHead` 与精简 Critic 读出**：
-  - 默认主力配置 [`configs/models/scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml)（`L8·D256·H4`，总参约 **35.1M** / 激活参约 **12.4M**），彻底移除 `SuccessorHead`、`PCGrad`、EMA Scene Teacher 与全部 V2/V3 兼容分支。
+  - 默认主力配置 [`configs/models/scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml)（`L8·D256·H4`，不含词表总参约 **35.1M** / 激活参约 **12.4M**；含完整词表约 **36.4M** / **13.7M**），彻底移除 `SuccessorHead`、`PCGrad`、EMA Scene Teacher 与全部 V2/V3 兼容分支。
   - **统一 `StaticMoEBranch`**：全 8 层 Actor 与 3 层 Critic FFN 放弃旧 `Shared+Char` 物理拼合与 `_mixed_character_ffn` 静默降级，改为 `Shared(256)` 独立整批 GEMM + SwiGLU，叠加角色专家（`384×6`）与场景专家（`256×4`）共用的 3D 权重 `[E, ...]` 静态路由分支（活跃前馈宽 `896`）。Learner 训练前反向使用原生 `F.grouped_mm`，Actor CUDA Graph 沿用无 CPU 拷贝的 Triton grouped kernel；Critic 批规划按 `(character, scene)` 规范排序，全 3 层统一经由静态路由执行。
   - **共享条件化 `ActionHead`**：以 **1 套共享 `CrossActionAttention` + 场景条件调制（Scene Embedding / FiLM）+ 4 路轻量线性输出头** 替换旧 4 套独立 `ActionHead`，保留 2D 角色条件标量投影 `scalar_weight[role]` 与 `logitSoftcap`（`24.0`），彻底消除 4 路循环与 Actor 侧尾部填 `0` padding 的 GEMM 浪费。
   - **精简双域 4 头 Critic**：3 层特权 Critic 主干后接 **1 套共享 readout MLP + 2 路轻量域输出头（`combat` / `between`）**，各输出 `6 角色 × 4 条件 Boss 头`。
@@ -88,11 +88,11 @@ flowchart TD
 | **共享主机池** | `autospire-host`（`workers.host`） | 采集物化、终局汇总、列式 NumPy 信用分配、报告张量构造与单 Pinned Slab 预取 | `min(4, max(2, cpus // 3))` |
 | **后台维护** | `autospire-housekeeper` | `RoundArena` 分片轨迹回收与指标/事件顺序落盘 | 固定 1 低负载线程 |
 
-[`online.py`](../src/autospire/training/online.py) 采用锁定 `lag = 1` 的流水线：`Capture(r+1)` 与 `Update(r)` 并发执行，每轮汇合后同步刷新 Actor 与 3 层 Critic 权重；评估轮前干净排空。
+[`online.py`](../src/autospire/training/online.py) 采用锁定 `lag = 1` 的流水线：`Capture(r+1)` 与 `Update(r)` 并发执行，且纯 CPU 阶段的 `finalize_capture(r)` 在 `Capture(r)` 结束即刻后台派发以重叠下一轮采样，消除轮末 GPU 气泡；每轮汇合后同步刷新 Actor 与 3 层 Critic 权重，评估轮前干净排空。
 
-- **采样期异步攒批 Critic 估值（消灭 `VisibleRound` 与 Phase A）**：训练采样中，Actor 完成公开策略前向并将 `action_ordinal` **立刻回传 Rust 推进下一步**，同时将 `context.detach()` 与当前帧特权列异步推入攒批队列（默认 4–8 个 Actor 批，或轮末排空），直接复用 Learner 同款 V4 Critic 前向一次性算出每步 4 个 float `q1..q4`（16 字节/步）随轨迹回传。该机制彻底删除双槽数 GB 的 `VisibleRound` GPU 缓存与整个 Phase A 冻结推理循环，消除旧 Lag-1 下 `Critic(θ_r) ∘ Policy(θ_{r-1})` 的跨版本错位，实现严格同版本的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；公开评估（`eval`）与实机观战（`play`）永不启用 Critic 估值或读取特权列。
+- **采样期异步攒批 Critic 估值（消灭 `VisibleRound` 与 Phase A）**：训练采样中，Actor 完成公开策略前向并将 `action_ordinal` **立刻回传 Rust 推进下一步**，同时将 `context.detach()` 与当前帧特权列推送至独立 CUDA 流（`_critic_executor`）异步攒批（默认最多 32 个 Actor 批 / 2048 步、`max_inflight=4`，或轮末排空），直接复用 Learner 同款 V4 Critic 前向一次性算出每步 4 个 float `q1..q4`（16 字节/步）随轨迹回传。该机制彻底删除双槽数 GB 的 `VisibleRound` GPU 缓存与整个 Phase A 冻结推理循环，消除旧 Lag-1 下 `Critic(θ_r) ∘ Policy(θ_{r-1})` 的跨版本错位，实现严格同版本的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；公开评估（`eval`）与实机观战（`play`）永不启用 Critic 估值或读取特权列。
 - **Learner 单 Slab 合并与去阻塞提交**：Host 预取线程将 Actor、Critic 稀疏列与策略/价值报告张量合并进同一块 Pinned Slab 一次完成 H2D；微批规划先按 `(character, scene)` 规范聚簇再按显存预算切分，降低跨专家碎片；生产期（`debug_validation=False`）跳过每步提交后对千余参数与优化器状态张量的全量 `_all_finite().item()` 阻塞同步（保留梯度裁剪阶段有限性检查，全量校验门控至 `--debug-validation` 与检查点发布前）；Moonlight Muon 与连续 pinned D2H 检查点快照原生适配 3D `StaticMoEBranch` 权重。
-- **留出评估与审计**：留出评估在同一原生池交错调度待评估角色，共享帧预算和 Actor 批宽，按角色恢复原种子顺序并独立保存收据。普通评估只回传动作编号，采样端将异常概率标为无效动作；审计模式保留完整轨迹与行为概率核对。
+- **留出评估与审计**：留出评估在同一原生池交错调度待评估角色，共享帧预算和 Actor 批宽，按角色恢复原种子顺序并独立保存收据。普通评估只回传动作编号，采样端将异常概率标为无效动作；评估期触发 `decisionBudget` 步数耗尽时视为策略败局（`ArchiveOutcome("defeat", "budget")`）计入胜率分母，而真正的引擎异常或超时仍严格拦截；审计模式保留完整轨迹与行为概率核对。
 
 ## 5. Route B 信用分配、特权 Critic 与离线软标签 Bootstrap
 

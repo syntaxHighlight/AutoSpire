@@ -625,7 +625,7 @@ def _cmd_nsys(args: argparse.Namespace) -> int:
         "-o", str(prefix),
         *bench,
     ]
-    print("[profile_cuda] running:", " ".join(nsys_cmd), file=sys.stderr, flush=True)
+    print("[bench profile] running:", " ".join(nsys_cmd), file=sys.stderr, flush=True)
     subprocess.run(nsys_cmd, env=_clean_profile_env(), check=True)
 
     rep = out / "profile.nsys-rep"
@@ -681,7 +681,7 @@ def _cmd_ncu(args: argparse.Namespace) -> int:
     if args.launch_count:
         ncu_cmd.extend(["--launch-count", str(args.launch_count)])
     ncu_cmd.extend(bench)
-    print("[profile_cuda] running:", " ".join(ncu_cmd), file=sys.stderr, flush=True)
+    print("[bench profile] running:", " ".join(ncu_cmd), file=sys.stderr, flush=True)
     subprocess.run(ncu_cmd, env=_clean_profile_env(), check=True)
 
     summary = parse_ncu_csv(csv_path.read_text(encoding="utf-8", errors="replace"))

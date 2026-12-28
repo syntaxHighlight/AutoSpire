@@ -18,7 +18,13 @@ from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.v4_ops import liger_swiglu
 
-from .frozen_weights import ComputeBuffer, FrozenLinear
+from .frozen_weights import (
+    ComputeBinding,
+    ComputeBuffer,
+    FrozenLinear,
+    clear_compute_weights,
+    publish_compute_weights,
+)
 from .layers import policy_linear, policy_norm, select_rows
 
 
@@ -65,8 +71,8 @@ class EntityRecipeEncoder(nn.Module):
         self.numeric_norm = nn.RMSNorm(width, eps=1e-5)
         self.numeric_scale = nn.Parameter(torch.ones(width))
         self.normalization = nn.RMSNorm(width, eps=1e-5)
-        self.entity_ffn_in = FrozenLinear(width, 2 * width, bias=False)
-        self.entity_ffn_out = FrozenLinear(width, width, bias=False)
+        self.entity_ffn_in = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
+        self.entity_ffn_out = FrozenLinear(width, width, bias=False, cuda_only=True)
         with torch.no_grad():
             nn.init.zeros_(self.entity_ffn_out.weight)
 
@@ -85,25 +91,14 @@ class EntityRecipeEncoder(nn.Module):
         else:
             self.register_buffer("numeric_mask", mask, persistent=False)
 
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (ComputeBinding(self._embedding_buf, self.embedding.weight),)
+
     def publish_compute_weights(self, *, check_versions: bool = False) -> None:
-        self._embedding_buf.publish(
-            self.embedding.weight, self.compute_dtype, active=True, training=False, check_versions=check_versions,
-        )
-        if self.embedding.weight.is_cuda:
-            self.entity_ffn_in.publish_compute_weights(
-                self.compute_dtype, active=True, check_versions=check_versions,
-            )
-            self.entity_ffn_out.publish_compute_weights(
-                self.compute_dtype, active=True, check_versions=check_versions,
-            )
-        else:
-            self.entity_ffn_in.clear_compute_weights(release=False)
-            self.entity_ffn_out.clear_compute_weights(release=False)
+        publish_compute_weights(self, self.compute_dtype, check_versions=check_versions)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
-        self._embedding_buf.clear(release=release)
-        self.entity_ffn_in.clear_compute_weights(release=release)
-        self.entity_ffn_out.clear_compute_weights(release=release)
+        clear_compute_weights(self, release=release)
 
     def prepare_batch(self, rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
         """Lay out all groups consecutively, retaining their row counts for routing."""
@@ -132,6 +127,26 @@ class EntityRecipeEncoder(nn.Module):
         )
         return policy_norm(self.normalization, rows, out_dtype=self.compute_dtype)
 
+    def _cpu_dual_bag(
+        self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        weight = self._embedding_weight()
+        is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
+        base_w = (
+            torch.ones_like(is_num)
+            if coefficients is None
+            else (coefficients if coefficients.dtype == weight.dtype else coefficients.to(weight.dtype))
+        )
+        disc = F.embedding_bag(
+            indices, weight, offsets, mode="sum", include_last_offset=True,
+            per_sample_weights=base_w * (1.0 - is_num),
+        )
+        num = F.embedding_bag(
+            indices, weight, offsets, mode="sum", include_last_offset=True,
+            per_sample_weights=base_w * is_num,
+        )
+        return disc, num
+
     def encode_static(
         self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None = None,
     ) -> torch.Tensor:
@@ -144,19 +159,9 @@ class EntityRecipeEncoder(nn.Module):
                 indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
             )
         else:
-            weight = self._embedding_weight()
             terms = int(offsets[-1])
-            idx = indices[:terms]
-            is_num = self.numeric_mask[idx].to(weight.dtype)
-            base_w = torch.ones_like(is_num) if coefficients is None else coefficients[:terms].to(weight.dtype)
-            disc = F.embedding_bag(
-                idx, weight, offsets, mode="sum", include_last_offset=True,
-                per_sample_weights=base_w * (1.0 - is_num),
-            )
-            num = F.embedding_bag(
-                idx, weight, offsets, mode="sum", include_last_offset=True,
-                per_sample_weights=base_w * is_num,
-            )
+            coeff = None if coefficients is None else coefficients[:terms]
+            disc, num = self._cpu_dual_bag(indices[:terms], offsets, coeff)
         return self._apply_entity_ffn(self._combine_and_normalize(disc, num))
 
     def encode_prepared(self, batch: PreparedRecipeBatch, columns: DeviceColumns | None = None) -> torch.Tensor:
@@ -187,15 +192,7 @@ class EntityRecipeEncoder(nn.Module):
                 indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
             )
         else:
-            weight = self._embedding_weight()
-            is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
-            base_w = torch.ones_like(is_num) if coefficients is None else coefficients
-            disc = F.embedding_bag(
-                indices, weight, offsets, mode="sum", per_sample_weights=base_w * (1.0 - is_num), include_last_offset=True,
-            )
-            num = F.embedding_bag(
-                indices, weight, offsets, mode="sum", per_sample_weights=base_w * is_num, include_last_offset=True,
-            )
+            disc, num = self._cpu_dual_bag(indices, offsets, coefficients)
         return self._apply_entity_ffn(self._combine_and_normalize(disc, num))
 
     def _apply_entity_ffn(self, rows: torch.Tensor) -> torch.Tensor:

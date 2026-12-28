@@ -16,7 +16,7 @@ def default_extension_path(fork: Path | None = None) -> Path:
     return base / "target" / "campaign" / "release" / "_spire_native.so"
 
 
-def default_rust_frame_mib() -> int:
+def _default_rust_frame_mib() -> int:
     """Scale default native frame budget up to 16 GiB on high-RAM hosts for deep streaming runs."""
     try:
         pages = os.sysconf("SC_PHYS_PAGES")
@@ -31,7 +31,7 @@ def default_rust_frame_mib() -> int:
 
 def rust_frame_budget_bytes() -> int:
     raw = os.environ.get("AUTOSPIRE_RUST_FRAME_MIB")
-    mib = int(raw) if raw is not None else default_rust_frame_mib()
+    mib = int(raw) if raw is not None else _default_rust_frame_mib()
     if mib < 1:
         raise ValueError("Native worker and frame budgets must be positive")
     return mib << 20

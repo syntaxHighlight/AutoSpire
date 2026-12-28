@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from autospire.bench import timeline as bench_timeline
-from autospire.engine.rollout import NativeRollout, Root
+from autospire.engine.rollout import ActorBatch, NativeRollout
 from autospire.torch_model.actor_graph import ActorGraphs
 
 
@@ -44,9 +44,9 @@ def test_timeline_tracks_online_batch_handoff(monkeypatch: pytest.MonkeyPatch) -
     actor = object.__new__(bench_timeline.RecipeActor)
     monkeypatch.setattr(bench_timeline.RecipeActor, "_sample_native_eager", lambda self, batch, depth: ([], []))
     rollout = object.__new__(NativeRollout)
-    root = object.__new__(Root)
+    fake_batch = object.__new__(ActorBatch)
     submitted = []
-    monkeypatch.setattr(NativeRollout, "take_batch", lambda self, *a, **kw: (root, [], False))
+    monkeypatch.setattr(NativeRollout, "take_batch", lambda self, *a, **kw: (fake_batch, [], False))
     monkeypatch.setattr(
         NativeRollout,
         "submit_batch",
@@ -58,7 +58,7 @@ def test_timeline_tracks_online_batch_handoff(monkeypatch: pytest.MonkeyPatch) -
         for _ in range(40):
             actor._sample_native_eager(packed, 0)
         batch, _, _ = rollout.take_batch(1, 1, 100, 0)
-        assert batch is root
+        assert batch is fake_batch
         rollout.submit_batch([0], [1], [-0.5], None)
     assert submitted == [([0], [1], [-0.5])]
     assert [span["name"] for span in spans] == ["sample_finish", "receive", "submit"]

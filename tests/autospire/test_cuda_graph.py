@@ -10,13 +10,13 @@ import torch
 
 from autospire.config import CharacterExpertsConfig
 from autospire.recipes import DecisionRecipes, RecipeAction
-from autospire.torch_model.layers import (
-    TransformerLayer,
+from autospire.torch_model.actor_graph import (
     _CudaGraphCache,
     _prepare_grouped_slices,
     cuda_graph_enabled,
     pack_static_grouped_slices,
 )
+from autospire.torch_model.layers import TransformerLayer
 from autospire.torch_model.recipe_policy import RecipePolicy
 
 

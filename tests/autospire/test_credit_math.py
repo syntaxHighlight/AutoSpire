@@ -6,12 +6,12 @@ from math import sqrt
 import numpy as np
 import pytest
 
-from autospire.critic_inputs import CriticInputs
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.training.critic_credit import (
     CriticCreditStep,
     extract_credit_step_arrays,
     milestone_value_weights,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
 )
 from autospire.training.rloo_math import (
     PreparedEpisode,
@@ -19,7 +19,7 @@ from autospire.training.rloo_math import (
     RLOOMetrics,
     RLOOOptions,
     Rollout,
-    build_policy_advantages,
+    build_policy_advantage_arrays,
     compute_policy_scales,
     prepare_episodes,
 )
@@ -81,7 +81,7 @@ def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advanta
         data = episode.critic
         assert data is not None
         arr = extract_credit_step_arrays(data.credit)
-        adv = policy_advantages_v2_numpy(
+        adv = policy_advantages_numpy(
             arr.score_before, arr.in_combat, arr.battle,
             np.array([0.4, 0.4, last_value], dtype=np.float64),
             terminal_y=data.terminal_y,
@@ -89,9 +89,9 @@ def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advanta
             combat_lambda=options.combat_lambda,
         )
         raw[episode.index] = tuple(adv.tolist())
-    scaled = build_policy_advantages(episodes, raw, options)
+    scaled = build_policy_advantage_arrays(episodes, raw, options)
     assert scaled[0][0] == scaled[1][0] == 0.0
-    assert (scaled[0][2], scaled[1][2]) == pytest.approx((1.0, -1.0))
+    assert (float(scaled[0][2]), float(scaled[1][2])) == pytest.approx((1.0, -1.0))
 
 
 def test_phase_normalization_excludes_forced_steps_and_applies_floor_independently() -> None:
@@ -100,17 +100,17 @@ def test_phase_normalization_excludes_forced_steps_and_applies_floor_independent
     assert (ties, decisions) == (0, 4)
     # The forced decisions have large magnitude but contribute to neither policy denominator.
     raw = {0: (0.02, 10.0, 0.2), 1: (-0.02, 5.0, -0.4)}
-    scaled = build_policy_advantages(episodes, raw, options)
+    scaled = build_policy_advantage_arrays(episodes, raw, options)
     rms = sqrt((0.2 ** 2 + 0.4 ** 2) / 2)
-    assert scaled[0][0] == pytest.approx(0.2)
-    assert scaled[1][0] == pytest.approx(-0.2)
-    assert scaled[0][2] == pytest.approx(0.2 / rms)
-    assert scaled[1][2] == pytest.approx(-0.4 / rms)
+    assert float(scaled[0][0]) == pytest.approx(0.2)
+    assert float(scaled[1][0]) == pytest.approx(-0.2)
+    assert float(scaled[0][2]) == pytest.approx(0.2 / rms)
+    assert float(scaled[1][2]) == pytest.approx(-0.4 / rms)
     scales = compute_policy_scales(episodes, options)
     assert scales.combat_policy == pytest.approx(0.65 / 2)
     assert scales.between_policy == pytest.approx(0.35 / 2)
     with pytest.raises(RLOOError, match="advantage per settled step"):
-        build_policy_advantages(episodes, {0: raw[0]}, options)
+        build_policy_advantage_arrays(episodes, {0: raw[0]}, options)
 
 
 def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
@@ -133,9 +133,9 @@ def test_zero_rloo_advantages_still_count_in_the_policy_denominators(entropy: fl
     qualified = list(episodes)
     assert len(qualified) == 5
     raw = {e.index: (e.advantage, 0.0, combat) for e, combat in zip(qualified, (-0.1, 0, 0.1, 0, 0), strict=True)}
-    advantages = build_policy_advantages(episodes, raw, options)
-    assert advantages[0][0] == pytest.approx(-sqrt(5 / 2))
-    assert advantages[2][2] == pytest.approx(sqrt(3 / 2))
+    advantages = build_policy_advantage_arrays(episodes, raw, options)
+    assert float(advantages[0][0]) == pytest.approx(-sqrt(5 / 2))
+    assert float(advantages[2][2]) == pytest.approx(sqrt(3 / 2))
     scales = compute_policy_scales(episodes, options)
     assert scales.combat_policy == pytest.approx(0.65 / 3)
     assert scales.between_policy == pytest.approx(0.35 / 5)

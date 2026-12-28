@@ -11,7 +11,7 @@ from rich.text import Text
 from autospire.config import ModelConfig, read_config
 
 
-def model_panel(
+def _model_panel(
     model: ModelConfig, parameters: int, *details: RenderableType, vocabulary_bound: bool = True,
     active_parameters: int | None = None,
 ) -> Panel:
@@ -85,5 +85,5 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
                           style="dim")
     else:
         vocabulary = Text("Add --vocabulary-from CHECKPOINT to include vocabulary-dependent parameters.", style="dim")
-    Console().print(model_panel(config, total, source, visibility, table, vocabulary,
+    Console().print(_model_panel(config, total, source, visibility, table, vocabulary,
                                 vocabulary_bound=vocabulary_bound, active_parameters=active_total))

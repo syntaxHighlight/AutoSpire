@@ -47,13 +47,13 @@ pub(crate) fn draw_key(seed: u64) -> u64 {
 }
 
 #[inline]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn uniform_from_key(key: u64) -> f64 {
     ((mix64(key) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
 #[inline]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn root_uniform_f32(key: u64) -> f32 {
     let u = uniform_from_key(key);
     if 0.5 < u && u < 1.0 {
@@ -88,7 +88,7 @@ pub(crate) fn canonical_character_index(raw: &str) -> Option<u8> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct BatchedStart {
     pub character: String,
     pub seed: String,
@@ -99,7 +99,7 @@ pub struct BatchedStart {
     pub record_steps: bool,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct RustStepRecord {
     /// Populated only for step index 0 (`None` for `idx > 0`, where step `idx`
     /// reuses step `idx - 1`'s `after_frame`).
@@ -121,7 +121,7 @@ pub struct RustStepRecord {
     pub hp_fraction_before: Option<f32>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct CompletedSlot {
     pub slot: usize,
     pub run_id: String,
@@ -145,7 +145,7 @@ pub struct CompletedSlot {
     pub steps: Vec<RustStepRecord>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct NativeActorBatchItem {
     pub slot: usize,
     pub run_id: String,
@@ -157,7 +157,6 @@ pub struct NativeActorBatchItem {
     pub action_count: usize,
     pub token_count: usize,
     pub reset_flag: bool,
-    pub work: usize,
     pub row_count: usize,
     pub term_count: usize,
     pub frame: Arc<Published>,
@@ -167,7 +166,7 @@ pub struct NativeActorBatchItem {
     pub prev_action_ordinal: usize,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct NativeActorBatch {
     pub rollout_id: u64,
     pub items: Vec<NativeActorBatchItem>,
@@ -177,18 +176,11 @@ pub struct NativeActorBatch {
     pub scene_span: usize,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct TakeBatchOutput {
     pub batch: Option<NativeActorBatch>,
     pub ended: Vec<CompletedSlot>,
     pub done: bool,
-}
-
-#[repr(C)]
-pub struct Start {
-    pub(crate) character: *const c_char,
-    pub(crate) seed: *const c_char,
-    pub(crate) ascension: u8,
 }
 
 #[repr(C)]
@@ -201,27 +193,6 @@ pub struct Config {
     pub(crate) retries: usize,
     pub(crate) privileged: bool,
     pub(crate) scene_depth: usize,
-}
-
-pub struct Output {
-    pub(crate) slot: usize,
-    pub(crate) attempt: usize,
-    pub(crate) position: usize,
-    pub(crate) frame: Option<(Arc<Published>, View)>,
-    pub(crate) trajectory: Option<Arc<Trajectory>>,
-    pub(crate) failure: Option<String>,
-    pub(crate) retry_reason: Option<String>,
-    pub(crate) opening: Option<Arc<super::scene::CompiledLayout>>,
-    pub(crate) settled: Option<Box<super::settle::SettledNative>>,
-}
-
-#[repr(C)]
-pub struct Sample {
-    pub(crate) slot: usize,
-    pub(crate) owner: *const super::session::Published,
-    pub(crate) route: usize,
-    pub(crate) logp: f64,
-    pub(crate) failure: *const c_char,
 }
 
 #[repr(C)]
@@ -522,12 +493,7 @@ impl Slot {
         }
     }
 
-    fn accept(
-        &mut self,
-        path: &mut Trajectory,
-        stats: &mut Stats,
-        batched: bool,
-    ) -> Result<(), String> {
+    fn accept(&mut self, path: &mut Trajectory, stats: &mut Stats) -> Result<(), String> {
         let f = &mut self.flight;
         // The successful pool completion transfers one raw Arc to the slot.
         let next = unsafe { f.out.assume_init_read() };
@@ -545,11 +511,7 @@ impl Slot {
             self.current_frame = Some((publication, next));
             self.update_episode_accumulators(&next);
         } else if let Some(before) = f.before {
-            let pub_clone = if batched {
-                Some(Arc::clone(&publication))
-            } else {
-                None
-            };
+            let after_frame = Arc::clone(&publication);
             unsafe { path.push(&before, f.route, publication, f.logp) };
             self.position += 1;
             f.before_layout = f
@@ -557,73 +519,64 @@ impl Slot {
                 .as_ref()
                 .and_then(|s| s.after_layout.as_ref())
                 .map_or(ptr::null(), |l| ptr::from_ref(&l.layout));
-            if batched {
-                let battle_before = self.battles;
-                let act_before = self.act;
-                let floors_before = self.floors;
-                let bosses_before = self.bosses;
-                let hp_fraction_before = self.current_hp_fraction;
-                let prev_frame_view = self.current_frame.take();
-                let prev_layout = self.current_layout.take();
-                let in_combat = prev_frame_view
-                    .as_ref()
-                    .is_some_and(|(_, v)| v.in_combat != 0);
-                let route = self.flight.route;
-                let logp = self.flight.logp;
-                let settled_arc: Option<Arc<SettledNative>> =
-                    self.flight.settled.take().map(Arc::from);
-                let after_layout = settled_arc
-                    .as_ref()
-                    .and_then(|s| s.after_layout.as_ref().map(Arc::clone));
-                let after_frame = pub_clone.unwrap();
+            let battle_before = self.battles;
+            let act_before = self.act;
+            let floors_before = self.floors;
+            let bosses_before = self.bosses;
+            let hp_fraction_before = self.current_hp_fraction;
+            let prev_frame_view = self.current_frame.take();
+            let prev_layout = self.current_layout.take();
+            let in_combat = prev_frame_view
+                .as_ref()
+                .is_some_and(|(_, v)| v.in_combat != 0);
+            let route = self.flight.route;
+            let logp = self.flight.logp;
+            let settled_arc: Option<Arc<SettledNative>> =
+                self.flight.settled.take().map(Arc::from);
+            let after_layout = settled_arc
+                .as_ref()
+                .and_then(|s| s.after_layout.as_ref().map(Arc::clone));
 
-                self.update_episode_accumulators(&next);
-                self.substantive += 1;
+            self.update_episode_accumulators(&next);
+            self.substantive += 1;
 
-                if let (Some(bf_bv), Some(bl)) = (prev_frame_view, prev_layout) {
-                    let is_first = self.steps.is_empty();
-                    self.steps.push(RustStepRecord {
-                        before_frame: is_first.then_some(bf_bv),
-                        after_frame: Arc::clone(&after_frame),
-                        after_view: next,
-                        before_layout: is_first.then_some(bl),
-                        settled: settled_arc.clone(),
-                        action_ordinal: route,
-                        logp,
-                        visible_key: self.last_visible_key,
-                        in_combat,
-                        battle_before,
-                        act_before,
-                        floors_before,
-                        bosses_before,
-                        hp_fraction_before,
-                    });
-                }
-                self.current_layout = after_layout;
-                self.last_settled = settled_arc;
-                self.current_frame = Some((after_frame, next));
+            if let (Some(bf_bv), Some(bl)) = (prev_frame_view, prev_layout) {
+                let is_first = self.steps.is_empty();
+                self.steps.push(RustStepRecord {
+                    before_frame: is_first.then_some(bf_bv),
+                    after_frame: Arc::clone(&after_frame),
+                    after_view: next,
+                    before_layout: is_first.then_some(bl),
+                    settled: settled_arc.clone(),
+                    action_ordinal: route,
+                    logp,
+                    visible_key: self.last_visible_key,
+                    in_combat,
+                    battle_before,
+                    act_before,
+                    floors_before,
+                    bosses_before,
+                    hp_fraction_before,
+                });
             }
+            self.current_layout = after_layout;
+            self.last_settled = settled_arc;
+            self.current_frame = Some((after_frame, next));
         } else {
-            let pub_clone = if batched {
-                Some(Arc::clone(&publication))
-            } else {
-                None
-            };
+            let after_frame = Arc::clone(&publication);
             path.boundary = Some(publication);
             f.before_layout = f
                 .opening
                 .as_ref()
                 .map_or(ptr::null(), |v| ptr::from_ref(&v.layout));
-            if batched {
-                let opening_layout = self.flight.opening.take();
-                self.update_episode_accumulators(&next);
-                self.current_layout = opening_layout;
-                self.last_settled = None;
-                self.current_frame = pub_clone.map(|p| (p, next));
-            }
+            let opening_layout = self.flight.opening.take();
+            self.update_episode_accumulators(&next);
+            self.current_layout = opening_layout;
+            self.last_settled = None;
+            self.current_frame = Some((after_frame, next));
         }
         self.flight.before = Some(next);
-        self.cached_work = if batched && next.outcome == 0 {
+        self.cached_work = if next.outcome == 0 {
             self.compute_work_estimate()
         } else {
             (0, 0, 0, 0, 0)
@@ -690,10 +643,8 @@ pub struct Rollout {
 struct RolloutState {
     pool: Option<Arc<Pool>>,
     stopped: bool,
-    batched: bool,
     next_visible_key: u64,
-    vocab: *const Vocabulary,
-    vocab_keepalive: Option<Arc<Vocabulary>>,
+    vocab: Arc<Vocabulary>,
     config: Config,
     // Workers and leased FFI views borrow slot buffers while other slots change.
     #[allow(clippy::vec_box)]
@@ -734,8 +685,9 @@ impl RolloutState {
     }
 
     fn refill(&mut self, jobs: &mut Vec<Job>) {
+        let vocab = Arc::as_ptr(&self.vocab);
         while self.next < self.slots.len() && self.next - self.finished < self.config.capacity {
-            jobs.push(self.slots[self.next].job(self.vocab, &self.config));
+            jobs.push(self.slots[self.next].job(vocab, &self.config));
             self.next += 1;
         }
     }
@@ -761,14 +713,13 @@ impl RolloutState {
                 .retired
                 .push(std::mem::take(&mut self.arena.paths[id]));
         }
-        jobs.push(slot.job(self.vocab, &self.config));
+        jobs.push(slot.job(Arc::as_ptr(&self.vocab), &self.config));
     }
 
     fn accept(&mut self, done: &mut Vec<pool::Done>) -> Result<(), String> {
         let count = done.len();
         self.running -= count;
         let mut jobs = Vec::new();
-        let batched = self.batched;
         for result in done.drain(..) {
             let id = self.ids[&(result.handle as usize)];
             let slot = &mut self.slots[id];
@@ -783,7 +734,7 @@ impl RolloutState {
                 continue;
             }
             let status = if result.ok {
-                slot.accept(self.arena.active(id), &mut self.stats, batched)
+                slot.accept(self.arena.active(id), &mut self.stats)
             } else {
                 if result.panicked {
                     slot.attempt = self.config.retries;
@@ -804,153 +755,6 @@ impl RolloutState {
         self.dispatch(&jobs)
     }
 
-    fn drain(&mut self, width: usize, retired_handles: &mut Vec<OwnedSimHandle>) -> Result<Vec<Output>, String> {
-        let count = width.min(self.ready.len());
-        let mut drained_failure = false;
-        let mut items = Vec::with_capacity(count);
-        for id in self.ready.drain(..count) {
-            let slot = &mut self.slots[id];
-            drained_failure |= slot.failure.is_some();
-            let view = slot.flight.before;
-            slot.leased = slot.failure.is_none() && view.is_some_and(|v| v.outcome == 0);
-            if slot.leased {
-                self.leased += 1;
-            } else {
-                self.finished += 1;
-                let handle = std::mem::replace(&mut slot.handle, ptr::null_mut());
-                if !handle.is_null() {
-                    retired_handles.push(OwnedSimHandle(handle));
-                }
-            }
-            let frame = view.and_then(|v| {
-                if v.owner.is_null() {
-                    None
-                } else {
-                    unsafe {
-                        Arc::increment_strong_count(v.owner);
-                        Some((Arc::from_raw(v.owner), v))
-                    }
-                }
-            });
-            let trajectory = if slot.leased {
-                None
-            } else if slot.failure.is_some() {
-                slot.flight.before = None;
-                slot.current_layout = None;
-                slot.current_frame = None;
-                slot.last_settled = None;
-                self.arena.paths[id] = Arc::default();
-                None
-            } else {
-                Some(Arc::clone(&self.arena.paths[id]))
-            };
-            let failure = slot
-                .failure
-                .as_ref()
-                .map(|s| s.to_string_lossy().into_owned());
-            let retry_reason = slot
-                .retry_reason
-                .as_ref()
-                .map(|s| s.to_string_lossy().into_owned());
-            items.push(Output {
-                slot: id,
-                attempt: slot.attempt,
-                position: slot.position,
-                frame,
-                trajectory,
-                failure,
-                retry_reason,
-                opening: slot.flight.opening.take(),
-                settled: slot.flight.settled.take(),
-            });
-        }
-        if drained_failure
-            && !self
-                .ready
-                .iter()
-                .any(|&id| self.slots[id].failure.is_some())
-        {
-            if let Some(pool) = self.pool.as_ref() {
-                pool.set_rollout_failure(false);
-            }
-        }
-        let mut jobs = Vec::new();
-        self.refill(&mut jobs);
-        self.dispatch(&jobs)?;
-        Ok(items)
-    }
-
-    fn validate(&self, sample: &Sample) -> Result<(), String> {
-        let live = self.slots.get(sample.slot).is_some_and(|slot| {
-            slot.leased && slot.flight.before.is_some_and(|v| v.owner == sample.owner)
-        });
-        if !live {
-            return Err("Stale or foreign rollout root".into());
-        }
-        if !sample.failure.is_null() {
-            return Ok(());
-        }
-        if !sample.logp.is_finite() || sample.logp > 0. {
-            return Err("Invalid behavior probability".into());
-        }
-        let frame = unsafe { &(*sample.owner).frame };
-        if sample.route >= frame.operations.len() {
-            return Err("Invalid native action".into());
-        }
-        Ok(())
-    }
-
-    fn submit(&mut self, samples: &[Sample]) -> Result<(), String> {
-        self.ensure_running()?;
-        // Validate the whole batch before relinquishing any root.
-        for (i, s) in samples.iter().enumerate() {
-            if samples[..i].iter().any(|old| old.slot == s.slot) {
-                return Err("Duplicate rollout slot".into());
-            }
-            self.validate(s)?;
-        }
-        let mut jobs = Vec::with_capacity(samples.len());
-        let mut dispatched_slots = Vec::with_capacity(samples.len());
-        for s in samples {
-            let slot = &mut self.slots[s.slot];
-            self.leased -= 1;
-            slot.leased = false;
-            if !s.failure.is_null() {
-                self.failed(
-                    s.slot,
-                    unsafe { CStr::from_ptr(s.failure) }
-                        .to_string_lossy()
-                        .into_owned(),
-                    true,
-                    &mut jobs,
-                );
-                // Only feedback arrives outside take. Internal failures are
-                // already visible to the collector and retain its batch wait.
-                if self.slots[s.slot].failure.is_some() {
-                    if let Some(pool) = self.pool.as_ref() {
-                        pool.set_rollout_failure(true);
-                    }
-                }
-            } else {
-                slot.flight.route = s.route;
-                slot.flight.logp = s.logp;
-                jobs.push(slot.job(self.vocab, &self.config));
-                dispatched_slots.push(s.slot);
-            }
-        }
-        if let Err(err) = self.dispatch(&jobs) {
-            for id in dispatched_slots {
-                let slot = &mut self.slots[id];
-                if !slot.leased {
-                    slot.leased = true;
-                    self.leased += 1;
-                }
-            }
-            return Err(err);
-        }
-        Ok(())
-    }
-
     fn snapshot(&mut self) -> Stats {
         if let Some(pool) = self.pool.as_ref() {
             self.stats.live_frame_bytes = pool.live_bytes();
@@ -967,7 +771,7 @@ impl RolloutState {
             pool.shutdown();
             drop(pool);
             // Keep `self.slots` intact until `RolloutState` drops so any
-            // in-flight `take()` / `take_batch()` returning from `pool::take()`
+            // in-flight `take_batch()` returning from `pool::take()`
             // can safely drop its completed `flight.out` frame under `stopped`.
         }
     }
@@ -975,54 +779,13 @@ impl RolloutState {
 // FFI clients keep the pool and all slot buffers alive through the call.
 // close and destruction are exclusive, including copying the output views.
 // SAFETY: Rollout serializes all mutable state behind `Mutex<RolloutState>`, and
-// Output is an owned handoff value whose pointers reference immutable publications.
+// batch outputs only reference immutable publications.
 unsafe impl Send for Rollout {}
 unsafe impl Sync for Rollout {}
-unsafe impl Send for Output {}
 unsafe impl Send for NativeActorBatch {}
 unsafe impl Sync for NativeActorBatch {}
 unsafe impl Send for CompletedSlot {}
 unsafe impl Sync for CompletedSlot {}
-
-impl Rollout {
-    fn take(
-        &self,
-        width: usize,
-        wait: Duration,
-        wait_for_first: bool,
-    ) -> Result<Vec<Output>, String> {
-        let mut done = Vec::<pool::Done>::with_capacity(width);
-        let mut deadline = None;
-        let mut retired = DeferReclaim(Vec::new());
-        let mut state = self.state.lock();
-        while !state.stopped && state.ready.len() < width && state.running > 0 {
-            let limit = if (state.leased == 0 || wait_for_first) && state.ready.is_empty() {
-                Wait::First
-            } else {
-                let start = deadline.get_or_insert_with(Instant::now);
-                Wait::Timed(wait.saturating_sub(start.elapsed()))
-            };
-            let Some(pool) = state.pool.clone() else {
-                break;
-            };
-            let capacity = width - state.ready.len();
-            drop(state);
-            let count = unsafe { pool::take(&pool, done.as_mut_ptr(), capacity, limit) };
-            state = self.state.lock();
-            if count == 0 {
-                break;
-            }
-            unsafe {
-                done.set_len(count);
-            }
-            state.accept(&mut done)?;
-        }
-        if state.stopped {
-            return Ok(Vec::new());
-        }
-        state.drain(width, &mut retired.0)
-    }
-}
 
 impl Drop for RolloutState {
     fn drop(&mut self) {
@@ -1033,137 +796,12 @@ impl Drop for RolloutState {
 }
 
 impl Rollout {
-    pub(crate) fn new(
-        vocab: Arc<Vocabulary>,
-        starts: &[(String, String, u8)],
-        cfg: Config,
-    ) -> Result<Self, String> {
-        let c_starts: Vec<(CString, CString, u8)> = starts
-            .iter()
-            .map(|(ch, seed, asc)| {
-                let c_ch = CString::new(ch.as_str())
-                    .map_err(|_| "Invalid native start parameters".to_string())?;
-                let c_seed = CString::new(seed.as_str())
-                    .map_err(|_| "Invalid native start parameters".to_string())?;
-                Ok((c_ch, c_seed, *asc))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let raw_starts: Vec<Start> = c_starts
-            .iter()
-            .map(|(ch, seed, asc)| Start {
-                character: ch.as_ptr(),
-                seed: seed.as_ptr(),
-                ascension: *asc,
-            })
-            .collect();
-        let vocab_ptr = Arc::as_ptr(&vocab);
-        let run = unsafe { Self::new_raw(vocab_ptr, &raw_starts, cfg)? };
-        run.state.lock().vocab_keepalive = Some(vocab);
-        Ok(run)
-    }
-
-    pub(crate) unsafe fn new_raw(
-        vocab: *const Vocabulary,
-        starts: &[Start],
-        cfg: Config,
-    ) -> Result<Self, String> {
-        if vocab.is_null() || starts.is_empty() || cfg.max_steps == 0 || cfg.capacity == 0 {
-            return Err("Invalid native rollout configuration".into());
-        }
-        let pool = Pool::create_arc(cfg.workers, cfg.capacity, cfg.budget)?;
-        let budget = pool.budget().clone();
-        let mut run = RolloutState {
-            pool: Some(pool),
-            stopped: false,
-            batched: false,
-            next_visible_key: 1,
-            vocab,
-            vocab_keepalive: None,
-            config: cfg,
-            slots: Vec::with_capacity(starts.len()),
-            ids: HashMap::with_capacity(starts.len()),
-            arena: RoundArena {
-                paths: Vec::with_capacity(starts.len()),
-                retired: Vec::new(),
-            },
-            budget,
-            ready: VecDeque::new(),
-            next: 0,
-            running: 0,
-            leased: 0,
-            finished: 0,
-            stats: Stats::default(),
-        };
-        for start in starts {
-            let id = run.slots.len();
-            let handle = sim_create(1);
-            run.ids.insert(handle as usize, id);
-            run.arena.paths.push(Arc::default());
-            let character = CStr::from_ptr(start.character).to_owned();
-            let character_slot = character.to_str().ok().and_then(canonical_character_index);
-            run.slots.push(Box::new(Slot {
-                handle,
-                character,
-                character_slot,
-                seed: CStr::from_ptr(start.seed).to_owned(),
-                ascension: start.ascension,
-                flight: Flight {
-                    cancel: AtomicBool::new(false),
-                    before: None,
-                    out: MaybeUninit::uninit(),
-                    error: [0; 1024],
-                    route: 0,
-                    logp: 0.,
-                    before_layout: ptr::null(),
-                    opening: None,
-                    settled: None,
-                },
-                attempt: 0,
-                position: 0,
-                leased: false,
-                failure: None,
-                retry_reason: None,
-                run_id: String::new(),
-                group_slot: 0,
-                policy_seed: 0,
-                record_steps: true,
-                floors: [0; 3],
-                bosses: [0; 3],
-                battles: 0,
-                act: 0,
-                substantive: 0,
-                native_steps: 0,
-                native_forced_steps: 0,
-                started: None,
-                terminal_hp_fraction: None,
-                current_hp_fraction: None,
-                victory: None,
-                outcome_source: None,
-                reset_history: false,
-                last_visible_key: 0,
-                steps: Vec::new(),
-                current_layout: None,
-                last_settled: None,
-                current_frame: None,
-                cached_work: (0, 0, 0, 0, 0),
-                ready_at: None,
-            }));
-        }
-        let mut jobs = Vec::new();
-        run.refill(&mut jobs);
-        run.dispatch(&jobs)?;
-        Ok(Rollout {
-            rollout_id: ROLLOUT_ID.fetch_add(1, Ordering::Relaxed),
-            state: Mutex::new(run),
-        })
-    }
-
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn rollout_id(&self) -> u64 {
         self.rollout_id
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn new_batched(
         vocab: Arc<Vocabulary>,
         starts: &[BatchedStart],
@@ -1174,14 +812,11 @@ impl Rollout {
         }
         let pool = Pool::create_arc(cfg.workers, cfg.capacity, cfg.budget)?;
         let budget = pool.budget().clone();
-        let vocab_ptr = Arc::as_ptr(&vocab);
         let mut run = RolloutState {
             pool: Some(pool),
             stopped: false,
-            batched: true,
             next_visible_key: 1,
-            vocab: vocab_ptr,
-            vocab_keepalive: Some(vocab),
+            vocab,
             config: cfg,
             slots: Vec::with_capacity(starts.len()),
             ids: HashMap::with_capacity(starts.len()),
@@ -1264,7 +899,7 @@ impl Rollout {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn take_batch(
         &self,
         max_width: usize,
@@ -1463,7 +1098,6 @@ impl Rollout {
                             action_count,
                             token_count,
                             reset_flag,
-                            work,
                             row_count,
                             term_count,
                             frame: Arc::clone(frame),
@@ -1540,7 +1174,7 @@ impl Rollout {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn submit_batch(
         &self,
         rollout_id: u64,
@@ -1606,7 +1240,7 @@ impl Rollout {
                     }
                 }
             } else {
-                let vocab = s.vocab;
+                let vocab = Arc::as_ptr(&s.vocab);
                 let cfg = &s.config;
                 let slot = &mut s.slots[id];
                 slot.flight.route = ordinals[i] as usize;
@@ -1630,28 +1264,9 @@ impl Rollout {
         Ok(())
     }
 
-    pub(crate) fn take_outputs(
-        &self,
-        width: usize,
-        wait: Duration,
-        wait_for_first: bool,
-    ) -> Result<Vec<Output>, String> {
-        self.take(width, wait, wait_for_first)
-    }
-
-    pub(crate) fn submit_samples(&self, samples: &[Sample]) -> Result<(), String> {
-        self.state.lock().submit(samples)
-    }
-
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn stats(&self) -> Stats {
         self.state.lock().snapshot()
-    }
-
-    pub(crate) fn set_active_workers(&self, limit: usize) {
-        let state = self.state.lock();
-        if let Some(pool) = state.pool.as_ref() {
-            pool.set_active_limit(limit);
-        }
     }
 
     pub(crate) fn stop(&self) {
@@ -1674,12 +1289,19 @@ impl Rollout {
 mod tests {
     use super::*;
 
-    fn failed_opening(vocab: &Vocabulary, retries: usize) -> (Box<Rollout>, Vec<pool::Done>) {
-        let starts = [0, 1].map(|ascension| Start {
-            character: c"\xff".as_ptr(), // Fail before running a game.
-            seed: c"seed".as_ptr(),
-            ascension,
-        });
+    fn failed_opening(vocab: Arc<Vocabulary>, retries: usize) -> (Box<Rollout>, Vec<pool::Done>) {
+        let starts: Vec<BatchedStart> = [0, 1]
+            .into_iter()
+            .map(|i| BatchedStart {
+                character: "Ironclad".to_string(),
+                seed: "seed".to_string(),
+                ascension: 99, // Fail in reset_training before running a game.
+                run_id: format!("r{i}"),
+                group_slot: i,
+                policy_seed: 100 + i as u64,
+                record_steps: true,
+            })
+            .collect();
         let cfg = Config {
             workers: 1,
             capacity: 1,
@@ -1691,7 +1313,7 @@ mod tests {
             scene_depth: usize::MAX,
         };
         unsafe {
-            let run = Box::new(Rollout::new_raw(vocab, &starts, cfg).unwrap());
+            let run = Box::new(Rollout::new_batched(vocab, &starts, cfg).unwrap());
             let pool = run.state.lock().pool.clone().unwrap();
             let mut result = MaybeUninit::uninit();
             assert_eq!(pool::training_pool_take(Arc::as_ptr(&pool), result.as_mut_ptr(), 1), 1);
@@ -1703,8 +1325,8 @@ mod tests {
 
     #[test]
     fn stop_releases_a_successful_frame_in_transit() {
-        let vocab = Vocabulary::default();
-        let (run, mut done) = failed_opening(&vocab, 1);
+        let vocab = Arc::new(Vocabulary::default());
+        let (run, mut done) = failed_opening(vocab, 1);
         // The pool returned the job to us. Substitute a successful charged
         // publication before stop races the handoff back to the rollout.
         let mut view = View::empty_for_test();
@@ -1725,15 +1347,19 @@ mod tests {
 
     #[test]
     fn stop_during_handoff_does_not_retry_or_accept_feedback() {
-        let vocab = Vocabulary::default();
-        let (run, mut done) = failed_opening(&vocab, 1);
+        let vocab = Arc::new(Vocabulary::default());
+        let (run, mut done) = failed_opening(vocab, 1);
         run.stop();
-        let mut state = run.state.lock();
-        state.accept(&mut done).unwrap();
-        assert_eq!(state.running, 0);
-        assert_eq!(state.slots[0].attempt, 0);
-        assert_eq!(state.stats.submissions, 1);
-        assert!(state.submit(&[]).is_err());
+        {
+            let mut state = run.state.lock();
+            state.accept(&mut done).unwrap();
+            assert_eq!(state.running, 0);
+            assert_eq!(state.slots[0].attempt, 0);
+            assert_eq!(state.stats.submissions, 1);
+        }
+        assert!(run
+            .submit_batch(run.rollout_id(), &[], &[], &[], None, &[])
+            .is_err());
     }
 
     #[test]
@@ -1753,12 +1379,15 @@ mod tests {
 
     #[test]
     fn stop_before_draining_a_failure_does_not_refill() {
-        let vocab = Vocabulary::default();
-        let (run, mut done) = failed_opening(&vocab, 0);
+        let vocab = Arc::new(Vocabulary::default());
+        let (run, mut done) = failed_opening(vocab, 0);
         run.state.lock().accept(&mut done).unwrap();
         assert_eq!(run.state.lock().ready.len(), 1);
         run.stop();
-        assert!(run.take(1, Duration::ZERO, true).unwrap().is_empty());
+        let out = run.take_batch(1, 1, 1 << 20, 0).unwrap();
+        assert!(out.batch.is_none());
+        assert!(out.ended.is_empty());
+        assert!(out.done);
         let state = run.state.lock();
         assert_eq!(state.next, 1);
         assert_eq!(state.stats.submissions, 1);

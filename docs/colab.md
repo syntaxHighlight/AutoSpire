@@ -31,7 +31,7 @@ uv run --no-default-groups autospire train R1 --gpu L4
 uv run --no-default-groups autospire train R2 --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60
 
 # 指定项目配置和单项覆盖
-uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l12-d384-v2.yaml
+uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l8-d256-v4.yaml
 ```
 
 - 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
@@ -82,7 +82,7 @@ uv run --no-default-groups autospire dashboard --open
 uv run --no-default-groups autospire bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry --gpu L4
 ```
 
-在线基准、冻结策略基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
+在线基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
 
 需要连续运行多条命令时，可以给新申请的会话加上 `--keep-session`。存储就绪后启动器会保留会话，并打印复用和手动释放命令。如果挂载 Drive 失败，启动器仍会自动释放。用完后记得执行 `colab stop -s <会话名>`，避免空耗算力单元。
 

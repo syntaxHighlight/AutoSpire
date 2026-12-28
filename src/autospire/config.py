@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import MISSING, dataclass, field
 from dataclasses import fields as dataclass_fields
 from fractions import Fraction
@@ -456,19 +456,12 @@ class CharacterExpertsConfig:
         return _encode_dataclass(self)
 
 
-def _decode_precision(raw: JSONObject, key: str) -> Precision:
-    value = string(raw, key, "float32")
-    if value not in ("float32", "bfloat16"):
-        raise ValueError("Unsupported model precision")
-    return value
-
-
 @dataclass(frozen=True, slots=True)
 class ModelConfig:
     width: int = _codec_field("int")
     heads: int = _codec_field("int")
     scene_schedule: str = _codec_field("str", key="sceneLayers")
-    precision: Precision = _codec_field("custom", default="float32", decoder=_decode_precision)
+    precision: Precision = _codec_field("str", default="float32")
     critic: CriticConfig = _codec_field("nested", default=CriticConfig(), nested_cls=CriticConfig)
     character_experts: CharacterExpertsConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=CharacterExpertsConfig,
@@ -641,15 +634,9 @@ class OptimizerConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> OptimizerConfig:
-        schedule = string(fields, "learningRateSchedule", "constant")
-        if schedule not in ("constant", "linear", "cosine"):
-            raise ValueError("learningRateSchedule must be constant, linear or cosine")
-        decay_updates = _optional_integer(fields, "decayUpdates") if fields.get("decayUpdates") is not None else None
-        min_ratio = (
-            real(fields, "minLearningRateRatio")
-            if fields.get("minLearningRateRatio") is not None
-            else (0.0 if schedule != "constant" else None)
-        )
+        schedule = cast(LearningRateSchedule, string(fields, "learningRateSchedule", "constant"))
+        decay_updates = _optional_integer(fields, "decayUpdates")
+        min_ratio = real(fields, "minLearningRateRatio") if fields.get("minLearningRateRatio") is not None else None
         return cls(
             learning_rate=real(fields, "learningRate"),
             weight_decay=real(fields, "weightDecay", 0.01),
@@ -787,38 +774,21 @@ _TRAINING_CONFIG_FIELDS = frozenset({
 })
 
 
-_ADAPTIVE_LR_CONFIG_KEYS = frozenset({
-    "enabled",
-    "desiredKl",
-    "klLowRatio",
-    "klHighRatio",
-    "scaleUp",
-    "scaleDown",
-    "minLrRatio",
-    "maxLrRatio",
-    "plateauPatience",
-    "plateauMinDelta",
-    "plateauLrDecay",
-    "plateauKlDecay",
-    "klEmaDecay",
-})
-
-
 @dataclass(frozen=True, slots=True)
 class AdaptiveLrConfig:
-    enabled: bool = True
-    desired_kl: float = 0.004
-    kl_low_ratio: float = 0.5
-    kl_high_ratio: float = 2.0
-    scale_up: float = 1.05
-    scale_down: float = 0.90
-    min_lr_ratio: float = 0.15
-    max_lr_ratio: float = 2.0
-    plateau_patience: int = 3
-    plateau_min_delta: float = 0.005
-    plateau_lr_decay: float = 0.70
-    plateau_kl_decay: float = 0.75
-    kl_ema_decay: float = 0.80
+    enabled: bool = _codec_field("bool", default=True)
+    desired_kl: float = _codec_field("real", default=0.004)
+    kl_low_ratio: float = _codec_field("real", default=0.5)
+    kl_high_ratio: float = _codec_field("real", default=2.0)
+    scale_up: float = _codec_field("real", default=1.05)
+    scale_down: float = _codec_field("real", default=0.90)
+    min_lr_ratio: float = _codec_field("real", default=0.15)
+    max_lr_ratio: float = _codec_field("real", default=2.0)
+    plateau_patience: int = _codec_field("int", default=3, minimum=1)
+    plateau_min_delta: float = _codec_field("real", default=0.005)
+    plateau_lr_decay: float = _codec_field("real", default=0.70)
+    plateau_kl_decay: float = _codec_field("real", default=0.75)
+    kl_ema_decay: float = _codec_field("real", default=0.80)
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -878,42 +848,10 @@ class AdaptiveLrConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> Self:
-        unknown = sorted(set(fields) - _ADAPTIVE_LR_CONFIG_KEYS)
-        if unknown:
-            raise ValueError(f"Unknown adaptiveLr config keys: {', '.join(unknown)}")
-        defaults = cls()
-        return cls(
-            enabled=flag(fields, "enabled", defaults.enabled),
-            desired_kl=real(fields, "desiredKl", defaults.desired_kl),
-            kl_low_ratio=real(fields, "klLowRatio", defaults.kl_low_ratio),
-            kl_high_ratio=real(fields, "klHighRatio", defaults.kl_high_ratio),
-            scale_up=real(fields, "scaleUp", defaults.scale_up),
-            scale_down=real(fields, "scaleDown", defaults.scale_down),
-            min_lr_ratio=real(fields, "minLrRatio", defaults.min_lr_ratio),
-            max_lr_ratio=real(fields, "maxLrRatio", defaults.max_lr_ratio),
-            plateau_patience=integer(fields, "plateauPatience", defaults.plateau_patience, minimum=1),
-            plateau_min_delta=real(fields, "plateauMinDelta", defaults.plateau_min_delta),
-            plateau_lr_decay=real(fields, "plateauLrDecay", defaults.plateau_lr_decay),
-            plateau_kl_decay=real(fields, "plateauKlDecay", defaults.plateau_kl_decay),
-            kl_ema_decay=real(fields, "klEmaDecay", defaults.kl_ema_decay),
-        )
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="adaptiveLr")
 
     def to_json(self) -> JSONObject:
-        return {
-            "enabled": self.enabled,
-            "desiredKl": self.desired_kl,
-            "klLowRatio": self.kl_low_ratio,
-            "klHighRatio": self.kl_high_ratio,
-            "scaleUp": self.scale_up,
-            "scaleDown": self.scale_down,
-            "minLrRatio": self.min_lr_ratio,
-            "maxLrRatio": self.max_lr_ratio,
-            "plateauPatience": self.plateau_patience,
-            "plateauMinDelta": self.plateau_min_delta,
-            "plateauLrDecay": self.plateau_lr_decay,
-            "plateauKlDecay": self.plateau_kl_decay,
-            "klEmaDecay": self.kl_ema_decay,
-        }
+        return _encode_dataclass(self)
 
 
 def _decode_adaptive_lr(raw: JSONValue) -> AdaptiveLrConfig | None:
@@ -1202,11 +1140,7 @@ class TrainingConfig:
         groups_per_round = integer(fields, "groupsPerRound")
         group_size = integer(fields, "groupSize", minimum=2)
         training_seed = integer(fields, "trainingSeed", minimum=0)
-        checkpoint_every_rounds = (
-            integer(fields, "checkpointEveryRounds", minimum=0)
-            if fields.get("checkpointEveryRounds") is not None
-            else None
-        )
+        checkpoint_every_rounds = _optional_integer(fields, "checkpointEveryRounds", minimum=0)
         checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
@@ -1219,13 +1153,11 @@ class TrainingConfig:
             else None
         )
         characters = _rollout_characters(fields.get("rolloutCharacters"), engine.character)
-        curriculum = None
-        if (curriculum_fields := fields.get("curriculum")) is not None:
-            if evaluation is None:
-                raise ValueError("curriculum requires a configured evaluation")
-            curriculum = CurriculumConfig.from_json(
-                json_object(curriculum_fields, "curriculum"), engine.ascension or 0,
-            )
+        curriculum = (
+            CurriculumConfig.from_json(json_object(curriculum_fields, "curriculum"), engine.ascension or 0)
+            if (curriculum_fields := fields.get("curriculum")) is not None
+            else None
+        )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -1260,20 +1192,21 @@ class TrainingConfig:
         return self.optimizer.to_json()
 
 
+def validate_character_experts(model_config: ModelConfig, characters: Sequence[str]) -> None:
+    """Validate that configured character experts cover all requested rollout/evaluation characters."""
+    if model_config.character_experts is None:
+        return
+    expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
+    missing_characters = [
+        name for name in characters
+        if normalize_character_name(name) not in expert_characters
+    ]
+    if missing_characters:
+        raise ValueError(
+            f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
+        )
+
+
 def validate_rl_training_config(model_config: ModelConfig, configuration: TrainingConfig) -> None:
     """Validate static compatibility between model architecture and RL training options before collector startup."""
-    if model_config.scene_experts is not None and set(model_config.scene_experts.scenes) != _KNOWN_SCENES:
-        missing = ", ".join(s for s in DEFAULT_SCENE_EXPERT_SCENES if s not in model_config.scene_experts.scenes)
-        raise RLOOError(
-            f"sceneExperts.scenes must cover all 4 scenes {DEFAULT_SCENE_EXPERT_SCENES}; missing: {missing}"
-        )
-    if model_config.character_experts is not None:
-        expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
-        missing_characters = [
-            name for name in configuration.rollout_characters
-            if normalize_character_name(name) not in expert_characters
-        ]
-        if missing_characters:
-            raise ValueError(
-                f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
-            )
+    validate_character_experts(model_config, configuration.rollout_characters)

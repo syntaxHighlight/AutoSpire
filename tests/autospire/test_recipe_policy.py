@@ -12,7 +12,6 @@ import torch
 from torch import nn
 
 from autospire.config import OptimizerConfig
-from autospire.critic_inputs import CriticInputs
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -23,6 +22,7 @@ from autospire.recipes import (
     RecipeRowGroup,
     RecipeRows,
 )
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.layers import TransformerLayer
@@ -317,7 +317,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     precision: str,
 ) -> None:
     from autospire.config import ModelConfig, scene_feed_forward_width
-    from autospire.critic_inputs import CriticDrawOrder
+    from autospire.representation.critic_inputs import CriticDrawOrder
     from autospire.torch_model.recipe_runtime import recipe_policy
     from kernels.torch_device import default_device
 
@@ -888,7 +888,7 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("winner", [0, 31, 63])
 def test_root_normalization_retains_small_probabilities_and_gradients(winner: int) -> None:
-    from autospire.torch_model.recipe_policy import _root_segment_log_softmax
+    from autospire.torch_model.action_head import _root_segment_log_softmax
 
     dominant = [-8.35] * 64
     dominant[winner] = 8.35
@@ -905,7 +905,7 @@ def test_root_normalization_retains_small_probabilities_and_gradients(winner: in
 
 @pytest.mark.parametrize(("score", "key"), [(8.35, 91199), (8.35, 1110686), (9.0, 1009366)])
 def test_root_sampling_can_reach_small_tail_actions(score: float, key: int) -> None:
-    from autospire.torch_model.recipe_policy import _root_segment_log_softmax, uniform_from_key
+    from autospire.torch_model.action_head import _root_segment_log_softmax, uniform_from_key
 
     scores = torch.tensor([score] + [-score] * 63)
     log_probs = _root_segment_log_softmax(scores, torch.zeros(64, dtype=torch.long), 1)
@@ -1463,7 +1463,7 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
 
 
 def test_cross_action_attention_compares_candidates_and_matches_static_path() -> None:
-    from autospire.torch_model.recipe_policy import CrossActionAttention
+    from autospire.torch_model.action_head import CrossActionAttention
 
     torch.manual_seed(1006)
     attn = CrossActionAttention(width=16, heads=4)
@@ -1496,7 +1496,7 @@ def test_cross_action_attention_packed_matches_reference_forward_and_backward(de
         pytest.skip("CUDA unavailable")
     import torch.nn.functional as F
 
-    from autospire.torch_model.recipe_policy import CrossActionAttention
+    from autospire.torch_model.action_head import CrossActionAttention
     from kernels.torch_scene_attention import _segmented_sdpa
 
     device = torch.device(device_type)
@@ -1559,7 +1559,7 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
     from autospire.config import CriticConfig
     from autospire.torch_model.actor_graph import install_actor_weights
     from autospire.torch_model.recipe_runtime import RecipeActor
-    from autospire.torch_model.sampling_policy import SamplingPolicy
+    from autospire.torch_model.sampling_policy import SamplingPolicy, draw_key
 
     def make_learner() -> _RealRecipePolicy:
         torch.manual_seed(314)
@@ -1579,8 +1579,15 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
         async with RecipeActor(make_actor, width=1, concurrency=1, wait_seconds=0.0, work_limit=1) as actor:
             assert type(actor.model) is SamplingPolicy
             await actor.run(lambda: install_actor_weights(actor.model, learner))
-            choice = await actor("run-0", frame, (), 7)
-            return choice[0], choice[1]
+
+            def sample() -> tuple[int, float]:
+                prepared = actor.model.prepare_decision(frame)
+                with torch.inference_mode():
+                    decisions = actor.model.decisions((prepared,))
+                    ordinals, logps = actor.model.sample_roots_arrays(decisions, [draw_key(7)])
+                return int(ordinals[0].item()), float(logps[0].item())
+
+            return await actor.run(sample)
 
     action_index, online_logp = asyncio.run(run())
     step = _self_step(frame, action_index, prepared=learner.prepare_decision(frame))

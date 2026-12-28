@@ -19,11 +19,12 @@ def test_pending_take_allows_submit_and_protects_output(monkeypatch: pytest.Monk
         pytest.skip("compiled _spire_native extension not present")
     ext = load_native_extension(fork)
     vocabulary = InstalledVocabulary.load(ext, repo, fork)
-    run = NativeRollout(
-        vocabulary, [("SILENT", "test2", 0)], workers=1, capacity=1,
+    run = NativeRollout.new_batched(
+        vocabulary, [("SILENT", "test2", 0, "r0", 0, 101, True, False)], workers=1, capacity=1,
         privileged=False, max_steps=1, timeout_ms=5000, retries=0,
     )
-    (root,) = run.take(1)
+    batch, ended, done = run.take_batch(1, 1, 65536, 5000)
+    assert batch is not None and not ended and not done
     taking, submitted, returned, resume = Event(), Event(), Event(), Event()
     real_raw = run._raw
 
@@ -31,20 +32,20 @@ def test_pending_take_allows_submit_and_protects_output(monkeypatch: pytest.Monk
         def __getattr__(self, name: str) -> object:
             return getattr(real_raw, name)
 
-        def take(self, *args: object) -> object:
+        def take_batch(self, *args: object) -> object:
             taking.set()
             assert submitted.wait(3)
-            out = real_raw.take(*args)
+            out = real_raw.take_batch(*args)
             returned.set()
             assert resume.wait(3)
             return out
 
     monkeypatch.setattr(run, "_raw", _WrappedRaw())
     with ThreadPoolExecutor(max_workers=3) as executor:
-        pending = executor.submit(run.take, 1, wait_for_first=True)
+        pending = executor.submit(run.take_batch, 1, 1, 65536, 5000)
         try:
             assert taking.wait(3)
-            executor.submit(run.submit, [root], ["failed"]).result(timeout=2)
+            executor.submit(run.submit_batch, batch, [0], [0.0], ["failed"]).result(timeout=2)
             submitted.set()
             assert returned.wait(3)
             close = executor.submit(run.close)
@@ -52,11 +53,12 @@ def test_pending_take_allows_submit_and_protects_output(monkeypatch: pytest.Monk
                 assert run._lifetime.wait_for(lambda: run._closed, timeout=1)
             assert not close.done()
             with pytest.raises(EngineError, match="closed"):
-                run.submit([root], ["stale"])
+                run.submit_batch(batch, [0], [0.0], ["stale"])
         finally:
             resume.set()
-        (failure,) = pending.result()
-        assert failure.failure == "failed"
+        next_batch, next_ended, next_done = pending.result()
+        assert next_batch is None and next_done
+        assert len(next_ended) == 1 and next_ended[0].failure == "failed"
         close.result()
 
 

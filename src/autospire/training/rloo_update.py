@@ -1,4 +1,4 @@
-"""Phase B: joint forward/backward, gradient clipping, validation, and parameter publication."""
+"""Joint forward/backward, gradient clipping, validation, and parameter publication."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class _Reports:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PolicyReportHost:
-    """Pure-CPU policy report metadata staged into the Phase B single Pinned Slab."""
+    """Pure-CPU policy report metadata staged into the joint microbatch single Pinned Slab."""
 
     num_choices: int
     active_count: int
@@ -265,7 +265,7 @@ def _differentiate_device_batch(
     prepared_batch: PreparedTrainingBatch | None = None,
     batch_index: int | None = None,
 ) -> tuple[bool, float | None]:
-    """Phase B. All heads consume the same scene graph and contribute to one backward."""
+    """Joint microbatch forward/backward: all heads share one scene graph and backward pass."""
     blocks = batch.blocks
     if prepared_batch is not None and prepared_batch.uploaded is None and prepared_batch.transfer is not None:
         prepared_batch = prepared_batch.bind_device(device)
@@ -377,16 +377,6 @@ def _finish_gradient_norm(nonempty: list[torch.Tensor], peak: float, total: floa
     return normalizer * sqrt(squared)
 
 
-def _gradient_norm(grads: Sequence[torch.Tensor]) -> float:
-    nonempty = [g if g.dtype == torch.float32 else g.float() for g in grads if g.numel()]
-    if not nonempty:
-        return 0.0
-    inf_peak = torch.stack(torch._foreach_norm(nonempty, float("inf"))).amax()
-    l2_norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(nonempty)))
-    peak, total = cast(list[float], torch.stack((inf_peak, l2_norm)).cpu().tolist())
-    return _finish_gradient_norm(nonempty, peak, total)
-
-
 def _snapshot(tensors: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """One allocation per device and dtype, including the CPU step counters."""
     batches: dict[tuple[torch.device, torch.dtype], list[str]] = {}
@@ -495,10 +485,6 @@ def _clip_gradient_groups(
         scale = _apply_gradient_clip(grads, norm, limit)
         results[idx] = (norm, scale)
     return results
-
-
-def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool) -> tuple[float | None, float | None]:
-    return _clip_gradient_groups(((grads, limit),), debug)[0]
 
 
 @dataclass(frozen=True, slots=True)

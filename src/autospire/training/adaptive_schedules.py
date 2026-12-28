@@ -234,18 +234,6 @@ class AdaptiveScheduleState:
         return cls()
 
     @staticmethod
-    def observe_episode_step_scales(
-        character: str,
-        ascension: int,
-        credit_steps: Sequence[CriticCreditStep] | CreditStepArrays,
-        *,
-        boss_cleared: Sequence[bool] | None = None,
-    ) -> EpisodeStepScaleObservation:
-        return observe_episode_step_scales(
-            character, ascension, credit_steps, boss_cleared=boss_cleared,
-        )
-
-    @staticmethod
     def _lookup_step_ema(
         table: StepScaleTable, character: str, ascension: int, *, default: float,
     ) -> float:
@@ -257,12 +245,6 @@ class AdaptiveScheduleState:
 
     def progress_betas(self) -> tuple[float, float, float, float]:
         return self.progress_beta_ema
-
-    def effective_critic_lambda(self, target_lambda: float, *, ramp_ev: float = 0.50) -> float:
-        if ramp_ev <= 0.0:
-            return float(target_lambda)
-        ramp_fraction = _clamp(self.critic_ev_peak / ramp_ev, 0.0, 1.0)
-        return 1.0 - (1.0 - float(target_lambda)) * ramp_fraction
 
     def effective_critic_lambda_for(
         self,

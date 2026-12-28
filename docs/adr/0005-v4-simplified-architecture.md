@@ -43,7 +43,7 @@ V3（`L8·D256·H4`）完成了轻量化场景 MoE、确定性后果特征、4 �
    - 保留 2D 角色条件标量投影 `scalar_weight[role]` 与 FP64 动作采样 CDF；彻底删除 `scene_buckets`、`FrozenSceneActionHeads`、`triton_grouped_linear_by_row` / `triton_grouped_linear_swiglu_by_row` 与 `fill_static_action_scene_kinds` 尾部填 `0` 引发的 padding GEMM 浪费。
 
 4. **采样期异步攒批 Critic 估值与精简双域 Critic 读出（消灭 `VisibleRound` 与 Phase A）**：
-   - 利用原生帧在采样时刻已 100% 持有特权列且待估值步 100% 经过 Actor 采样的事实：训练采样中，公开策略前向产出 `action_ordinal` 后**立即回传 Rust 推进下一步**，同时将 `context.detach()` 与当前帧特权列异步推入攒批队列（默认 4–8 个 Actor 批，约 256–512 步，或轮末排空），直接复用 Learner 同款 V4 Critic 前向一次性算出每步 4 个 float `q1..q4`（16 字节/步）随轨迹回传。
+   - 利用原生帧在采样时刻已 100% 持有特权列且待估值步 100% 经过 Actor 采样的事实：训练采样中，公开策略前向产出 `action_ordinal` 后**立即回传 Rust 推进下一步**，同时将 `context.detach()` 与当前帧特权列推送至独立 CUDA 流异步攒批（L4 初始基线为 6 批窗口，G4 调优后默认放大至最多 32 个 Actor 批 / 2048 步、`max_inflight=4`，或轮末排空），直接复用 Learner 同款 V4 Critic 前向一次性算出每步 4 个 float `q1..q4`（16 字节/步）随轨迹回传。
    - 彻底删除 `visible_round.py`（双槽数 GB GPU 缓存与跨流事件同步）以及整个 Phase A GPU 前向循环（`plan.critic_batches`、`_prefetch_critic`、`_frozen_credit`），彻底消除 Lag-1 下 `Critic(θ_r) ∘ Policy(θ_{r-1})` 的跨版本错位，实现严格自洽的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；同步刷新 3 层 Critic 权重至采样副本，离线/单测路径保留显式 `critic_forward` 补算入口，信用分配全程以列式 NumPy 数组贯穿。
    - 公开与特权维持严格单向隔离：`autospire eval` 与实机 `autospire play` 永不启用 Critic 估值或读取特权列。
    - Critic 读出将 `combat` / `between` 两套独立 readout MLP 合并为 **1 套共享 readout MLP + 2 路轻量域输出头（`combat` / `between`，各输出 `6 角色 × 4 条件 Boss 头`）**，消除混批拆分与 `index_copy`，完整保留 V3 的 4 头 A10 平稳里程碑奖励与严格因果步数自适应 GAE 语义。
@@ -79,8 +79,8 @@ V3（`L8·D256·H4`）完成了轻量化场景 MoE、确定性后果特征、4 �
 | --- | --- | --- | --- |
 | 1 | `liger-kernel` 与区域 `torch.compile` 端到端表现及 CUDA Graph 兼容性 | 已闭合 | `liger-kernel==0.8.7`（`+ packaging==26.3`）在 L4 / `3.14.10t` 下 RMSNorm（`8192×256` `0.570 ms`）、SwiGLU（`8192×384` `0.370 ms`）前反向与 CUDA Graph 全通；`[M, 2H]` 视图切片经零拷贝 `kernels._triton_cuda.swiglu` 避免 `@ensure_contiguous` 双拷贝；端到端 `v4-l4-verify` 达成 **1,470/1,470 次 CUDA Graph 重放（`0` 次 Eager 回退）**。 |
 | 2 | `StaticMoEBranch`（`Shared` 独立 GEMM + 角色/场景 3D 路由）在 Actor 小桶与 Learner 大微批的延迟 | 已闭合 | Learner 侧 `F.grouped_mm` 较循环 `torch.mm` 加速 **`1.70×–2.02×`**（`M=4096, E=6`: `0.642 ms` vs `1.298 ms`）；Actor CUDA Graph 侧采用无 CPU 拷贝的 Triton grouped kernel，L4 实测 `B=4..64`（`T=128..2048`）单层延迟平坦维持在 `shared 0.136–0.150 ms`、`char_moe 0.144–0.171 ms`、`scene_moe 0.141–0.170 ms`（合计 `0.422–0.478 ms/层`），图重放权重原址刷新与重捕获位级误差 `0.0`。 |
-| 3 | 采样期异步攒批 Critic 估值（默认 6 批窗口）对 Lag-1 Capture 关键路径的实际影响 | 已闭合 | 彻底删除 `VisibleRound` 与 Phase A 后，L4 8 轮 `bench online` 稳态 4 轮实测 `capture=17.37s`（`3,317.8 dec/s`）完全隐藏在 `update=20.40s`（`2,825.3 dec/s`）之下，Lag-1 有效重叠率 **`95.1%`**（`interval=21.46s`），CPU 归集+规划仅 `70–135 ms/轮`，零跨版本错位。 |
-| 4 | Learner 按 `(character, scene)` 聚簇切批与 Phase B 单 Pinned Slab 合并后的端到端吞吐与显存峰值 | 已闭合 | L4（`60.6 W`）运行 `scene-l8-d256-v4`（`36.4M` 总参 / `13.7M` 活跃参，`64×4=256` 并发）：稳态端到端 **`2,686.3 dec/s`**（轮次峰值 `2,806.3 dec/s`），`window_gpu=83.3%`，峰值分配显存 **`15.92 GiB`**（`vram=17,865 MiB`），进程峰值 RSS **`4.45 GiB`**，2,048/2,048 局正常终局，`0` budget exhausted，`0` Eager 回退，`0` 静默降级；离线 Bootstrap 预热峰值显存仅 `7.82 GB`。 |
+| 3 | 采样期异步 Critic 估值对 Lag-1 Capture 关键路径的实际影响 | 已闭合 | 彻底删除 `VisibleRound` 与 Phase A 后，L4 8 轮 `bench online`（6 批窗口基线）稳态 4 轮实测 `capture=17.37s`（`3,317.8 dec/s`）完全隐藏在 `update=20.40s`（`2,825.3 dec/s`）之下，Lag-1 有效重叠率 **`95.1%`**（`interval=21.46s`），CPU 归集+规划仅 `70–135 ms/轮`，零跨版本错位；后续 G4 调优（`c2d9ee77`）进一步将其移至独立 CUDA 流并放大默认攒批窗口至 `32 批 / 2048 步`。 |
+| 4 | Learner 按 `(character, scene)` 聚簇切批与 Phase B 单 Pinned Slab 合并后的端到端吞吐与显存峰值 | 已闭合 | L4（`60.6 W`）运行 `scene-l8-d256-v4`（含词表 `36.4M` 总参 / `13.7M` 活跃参；不含词表 `35.1M` / `12.4M`，`64×4=256` 并发）：稳态端到端 **`2,686.3 dec/s`**（轮次峰值 `2,806.3 dec/s`），`window_gpu=83.3%`，峰值分配显存 **`15.92 GiB`**（`vram=17,865 MiB`），进程峰值 RSS **`4.45 GiB`**，2,048/2,048 局正常终局，`0` budget exhausted，`0` Eager 回退，`0` 静默降级；离线 Bootstrap 预热峰值显存仅 `7.82 GB`。 |
 
 - **与既有 ADR 的关系**：
   - 承接 [ADR-0001](0001-rust-sim-and-thin-csharp-bridge.md) 的 Rust 进程内模拟器与零拷贝数据面边界，进一步移除 `Proof`/`layout_graph` 冗余并下沉场景路由与单通 Critic 打包。

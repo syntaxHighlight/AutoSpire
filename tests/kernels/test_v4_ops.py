@@ -15,7 +15,6 @@ from kernels.v4_ops import (
     fused_residual_norm_add2,
     grouped_moe_ffn,
     liger_rms_norm,
-    liger_silu_mul,
     liger_swiglu,
 )
 
@@ -62,13 +61,11 @@ def _reference_moe_ffn(
     ],
 )
 @pytest.mark.parametrize(
-    ("device", "dtype", "use_grouped_mm"),
+    ("device", "dtype"),
     [
-        ("cpu", torch.float32, True),
-        ("cpu", torch.bfloat16, True),
-        ("cpu", torch.float32, False),
-        pytest.param("cuda", torch.bfloat16, True, marks=_CUDA),
-        pytest.param("cuda", torch.bfloat16, False, marks=_CUDA),
+        ("cpu", torch.float32),
+        ("cpu", torch.bfloat16),
+        pytest.param("cuda", torch.bfloat16, marks=_CUDA),
     ],
 )
 def test_grouped_moe_ffn_matches_reference_fwd_and_bwd(
@@ -76,7 +73,6 @@ def test_grouped_moe_ffn_matches_reference_fwd_and_bwd(
     starts: tuple[int, ...],
     device: str,
     dtype: torch.dtype,
-    use_grouped_mm: bool,
 ) -> None:
     torch.manual_seed(20261228 + m_dim + len(starts))
     num_experts = len(starts) - 1
@@ -94,7 +90,7 @@ def test_grouped_moe_ffn_matches_reference_fwd_and_bwd(
     x_act = x_init.clone().requires_grad_()
     wi_act = wi_init.clone().requires_grad_()
     wo_act = wo_init.clone().requires_grad_()
-    y_act = grouped_moe_ffn(x_act, wi_act, wo_act, starts, use_grouped_mm=use_grouped_mm)
+    y_act = grouped_moe_ffn(x_act, wi_act, wo_act, starts)
 
     atol, rtol = (2e-2, 2e-2) if dtype == torch.bfloat16 else (1e-5, 1e-5)
     torch.testing.assert_close(y_act, y_ref, atol=atol, rtol=rtol)
@@ -135,7 +131,7 @@ def test_grouped_moe_ffn_broadcast_grad_col_major_and_preuploaded_offs(device: s
 
     y = grouped_moe_ffn(
         x, wi_raw.transpose(-2, -1), wo_raw.transpose(-2, -1), starts,
-        use_grouped_mm=True, offs=offs,
+        offs=offs,
     )
     y.sum().backward()
     assert x.grad is not None and wi_raw.grad is not None and wo_raw.grad is not None
@@ -215,13 +211,13 @@ def test_cuda_grouped_moe_ffn_fail_fast_on_dtype_and_alignment() -> None:
     wi_fp32 = torch.zeros((2, 16, 32), device="cuda", dtype=torch.float32)
     wo_fp32 = torch.zeros((2, 16, 16), device="cuda", dtype=torch.float32)
     with pytest.raises(ValueError, match="requires bfloat16"):
-        grouped_moe_ffn(x_fp32, wi_fp32, wo_fp32, (0, 4, 8), use_grouped_mm=True)
+        grouped_moe_ffn(x_fp32, wi_fp32, wo_fp32, (0, 4, 8))
 
     x_bad = torch.zeros((8, 12), device="cuda", dtype=torch.bfloat16)
     wi_bad = torch.zeros((2, 12, 32), device="cuda", dtype=torch.bfloat16)
     wo_bad = torch.zeros((2, 16, 12), device="cuda", dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="multiples of 8"):
-        grouped_moe_ffn(x_bad, wi_bad, wo_bad, (0, 4, 8), use_grouped_mm=True)
+        grouped_moe_ffn(x_bad, wi_bad, wo_bad, (0, 4, 8))
 
 
 @pytest.mark.parametrize("shape", [(0, 32), (7, 32), (2, 5, 32)])
@@ -323,7 +319,7 @@ def test_liger_rms_norm_dispatch_and_validation(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.parametrize("shape", [(0, 32), (9, 32), (2, 5, 48)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
-def test_liger_swiglu_and_silu_mul_match_reference(
+def test_liger_swiglu_matches_reference(
     shape: tuple[int, ...], dtype: torch.dtype, device: str,
 ) -> None:
     torch.manual_seed(404)
@@ -342,23 +338,10 @@ def test_liger_swiglu_and_silu_mul_match_reference(
     (g_act,) = torch.autograd.grad(y_act, (proj_act,), grad_out)
     torch.testing.assert_close(g_act, g_ref, atol=atol, rtol=rtol)
 
-    g_sep = gate_r.detach().contiguous().requires_grad_()
-    u_sep = up_r.detach().contiguous().requires_grad_()
-    y_sep = liger_silu_mul(g_sep, u_sep)
-    torch.testing.assert_close(y_sep, y_ref, atol=atol, rtol=rtol)
-    dg_sep, du_sep = torch.autograd.grad(y_sep, (g_sep, u_sep), grad_out)
-    dg_ref, du_ref = g_ref.chunk(2, dim=-1)
-    torch.testing.assert_close(dg_sep, dg_ref, atol=atol, rtol=rtol)
-    torch.testing.assert_close(du_sep, du_ref, atol=atol, rtol=rtol)
-
 
 def test_liger_swiglu_validation() -> None:
     with pytest.raises(ValueError, match="even trailing dimension"):
         liger_swiglu(torch.zeros((4, 15)))
-    with pytest.raises(ValueError, match="matching shapes"):
-        liger_silu_mul(torch.zeros((4, 8)), torch.zeros((4, 16)))
-    with pytest.raises(ValueError, match="matching device/dtype"):
-        liger_silu_mul(torch.zeros((4, 8), dtype=torch.float32), torch.zeros((4, 8), dtype=torch.bfloat16))
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])

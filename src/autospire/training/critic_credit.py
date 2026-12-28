@@ -49,18 +49,6 @@ class CreditStepArrays:
     def __len__(self) -> int:
         return int(self.in_combat.shape[0])
 
-    @property
-    def battle_id(self) -> NDArray[np.int32]:
-        return self.battle
-
-    @property
-    def floor_progress(self) -> NDArray[np.float32]:
-        return self.act_floor_fraction.astype(np.float32, copy=False)
-
-    @classmethod
-    def from_steps(cls, steps: Sequence[CriticCreditStep] | CreditStepArrays) -> CreditStepArrays:
-        return extract_credit_step_arrays(steps)
-
 
 _EMPTY_CREDIT_STEP_ARRAYS = CreditStepArrays(
     score_before=np.empty(0, dtype=np.float64),
@@ -436,7 +424,7 @@ def combat_gae_numpy(
     return combat_adv
 
 
-def policy_advantages_v2_numpy(
+def policy_advantages_numpy(
     score_before: NDArray[np.floating],
     in_combat: NDArray[np.bool_],
     battle: NDArray[np.integer],

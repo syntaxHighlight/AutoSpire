@@ -36,7 +36,7 @@ flowchart LR
 # 同步锁定依赖（锁定 CPython 3.14t）
 uv sync --locked
 
-# 查看 V4 模型参数量（scene-l8-d256-v4：总参 ~35.1M / 激活参 ~12.4M）与结构 JSON
+# 查看 V4 模型参数量（scene-l8-d256-v4：不含词表总参 ~35.1M / 激活参 ~12.4M）与结构 JSON
 uv run --project . --locked autospire model-info
 uv run --project . --locked autospire preview
 

@@ -35,10 +35,7 @@ _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
 )
 
 # Byte markers checked before json.loads so ~83% of lines (rloo_group) are skipped cheaply.
-_BOOTSTRAP_EVENT_TYPES = ("bootstrap_started", "bootstrap_epoch_committed", "bootstrap_completed")
-_INTERESTING_EVENT_MARKERS = tuple(
-    f'"{kind}"'.encode() for kind in (*DASHBOARD_EVENT_TYPES, *_BOOTSTRAP_EVENT_TYPES)
-)
+_INTERESTING_EVENT_MARKERS = tuple(dict.fromkeys(f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES))
 
 _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_floors_reached", "max_floors_reached", "mean_progress", "mean_return",

@@ -34,7 +34,7 @@ async def _drain(pending: asyncio.Future[Any]) -> None:
         pending.exception()
 
 
-async def run_recipe_work[T](
+async def _run_recipe_work[T](
     executor: ThreadPoolExecutor | None, work: Callable[[], T],
 ) -> T:
     """Keep the rollout drained until its worker has actually stopped."""
@@ -251,4 +251,4 @@ async def capture(
     finally:
         with stop_lock:
             stop_requested.set()
-        await run_recipe_work(None, close_and_drain)
+        await _run_recipe_work(None, close_and_drain)

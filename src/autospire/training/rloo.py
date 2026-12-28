@@ -12,8 +12,8 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
-from autospire.engine import packing as native_slab
 from autospire.host_workers import host_workers
+from autospire.representation.packing import SlabFloat, SlabInteger
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit, rloo_update
@@ -28,8 +28,8 @@ from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
     CriticReportHost,
+    _compute_round_credit,
     _empty_round_stats,
-    _frozen_credit,
     _RoundCredit,
     critic_report_stat_width,
     unpack_critic_report_stats,
@@ -68,6 +68,9 @@ from autospire.training.rloo_plan import (
     plan_recipe_minibatches as _plan_recipe_minibatches,
 )
 from autospire.training.rloo_plan import (
+    plan_recipe_update as _plan_recipe_update,
+)
+from autospire.training.rloo_plan import (
     round_work as _round_work,
 )
 from autospire.training.rloo_update import (
@@ -84,7 +87,7 @@ __all__ = [
 ]
 
 
-def _prepare_phase_b_batch(
+def _prepare_joint_batch(
     model: RecipePolicy,
     batch: _ActorBatch,
     *,
@@ -100,8 +103,8 @@ def _prepare_phase_b_batch(
         policy_scales=policy_scales,
         include_behavior=include_behavior,
     )
-    extra_integers: list[native_slab.Integer] = []
-    extra_floats: list[native_slab.Float] = []
+    extra_integers: list[SlabInteger] = []
+    extra_floats: list[SlabFloat] = []
     if policy_report.metadata is not None:
         extra_floats.append(policy_report.metadata)
     critic_report: CriticReportHost | None = None
@@ -165,7 +168,7 @@ def _accumulate_batches(
             upfront = min(prefetch_depth, len(batches))
             for idx in range(upfront):
                 pending_futures.append(executor.submit(
-                    _prepare_phase_b_batch,
+                    _prepare_joint_batch,
                     model, batches[idx],
                     credit=credit,
                     advantages_by_episode=advantages_by_episode,
@@ -184,7 +187,7 @@ def _accumulate_batches(
                     next_prefetch = index
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
                     pending_futures.append(executor.submit(
-                        _prepare_phase_b_batch,
+                        _prepare_joint_batch,
                         model, batches[next_prefetch],
                         credit=credit,
                         advantages_by_episode=advantages_by_episode,
@@ -195,7 +198,7 @@ def _accumulate_batches(
                 prepared_batch = pending_futures.popleft().result()
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
                     pending_futures.append(executor.submit(
-                        _prepare_phase_b_batch,
+                        _prepare_joint_batch,
                         model, batches[next_prefetch],
                         credit=credit,
                         advantages_by_episode=advantages_by_episode,
@@ -204,7 +207,7 @@ def _accumulate_batches(
                     ))
                     next_prefetch += 1
             else:
-                prepared_batch = _prepare_phase_b_batch(
+                prepared_batch = _prepare_joint_batch(
                     model, batch,
                     credit=credit,
                     advantages_by_episode=advantages_by_episode,
@@ -220,8 +223,8 @@ def _accumulate_batches(
             multi_episode_batches += width > 1
             max_width = max(max_width, width)
             base = retries = 0
-            sample_actor = track_mem and calibrator is not None and calibrator.should_sample("actor")
-            if sample_actor:
+            sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
+            if sample_mem:
                 base = memory_active()
                 retries = memory_alloc_retries()
                 sample_memory_peak()
@@ -233,9 +236,9 @@ def _accumulate_batches(
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
                 batch_index=(batch_index_offset + index) if cache_batch_metadata else None,
             )
-            if sample_actor and calibrator is not None:
+            if sample_mem and calibrator is not None:
                 calibrator.observe(
-                    "actor", batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
+                    batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
                     retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
                     update_weights=did_bwd,
                 )
@@ -387,7 +390,7 @@ def _compute_update(
     audit_behavior = debug_validation and policy_decisions > 0
     credit: _RoundCredit | None = None
     try:
-        credit = _frozen_credit(
+        credit = _compute_round_credit(
             model, memory_plan, options,
             debug_validation=debug_validation,
             device=device,
@@ -496,14 +499,24 @@ def train_rloo(
     memory = model.training_memory(memory_active(), gradients_bytes)
     if calibrator is not None:
         memory = replace(memory, calibrator=calibrator)
-    full_blocks, peak_bytes, mb_plans = _plan_recipe_minibatches(
-        model, episodes, groups,
-        num_minibatches=options.update_minibatches,
-        memory=memory,
-        budget_bytes=training_memory_budget_bytes,
-        optimizer_peak_bytes=memory.optimizer_peak(muon=True),
-        precomputed_work=precomputed_work,
-    )
+    if options.update_minibatches <= 1 or len(groups) < 2:
+        memory_plan = _plan_recipe_update(
+            model, episodes, memory=memory, budget_bytes=training_memory_budget_bytes,
+            optimizer_peak_bytes=memory.optimizer_peak(muon=True),
+            precomputed_work=precomputed_work,
+        )
+        full_blocks = memory_plan.episodes
+        peak_bytes = memory_plan.peak_bytes
+        mb_plans = ((tuple(episodes), memory_plan),)
+    else:
+        full_blocks, peak_bytes, mb_plans = _plan_recipe_minibatches(
+            model, episodes, groups,
+            num_minibatches=options.update_minibatches,
+            memory=memory,
+            budget_bytes=training_memory_budget_bytes,
+            optimizer_peak_bytes=memory.optimizer_peak(muon=True),
+            precomputed_work=precomputed_work,
+        )
     if len(mb_plans) == 1:
         memory_plan = mb_plans[0][1]
         last_metrics: RLOOMetrics | None = None
@@ -594,7 +607,7 @@ def train_rloo(
     first_behavior_error = None
     steps_performed = 0
     try:
-        credit = _frozen_credit(
+        credit = _compute_round_credit(
             model, full_credit_plan, options,
             debug_validation=debug_validation,
             device=device,

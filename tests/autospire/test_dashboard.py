@@ -640,7 +640,7 @@ def test_dashboard_imports_without_ruamel() -> None:
 def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     from autospire.storage import StorageError
     from autospire.training.dashboard import RunStore, dispatch_get
-    from autospire.training.dashboard_publish import DashboardPublisher, publish_model_preview_from_remote
+    from autospire.training.dashboard_publish import DashboardPublisher
     from autospire.training.run_metrics import RunCache, _downsample_indices
 
     # 1. _downsample_indices with max_points == 2 must not ZeroDivisionError
@@ -667,31 +667,7 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     assert status == HTTPStatus.OK
     assert body == b'{"modules":[]}'
 
-    # 4. publish_model_preview_from_remote uses list_prefixes
-    uploaded: dict[str, bytes] = {}
-
-    class _FakeBackend:
-        def read_bytes_optional(self, key: str) -> bytes | None:
-            if key == "experiments/E1/checkpoints/model.json":
-                return json.dumps({
-                    "width": 64, "heads": 2, "sceneLayers": "A",
-                    "critic": {"layers": 1},
-                }).encode("utf-8")
-            if key == "experiments/E1/checkpoints/round-12/checkpoint.json":
-                return json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}).encode("utf-8")
-            return None
-
-        def list_prefixes(self, prefix: str) -> list[str]:
-            assert prefix == "experiments/E1/checkpoints"
-            return ["round-4", "round-12"]
-
-        def upload_bytes(self, data: bytes, key: str) -> None:
-            uploaded[key] = data
-
-    assert publish_model_preview_from_remote(_FakeBackend(), "E1") is True  # ty: ignore[invalid-argument-type]
-    assert "dashboard/models/E1.json" in uploaded
-
-    # 5. DashboardPublisher.close() fallback catches StorageError when thread was never started
+    # 4. DashboardPublisher.close() fallback catches StorageError when thread was never started
     class _FailingBackend:
         def target(self, rel: str) -> str:
             return f"s3://bucket/{rel}"
@@ -982,29 +958,26 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
     assert charts_by_key["eval/mean_progress"]["title"] == "评估原生进度"
 
 
-def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
+def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
-    # 1. V3 RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
-    rl_events = tmp_path / "v3-rl" / "events.jsonl"
+    # 1. RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
+    rl_events = tmp_path / "rl-run" / "events.jsonl"
     _write_events(rl_events, [
         {
             "type": "rloo_started",
             "mode": "train",
-            "run_id": "v3-rl-001",
+            "run_id": "rl-001",
             "completed_rounds": 0,
             "rounds": 4096,
             "learning_rate": 0.0006,
             "pure_victory": False,
-            "init_from": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+            "init_from": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
             "scene_experts": {
                 "layers": "ABCDEFGH",
                 "expertWidth": 256,
                 "scenes": ["combat", "card_select", "map", "meta"],
             },
-            "scene_action_heads": True,
-            "critic_act_boss_heads": 4,
-            "critic_domain_readouts": True,
             "adaptive_lr": {
                 "enabled": True,
                 "desiredKl": 0.004,
@@ -1022,8 +995,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
                 "sceneLayers": "[A-H]",
                 "characterExperts": {"layers": "[A-H]", "sharedWidth": 256, "expertWidth": 384},
                 "sceneExperts": {"layers": "[A-H]", "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
-                "sceneActionHeads": True,
-                "critic": {"layers": 3, "actBossHeads": 4, "domainReadouts": True},
+                "critic": {"layers": 3},
             },
         },
         {
@@ -1051,7 +1023,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         {
             "type": "rloo_started",
             "mode": "resume",
-            "run_id": "v3-rl-002",
+            "run_id": "rl-002",
             "completed_rounds": 1,
             "rounds": 4096,
             "learning_rate": 0.0006,
@@ -1061,9 +1033,6 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
                 "expertWidth": 256,
                 "scenes": ["combat", "card_select", "map", "meta"],
             },
-            "scene_action_heads": True,
-            "critic_act_boss_heads": 4,
-            "critic_domain_readouts": True,
             "adaptive_lr": {
                 "enabled": True,
                 "desiredKl": 0.003,
@@ -1100,7 +1069,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         },
     ])
 
-    rl_cache = RunCache(run_id="v3-rl", path=rl_events)
+    rl_cache = RunCache(run_id="rl-run", path=rl_events)
     assert rl_cache.refresh()
     rl_cfg = rl_cache.summary_payload(now=0.0)["config"]
     assert rl_cfg["model_spec"] == "L8·D256·H4"
@@ -1112,9 +1081,6 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "expertWidth": 256,
         "scenes": ["combat", "card_select", "map", "meta"],
     }
-    assert rl_cfg["scene_action_heads"] is True
-    assert rl_cfg["critic_act_boss_heads"] == 4
-    assert rl_cfg["critic_domain_readouts"] is True
     assert rl_cfg["pure_victory"] is True
     assert rl_cfg["adaptive_lr"]["desiredKl"] == pytest.approx(0.003)
     assert rl_cfg["adaptive_entropy"] == {"combatTarget": [0.35, 0.18], "betweenCombatTarget": [0.30, 0.16]}
@@ -1134,13 +1100,13 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert not any(k.startswith("distill/") for k in rl_metrics)
     assert not any(k.startswith("bootstrap/") for k in rl_metrics)
 
-    # Adjustment diff captures V3 config transitions cleanly.
+    # Adjustment diff captures config transitions cleanly.
     assert len(rl_cache.adjustments) == 2
     changes_by_key = {c["key"]: c for c in rl_cache.adjustments[1]["changes"]}
     assert changes_by_key["pure_victory"] == {"key": "pure_victory", "before": False, "after": True}
     assert changes_by_key["init_from"] == {
         "key": "init_from",
-        "before": "s3://autospire/experiments/v3-distill/checkpoints/round-192",
+        "before": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
         "after": None,
     }
     assert changes_by_key["adaptive_entropy"]["before"] == {
@@ -1152,7 +1118,7 @@ def test_v3_metrics_distill_extraction_and_config_diffs(tmp_path: Path) -> None:
         "betweenCombatTarget": [0.30, 0.16],
     }
 
-    # 2. Verify configs/dashboard.json declares all V3/V4 charts and Chinese config labels (and no distill/successor).
+    # 2. Verify configs/dashboard.json declares all active charts and Chinese config labels (and no removed keys).
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
     for required_key in (
@@ -1415,4 +1381,41 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
     assert rm["bootstrap/critic_bce"] == [pytest.approx(0.51), pytest.approx(0.31)]
     assert rm["opt/learning_rate"] == [pytest.approx(0.0003), pytest.approx(0.00015)]
     assert rm["sys/replay_seconds"] == [pytest.approx(0.8), pytest.approx(0.7)]
+
+
+def test_interesting_event_markers_deduped_and_model_preview_round_selection(tmp_path: Path) -> None:
+    from autospire.training import DASHBOARD_EVENT_TYPES
+    from autospire.training.dashboard_publish import load_or_render_model_graph_bytes, resolve_model_preview_inputs
+    from autospire.training.run_metrics import _INTERESTING_EVENT_MARKERS
+
+    assert len(_INTERESTING_EVENT_MARKERS) == len(set(_INTERESTING_EVENT_MARKERS))
+    assert set(_INTERESTING_EVENT_MARKERS) == {f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES}
+
+    run_dir = tmp_path / "run-preview"
+    model_cfg = {"width": 16, "heads": 2, "sceneLayers": "A", "precision": "float32", "critic": {"layers": 1}}
+
+    # Falls back to config vocabulary dimensions when checkpoints dir does not exist.
+    resolved = resolve_model_preview_inputs(run_dir, model_cfg, {"vocabulary_size": 32, "critic_move_count": 7})
+    assert resolved == (model_cfg, (32, 7))
+
+    # Uses highest valid round-N checkpoint manifest and skips corrupt newer round-N manifest.
+    ckpt_dir = run_dir / "checkpoints"
+    (ckpt_dir / "round-2").mkdir(parents=True)
+    (ckpt_dir / "round-2" / "checkpoint.json").write_text(
+        json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}), encoding="utf-8",
+    )
+    (ckpt_dir / "round-10").mkdir(parents=True)
+    (ckpt_dir / "round-10" / "checkpoint.json").write_text("{corrupt", encoding="utf-8")
+    assert resolve_model_preview_inputs(run_dir, model_cfg, {}) == (model_cfg, (100, 12))
+
+    # Renders model graph when model-graph.json is absent, and prefers model-graph.json when present.
+    rendered = load_or_render_model_graph_bytes(run_dir, "run-preview", model_cfg, {})
+    assert rendered is not None
+    doc = json.loads(rendered)
+    assert doc["format"] == "autospire-architecture-v1"
+    assert doc["description"] == "run-preview (training)"
+    assert {"name": "Entity vocabulary rows", "value": "100"} in doc["metadata"]
+
+    (run_dir / "model-graph.json").write_bytes(b'{"precomputed":true}')
+    assert load_or_render_model_graph_bytes(run_dir, "run-preview", model_cfg, {}) == b'{"precomputed":true}'
 

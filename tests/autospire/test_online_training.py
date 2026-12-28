@@ -23,11 +23,11 @@ from autospire.config import (
     real,
     scene_feed_forward_width,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import EffectiveStart, EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import (
     GroupPlan,
@@ -136,6 +136,21 @@ def _events_of_type(events: Sequence[JSONValue], event_type: str) -> list[JSONOb
     return [event for event in events if isinstance(event, dict) and event.get("type") == event_type]
 
 
+async def _sample_actor_one(actor: RecipeActor, decision: DecisionRecipes, seed: int) -> tuple[int, float, object]:
+    import torch
+
+    from autospire.torch_model.sampling_policy import draw_key
+
+    def _run() -> tuple[int, float, object]:
+        prepared = actor.model.prepare_decision(decision)
+        with torch.inference_mode():
+            decisions = actor.model.decisions((prepared,))
+            ordinals, logps = actor.model.sample_roots_arrays(decisions, [draw_key(seed)], greedy=actor.greedy)
+        return int(ordinals[0].item()), float(logps[0].item()), prepared
+
+    return await actor.run(_run)
+
+
 def _install_stub_collector(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -192,7 +207,6 @@ def _install_stub_collector(
             assert self._collect_critic_inputs
             results: list[RecipeGroupResult] = []
             completed = 0
-            actor.set_producers(rollout_concurrency)
             evidence: list[JSONValue] = [None] * len(plans)
             for index, plan in enumerate(plans):
                 assert plan.policy_id == policy_id and decision_budget >= 1
@@ -215,10 +229,8 @@ def _install_stub_collector(
                     after = _decision(
                         vocabulary.message.vocabulary_id, vocabulary.table_size, "after", 1,
                     )
-                    sample = await actor(slot.run_id, before, (), slot.seed(0))
-                    assert len(sample) == 3
-                    ordinal, logp, prepared = sample
-                    step = native_step(before, after, ordinal, prepared=prepared)
+                    ordinal, logp, prepared = await _sample_actor_one(actor, before, slot.seed(0))
+                    step = native_step(before, after, ordinal, prepared=prepared)  # type: ignore[arg-type]
                     progress_rank = 1 if no_update else slot.group_slot + 1
                     progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
                     if has_scores:
@@ -1266,27 +1278,22 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
 
 
 class _TrackingActor(RecipeActor):
-    def __init__(self, width: int, producers: int) -> None:
+    def __init__(self, width: int) -> None:
         self._width = width
-        self._producers = producers
         self._greedy = False
         self.width_history: list[int] = []
-        self.producer_history: list[int] = []
         self.greedy_history: list[bool] = []
 
     def set_width(self, width: int) -> None:
         self._width = width
         self.width_history.append(width)
 
-    def set_producers(self, producers: int) -> None:
-        self._producers = producers
-        self.producer_history.append(producers)
-
     def set_greedy(self, greedy: bool) -> None:
         self._greedy = greedy
         self.greedy_history.append(greedy)
 
-def test_evaluate_recipes_restores_actor_width_and_greedy_without_writing_producers(tmp_path: Path) -> None:
+
+def test_evaluate_recipes_restores_actor_width_and_greedy(tmp_path: Path) -> None:
     from autospire.training._support import PolicyVersion
     from autospire.training.evaluate import evaluate_recipes
 
@@ -1318,19 +1325,17 @@ def test_evaluate_recipes_restores_actor_width_and_greedy_without_writing_produc
                     on_run_finished(panel, idx)
                 on_panel_finished(panel, RecipeEvaluation({"lanes": [{"episodes": rows}]}, tuple(runs)))
 
-    actor = _TrackingActor(width=32, producers=96)
+    actor = _TrackingActor(width=32)
     reports = asyncio.run(evaluate_recipes(
         tmp_path, version, actor, vocabulary, configuration, lambda _event: None,
         targets=targets, collector=StubCollector(), concurrency=4,
     ))
 
-    # Evaluation sets width and greedy without mutating legacy producers, then restores caller's actor state.
-    assert actor.producer_history == []
+    # Evaluation sets width and greedy, then restores caller's actor state.
     assert actor.width_history == [3, 32]
     assert actor.greedy_history == [True, False]
     assert actor.greedy is False
     assert actor.batch_width == 32
-    assert actor.producers == 96
     assert all(report["greedy"] is True for report in reports)
 
     stochastic_cfg = TrainingConfig.from_json({
@@ -1346,7 +1351,6 @@ def test_evaluate_recipes_restores_actor_width_and_greedy_without_writing_produc
         stochastic_dir, version, actor, vocabulary, stochastic_cfg, lambda _event: None,
         targets=targets, collector=StubCollector(), concurrency=4,
     ))
-    assert actor.producer_history == []
     assert actor.greedy_history == [True, False, False, False]
     assert all(report["greedy"] is False for report in stochastic_reports)
 
@@ -1359,7 +1363,7 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
     configuration = TrainingConfig.from_json(_base_fields(
         rolloutCharacters=["Ironclad", "Silent"], evaluation={"everyRounds": 1, "seeds": ["eval01"]},
     ))
-    actor = _TrackingActor(width=8, producers=16)
+    actor = _TrackingActor(width=8)
     collector = Mock(spec=RecipeCollector, concurrency=2)
     finished = asyncio.Event()
     calls: list[str] = []
@@ -1394,11 +1398,11 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
     else:
         with pytest.raises(RuntimeError, match="evaluation failed"):
             asyncio.run(run())
-    assert (actor.batch_width, actor.producers, actor.greedy) == (8, 16, False)
+    assert (actor.batch_width, actor.greedy) == (8, False)
     reports = asyncio.run(run())
     assert [report["character"] for report in reports] == ["Silent", "Ironclad"]
     assert calls.count("Silent") == 2 and calls.count("Ironclad") == 1
-    assert (actor.batch_width, actor.producers, actor.greedy) == (8, 16, False)
+    assert (actor.batch_width, actor.greedy) == (8, False)
 
 
 def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_path: Path) -> None:
@@ -1605,27 +1609,25 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
 
 def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model.layers import TransformerStack
+    from autospire.torch_model.sampling_policy import SamplingPolicy
     from autospire.training.online import train_online
 
     model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2))
     experiment = tmp_path / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
     order = []
-    resident = False
     release = Event()
-    sample = RecipeActor._sample
+    sample = SamplingPolicy.sample_roots_arrays
     seal = TransformerStack.seal_cuda_graphs
 
     async def exercise() -> None:
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
 
-        def blocked(actor, *args, **kwargs):
-            nonlocal resident
-            resident = actor.graphs is not None
+        def blocked(policy, *args, **kwargs):
             loop.call_soon_threadsafe(started.set)
             assert release.wait(5)
-            value = sample(actor, *args, **kwargs)
+            value = sample(policy, *args, **kwargs)
             order.append("sample")
             return value
 
@@ -1638,7 +1640,7 @@ def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypa
                 order.append("stop")
                 release.set()
 
-        monkeypatch.setattr(RecipeActor, "_sample", blocked)
+        monkeypatch.setattr(SamplingPolicy, "sample_roots_arrays", blocked)
         monkeypatch.setattr(TransformerStack, "seal_cuda_graphs", close_window)
         task = asyncio.create_task(train_online(model, training, experiment, emit=emit))
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -2319,7 +2321,7 @@ def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_bloc
     receipts: JSONObject = {}
     with pytest.raises(RuntimeError, match="silent interrupted"):
         asyncio.run(evaluate_recipes(
-            tmp_path, version, _TrackingActor(4, 4), Mock(spec=RecipeVocabulary),
+            tmp_path, version, _TrackingActor(4), Mock(spec=RecipeVocabulary),
             configuration, lambda _: None, targets=targets, collector=collector, receipts=receipts,
         ))
     assert list(receipts) == ["round-2-Ironclad"]
@@ -2349,7 +2351,7 @@ def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_bloc
     # Resuming restores Ironclad's partial report and only evaluates missing Silent.
     resume_events: list[JSONValue] = []
     reports = asyncio.run(evaluate_recipes(
-        tmp_path, version, _TrackingActor(4, 4), Mock(spec=RecipeVocabulary),
+        tmp_path, version, _TrackingActor(4), Mock(spec=RecipeVocabulary),
         configuration, resume_events.append, targets=targets, collector=collector,
         receipts=dict(loaded_meta.evaluation_receipts or {}),
     ))
@@ -2585,8 +2587,8 @@ def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_
                 reports = []
                 for idx, slot in enumerate(plan.slots):
                     dec = _decision("TEST-VOCAB", 8, f"rev:{slot.run_id}", 1)
-                    ordinal, logp, prepared = await actor(slot.run_id, dec, (), slot.seed(0))
-                    step = native_step(dec, dec, ordinal, prepared=prepared)
+                    ordinal, logp, prepared = await _sample_actor_one(actor, dec, slot.seed(0))
+                    step = native_step(dec, dec, ordinal, prepared=prepared)  # type: ignore[arg-type]
                     steps = (step,) * len(credit)
                     private = CriticInputs(dec.revision, None, None, None, None, None)
                     is_win = idx == 0

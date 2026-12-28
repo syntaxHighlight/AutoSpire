@@ -12,7 +12,8 @@ import pytest
 
 from autospire.engine import EffectiveStart, EngineError, load_catalog
 from autospire.engine.native import default_extension_path
-from autospire.engine.rollout import BorrowedTrajectory, NativeRollout
+from autospire.engine.native_frame import BorrowedTrajectory
+from autospire.engine.rollout import NativeRollout
 from autospire.recipes import RecipeError, RecipeVocabulary
 from autospire.rollouts import native_steps
 from autospire.rollouts.native_round import _UniformActor, capture

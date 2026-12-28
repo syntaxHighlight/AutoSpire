@@ -18,13 +18,14 @@ from autospire.config import (
     CriticConfig,
     SceneExpertsConfig,
 )
-from autospire.critic_inputs import CriticInputs
-from autospire.engine import packing as native_slab
 from autospire.recipes import RecipeError
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedScenePlan,
     PreparedRecipeBatch,
+    SlabFloat,
+    SlabInteger,
     concat_prepared_recipe_batches,
     pack_actor_critic_batches,
     pack_decision_actions,
@@ -44,11 +45,7 @@ from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
-    CrossActionAttention,
     RecipePolicyDecision,
-    RootSampling,
-    _embedding_rows,
-    _root_segment_log_softmax,
     draw_key,
     score_packed_actions,
     uniform_from_key,
@@ -57,13 +54,13 @@ from .critic import (
     CriticHead,
     PreparedCriticInputs,
     _CriticPlan,
-    _ScaleGrad,
     bind_critic_inputs,
     critic_from_prepared,
     critic_plan_slab_columns,
     plan_critic_batch,
     plan_critic_from_native,
 )
+from .frozen_weights import frozen_compute_weights
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene
 
@@ -80,15 +77,6 @@ __all__ = [
     "forced_recipe_action",
     "uniform_from_key",
 ]
-
-# Re-exported internal symbols used by tests and diagnostics.
-_REEXPORTS = (
-    _ScaleGrad,
-    _embedding_rows,
-    _root_segment_log_softmax,
-    CrossActionAttention,
-    RootSampling,
-)
 
 type _StepMetadata = tuple[RecipeStep, bool]
 
@@ -185,37 +173,20 @@ class RecipePolicy(SamplingPolicy):
             if self._frozen_cache_valid:
                 yield
                 return
-            compute_dtype = self.entities.compute_dtype
-            prev_critic = self._block_weight_states(self.critic.transformer.blocks)
             if critic_only:
-                try:
-                    self.entities.publish_compute_weights()
-                    self.publish_compute_weights("critic", check_versions=True)
+                with frozen_compute_weights((self.entities, self.critic), self.entities.compute_dtype):
                     yield
-                finally:
-                    self.entities.clear_compute_weights(release=False)
-                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
-                    self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
                 return
-            prev_critic_proj_active = any(layer.frozen for layer in self.critic.projections)
-            try:
-                with super().frozen_weights():
-                    yield
-            finally:
-                if not prev_critic_proj_active:
-                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
-                self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
+            with super().frozen_weights():
+                yield
 
     def publish_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, check_versions: bool = False,
     ) -> None:
-        compute_dtype = self.entities.compute_dtype
         if scope == "critic":
-            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
+            self.critic.publish_compute_weights(self.entities.compute_dtype, check_versions=check_versions)
             return
         super().publish_compute_weights(scope, check_versions=check_versions)
-        if scope == "all":
-            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
 
     def clear_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, release: bool = False,
@@ -224,8 +195,6 @@ class RecipePolicy(SamplingPolicy):
             self.critic.clear_compute_weights(release=release)
             return
         super().clear_compute_weights(scope, release=release)
-        if scope == "all":
-            self.critic.clear_compute_weights(release=release)
 
     def load_weights(
         self, weights: Mapping[str, torch.Tensor] | Sequence[tuple[str, torch.Tensor]], *, strict: bool = True,
@@ -341,8 +310,8 @@ class RecipePolicy(SamplingPolicy):
         requests: Sequence[TrainingLossRequest[RecipeStep]],
         *,
         critic_inputs: Sequence[CriticInputs] | None = None,
-        extra_integers: Sequence[native_slab.Integer] = (),
-        extra_floats: Sequence[native_slab.Float] = (),
+        extra_integers: Sequence[SlabInteger] = (),
+        extra_floats: Sequence[SlabFloat] = (),
         policy_report: Any | None = None,
         critic_report: Any | None = None,
     ) -> PreparedTrainingBatch:
@@ -381,8 +350,8 @@ class RecipePolicy(SamplingPolicy):
         )
         attention = self._training_attention(plan)
         critic = None
-        critic_integers: tuple[native_slab.Integer, ...] = ()
-        critic_floats: tuple[native_slab.Float, ...] = ()
+        critic_integers: tuple[SlabInteger, ...] = ()
+        critic_floats: tuple[SlabFloat, ...] = ()
         if critic_inputs is not None:
             scene_kinds = tuple(item.scene_kind for item in actor_items)
             critic = self._critic_plan(
@@ -416,7 +385,7 @@ class RecipePolicy(SamplingPolicy):
             if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
                 raise RecipeError("Recipe command is outside the decision routes")
             root_indices = starts[:-1] + ordinals
-        integers: tuple[native_slab.Integer, ...] = (
+        integers: tuple[SlabInteger, ...] = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
             actions.root_owners if actions is not None else None,
@@ -427,7 +396,7 @@ class RecipePolicy(SamplingPolicy):
             *critic_integers,
             *extra_integers,
         )
-        floats: tuple[native_slab.Float, ...] = (
+        floats: tuple[SlabFloat, ...] = (
             scene.weights,
             *critic_floats,
             *extra_floats,

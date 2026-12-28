@@ -44,8 +44,9 @@ def test_make_test_frame_smoke() -> None:
     from pathlib import Path
 
     from autospire.engine import load_catalog
-    from autospire.engine.rollout import BorrowedFrame, native_layout
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.engine.training_vocabulary import SECTIONS
+    from autospire.representation.scene_layout import native_layout
 
     repo = Path(__file__).resolve().parents[2]
     fork = repo / "vendor" / "spire-sim"

@@ -25,7 +25,6 @@ from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
-from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.rollouts import native_round
 from autospire.rollouts.native_steps import (
     EvaluationRun,
@@ -52,22 +51,16 @@ if TYPE_CHECKING:
 __all__ = [
     "CollectionError",
     "EvaluationRun",
-    "PolicyResourceError",
-    "PreparedRoot",
     "RecipeCollector",
     "RecipeEpisode",
     "RecipeEvaluation",
     "RecipeGroupResult",
     "RecipeRoundResult",
-    "RecipeSample",
     "SinglePlan",
     "collect_recipe_diagnostic",
     "materialize_completed_slot",
     "recipe_vocabulary",
 ]
-
-type RecipeSample = tuple[int, float] | tuple[int, float, PreparedRecipeDecision]
-type PreparedRoot = tuple[PreparedRecipeDecision, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,10 +85,6 @@ class RecipeEvaluation:
 
 class CollectionError(ValueError):
     """Collection inputs or native boundaries cannot satisfy the rollout contract."""
-
-
-class PolicyResourceError(RuntimeError):
-    """The policy cannot continue collection within its resource budget."""
 
 
 def _identifier() -> str:

@@ -7,7 +7,6 @@ import pytest
 import torch
 
 from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.engine import packing as native_batch
 from autospire.engine.native import default_extension_path
 from autospire.recipes import (
@@ -17,6 +16,7 @@ from autospire.recipes import (
     RecipeRelation,
     RecipeRows,
 )
+from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.representation.packing import (
     concat_prepared_recipe_batches,
     pack_critic_batch,
@@ -172,20 +172,6 @@ def test_changing_only_private_draw_order_preserves_policy() -> None:
     second, same = evaluate([4099, 0, 4098])
     assert not torch.equal(first, second)
     torch.testing.assert_close(policy, same, rtol=0, atol=0)
-
-
-def test_ready_queue_caps_width_and_wakes_on_tail() -> None:
-    queue = native_batch.ready_queue()
-    assert queue is not None
-    queue.push(12, 4, 10)
-    queue.push(5, 1, 11)
-    assert queue.take(3, 8, 9) == []
-    assert queue.take(2, 8, 9) == [12, 5]
-    queue.push(4, 9, 12)
-    queue.push(1, 1, 13)
-    assert queue.take(2, 8, 9) == [4]
-    assert queue.take(2, 8, 13) == [1]
-    assert queue.take(2, 8, 14) == []
 
 
 def test_scene_gather_reorders_experts_and_preserves_empty_views() -> None:

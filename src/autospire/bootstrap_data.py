@@ -311,16 +311,6 @@ def bootstrap_s3_prefix(name: str) -> str:
     return f"bootstrap/{cleaned}"
 
 
-def upload_bootstrap_dataset(local_dir: Path, store: S3Backend, name: str) -> str:
-    """Upload all shard files first, then manifest.json last for atomic remote visibility."""
-    prefix = bootstrap_s3_prefix(name)
-    manifest = read_bootstrap_manifest(local_dir, expected_sim_version=None)
-    items = [(local_dir / meta.file, f"{prefix}/{meta.file}") for meta in manifest.shards]
-    store.upload_files(items)
-    store.upload_file(local_dir / "manifest.json", f"{prefix}/manifest.json")
-    return store.target(prefix)
-
-
 def download_bootstrap_dataset(
     store: S3Backend, name: str, local_dir: Path, *, expected_sim_version: str | None = BOOTSTRAP_SIM_VERSION,
 ) -> BootstrapManifest:

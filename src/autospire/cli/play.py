@@ -92,7 +92,7 @@ def score_public_frame(
     """Run real SamplingPolicy inference on an encoded PyFrame."""
     import torch
 
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
 
     decision = frame if hasattr(frame, "routes") else BorrowedFrame(frame, owner=None, ext=ext).decision("live")
     with torch.inference_mode():

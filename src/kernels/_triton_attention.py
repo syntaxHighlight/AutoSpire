@@ -38,7 +38,6 @@ def _triton_scene_attn_fwd(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
-    IS_FP32: tl.constexpr,
     STORE_LSE: tl.constexpr = True,
 ):
     tile_id = tl.program_id(0)
@@ -70,19 +69,13 @@ def _triton_scene_attn_fwd(
         v_ptrs = V + offs_n64[:, None] * stride_vt + head_id * stride_vh + offs_d64[None, :] * stride_vd
         k = tl.load(k_ptrs, mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         v = tl.load(v_ptrs, mask=k_mask[:, None] & d_mask[None, :], other=0.0)
-        if IS_FP32:
-            qk = tl.dot(q, tl.trans(k), input_precision="ieee") * sm_scale
-        else:
-            qk = tl.dot(q, tl.trans(k)) * sm_scale
+        qk = tl.dot(q, tl.trans(k)) * sm_scale
         qk = tl.where(k_mask[None, :], qk, -float("inf"))
         m_ij = tl.maximum(m_i, tl.max(qk, axis=1))
         p = tl.exp(qk - m_ij[:, None])
         alpha = tl.exp(m_i - m_ij)
         l_i = l_i * alpha + tl.sum(p, axis=1)
-        if IS_FP32:
-            acc = acc * alpha[:, None] + tl.dot(p, v, input_precision="ieee")
-        else:
-            acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
+        acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
         m_i = m_ij
 
     out_val = tl.where(l_i[:, None] > 0, acc / l_i[:, None], 0.0).to(Q.dtype.element_ty)
@@ -109,7 +102,6 @@ def _triton_scene_attn_bwd_dq(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
-    IS_FP32: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
     head_id = tl.program_id(1).to(tl.int64)
@@ -146,18 +138,11 @@ def _triton_scene_attn_bwd_dq(
                     mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         v = tl.load(V + offs_n64[:, None] * stride_vt + head_id * stride_vh + offs_d64[None, :] * stride_vd,
                     mask=k_mask[:, None] & d_mask[None, :], other=0.0)
-        if IS_FP32:
-            qk = tl.dot(q, tl.trans(k), input_precision="ieee") * sm_scale
-            dp = tl.dot(do, tl.trans(v), input_precision="ieee")
-        else:
-            qk = tl.dot(q, tl.trans(k)) * sm_scale
-            dp = tl.dot(do, tl.trans(v))
+        qk = tl.dot(q, tl.trans(k)) * sm_scale
+        dp = tl.dot(do, tl.trans(v))
         p = tl.where(k_mask[None, :], tl.exp(qk - lse[:, None]), 0.0)
         ds = p * (dp - delta[:, None]) * sm_scale
-        if IS_FP32:
-            dq += tl.dot(ds, k, input_precision="ieee")
-        else:
-            dq += tl.dot(ds.to(k.dtype), k)
+        dq += tl.dot(ds.to(k.dtype), k)
 
     tl.store(
         DQ + offs_m64[:, None] * stride_dqt + head_id * stride_dqh + offs_d64[None, :] * stride_dqd,
@@ -182,7 +167,6 @@ def _triton_scene_attn_bwd_dkv(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
-    IS_FP32: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
     head_id = tl.program_id(1).to(tl.int64)
@@ -216,20 +200,12 @@ def _triton_scene_attn_bwd_dkv(
                      mask=q_mask[:, None] & d_mask[None, :], other=0.0)
         lse = tl.load(LSE + offs_m64 * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
         delta = tl.load(DELTA + offs_m64 * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
-        if IS_FP32:
-            qk = tl.dot(q, tl.trans(k), input_precision="ieee") * sm_scale
-            dp = tl.dot(do, tl.trans(v), input_precision="ieee")
-        else:
-            qk = tl.dot(q, tl.trans(k)) * sm_scale
-            dp = tl.dot(do, tl.trans(v))
+        qk = tl.dot(q, tl.trans(k)) * sm_scale
+        dp = tl.dot(do, tl.trans(v))
         p = tl.where(q_mask[:, None] & k_mask[None, :], tl.exp(qk - lse[:, None]), 0.0)
         ds = p * (dp - delta[:, None]) * sm_scale
-        if IS_FP32:
-            dv += tl.dot(tl.trans(p), do, input_precision="ieee")
-            dk += tl.dot(tl.trans(ds), q, input_precision="ieee")
-        else:
-            dv += tl.dot(tl.trans(p.to(do.dtype)), do)
-            dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
+        dv += tl.dot(tl.trans(p.to(do.dtype)), do)
+        dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
 
     tl.store(
         DK + offs_n64[:, None] * stride_dkt + head_id * stride_dkh + offs_d64[None, :] * stride_dkd,
@@ -256,17 +232,6 @@ class AttentionTile(NamedTuple):
 
 _LEARNER_TILE = AttentionTile()
 _SHORT_QUERY_TILE = AttentionTile(rows=16, columns=64, warps=4, stages=3)
-
-
-def _kernel_stages(tile: AttentionTile, *, is_fp32: bool, block_d: int) -> int:
-    if not is_fp32:
-        return tile.stages
-    span = max(tile.rows, tile.columns) * block_d
-    if span >= 8192:
-        return 1
-    if span >= 4096:
-        return min(tile.stages, 2)
-    return tile.stages
 
 
 @overload
@@ -298,13 +263,13 @@ def _tiled_forward(
     q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
     tile: AttentionTile, *, tile_count: int, padded: bool, store_lse: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
+    if q.dtype not in (torch.bfloat16, torch.float16):
+        raise ValueError(f"Triton scene attention requires bfloat16 or float16, got {q.dtype}")
     total_rows, heads, head_dim = q.shape
     out = torch.zeros_like(q) if padded else torch.empty_like(q)
     lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device) if store_lse else None
     if tile_count:
         block_d = _next_pow2_ge16(head_dim)
-        is_fp32 = q.dtype == torch.float32
-        fwd_stages = _kernel_stages(tile, is_fp32=is_fp32, block_d=block_d)
         lse_arg = out if lse is None else lse
         stride_lt, stride_lh = (0, 0) if lse is None else lse.stride()
         _triton_scene_attn_fwd[(tile_count, heads)](
@@ -312,8 +277,8 @@ def _tiled_forward(
             *q.stride(), *k.stride(), *v.stride(), *out.stride(), stride_lt, stride_lh,
             head_dim ** -0.5,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=tile.warps, num_stages=fwd_stages,
-            BLOCK_D=block_d, IS_FP32=is_fp32, STORE_LSE=store_lse,
+            num_warps=tile.warps, num_stages=tile.stages,
+            BLOCK_D=block_d, STORE_LSE=store_lse,
         )
     return out, lse
 
@@ -329,8 +294,6 @@ def _tiled_backward(
     _, heads, head_dim = q.shape
     delta = torch.empty_like(lse)
     block_d = _next_pow2_ge16(head_dim)
-    is_fp32 = q.dtype == torch.float32
-    bwd_stages = _kernel_stages(tile, is_fp32=is_fp32, block_d=block_d)
     sm_scale = head_dim ** -0.5
     strides = (*q.stride(), *k.stride(), *v.stride(), *do.stride())
     if q_scene.numel():
@@ -338,8 +301,8 @@ def _tiled_backward(
             q, k, v, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
             *strides, *out.stride(), *lse.stride(), *dq.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=tile.warps, num_stages=bwd_stages,
-            BLOCK_D=block_d, IS_FP32=is_fp32,
+            num_warps=tile.warps, num_stages=tile.stages,
+            BLOCK_D=block_d,
         )
     if k_scene.numel():
         dkv_warps = max(tile.warps, 8) if tile.rows >= 64 and tile.columns >= 64 and block_d >= 64 else tile.warps
@@ -347,8 +310,8 @@ def _tiled_backward(
             q, k, v, do, lse, delta, dk, dv, q_offsets, k_offsets, k_scene, k_start,
             *strides, *lse.stride(), *dk.stride(), *dv.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=dkv_warps, num_stages=bwd_stages,
-            BLOCK_D=block_d, IS_FP32=is_fp32,
+            num_warps=dkv_warps, num_stages=tile.stages,
+            BLOCK_D=block_d,
         )
 
 

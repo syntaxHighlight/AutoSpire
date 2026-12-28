@@ -4,11 +4,17 @@ import numpy as np
 import pytest
 import torch
 
-from autospire.rollouts.trajectory import NativeMilestones, act_floor_fractions
+from autospire.rollouts.trajectory import (
+    PROGRESS_MAX_POINTS_ASCENSION_10,
+    PROGRESS_MAX_POINTS_STANDARD,
+    LiveArchiveError,
+    NativeMilestones,
+    act_floor_fractions,
+    native_score,
+)
 from autospire.training._support import _cpu_snapshot, _snapshot_device_group
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
-    CreditStepArrays,
     CriticCreditStep,
     ValueWeights,
     combat_gae_numpy,
@@ -17,7 +23,7 @@ from autospire.training.critic_credit import (
     extract_credit_step_arrays,
     macro_step_gae_targets_numpy,
     milestone_value_weights,
-    policy_advantages_v2_numpy,
+    policy_advantages_numpy,
     state_value_numpy,
     state_value_torch,
     terminal_return,
@@ -27,7 +33,6 @@ from autospire.training.rloo_math import (
     PreparedEpisode,
     RLOOOptions,
     build_policy_advantage_arrays,
-    build_policy_advantages,
     compute_policy_scales,
 )
 
@@ -184,7 +189,7 @@ def test_policy_advantages_v2_degeneration_and_combat_gae() -> None:
     terminal_y = 0.80
     rloo_adv = 0.15  # mean_other_y = 0.65, mean_other_y - v0 = 0.45
 
-    adv = policy_advantages_v2_numpy(
+    adv = policy_advantages_numpy(
         arr.score_before,
         arr.in_combat,
         arr.battle,
@@ -207,12 +212,12 @@ def test_policy_advantages_v2_degeneration_and_combat_gae() -> None:
     assert adv[5] == pytest.approx(0.20)
 
     empty = extract_credit_step_arrays(())
-    assert policy_advantages_v2_numpy(
+    assert policy_advantages_numpy(
         empty.score_before, empty.in_combat, empty.battle, np.empty(0, dtype=np.float64),
         terminal_y=0.0, rloo_advantage=0.0,
     ).size == 0
     with pytest.raises(ValueError, match="one frozen Critic value"):
-        policy_advantages_v2_numpy(
+        policy_advantages_numpy(
             np.array([0.0]), np.array([False]), np.array([0]), np.empty(0, dtype=np.float64),
             terminal_y=0.5, rloo_advantage=0.1,
         )
@@ -387,8 +392,8 @@ def test_numpy_credit_functions_match_scalar_reference_strictly(
         assert np.allclose(t_np, t_ref, rtol=0.0, atol=1e-14)
         assert np.array_equal(m_np, m_ref)
 
-        # 4. policy_advantages_v2_numpy
-        adv_np = policy_advantages_v2_numpy(
+        # 4. policy_advantages_numpy
+        adv_np = policy_advantages_numpy(
             arr.score_before, arr.in_combat, arr.battle, v_np,
             terminal_y=0.73, rloo_advantage=-0.14, combat_lambda=combat_lambda, progress_betas=progress_betas,
         )
@@ -403,7 +408,7 @@ def test_numpy_credit_functions_match_scalar_reference_strictly(
             np.array([0], dtype=np.int64), np.array([False]), np.empty((0, 4)), (False, False, False, False),
         )
     with pytest.raises(ValueError, match="one frozen Critic value"):
-        policy_advantages_v2_numpy(
+        policy_advantages_numpy(
             np.array([0.0]), np.array([False]), np.array([0]), np.empty(0), terminal_y=0.5, rloo_advantage=0.1,
         )
 
@@ -415,18 +420,18 @@ def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_betwee
     v_frozen = np.array([0.30, 0.35, 0.42, 0.50, 0.65], dtype=np.float64)
     progress_betas = (0.4, 0.3, 0.2, 0.1)
 
-    adv_gae = policy_advantages_v2_numpy(
+    adv_gae = policy_advantages_numpy(
         scores, in_combat, battle, v_frozen,
         terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
         combat_terminal_mix=0.0, progress_betas=progress_betas,
     )
-    adv_mc = policy_advantages_v2_numpy(
+    adv_mc = policy_advantages_numpy(
         scores, in_combat, battle, v_frozen,
         terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
         combat_terminal_mix=1.0, progress_betas=progress_betas,
     )
     # Mix=1.0 must be invariant to combat_lambda and equal the zero-bootstrap MC+RLOO advantage everywhere.
-    adv_mc_lam0 = policy_advantages_v2_numpy(
+    adv_mc_lam0 = policy_advantages_numpy(
         scores, in_combat, battle, v_frozen,
         terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.0,
         combat_terminal_mix=1.0, progress_betas=progress_betas,
@@ -436,7 +441,7 @@ def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_betwee
     assert not np.allclose(adv_gae[in_combat], adv_mc[in_combat])
 
     alpha = 0.15
-    adv_mix = policy_advantages_v2_numpy(
+    adv_mix = policy_advantages_numpy(
         scores, in_combat, battle, v_frozen,
         terminal_y=1.0, rloo_advantage=0.25, combat_lambda=0.9,
         combat_terminal_mix=alpha, progress_betas=progress_betas,
@@ -446,7 +451,7 @@ def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_betwee
 
     for bad in (-0.1, 1.1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="combat_terminal_mix"):
-            policy_advantages_v2_numpy(
+            policy_advantages_numpy(
                 scores, in_combat, battle, v_frozen,
                 terminal_y=1.0, rloo_advantage=0.25, combat_terminal_mix=bad,
             )
@@ -662,16 +667,13 @@ def test_credit_step_arrays_compact_dtypes_passthrough_and_caching() -> None:
     assert len(arr) == 3
     assert arr.in_combat.dtype == np.bool_
     assert arr.battle.dtype == np.int32
-    assert arr.battle_id is arr.battle
     assert arr.act.dtype == np.uint8
     assert arr.score_before.dtype == np.float64
     assert arr.act_floor_fraction.dtype == np.float64
-    assert arr.floor_progress.dtype == np.float32
-    assert np.allclose(arr.floor_progress, np.array([0.25, 0.5, 1.0], dtype=np.float32))
+    assert np.allclose(arr.act_floor_fraction, np.array([0.25, 0.5, 1.0], dtype=np.float64))
 
     # Zero-copy passthrough when already columnar, and tuple identity cache hit.
     assert extract_credit_step_arrays(arr) is arr
-    assert CreditStepArrays.from_steps(arr) is arr
     assert extract_credit_step_arrays(steps) is arr
 
     # Mutable list must NOT serve stale cached arrays after mutation.
@@ -810,20 +812,20 @@ def test_vectorized_policy_advantages_and_scales_match_scalar_reference() -> Non
         if ep.index in ref_base
     }
 
-    got_from_tuples = build_policy_advantages(episodes, raw_tuples, options)
-    got_from_arrays = build_policy_advantages(episodes, raw_arrays, options)
+    got_from_tuples = build_policy_advantage_arrays(episodes, raw_tuples, options)
     got_fp32 = build_policy_advantage_arrays(episodes, raw_arrays, options)
-    assert set(got_from_tuples) == set(ref_scaled) == set(got_from_arrays) == set(got_fp32)
+    assert set(got_from_tuples) == set(ref_scaled) == set(got_fp32)
     for ep_idx, expected in ref_scaled.items():
-        assert got_from_tuples[ep_idx] == pytest.approx(expected, rel=1e-12, abs=1e-14)
-        assert got_from_arrays[ep_idx] == pytest.approx(expected, rel=1e-12, abs=1e-14)
+        assert got_from_tuples[ep_idx].dtype == np.float32
+        assert got_from_tuples[ep_idx].tolist() == pytest.approx(expected, rel=1e-6, abs=1e-6)
         assert got_fp32[ep_idx].dtype == np.float32
         assert got_fp32[ep_idx].tolist() == pytest.approx(expected, rel=1e-6, abs=1e-6)
 
     # Advantage norm floor disabled returns raw values unchanged.
     no_norm_opts = RLOOOptions(advantage_norm_floor=None)
-    unscaled = build_policy_advantages(episodes, raw_tuples, no_norm_opts)
-    assert unscaled[0] is raw_tuples[0]
+    unscaled_from_tuples = build_policy_advantage_arrays(episodes, raw_tuples, no_norm_opts)
+    assert unscaled_from_tuples[0].dtype == np.float32
+    assert unscaled_from_tuples[0].tolist() == pytest.approx(raw_tuples[0], rel=1e-6, abs=1e-6)
     unscaled_fp32 = build_policy_advantage_arrays(episodes, raw_arrays, no_norm_opts)
     assert unscaled_fp32[0].dtype == np.float32
     assert unscaled_fp32[0].tolist() == pytest.approx(raw_tuples[0], rel=1e-6, abs=1e-6)
@@ -951,3 +953,41 @@ def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path)
             assert cuda_snap[name].shape == src.shape
             assert cuda_snap[name].dtype == src.dtype
             assert torch.equal(cuda_snap[name], src.cpu())
+
+
+@pytest.mark.parametrize(("ascension", "progress", "points", "max_points"), [
+    (9, NativeMilestones((16, 16, 15), (1, 1, 0)), 26.0 + 39.0 + 30.0, PROGRESS_MAX_POINTS_STANDARD),
+    (9, NativeMilestones((16, 16, 15), (1, 1, 1)), 26.0 + 39.0 + 50.0, PROGRESS_MAX_POINTS_STANDARD),
+    (10, NativeMilestones((16, 16, 16), (1, 1, 1)), 26.0 + 39.0 + 52.0, PROGRESS_MAX_POINTS_ASCENSION_10),
+    (10, NativeMilestones((16, 16, 16), (1, 1, 2)), 26.0 + 39.0 + 72.0, PROGRESS_MAX_POINTS_ASCENSION_10),
+])
+def test_boss_victory_scores_smoothly_without_cliff(
+    ascension: int, progress: NativeMilestones, points: float, max_points: float,
+) -> None:
+    assert native_score(progress, ascension) == pytest.approx(points / max_points)
+
+
+def test_terminal_return_rewards_victory_and_efficiency_without_suicide() -> None:
+    weights = milestone_value_weights()
+    r_loss = terminal_return((True, True, False), (1.0, 1.0, 1.0), 500, 1500, weights, efficiency_penalty=0.03)
+    r_win_fast = terminal_return((True, True, True), (1.0, 1.0, 1.0), 400, 1500, weights, efficiency_penalty=0.03)
+    r_win_slow = terminal_return((True, True, True), (1.0, 1.0, 1.0), 900, 1500, weights, efficiency_penalty=0.03)
+    assert r_win_fast > r_win_slow > r_loss
+    f5 = act_floor_fractions(NativeMilestones((5, 0, 0), (0, 0, 0)))
+    f6 = act_floor_fractions(NativeMilestones((6, 0, 0), (0, 0, 0)))
+    assert terminal_return((False, False, False), f6, 400, 1500, weights) > terminal_return(
+        (False, False, False), f5, 100, 1500, weights,
+    )
+
+
+def test_act_floor_fractions_bound_each_act_to_unit_interval() -> None:
+    assert act_floor_fractions(NativeMilestones((16, 0, 0), (1, 0, 0))) == (1.0, 0.0, 0.0)
+    assert act_floor_fractions(NativeMilestones((16, 16, 15), (1, 1, 1)), victory=True) == (1.0, 1.0, 1.0)
+    assert act_floor_fractions(NativeMilestones((8, 0, 0), (0, 0, 0))) == (0.5, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("ascension", "bosses"), [(9, 2), (10, 3)])
+def test_duplicate_final_boss_credit_is_rejected(ascension: int, bosses: int) -> None:
+    progress = NativeMilestones((16, 16, 16), (1, 1, bosses))
+    with pytest.raises(LiveArchiveError, match="boss victories"):
+        native_score(progress, ascension)
