@@ -1098,8 +1098,8 @@ test("V4 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, a
   };
   assert.ok(ctx.searchCommandItems("lr_scale").some((it) => it.kind === "chart" && it.spec.key === "opt/lr_scale"));
   assert.ok(ctx.searchCommandItems("三幕第二首领").some((it) => it.kind === "chart" && it.spec.key === "critic/critic_q4_ev"));
-  assert.ok(ctx.searchCommandItems("Bootstrap 策略").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/policy_kl"));
-  assert.ok(ctx.searchCommandItems("软 BCE").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/critic_bce"));
+  assert.ok(ctx.searchCommandItems("离线预热策略").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/policy_kl"));
+  assert.ok(ctx.searchCommandItems("软交叉熵").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/critic_bce"));
 });
 
 test("checkpoint auth redirect selects the exact training experiment regardless of benchmark ordering", async () => {

@@ -278,7 +278,7 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
     rendered = Text.from_ansi(stderr.getvalue()).plain
     assert "离线软标签预热" in rendered
     assert "策略 KL" in rendered
-    assert "软 BCE" in rendered
+    assert "软交叉熵" in rendered
 
     # Verify RunCache ingests the emitted events.jsonl cleanly.
     cache = RunCache(run_id="exp-bootstrap", path=exp_dir / "events.jsonl")

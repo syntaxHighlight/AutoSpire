@@ -270,7 +270,7 @@ class TrainingConsole:
             else _line(f"评估成绩 · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
         )
         title = (
-            "离线软标签预热 · Forward-KL · 4 头 Critic BCE"
+            "离线软标签预热 · 策略 KL 散度 · 四头 Critic 软交叉熵"
             if self._mode == "bootstrap"
             else "整局训练 · 战斗 GAE · 局外 RLOO"
         )
@@ -365,7 +365,7 @@ class TrainingConsole:
         )
         details.add_row(
             "Critic",
-            f"软 BCE {_metric(_val('bootstrap_critic_bce'), '.4f')}",
+            f"软交叉熵 {_metric(_val('bootstrap_critic_bce'), '.4f')}",
             f"更新步 {_metric(event.get('optimizer_updates'), 'd')}",
             "",
         )

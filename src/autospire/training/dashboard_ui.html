@@ -2224,8 +2224,9 @@ function formatModelScale(c) {
   const short = shortParts.join(' · ');
   const detailParts = [];
   if (spec) detailParts.push(spec);
-  if (c.model_moe_layers != null) detailParts.push(`MoE ${c.model_moe_layers}L`);
-  if (c.model_critic_layers != null) detailParts.push(`Critic ${c.model_critic_layers}L`);
+  if (c.model_moe_layers != null) detailParts.push(`角色 MoE ${c.model_moe_layers} 层`);
+  if (c.model_scene_moe_layers != null) detailParts.push(`场景 MoE ${c.model_scene_moe_layers} 层`);
+  if (c.model_critic_layers != null) detailParts.push(`Critic ${c.model_critic_layers} 层`);
   return { spec, active, total, params, short, detail: detailParts.join(' · ') };
 }
 
@@ -2311,10 +2312,12 @@ function renderSidebar() {
     const rightMeta = r.benchmark?.measured_rounds != null
       ? fmtVal(r.benchmark.committed_policy_decisions_per_second, 'num1') + ' dec/s'
       : (isBootstrap
-        ? `KL ${fmtVal(r.kpi?.bootstrap_policy_kl, 'num3')} · BCE ${fmtVal(r.kpi?.bootstrap_critic_bce, 'num3')}`
+        ? `策略 KL ${fmtVal(r.kpi?.bootstrap_policy_kl, 'num3')} · 价值损失 ${fmtVal(r.kpi?.bootstrap_critic_bce, 'num3')}`
         : (r.eval_count && !r.round_count ? '留出评估' : `楼层 ${fl} · 首领 ${boss}`));
-    const stepPrefix = isBootstrap ? 'E' : 'R';
-    const leftMeta = `${stepPrefix}${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : (ms.short ? ' · ' + esc(ms.short) : '')}${etaLabel ? ' · 剩余 ~' + esc(etaLabel) : ''}`;
+    const leftProgress = isBootstrap
+      ? `第 ${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : ''} 轮`
+      : `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : ''}`;
+    const leftMeta = `${leftProgress}${!r.target_rounds && ms.short ? ' · ' + esc(ms.short) : ''}${etaLabel ? ' · 剩余 ~' + esc(etaLabel) : ''}`;
     card.innerHTML = `
       <div class="run-head">
         <input type="checkbox" ${checked ? 'checked' : ''} aria-label="对比 ${esc(r.name)}">
@@ -2442,8 +2445,13 @@ function renderKpiStrip() {
     const evalFloors = primary.latest_eval?.mean_floors;
     const evalRound = primary.latest_eval?.round;
     const ms = formatModelScale(primary.config);
+    const moeNote = primary.config?.model_moe_layers != null
+      ? (primary.config?.model_scene_moe_layers != null
+        ? ` · 角色/场景 MoE ${primary.config.model_moe_layers}/${primary.config.model_scene_moe_layers} 层`
+        : ` · MoE ${primary.config.model_moe_layers} 层`)
+      : '';
     const modelSub = ms.active && ms.total
-      ? `${ms.active} / ${ms.total}${primary.config?.model_moe_layers != null ? ' · MoE ' + primary.config.model_moe_layers + 'L' : ''}`
+      ? `活跃 ${ms.active} / 总计 ${ms.total}${moeNote}`
       : (ms.total ? `总参数 ${ms.total}` : ms.detail);
     const pct = primary.target_rounds ? Math.min(100, (primary.latest_round / primary.target_rounds) * 100) : null;
     const floorSubParts = [`最高 ${fmtVal(k.max_floors, 'int')} 层`];
@@ -2466,15 +2474,15 @@ function renderKpiStrip() {
     const cards = isBootstrap
       ? [
         {
-          label: '预热进度',
-          val: `E${esc(primary.latest_round)}`,
+          label: '离线预热进度',
+          val: `第 ${esc(primary.latest_round)} 轮`,
           sub: progSubParts.join(' · '),
           subTitle: progSubTitle,
           prog: pct,
         },
         ...(hasModelScale ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }] : []),
-        { label: '策略 Forward-KL', val: fmtVal(k.bootstrap_policy_kl, 'num4'), sub: '离线软标签预热' },
-        { label: 'Critic 软 BCE', val: fmtVal(k.bootstrap_critic_bce, 'num4'), sub: '4 头按幕掩码' },
+        { label: '离线预热策略 KL 散度', val: fmtVal(k.bootstrap_policy_kl, 'num4'), sub: '前向 KL · 离线软标签目标' },
+        { label: 'Critic 软交叉熵损失', val: fmtVal(k.bootstrap_critic_bce, 'num4'), sub: '四头首领生存概率按幕掩码' },
         {
           label: '决策吞吐',
           val: `${fmtVal(k.throughput_dec_s, 'num1')}<span class="kpi-unit">dec/s</span>`,
@@ -2491,7 +2499,7 @@ function renderKpiStrip() {
         },
         ...(hasModelScale
           ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }]
-          : [{ label: 'Critic EV', val: fmtVal(k.critic_ev, 'num3'), sub: '—' }]),
+          : [{ label: 'Critic 解释方差', val: fmtVal(k.critic_ev, 'num3'), sub: '—' }]),
         { label: '训练平均楼层', val: fmtVal(k.mean_floors, 'num1'), sub: floorSubParts.join(' · ') },
         { label: '一幕 / 二幕首领胜率', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
         { label: '评估平均楼层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近 R${esc(evalRound)}` : '暂无评估' },
