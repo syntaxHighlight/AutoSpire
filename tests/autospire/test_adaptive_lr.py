@@ -22,7 +22,7 @@ def test_adaptive_lr_config_defaults_and_json_round_trip() -> None:
     assert cfg.scale_down == 0.90
     assert cfg.min_lr_ratio == 0.15
     assert cfg.max_lr_ratio == 2.0
-    assert cfg.plateau_patience == 5
+    assert cfg.plateau_patience == 3
     assert cfg.plateau_min_delta == 0.005
     assert cfg.plateau_lr_decay == 0.70
     assert cfg.plateau_kl_decay == 0.75

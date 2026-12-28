@@ -79,9 +79,9 @@
 | `rounds` / `groupsPerRound` / `groupSize` | `8192` / `64` / `4` | 总训练轮数、每轮同种子组数、每组局数。每组至少 2 局合格才参与局外 RLOO 更新。 |
 | `ppoEpochs` / `targetKl` | `1` / `0.02` | 每轮在同批数据上的重算 epoch 数与（多 epoch 时的）KL 早停阈值。 |
 | `rolloutConcurrency` / `rolloutBatchSize` / `rolloutBatchWorkLimit` | `256` / `64` / `131072` | Rust 原生采集并发局数、Actor 凑批目标宽度与单批工作量上限。 |
-| `trainingMemoryBudgetMiB` | 省略（CUDA 取总显存 85% - 1024 MiB，CPU 取 `12288`） | 联合前反向的设备活跃显存规划上限，可由环境变量 `AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 覆盖。 |
+| `trainingMemoryBudgetMiB` | 省略（CUDA 取 `max(总显存 85% - 1 GiB, 总显存 - 8 GiB)`，CPU 取 `12288`） | 联合前反向的设备活跃显存规划上限，可由环境变量 `AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 覆盖。 |
 | `learningRate` / `learningRateSchedule` / `warmupUpdates` / `weightDecay` | `0.0009` / `constant` / `32` / `0.01` | Moonlight Muon（仅作用于 Actor 场景主干 Transformer 隐藏层 `scene.blocks.*`，原生支持 3D `StaticMoEBranch`）+ 伴随 AdamW（覆盖输入编码器、动作头及全部 Critic 参数，其中 Critic 3D 专家按活跃切片稀疏更新）的基础学习率、调度策略、预热步数与解耦权重衰减。 |
-| `adaptiveLr` | `true`（亦支持对象细调） | 双环自适应学习率：内环跟踪 `approx_kl` EMA（默认目标 `0.004`）微调 `lr_scale`，外环按留出评估平台（`patience=5`）逐级降温 `lr_cap` 与 `desiredKl`，课程晋升自动重置。 |
+| `adaptiveLr` | `true`（亦支持对象细调） | 双环自适应学习率：内环跟踪 `approx_kl` EMA（默认目标 `0.004`）微调 `lr_scale`，外环按留出评估平台（`patience=3`）逐级降温 `lr_cap` 与 `desiredKl`，课程晋升自动重置。 |
 | `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `1.0` / `1.2` / `1.5` / `0.5` | Critic 学习率倍率（Critic 全量走 AdamW）、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数（RL 4 头 Critic 损失已按活跃头数归一化）。 |
 | `criticWarmupRounds` | `0`（`--init-from` 时 CLI 默认 `8`） | 在线 RL 开局的 Critic 校准预热轮数：预热轮内冻结 Actor 参数更新并临时阻断 Critic 梯度回传主干（`criticTrunkGradScale = 0`），同时跳过 `adaptiveLr` 与 `adaptiveEntropy` 统计更新，仅让 Critic 适应策略在线分布并预热 AdamW 矩，随后无缝解冻联合训练。 |
 | `combatPolicyShare` / `adaptiveEntropy` | `0.65` / `{combatTarget: [0.40, 0.22], betweenCombatTarget: [0.35, 0.20]}` | 战斗与局外策略损失占比，以及分阶段 SAC 风格目标熵对偶控制；目标支持单值或 `[start, min]` 区间（联动 `adaptiveLr` 降温进度平滑收紧）。 |

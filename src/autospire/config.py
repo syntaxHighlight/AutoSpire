@@ -111,7 +111,7 @@ def _training_budget_mib(fields: JSONObject) -> int:
     if device.type != "cuda":
         return DEFAULT_TRAINING_MEMORY_BUDGET_MIB
     total_mib = cuda.get_device_properties(device).total_memory >> 20
-    return max(1024, (total_mib * 85 // 100) - 1024)
+    return max(1024, max((total_mib * 85 // 100) - 1024, total_mib - 8192))
 
 
 def real(fields: JSONObject, key: str, default: float | None = None, *, minimum: float = 0) -> float:
@@ -814,7 +814,7 @@ class AdaptiveLrConfig:
     scale_down: float = 0.90
     min_lr_ratio: float = 0.15
     max_lr_ratio: float = 2.0
-    plateau_patience: int = 5
+    plateau_patience: int = 3
     plateau_min_delta: float = 0.005
     plateau_lr_decay: float = 0.70
     plateau_kl_decay: float = 0.75

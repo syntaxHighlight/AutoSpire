@@ -266,6 +266,17 @@ def materialize_completed_slot(
     if failure is not None:
         if failure == "budget":
             row["stop"] = "budget"
+            if summary_only:
+                # Reaching decisionBudget during evaluation is a policy failure (defeat), not an engine crash.
+                progress = (
+                    _build_native_milestones(completed.floors, completed.bosses)
+                    if completed.floors is not None and completed.bosses is not None
+                    else None
+                )
+                return _Attempt(
+                    row,
+                    summary=EvaluationRun(run_id, ArchiveOutcome("defeat", "budget"), progress, ascension),
+                )
         return _Attempt(row)
 
     substantive = int(completed.substantive)
