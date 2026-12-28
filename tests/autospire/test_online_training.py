@@ -2444,20 +2444,26 @@ def test_online_training_adaptive_lr_entropy_cooldown_and_resume(
     assert r2_meta.adaptive_lr_state["cooldownCount"] == 1
     assert r2_meta.adaptive_lr_state["desiredKl"] == pytest.approx(0.004 * 0.75)
 
-    # Resume for round 3: verify cooled-down lr_cap and dynamically lowered entropy targets!
-    fields_r3 = {**fields, "rounds": 3}
+    # Resume with rounds=5 so round 3 has round_progress (0.6) < cooldown_progress (0.625),
+    # verifying cooled-down lr_cap and dynamically lowered entropy targets, and round 5 reaches floor!
+    fields_r3 = {**fields, "rounds": 5, "checkpointArchiveEveryRounds": 1}
     training_path.write_text(json.dumps(fields_r3))
     resume_events: list[JSONValue] = []
     asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append, restored=r2_meta))
 
-    r3_commit, = _events_of_type(resume_events, "rloo_round_committed")
+    r3_commits = _events_of_type(resume_events, "rloo_round_committed")
+    r3_commit = r3_commits[0]
     r3_summary = json_object(r3_commit["summary"], "r3 summary")
     assert r3_summary["lr_cap"] == pytest.approx(0.5)
     assert float(r3_summary["lr_scale"]) <= 0.5 + 1e-9  # type: ignore[arg-type]
     assert r3_summary["desired_kl"] == pytest.approx(0.004 * 0.75)
-    # cooldown_progress = (1.0 - 0.5) / (1.0 - 0.2) = 0.625 -> combat target = 0.40 - 0.625 * 0.20 = 0.275
+    # cooldown_progress = (1.0 - 0.5) / (1.0 - 0.2) = 0.625 > round_progress = 0.6 -> combat target = 0.275
     assert r3_summary["combat_entropy_target"] == pytest.approx(0.275)
     assert r3_summary["between_combat_entropy_target"] == pytest.approx(0.225)
+    # By round 5, round_progress reaches 1.0 so entropy target anneals cleanly to the floor.
+    r5_summary = json_object(r3_commits[-1]["summary"], "r5 summary")
+    assert r5_summary["combat_entropy_target"] == pytest.approx(0.20)
+    assert r5_summary["between_combat_entropy_target"] == pytest.approx(0.15)
 
     # Round 3 eval achieved 2/2 wins -> promoted curriculum -> adaptive LR plateau tracking reset!
     r3_meta = read_checkpoint_metadata(experiment / "checkpoints", 3)

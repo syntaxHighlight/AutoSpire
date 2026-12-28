@@ -684,6 +684,8 @@ class _RoundCredit:
                 combat_lambda=ep_combat_lambda,
                 combat_terminal_mix=options.combat_terminal_mix,
                 progress_betas=options.progress_betas,
+                between_critic_mix=options.between_critic_mix,
+                between_macro_lambda=ep_critic_lambda,
             )
             all_scores[offset:end] = step_arr.score_before
             all_in_combat[offset:end] = step_arr.in_combat

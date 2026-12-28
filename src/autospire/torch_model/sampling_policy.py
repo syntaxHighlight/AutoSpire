@@ -596,8 +596,10 @@ class SamplingPolicy(nn.Module):
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
         *, prepared: RootSampling | None = None, greedy: bool = False,
+        inv_temps: Sequence[float] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Vectorized batch-width-invariant root sampling without host synchronization."""
         return sample_roots_arrays(
-            states, keys, device=self.device, prepared=prepared, greedy=greedy, uniform_fn=uniform_from_key,
+            states, keys, device=self.device, prepared=prepared, greedy=greedy,
+            uniform_fn=uniform_from_key, inv_temps=inv_temps,
         )

@@ -31,6 +31,7 @@ from .layers import (
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene, _scene_bucket
 from .static_actions import (
+    fill_static_action_inv_temps,
     fill_static_action_scene_kinds,
     prepare_actions_direct,
     sample_actions,
@@ -569,7 +570,7 @@ class ActorGraphs:
             host.busy = False
 
     def prepare_native_batch(
-        self, batch_obj: Any, *, greedy: bool = False,
+        self, batch_obj: Any, *, greedy: bool = False, inv_temps: Sequence[float] | None = None,
     ) -> StaticRoot | None:
         """Pack a Rust PyActorBatch directly into a free pinned _Host slab."""
         model = self.model
@@ -634,6 +635,12 @@ class ActorGraphs:
                 if ok:
                     fill_static_action_scene_kinds(
                         host.views[backbone_end + 2], batch_obj.scene_kinds, host.views[backbone_end + 4],
+                    )
+                    fill_static_action_inv_temps(
+                        host.views[backbone_end + 2],
+                        batch_obj.scene_kinds,
+                        None if greedy else inv_temps,
+                        host.views[backbone_end + 5],
                     )
             except BaseException:
                 self._release_host(host)

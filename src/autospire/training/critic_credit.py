@@ -427,6 +427,54 @@ def combat_gae_numpy(
     return combat_adv
 
 
+def between_macro_gae_numpy(
+    in_combat: NDArray[np.bool_],
+    v_frozen: NDArray[np.floating],
+    *,
+    terminal_y: float,
+    macro_lambda: float = 0.985,
+) -> NDArray[np.float64]:
+    """Vectorized non-combat macro-step GAE across consecutive non-combat decision states."""
+    count = int(v_frozen.shape[0])
+    if in_combat.shape != (count,):
+        raise ValueError("Expected one frozen Critic value per settled step")
+    if count == 0:
+        return np.empty(0, dtype=np.float64)
+
+    v = np.asarray(v_frozen, dtype=np.float64)
+    out = np.zeros(count, dtype=np.float64)
+    idx = np.flatnonzero(~in_combat)
+    k = int(idx.size)
+    if k == 0:
+        return out
+
+    v_macro = v[idx]
+    if macro_lambda >= 1.0:
+        out[idx] = terminal_y - v_macro
+        return out
+
+    deltas = np.empty(k, dtype=np.float64)
+    if k > 1:
+        np.subtract(v_macro[1:], v_macro[:-1], out=deltas[:-1])
+    deltas[-1] = terminal_y - v_macro[-1]
+
+    if macro_lambda > 0.0 and k > 1:
+        factor = float(macro_lambda)
+        scratch = np.empty(k, dtype=np.float64)
+        stride = 1
+        while stride < k:
+            m = k - stride
+            tmp = scratch[:m]
+            np.multiply(deltas[stride:], factor, out=tmp)
+            deltas[:m] += tmp
+            factor *= factor
+            if factor == 0.0:
+                break
+            stride <<= 1
+    out[idx] = deltas
+    return out
+
+
 def policy_advantages_numpy(
     score_before: NDArray[np.floating],
     in_combat: NDArray[np.bool_],
@@ -438,6 +486,8 @@ def policy_advantages_numpy(
     combat_lambda: float = 0.985,
     combat_terminal_mix: float = 0.0,
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
+    between_critic_mix: float = 0.0,
+    between_macro_lambda: float = 0.985,
 ) -> NDArray[np.float64]:
     """Vectorized dual-timescale Actor advantages: single-battle combat GAE blended with causal-residual MC credit."""
     count = int(score_before.shape[0])
@@ -445,6 +495,8 @@ def policy_advantages_numpy(
         raise ValueError("Expected one frozen Critic value per settled step")
     if not np.isfinite(combat_terminal_mix) or not (0.0 <= combat_terminal_mix <= 1.0):
         raise ValueError("combat_terminal_mix must be finite and in [0, 1]")
+    if not np.isfinite(between_critic_mix) or not (0.0 <= between_critic_mix <= 1.0):
+        raise ValueError("between_critic_mix must be finite and in [0, 1]")
     if count == 0:
         return np.empty(0, dtype=np.float64)
 
@@ -454,7 +506,15 @@ def policy_advantages_numpy(
 
     betas_table = np.asarray(progress_betas, dtype=np.float64)
     buckets = np.searchsorted(_PROGRESS_EDGES, score_before, side="right")
-    between_adv = (terminal_y - v) - betas_table[buckets] * (mean_other_y - v0)
+    mc_adv = (terminal_y - v) - betas_table[buckets] * (mean_other_y - v0)
+
+    if between_critic_mix > 0.0 and bool((~in_combat).any()):
+        macro_adv = between_macro_gae_numpy(
+            in_combat, v, terminal_y=terminal_y, macro_lambda=between_macro_lambda,
+        )
+        between_adv = (1.0 - between_critic_mix) * mc_adv + between_critic_mix * macro_adv
+    else:
+        between_adv = mc_adv
 
     if combat_terminal_mix == 1.0 or not bool(in_combat.any()):
         return between_adv
@@ -464,7 +524,7 @@ def policy_advantages_numpy(
     )
 
     if combat_terminal_mix > 0.0:
-        combat_adv = (1.0 - combat_terminal_mix) * combat_adv + combat_terminal_mix * between_adv
+        combat_adv = (1.0 - combat_terminal_mix) * combat_adv + combat_terminal_mix * mc_adv
 
     if bool(in_combat.all()):
         return combat_adv

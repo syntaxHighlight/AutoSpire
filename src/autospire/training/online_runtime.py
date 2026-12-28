@@ -195,7 +195,8 @@ class _OnlineBatch:
                 f"Training batch exceeded lag-1 pipeline bounds "
                 f"(round_lag={round_lag}, update_lag={update_lag}, max_update_lag={max_update_lag})"
             )
-        off_policy = current.optimizer_updates != self.behavior.optimizer_updates
+        has_temp_diversity = any(t != 1.0 for t in options.between_combat_temperatures)
+        off_policy = (current.optimizer_updates != self.behavior.optimizer_updates) or has_temp_diversity
         round_opts = _round_options(round_index, options, state.adaptive_entropy, state.adaptive_schedules)
         if not self.groups:
             raise ValueError("No eligible RLOO group")
@@ -345,6 +346,11 @@ def _started_event(
         "critic_lambda": options.critic_lambda,
         "combat_lambda": options.combat_lambda,
         "combat_terminal_mix": options.combat_terminal_mix,
+        "between_critic_mix_max": options.between_critic_mix_max,
+        **(
+            {"between_combat_temperatures": list(options.between_combat_temperatures)}
+            if options.between_combat_temperatures else {}
+        ),
         "combat_policy_share": options.combat_policy_share,
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),

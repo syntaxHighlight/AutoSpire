@@ -540,6 +540,13 @@ def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
     assert g4_v3.groups_per_round == 64
     assert g4_v3.group_size == 4
     assert g4_v3.optimizer.learning_rate == pytest.approx(0.0009)
+    g4_96 = TrainingConfig.from_json(read_config(_CONFIGS / "training" / "rloo-96x4-g4-v4.yaml"))
+    assert g4_96.curriculum is not None and g4_96.curriculum.retention_fraction == pytest.approx(0.12)
+    assert g4_96.rloo_options.between_combat_temperatures == pytest.approx((0.75, 1.0, 1.0, 1.25))
+    assert g4_96.rloo_options.between_critic_mix_max == pytest.approx(0.35)
+    assert g4_96.rloo_options.adaptive_entropy is not None
+    assert g4_96.rloo_options.adaptive_entropy.combat_target == pytest.approx(0.24)
+    assert g4_96.rloo_options.adaptive_entropy.combat_target_min == pytest.approx(0.14)
     assert g4_v3.adaptive_lr is not None
     assert g4_v3.adaptive_lr.enabled is True
     assert g4_v3.rloo_options.adaptive_lr == g4_v3.adaptive_lr

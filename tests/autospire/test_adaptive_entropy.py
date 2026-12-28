@@ -21,15 +21,15 @@ from autospire.training.adaptive_entropy import (
 
 def test_config_defaults_and_json_round_trip() -> None:
     default = AdaptiveEntropyConfig()
-    assert default.combat_target == 0.40
-    assert default.combat_target_min == 0.22
+    assert default.combat_target == 0.24
+    assert default.combat_target_min == 0.14
     assert default.between_combat_target == 0.35
     assert default.between_combat_target_min == 0.20
 
     assert AdaptiveEntropyConfig.from_json({}) == default
     assert AdaptiveEntropyConfig.from_json(default.to_json()) == default
     assert default.to_json() == {
-        "combatTarget": [0.40, 0.22],
+        "combatTarget": [0.24, 0.14],
         "betweenCombatTarget": [0.35, 0.20],
     }
 
@@ -60,12 +60,12 @@ def test_config_defaults_and_json_round_trip() -> None:
 
 def test_effective_targets_linearly_interpolates_with_cooldown_progress() -> None:
     cfg = AdaptiveEntropyConfig()
-    assert cfg.effective_targets(0.0) == pytest.approx((0.40, 0.35))
-    assert cfg.effective_targets(0.5) == pytest.approx((0.31, 0.275))
-    assert cfg.effective_targets(1.0) == pytest.approx((0.22, 0.20))
+    assert cfg.effective_targets(0.0) == pytest.approx((0.24, 0.35))
+    assert cfg.effective_targets(0.5) == pytest.approx((0.19, 0.275))
+    assert cfg.effective_targets(1.0) == pytest.approx((0.14, 0.20))
     # Clamps progress outside [0, 1].
-    assert cfg.effective_targets(-0.5) == pytest.approx((0.40, 0.35))
-    assert cfg.effective_targets(1.5) == pytest.approx((0.22, 0.20))
+    assert cfg.effective_targets(-0.5) == pytest.approx((0.24, 0.35))
+    assert cfg.effective_targets(1.5) == pytest.approx((0.14, 0.20))
 
     fixed = AdaptiveEntropyConfig.from_json({"combatTarget": 0.42, "betweenCombatTarget": 0.35})
     assert fixed.effective_targets(0.0) == pytest.approx((0.42, 0.35))
@@ -147,9 +147,9 @@ def test_update_direction_and_formula() -> None:
     assert isclose(updated.combat_alpha, exp(log(0.005) + DEFAULT_DUAL_LR * (0.42 - 0.20)), rel_tol=1e-12)
     assert isclose(updated.between_combat_alpha, exp(log(0.01) + DEFAULT_DUAL_LR * (0.35 - 0.60)), rel_tol=1e-12)
 
-    # With cooldown_progress=1.0, uses the lower target floor (0.22, 0.20).
+    # With cooldown_progress=1.0, uses the lower target floor (0.14, 0.20).
     cooled = state.update(0.30, 0.28, cooldown_progress=1.0)
-    assert isclose(cooled.combat_alpha, exp(log(0.005) + DEFAULT_DUAL_LR * (0.22 - 0.30)), rel_tol=1e-12)
+    assert isclose(cooled.combat_alpha, exp(log(0.005) + DEFAULT_DUAL_LR * (0.14 - 0.30)), rel_tol=1e-12)
     assert isclose(cooled.between_combat_alpha, exp(log(0.01) + DEFAULT_DUAL_LR * (0.20 - 0.28)), rel_tol=1e-12)
 
 

@@ -562,6 +562,7 @@ def sample_roots_arrays(
     states: Sequence[RecipePolicyDecision], keys: Sequence[int], *,
     device: torch.device, prepared: RootSampling | None = None, greedy: bool = False,
     uniform_fn: Callable[[int], float] = uniform_from_key,
+    inv_temps: Sequence[float] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Vectorized batch-width-invariant root sampling without host synchronization."""
     n_items = len(states)
@@ -573,13 +574,26 @@ def sample_roots_arrays(
             torch.zeros((0,), dtype=torch.float32, device=device),
         )
     packed = states[0]._packed_log_probs
+    counts = [len(state.command_ordinals) for state in states]
+    if all(state._packed_log_probs is packed for state in states):
+        starts = [state._root_start for state in states]
+    else:
+        packed = torch.cat([state.root_log_probs for state in states], dim=0)
+        starts = list(accumulate(counts[:-1], initial=0))
+    if not greedy and inv_temps is not None:
+        if len(inv_temps) != n_items:
+            raise ValueError("Expected one inverse temperature per decision state")
+        if any(t != 1.0 for t in inv_temps):
+            inv_np = np.ones(len(packed), dtype=np.float32)
+            owners_np = np.empty(len(packed), dtype=np.int64)
+            for i, (s, c, inv_t) in enumerate(zip(starts, counts, inv_temps, strict=True)):
+                if c > 0:
+                    inv_np[s:s + c] = float(inv_t)
+                    owners_np[s:s + c] = i
+            inv_t_dev = to_device(inv_np, device, dtype=torch.float32)
+            owners_dev = to_device(owners_np, device, dtype=torch.long)
+            packed = _root_segment_log_softmax(packed * inv_t_dev, owners_dev, n_items)
     if prepared is None:
-        counts = [len(state.command_ordinals) for state in states]
-        if all(state._packed_log_probs is packed for state in states):
-            starts = [state._root_start for state in states]
-        else:
-            packed = torch.cat([state.root_log_probs for state in states], dim=0)
-            starts = list(accumulate(counts[:-1], initial=0))
         prepared = _root_sampling(counts, starts, len(packed), keys, uniform_fn=uniform_fn)
     if prepared.draws is not None and not greedy:
         from kernels._triton_actor import sample_roots

@@ -457,6 +457,51 @@ def test_policy_advantages_combat_terminal_mix_interpolates_and_preserves_betwee
             )
 
 
+def test_between_macro_gae_and_adaptive_between_critic_mix() -> None:
+    from autospire.training.critic_credit import between_macro_gae_numpy
+
+    in_combat = np.array([False, True, True, False, True, False], dtype=np.bool_)
+    battle = np.array([0, 1, 1, 1, 2, 2], dtype=np.int32)
+    scores = np.array([0.02, 0.04, 0.05, 0.12, 0.25, 0.60], dtype=np.float64)
+    v_frozen = np.array([0.30, 0.32, 0.35, 0.50, 0.55, 0.80], dtype=np.float64)
+    terminal_y = 1.0
+
+    # Non-combat macro indices are [0, 3, 5] with values [0.30, 0.50, 0.80].
+    # Deltas: d0 = 0.50 - 0.30 = 0.20, d1 = 0.80 - 0.50 = 0.30, d2 = 1.00 - 0.80 = 0.20.
+    gae_lam1 = between_macro_gae_numpy(in_combat, v_frozen, terminal_y=terminal_y, macro_lambda=1.0)
+    assert gae_lam1[0] == pytest.approx(0.70)
+    assert gae_lam1[3] == pytest.approx(0.50)
+    assert gae_lam1[5] == pytest.approx(0.20)
+    assert gae_lam1[1] == 0.0 and gae_lam1[2] == 0.0 and gae_lam1[4] == 0.0
+
+    lam = 0.90
+    gae_lam = between_macro_gae_numpy(in_combat, v_frozen, terminal_y=terminal_y, macro_lambda=lam)
+    expected_d2 = 0.20
+    expected_d1 = 0.30 + lam * expected_d2
+    expected_d0 = 0.20 + lam * expected_d1
+    assert gae_lam[0] == pytest.approx(expected_d0)
+    assert gae_lam[3] == pytest.approx(expected_d1)
+    assert gae_lam[5] == pytest.approx(expected_d2)
+
+    adv_pure = policy_advantages_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=terminal_y, rloo_advantage=0.25, combat_terminal_mix=0.15,
+        between_critic_mix=0.0, between_macro_lambda=lam,
+    )
+    adv_mix = policy_advantages_numpy(
+        scores, in_combat, battle, v_frozen,
+        terminal_y=terminal_y, rloo_advantage=0.25, combat_terminal_mix=0.15,
+        between_critic_mix=0.35, between_macro_lambda=lam,
+    )
+    # Combat steps remain untouched; non-combat steps blend (1 - 0.35) * mc + 0.35 * macro_gae.
+    assert np.allclose(adv_mix[in_combat], adv_pure[in_combat], atol=1e-12)
+    assert np.allclose(
+        adv_mix[~in_combat],
+        0.65 * adv_pure[~in_combat] + 0.35 * gae_lam[~in_combat],
+        atol=1e-12,
+    )
+
+
 def test_milestone_value_weights_stationary_and_pure_victory_modes() -> None:
     std_single = milestone_value_weights(pure_victory=False, dual_boss=False)
     assert std_single.boss == pytest.approx((0.03, 0.07, 0.90))

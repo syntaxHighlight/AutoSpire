@@ -78,9 +78,11 @@ def test_root_routes_static_padding_and_overflow() -> None:
         root.sampling.uniforms, root.sampling.width, 16, out=_alloc_out(static_actions_layout(16)),
     )
     assert padded is not None
-    pairs, arguments, starts, draws, scene_kinds = padded
+    pairs, arguments, starts, draws, scene_kinds, inv_temps = padded
     assert all(c.dtype == np.int32 for c in (pairs, arguments, starts, scene_kinds))
     assert draws.dtype == np.float32
+    assert inv_temps.dtype == np.float32
+    assert bool((inv_temps == 1.0).all())
     np.testing.assert_array_equal(draws[:2], root.sampling.uniforms)
     np.testing.assert_array_equal(np.diff(starts), [1, 3] + [1] * 14)
     start = root.plan.output_spans[1][0]
@@ -98,6 +100,28 @@ def test_root_routes_static_padding_and_overflow() -> None:
     assert _pack_actions(model, [_action_decision(model, 65)], [5], 16) is not None
     assert _pack_actions(model, [_action_decision(model, 257)], [5], 16) is None
     assert _pack_actions(model, [_action_decision(model, 17)] * 16, list(range(16)), 16) is None
+
+
+def test_noncombat_temperature_scaling_leaves_combat_untouched_and_matches_log_softmax() -> None:
+    from autospire.torch_model.static_actions import fill_static_action_inv_temps
+
+    starts = np.array([0, 2, 5, 5], dtype=np.int32)
+    out = np.zeros(8, dtype=np.float32)
+    fill_static_action_inv_temps(starts, [0, 2], [1.0 / 0.75, 1.0 / 1.25], out)
+    # Item 0 is combat (scene_kind == 0) -> strictly 1.0; Item 1 is map (scene_kind == 2) -> 0.8; tail -> 1.0.
+    np.testing.assert_allclose(out[:2], [1.0, 1.0])
+    np.testing.assert_allclose(out[2:5], [0.8, 0.8, 0.8], rtol=1e-6)
+    np.testing.assert_allclose(out[5:], [1.0, 1.0, 1.0])
+
+    model = _action_policy()
+    item_a = _action_decision(model, 3)
+    item_b = _action_decision(model, 3)
+    decisions = model.decisions([item_a, item_b])
+    inv_t = 1.0 / 1.25
+    ord_t, lp_t = model.sample_roots_arrays(decisions, [101, 202], inv_temps=[1.0, inv_t])
+    ref_lp_b = torch.log_softmax(decisions[1].root_log_probs * inv_t, dim=0)
+    assert lp_t[0].item() == pytest.approx(decisions[0].root_log_probs[int(ord_t[0])].item(), abs=1e-6)
+    assert lp_t[1].item() == pytest.approx(ref_lp_b[int(ord_t[1])].item(), abs=1e-6)
 
 
 def test_dense_action_bucket_covers_wide_segments_and_checks_total_capacity() -> None:

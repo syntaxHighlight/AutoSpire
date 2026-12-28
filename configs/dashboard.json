@@ -87,7 +87,8 @@
       ["mean_within_group_score_sd", "signal/within_group_sd"],
       ["mean_abs_advantage", "signal/mean_abs_advantage"],
       ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"],
-      ["between_causal_beta", "signal/between_causal_beta"]
+      ["between_causal_beta", "signal/between_causal_beta"],
+      ["between_critic_mix", "signal/between_critic_mix"]
     ],
     "bootstrap": [
       ["bootstrap_policy_kl", "bootstrap/policy_kl"],
@@ -202,6 +203,7 @@
     { "id": "sig_sd", "tab": "signal", "group": "advantage", "title": "组内得分标准差", "kind": "round", "key": "signal/within_group_sd", "fmt": "num4", "y_min": 0 },
     { "id": "sig_adv", "tab": "signal", "group": "advantage", "title": "策略优势绝对值均值 (|A|)", "kind": "round", "key": "signal/mean_abs_advantage", "fmt": "num4", "y_min": 0 },
     { "id": "sig_beta", "tab": "signal", "group": "advantage", "title": "局外同种子控制变量权重 β", "kind": "round", "key": "signal/between_causal_beta", "fmt": "num3", "y_bounds": [0, 1] },
+    { "id": "sig_between_mix", "tab": "signal", "group": "advantage", "title": "局外 Critic 混合权重 ω", "kind": "round", "key": "signal/between_critic_mix", "fmt": "num3", "y_bounds": [0, 1] },
     { "id": "sig_tie", "tab": "signal", "group": "advantage", "title": "平局组占比", "kind": "round", "key": "signal/tied_groups", "fmt": "pct", "y_bounds": [0, 1] },
 
     { "id": "sys_dps", "tab": "sys", "group": "perf", "overview": true, "overview_group": "sys", "title": "决策吞吐 (dec/s)", "kind": "round", "key": "sys/throughput_dec_s", "fmt": "num1", "y_min": 0 },
@@ -272,6 +274,8 @@
     "pure_victory",
     "combat_lambda",
     "combat_terminal_mix",
+    "between_critic_mix_max",
+    "between_combat_temperatures",
     "max_grad_norm",
     "critic_max_grad_norm",
     "critic_trunk_grad_scale",
@@ -332,6 +336,8 @@
     "critic_lambda": "Critic 宏观步 λ",
     "combat_lambda": "战斗 GAE λ",
     "combat_terminal_mix": "战斗终局残差混合",
+    "between_critic_mix_max": "局外 Critic 混合上限 ω",
+    "between_combat_temperatures": "同组局外采样温度分层",
     "combat_policy_share": "战斗阶段策略权重占比",
     "pure_victory": "纯通关目标模式",
     "logit_softcap": "Logit Softcap",

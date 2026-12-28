@@ -156,6 +156,7 @@ class RLOOMetrics:
     effective_critic_lambda: float | None = None
     effective_combat_lambda: float | None = None
     between_causal_beta: float | None = None
+    between_critic_mix: float | None = None
     combat_entropy: float | None = None
     between_combat_entropy: float | None = None
     combat_normalized_entropy: float | None = None
@@ -217,6 +218,7 @@ class RLOOMetrics:
             "critic_gradient_clip_scale": self.critic_gradient_clip_scale,
             "effective_critic_lambda": self.effective_critic_lambda,
             "between_causal_beta": self.between_causal_beta,
+            **({"between_critic_mix": self.between_critic_mix} if self.between_critic_mix is not None else {}),
             "combat_entropy": self.combat_entropy,
             "between_combat_entropy": self.between_combat_entropy,
             "combat_normalized_entropy": self.combat_normalized_entropy,

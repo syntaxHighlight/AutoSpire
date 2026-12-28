@@ -390,7 +390,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     assert second is not None and second.host is not first.host
     torch.testing.assert_close(first.host.inputs, saved)
     columns = saved.split([size for size, _ in first.layout])
-    np.testing.assert_array_equal(columns[-2].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
+    np.testing.assert_array_equal(columns[-3].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
     # Canonical character order places IRONCLAD (item 1, len 4) before SILENT (items 0 & 2, lens 3 & 5).
     assert root.plan.output_spans == ((4, 7), (0, 4), (7, 12))
     graphs.release(first)
@@ -629,7 +629,7 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
         (256, torch.int32), (4, torch.int32),
     )
     a_layout = static_actions_layout(4)
-    assert len(a_layout) == 5 and a_layout[4] == (4 * 16, torch.int32)
+    assert len(a_layout) == 6 and a_layout[4] == (4 * 16, torch.int32) and a_layout[5] == (4 * 16, torch.float32)
 
     from autospire.recipes import RecipeOperand
 

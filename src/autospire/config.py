@@ -768,7 +768,8 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "adaptiveLr", "pureVictory",
     "combatPolicyShare", "adaptiveEntropy",
-    "criticLambda", "combatLambda", "combatTerminalMix",
+    "criticLambda", "combatLambda", "combatTerminalMix", "betweenCriticMixMax",
+    "betweenCombatTemperatures",
     "ppoEpochs", "updateMinibatches", "targetKl",
     "engine", "evaluation",
 })
@@ -892,9 +893,9 @@ def _decode_entropy_target(
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveEntropyConfig:
-    combat_target: float = 0.40
+    combat_target: float = 0.24
     between_combat_target: float = 0.35
-    combat_target_min: float | None = 0.22
+    combat_target_min: float | None = 0.14
     between_combat_target_min: float | None = 0.20
 
     def __post_init__(self) -> None:
@@ -972,11 +973,28 @@ class RLOOError(ValueError):
     """A trajectory, option, or model result fails the synchronous update contract."""
 
 
+def _decode_between_combat_temperatures(raw: JSONValue) -> tuple[float, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw:
+        raise RLOOError("betweenCombatTemperatures must be a nonempty list of positive numbers")
+    temps: list[float] = []
+    for idx, val in enumerate(raw):
+        t = _finite_number(val, f"betweenCombatTemperatures[{idx}]")
+        if t <= 0.0:
+            raise RLOOError(f"betweenCombatTemperatures[{idx}] must be positive")
+        temps.append(t)
+    return tuple(temps)
+
+
 @dataclass(frozen=True, slots=True)
 class RLOOOptions:
     critic_lambda: float | None = 0.985
     combat_lambda: float | None = 0.985
     combat_terminal_mix: float = 0.0
+    between_critic_mix: float = 0.0
+    between_critic_mix_max: float = 0.35
+    between_combat_temperatures: tuple[float, ...] = ()
     combat_policy_share: float = 0.65
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
@@ -1023,6 +1041,12 @@ class RLOOOptions:
             raise RLOOError("combatLambda must be in [0, 1]")
         if not isfinite(self.combat_terminal_mix) or not 0.0 <= self.combat_terminal_mix <= 1.0:
             raise RLOOError("combatTerminalMix must be in [0, 1]")
+        if not isfinite(self.between_critic_mix) or not 0.0 <= self.between_critic_mix <= 1.0:
+            raise RLOOError("between_critic_mix must be in [0, 1]")
+        if not isfinite(self.between_critic_mix_max) or not 0.0 <= self.between_critic_mix_max <= 1.0:
+            raise RLOOError("betweenCriticMixMax must be in [0, 1]")
+        if any(isinstance(t, bool) or not isfinite(t) or t <= 0.0 for t in self.between_combat_temperatures):
+            raise RLOOError("betweenCombatTemperatures values must be finite positive numbers")
         if not isinstance(self.pure_victory, bool):
             raise RLOOError("pureVictory must be a boolean")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
@@ -1079,6 +1103,8 @@ class RLOOOptions:
             critic_lambda=critic_lambda,
             combat_lambda=combat_lambda,
             combat_terminal_mix=real(fields, "combatTerminalMix", 0.0),
+            between_critic_mix_max=real(fields, "betweenCriticMixMax", 0.35),
+            between_combat_temperatures=_decode_between_combat_temperatures(fields.get("betweenCombatTemperatures")),
             combat_policy_share=real(fields, "combatPolicyShare", 0.65),
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),

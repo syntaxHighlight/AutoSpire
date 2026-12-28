@@ -270,6 +270,7 @@ async def train_configured_online(
             actor_context = RecipeActor(
                 make_model, width=min(target_width, concurrency), concurrency=concurrency,
                 wait_seconds=configuration.rollout.wait_seconds, work_limit=configuration.rollout.work_limit,
+                between_combat_temperatures=options.between_combat_temperatures,
             )
 
             async with actor_context as actor, _round_gc() as collect_between_rounds:
@@ -539,15 +540,17 @@ async def train_configured_online(
                         if metrics.did_update and round_index > options.critic_warmup_rounds:
                             next_adaptive_lr = used_adaptive_lr.observe_round(metrics.approx_kl)
                     cooldown_progress = next_adaptive_lr.cooldown_progress if next_adaptive_lr is not None else 0.0
+                    round_progress = min(max(round_index / max(1, rounds), 0.0), 1.0)
+                    entropy_progress = max(cooldown_progress, round_progress)
                     if state.adaptive_entropy is not None:
                         combat_target, between_target = state.adaptive_entropy.config.effective_targets(
-                            cooldown_progress,
+                            entropy_progress,
                         )
                         summary["combat_entropy_target"] = combat_target
                         summary["between_combat_entropy_target"] = between_target
                     step_scale_obs = extract_round_step_scales(batch.groups)
                     updated = _committed_state(
-                        state, round_index=round_index, metrics=metrics, options=options,
+                        state, round_index=round_index, rounds=rounds, metrics=metrics, options=options,
                         curriculum_observations=batch.curriculum_observations,
                         policy_id=policy_id, ready=learner.ready(),
                         step_scale_observations=step_scale_obs,

@@ -26,6 +26,7 @@ _STATE_KEYS = frozenset(
         "progressBetaEma",
         "criticEvEma",
         "criticEvPeak",
+        "betweenCriticEvEma",
         "actMacroStepsEma",
         "battleStepsEma",
     }
@@ -214,6 +215,7 @@ class AdaptiveScheduleState:
     progress_beta_ema: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     critic_ev_ema: float = 0.0
     critic_ev_peak: float = 0.0
+    between_critic_ev_ema: float = 0.0
     act_macro_steps_ema: StepScaleTable = ()
     battle_steps_ema: StepScaleTable = ()
 
@@ -226,6 +228,8 @@ class AdaptiveScheduleState:
             raise ValueError("critic_ev_ema must be a finite number")
         if not _is_finite_number(self.critic_ev_peak) or self.critic_ev_peak < 0.0:
             raise ValueError("critic_ev_peak must be a finite number >= 0.0")
+        if not _is_finite_number(self.between_critic_ev_ema):
+            raise ValueError("between_critic_ev_ema must be a finite number")
         _validate_step_scale_table(self.act_macro_steps_ema, field_name="act_macro_steps_ema")
         _validate_step_scale_table(self.battle_steps_ema, field_name="battle_steps_ema")
 
@@ -278,11 +282,25 @@ class AdaptiveScheduleState:
         )
         return _lambda_from_horizon(2.0 * battle_steps)
 
+    def effective_between_critic_mix(
+        self,
+        *,
+        max_mix: float = 0.35,
+        ev_low: float = 0.25,
+        ev_high: float = 0.55,
+    ) -> float:
+        """Smoothly enable macro-step Critic GAE mix for non-combat credit once between-combat EV is reliable."""
+        if max_mix <= 0.0 or ev_high <= ev_low:
+            return 0.0
+        frac = _clamp((self.between_critic_ev_ema - ev_low) / (ev_high - ev_low), 0.0, 1.0)
+        return float(max_mix * frac)
+
     def update(
         self,
         round_index: int,
         *,
         critic_ev: float | None = None,
+        between_critic_ev: float | None = None,
         progress_betas: Sequence[float | None] | None = None,
         step_scale_observations: Sequence[EpisodeStepScaleObservation] | None = None,
         ema_decay: float = 0.90,
@@ -293,6 +311,12 @@ class AdaptiveScheduleState:
         else:
             new_critic_ev_ema = self.critic_ev_ema
         new_critic_ev_peak = max(self.critic_ev_peak, max(0.0, new_critic_ev_ema))
+        if between_critic_ev is not None and _is_finite_number(between_critic_ev):
+            new_between_ev_ema = (
+                ema_decay * self.between_critic_ev_ema + (1.0 - ema_decay) * float(between_critic_ev)
+            )
+        else:
+            new_between_ev_ema = self.between_critic_ev_ema
 
         if progress_betas is None:
             new_progress_beta_ema = self.progress_beta_ema
@@ -328,6 +352,7 @@ class AdaptiveScheduleState:
             progress_beta_ema=new_progress_beta_ema,
             critic_ev_ema=new_critic_ev_ema,
             critic_ev_peak=new_critic_ev_peak,
+            between_critic_ev_ema=new_between_ev_ema,
             act_macro_steps_ema=new_act_macro_ema,
             battle_steps_ema=new_battle_steps_ema,
         )
@@ -337,6 +362,7 @@ class AdaptiveScheduleState:
             "progressBetaEma": list(self.progress_beta_ema),
             "criticEvEma": self.critic_ev_ema,
             "criticEvPeak": self.critic_ev_peak,
+            "betweenCriticEvEma": self.between_critic_ev_ema,
             "actMacroStepsEma": {
                 f"{character}:{ascension}": value
                 for (character, ascension), value in self.act_macro_steps_ema
@@ -352,13 +378,19 @@ class AdaptiveScheduleState:
         unknown = sorted(set(data) - _STATE_KEYS)
         if unknown:
             raise ValueError(f"Unknown adaptive schedule state keys: {', '.join(unknown)}")
-        missing = sorted(_STATE_KEYS - set(data))
+        required = _STATE_KEYS - {"betweenCriticEvEma"}
+        missing = sorted(required - set(data))
         if missing:
             raise ValueError(f"Missing adaptive schedule state keys: {', '.join(missing)}")
         return cls(
             progress_beta_ema=_as_progress_beta_tuple(data["progressBetaEma"], field_name="progressBetaEma"),
             critic_ev_ema=_as_finite_float(data["criticEvEma"], field_name="criticEvEma"),
             critic_ev_peak=_as_finite_float(data["criticEvPeak"], field_name="criticEvPeak"),
+            between_critic_ev_ema=(
+                _as_finite_float(data["betweenCriticEvEma"], field_name="betweenCriticEvEma")
+                if "betweenCriticEvEma" in data
+                else 0.0
+            ),
             act_macro_steps_ema=_as_step_scale_table(
                 data["actMacroStepsEma"], field_name="actMacroStepsEma"
             ),

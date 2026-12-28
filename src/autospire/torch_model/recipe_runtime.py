@@ -90,6 +90,7 @@ class RecipeActor:
     def __init__(
         self, model: SamplingPolicy | Callable[[], SamplingPolicy], *, width: int, wait_seconds: float, work_limit: int,
         concurrency: int | None = None, min_batch: int | None = None, greedy: bool = False,
+        between_combat_temperatures: Sequence[float] = (),
         record_critic_values: bool = False,
         critic_flush_batches: int = DEFAULT_CRITIC_FLUSH_BATCHES,
         critic_flush_steps: int = DEFAULT_CRITIC_FLUSH_STEPS,
@@ -97,6 +98,7 @@ class RecipeActor:
         self.graphs: ActorGraphs | None = None
         self._concurrency = concurrency
         self._greedy = greedy
+        self._between_combat_temperatures = tuple(float(t) for t in between_combat_temperatures)
         self._model_source = model
         self.model: SamplingPolicy
         self._restore_uncached = False
@@ -189,6 +191,10 @@ class RecipeActor:
     @property
     def greedy(self) -> bool:
         return self._greedy
+
+    @property
+    def between_combat_temperatures(self) -> tuple[float, ...]:
+        return self._between_combat_temperatures
 
     def _metrics_locked(self) -> JSONObject:
         requests = sum(width * count for width, count in self._batches.items())
@@ -303,6 +309,7 @@ class RecipeActor:
         batch_obj: Any,
         scene_depth: int,
         read_logps: bool = True,
+        inv_temps: Sequence[float] | None = None,
     ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
 
@@ -329,8 +336,14 @@ class RecipeActor:
                 [decisions[0]._packed_context[d._out_start:d._out_stop] for d in decisions],
                 dim=0,
             ).detach()
+        effective_inv_temps = (
+            [1.0 if item.scene_kind == 0 else float(inv_t) for item, inv_t in zip(root_items, inv_temps, strict=True)]
+            if (inv_temps is not None and not self._greedy)
+            else None
+        )
         ordinals_arr, root_logps = self.model.sample_roots_arrays(
             decisions, draw_keys_list, prepared=packed.sampling, greedy=self._greedy,
+            inv_temps=effective_inv_temps,
         )
         if not read_logps:
             valid = (root_logps > -torch.inf) & (root_logps <= 0)
@@ -354,6 +367,7 @@ class RecipeActor:
         wait_ms: int | None = None,
         scene_depth: int = 0,
         read_logps: bool = True,
+        slot_inv_temps: Sequence[float] | None = None,
     ) -> None:
         """Pull Rust PyActorBatches, run GPU/CPU inference with 2-deep CUDA overlap, and submit_batch directly."""
         eff_max_width = self._width if max_width is None else max_width
@@ -384,7 +398,14 @@ class RecipeActor:
                     self._resident_eager_batches += 1
 
         def run_eager(slots: list[int], batch: Any) -> None:
-            future = self._executor.submit(_timed, self._sample_native_eager, batch, scene_depth, read_logps)
+            batch_inv = (
+                [slot_inv_temps[s] for s in slots]
+                if (slot_inv_temps is not None and not self._greedy)
+                else None
+            )
+            future = self._executor.submit(
+                _timed, self._sample_native_eager, batch, scene_depth, read_logps, batch_inv,
+            )
             ordinals, logps, ctx = resolve(future)
             submit_batch(slots, (ordinals, logps), eager=True)
             if ctx is not None:
@@ -430,9 +451,14 @@ class RecipeActor:
                     continue
 
                 batch_slots: list[int] = batch.slots
+                batch_inv = (
+                    [slot_inv_temps[s] for s in batch_slots]
+                    if (slot_inv_temps is not None and not self._greedy)
+                    else None
+                )
                 if self.graphs is not None:
                     started = perf_counter()
-                    static = self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    static = self.graphs.prepare_native_batch(batch, greedy=self._greedy, inv_temps=batch_inv)
                     elapsed = perf_counter() - started
                     with self._lock:
                         self._native_prepare += elapsed

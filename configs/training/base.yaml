@@ -11,7 +11,7 @@ curriculum:
   promotionWinRate: 0.6
   consecutivePasses: 2
   frontierMinFraction: 0.5
-  retentionFraction: 0.25
+  retentionFraction: 0.12
   frontierPreviewFraction: 0.10
   roleExplorationFraction: 0.25
 
@@ -21,7 +21,7 @@ criticLearningRateMultiplier: 1.0
 warmupUpdates: 32
 
 adaptiveEntropy:
-  combatTarget: 0.42
+  combatTarget: 0.24
   betweenCombatTarget: 0.35
 
 engine:

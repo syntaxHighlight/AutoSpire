@@ -39,6 +39,7 @@ def static_actions_layout(
         (bucket.batch + 1, torch.int32),
         (bucket.batch, torch.float32),
         (bucket.action_cap, torch.int32),
+        (bucket.action_cap, torch.float32),
     )
 
 
@@ -53,6 +54,24 @@ def fill_static_action_scene_kinds(
         s0, s1 = int(starts[i]), int(starts[i + 1])
         if s1 > s0:
             out_scene_kinds[s0:s1] = int(kind)
+
+
+def fill_static_action_inv_temps(
+    starts: np.ndarray,
+    scene_kinds: Sequence[int],
+    inv_temps: Sequence[float] | None,
+    out_inv_temps: np.ndarray,
+) -> None:
+    """Populate per-action inverse sampling temperature (always 1.0 for combat and padding)."""
+    out_inv_temps.fill(1.0)
+    if inv_temps is None:
+        return
+    for i, (kind, inv_t) in enumerate(zip(scene_kinds, inv_temps, strict=True)):
+        if int(kind) == 0 or inv_t == 1.0:
+            continue
+        s0, s1 = int(starts[i]), int(starts[i + 1])
+        if s1 > s0:
+            out_inv_temps[s0:s1] = float(inv_t)
 
 
 def prepare_actions_direct(
@@ -94,6 +113,8 @@ def prepare_actions_direct(
         return None
     if len(out) >= 5:
         fill_static_action_scene_kinds(out[2], [item.scene_kind for item in items], out[4])
+    if len(out) >= 6:
+        out[5].fill(1.0)
     return out
 
 
@@ -104,6 +125,7 @@ def sample_actions(
     from kernels._triton_actor import root_pairs, static_log_softmax_sample
 
     pairs, arguments, starts, draws, action_scene_kinds = columns[:5]
+    action_inv_temps = columns[5] if len(columns) >= 6 else None
     max_choices = _sampling_width(len(draws))
     out_dtype = model.entities.compute_dtype if context.is_cuda else torch.float32
     inputs = root_pairs(
@@ -115,5 +137,7 @@ def sample_actions(
         inputs, starts, action_scene_kinds,
         max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
     )
+    if action_inv_temps is not None:
+        scores = scores * action_inv_temps
     ordinals, selected = static_log_softmax_sample(scores, draws, starts)
     return torch.stack((ordinals.float(), selected))

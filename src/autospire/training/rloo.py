@@ -359,6 +359,7 @@ def _metrics_from_moments(
         ),
         effective_combat_lambda=round_stats.effective_combat_lambda,
         between_causal_beta=round_stats.between_causal_beta,
+        between_critic_mix=options.between_critic_mix,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
         combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,

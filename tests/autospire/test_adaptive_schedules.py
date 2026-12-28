@@ -318,3 +318,28 @@ def test_vectorized_observe_episode_step_scales_parity_and_credit_arrays_passthr
         )
         assert from_seq == expected
         assert from_arr == expected
+
+
+def test_between_critic_ev_ema_drives_adaptive_between_critic_mix_and_json_roundtrip() -> None:
+    s0 = AdaptiveScheduleState.initial()
+    assert s0.between_critic_ev_ema == 0.0
+    assert s0.effective_between_critic_mix() == 0.0
+
+    # Below ev_low (0.25) keeps mix strictly at 0.0 (pure unbiased MC).
+    s1 = AdaptiveScheduleState(between_critic_ev_ema=0.25)
+    assert s1.effective_between_critic_mix() == 0.0
+
+    # Midpoint (0.40) ramps halfway to max_mix (0.35 -> 0.175); above ev_high (0.55) caps at max_mix.
+    s_mid = AdaptiveScheduleState(between_critic_ev_ema=0.40)
+    assert s_mid.effective_between_critic_mix(max_mix=0.35) == pytest.approx(0.175)
+    s_hi = AdaptiveScheduleState(between_critic_ev_ema=0.70)
+    assert s_hi.effective_between_critic_mix(max_mix=0.35) == pytest.approx(0.35)
+
+    # EMA updates smoothly from between_critic_ev and round-trips through JSON (including optional omission).
+    s_upd = s0.update(1, between_critic_ev=0.50, ema_decay=0.80)
+    assert s_upd.between_critic_ev_ema == pytest.approx(0.10)
+    payload = s_upd.to_json()
+    assert payload["betweenCriticEvEma"] == pytest.approx(0.10)
+    assert AdaptiveScheduleState.from_json(payload) == s_upd
+    legacy_payload = {k: v for k, v in payload.items() if k != "betweenCriticEvEma"}
+    assert AdaptiveScheduleState.from_json(legacy_payload).between_critic_ev_ema == 0.0

@@ -14,10 +14,12 @@ updateMinibatches: 4
 targetKl: 0.02
 combatPolicyShare: 0.65
 combatTerminalMix: 0.15
+betweenCriticMixMax: 0.35
+betweenCombatTemperatures: [0.75, 1.0, 1.0, 1.25]
 pureVictory: false
 
 adaptiveEntropy:
-  combatTarget: [0.40, 0.22]
+  combatTarget: [0.24, 0.14]
   betweenCombatTarget: [0.35, 0.20]
 criticLambda: null
 combatLambda: null
