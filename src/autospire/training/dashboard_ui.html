@@ -1526,7 +1526,7 @@ html, body {
       <div>
         <div class="shortcut-sec-title">图表缩放与平移</div>
         <div class="shortcut-rows">
-          <div class="shortcut-row"><span>双轴同时缩放（以光标为中心）</span><span class="shortcut-keys"><kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd><span>/ 双指捏合</span></span></div>
+          <div class="shortcut-row"><span>双轴同时缩放（以光标为中心）</span><span class="shortcut-keys"><kbd class="kbd" data-mod-key>Ctrl</kbd> / <kbd class="kbd" data-alt-key>Alt</kbd>+<kbd class="kbd">滚轮</kbd><span>/ 双指捏合</span></span></div>
           <div class="shortcut-row"><span>仅缩放 Y 轴</span><span class="shortcut-keys"><kbd class="kbd">Shift</kbd>+<kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
           <div class="shortcut-row"><span>仅缩放 X 轴</span><span class="shortcut-keys"><kbd class="kbd" data-alt-key>Alt</kbd>+<kbd class="kbd" data-mod-key>Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
           <div class="shortcut-row"><span>框选双轴区域放大</span><span class="shortcut-keys"><span>图表右上角框选工具</span></span></div>
@@ -2703,7 +2703,9 @@ function computeZoomWindow(cur, factor, anchorFrac = 0.5, minSpan = 1) {
   if (nextEnd > 100) { nextStart -= (nextEnd - 100); nextEnd = 100; }
   nextStart = Math.max(0, nextStart);
   nextEnd = Math.min(100, nextEnd);
-  return (nextStart <= 0.25 && nextEnd >= 99.75) ? null : { start: nextStart, end: nextEnd };
+  if (factor >= 1 && nextStart <= 0.25 && nextEnd >= 99.75) return null;
+  if (nextEnd - nextStart >= 99.999) return null;
+  return { start: nextStart, end: nextEnd };
 }
 
 function computePanWindow(cur, deltaFrac) {
@@ -2870,7 +2872,7 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
     },
     yAxis: buildYAxis(spec, mutedCol, gridCol, { log: useYLog }),
     ...(includeDataZoom ? {
-      dataZoom: isMobile ? [] : [
+      dataZoom: [
         {
           id: 'dzX',
           type: 'inside',
@@ -4084,7 +4086,7 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
               ${nodesHtml}
             </div>
           </div>
-          <div class="model-zoom-hud" title="鼠标拖拽或滚轮平移（Shift + 滚轮水平平移）· ${esc(getPlatformKeys(detectIsMacPlatform()).mod)} + 滚轮缩放">
+          <div class="model-zoom-hud" title="鼠标拖拽或滚轮平移（Shift + 滚轮水平平移）· ${esc(getPlatformKeys(detectIsMacPlatform()).mod)} / ${esc(getPlatformKeys(detectIsMacPlatform()).alt)} + 滚轮缩放">
             <button type="button" class="model-zoom-btn" id="modelZoomOut" aria-label="缩小">−</button>
             <button type="button" class="model-zoom-btn" id="modelZoomPct" title="重置为 100%">100%</button>
             <button type="button" class="model-zoom-btn" id="modelZoomIn" aria-label="放大">+</button>
@@ -4170,10 +4172,11 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
     });
     viewport.addEventListener('wheel', (e) => {
       e.preventDefault();
-      if (e.ctrlKey || e.metaKey) {
+      if (resolveWheelZoomIntent(e)) {
         const rect = viewport.getBoundingClientRect();
         const zoomDelta = resolveWheelZoomDelta(e);
-        const factor = Math.exp(-Math.max(-120, Math.min(120, zoomDelta)) * 0.006);
+        if (Math.abs(zoomDelta) < 1e-6) return;
+        const factor = 1 / computeWheelZoomFactor(zoomDelta);
         zoomAround(view.scale * factor, e.clientX - rect.left, e.clientY - rect.top);
       } else {
         const { dx, dy } = resolveWheelPanDelta(e);
@@ -4181,6 +4184,26 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
         view.y -= dy;
         applyTransform();
       }
+    }, { passive: false, capture: true });
+    let lastGestureScale = 1;
+    viewport.addEventListener('gesturestart', (e) => {
+      e.preventDefault();
+      lastGestureScale = Number(e.scale) || 1;
+    }, { passive: false });
+    viewport.addEventListener('gesturechange', (e) => {
+      e.preventDefault();
+      const scaleNow = Number(e.scale) || 1;
+      const ratio = scaleNow / (lastGestureScale || 1);
+      lastGestureScale = scaleNow;
+      if (!Number.isFinite(ratio) || Math.abs(ratio - 1) < 1e-4) return;
+      const rect = viewport.getBoundingClientRect();
+      const cx = Number.isFinite(e.clientX) ? (e.clientX - rect.left) : rect.width / 2;
+      const cy = Number.isFinite(e.clientY) ? (e.clientY - rect.top) : rect.height / 2;
+      zoomAround(view.scale * ratio, cx, cy);
+    }, { passive: false });
+    viewport.addEventListener('gestureend', (e) => {
+      e.preventDefault();
+      lastGestureScale = 1;
     }, { passive: false });
   }
   const zoomCenter = (factor) => {
@@ -4620,23 +4643,24 @@ function renderCharts() {
         }
       });
       box.addEventListener('wheel', (e) => {
-        if (isMobile) return;
         const plot = getPlotRect(entry);
-        if (e.ctrlKey || e.metaKey) {
+        const intent = resolveWheelZoomIntent(e);
+        if (intent) {
           e.preventDefault();
           const zoomDelta = resolveWheelZoomDelta(e);
           if (Math.abs(zoomDelta) < 1e-6) return;
-          const factor = Math.exp(Math.max(-120, Math.min(120, zoomDelta)) * 0.008);
+          const factor = computeWheelZoomFactor(zoomDelta);
           const xFrac = (e.clientX - plot.rect.left - plot.left) / plot.width;
           const yFrac = 1 - (e.clientY - plot.rect.top - plot.top) / plot.height;
-          const zoomX = !e.shiftKey;
-          const zoomY = !e.altKey;
-          const nextX = zoomX ? computeZoomWindow(state.zoomRange, factor, xFrac) : undefined;
-          const nextY = zoomY ? computeZoomWindow(entry.yZoomRange, factor, yFrac) : undefined;
+          const nextX = intent.zoomX ? computeZoomWindow(state.zoomRange, factor, xFrac) : undefined;
+          const nextY = intent.zoomY ? computeZoomWindow(entry.yZoomRange, factor, yFrac) : undefined;
           scheduleAxisZoom(entry, nextX, nextY);
           return;
         }
-        const { dx, dy } = resolveWheelPanDelta(e);
+        const { dx, dy } = resolveChartWheelPan(e, {
+          hasXZoom: Boolean(state.zoomRange),
+          hasYZoom: Boolean(entry.yZoomRange),
+        });
         let nextX;
         let nextY;
         if (state.zoomRange && Math.abs(dx) > 0.5) {
@@ -4647,10 +4671,39 @@ function renderCharts() {
           const candY = computePanWindow(entry.yZoomRange, -dy / plot.height);
           if (candY && Math.abs(candY.start - entry.yZoomRange.start) > 1e-4) nextY = candY;
         }
+        if (nextX !== undefined && nextY === undefined && !e.shiftKey && Math.abs(dy) > Math.abs(dx) * 1.5) {
+          nextX = undefined;
+        }
+        if (nextY !== undefined && nextX === undefined && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          nextY = undefined;
+        }
         if (nextX !== undefined || nextY !== undefined) {
           e.preventDefault();
           scheduleAxisZoom(entry, nextX, nextY);
         }
+      }, { passive: false, capture: true });
+      let lastChartGestureScale = 1;
+      box.addEventListener('gesturestart', (e) => {
+        e.preventDefault();
+        lastChartGestureScale = Number(e.scale) || 1;
+      }, { passive: false });
+      box.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        const scaleNow = Number(e.scale) || 1;
+        const ratio = scaleNow / (lastChartGestureScale || 1);
+        lastChartGestureScale = scaleNow;
+        if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) < 1e-4) return;
+        const plot = getPlotRect(entry);
+        const xFrac = Number.isFinite(e.clientX) ? (e.clientX - plot.rect.left - plot.left) / plot.width : 0.5;
+        const yFrac = Number.isFinite(e.clientY) ? 1 - (e.clientY - plot.rect.top - plot.top) / plot.height : 0.5;
+        const factor = 1 / ratio;
+        const nextX = computeZoomWindow(state.zoomRange, factor, xFrac);
+        const nextY = computeZoomWindow(entry.yZoomRange, factor, yFrac);
+        scheduleAxisZoom(entry, nextX, nextY);
+      }, { passive: false });
+      box.addEventListener('gestureend', (e) => {
+        e.preventDefault();
+        lastChartGestureScale = 1;
       }, { passive: false });
       box.addEventListener('dblclick', () => {
         if (hasAnyZoom()) resetAllZoom();
@@ -5142,12 +5195,27 @@ function normalizeWheelPixels(delta, deltaMode) {
   return val;
 }
 
+function resolveWheelZoomIntent(e) {
+  const primary = Boolean(e?.ctrlKey || e?.metaKey);
+  const altOnly = Boolean(!primary && e?.altKey);
+  if (!primary && !altOnly) return null;
+  return {
+    zoomX: !e?.shiftKey,
+    zoomY: !(primary && e?.altKey),
+  };
+}
+
 function resolveWheelZoomDelta(e) {
   const dy = normalizeWheelPixels(e?.deltaY, e?.deltaMode);
   const dx = normalizeWheelPixels(e?.deltaX, e?.deltaMode);
-  if (Math.abs(dy) >= Math.abs(dx) && Math.abs(dy) > 0) return dy;
-  if (e?.shiftKey && Math.abs(dx) > 0) return dx;
-  return dy;
+  if (e?.shiftKey && Math.abs(dy) < 0.5 && Math.abs(dx) > 0) return dx;
+  if (Math.abs(dy) >= 0.05) return dy;
+  return 0;
+}
+
+function computeWheelZoomFactor(zoomDelta) {
+  const clamped = Math.max(-36, Math.min(36, Number(zoomDelta) || 0));
+  return Math.exp(clamped * 0.014);
 }
 
 function resolveWheelPanDelta(e) {
@@ -5158,6 +5226,26 @@ function resolveWheelPanDelta(e) {
     dy = 0;
   }
   return { dx, dy };
+}
+
+function resolveChartWheelPan(e, { hasXZoom = false, hasYZoom = false } = {}) {
+  const { dx, dy } = resolveWheelPanDelta(e);
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (e?.shiftKey) {
+    return { dx: hasXZoom && ax > 0.5 ? dx : 0, dy: 0 };
+  }
+  let outX = 0;
+  let outY = 0;
+  if (hasXZoom && hasYZoom) {
+    if (ax > 0.5 && !(ay > ax * 2.5 && ax < 4)) outX = dx;
+    if (ay > 0.5 && !(ax > ay * 2.5 && ay < 4)) outY = dy;
+  } else if (hasXZoom) {
+    if (ax > 0.5 && ax >= ay * 1.25) outX = dx;
+  } else if (hasYZoom) {
+    if (ay > 0.5 && ay >= ax * 1.25) outY = dy;
+  }
+  return { dx: outX, dy: outY };
 }
 
 function openShortcutModal() {

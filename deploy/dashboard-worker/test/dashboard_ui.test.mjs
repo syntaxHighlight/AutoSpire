@@ -1035,6 +1035,67 @@ test("cross-platform shortcut labels adapt to Mac vs Windows/Linux and wheel hel
   assert.deepEqual({ ...ctx.resolveWheelPanDelta({ deltaX: 12, deltaY: -20, deltaMode: 0, shiftKey: false }) }, { dx: 12, dy: -20 });
 });
 
+test("omnidirectional Magic Mouse zoom, tiny deltas, narrow desktop viewports, and axis-dominant chart panning", () => {
+  const ctx = loadUiSandbox();
+
+  // 1. Narrow / split-screen desktop viewport (<= 900px) still mounts both X and Y dataZoom
+  ctx.window.matchMedia = (q) => ({ matches: q === "(max-width: 900px)" });
+  const compactOpt = ctx.makeEChartOption(
+    { id: "core_floors", title: "训练平均楼层", fmt: "num1" },
+    [{ label: "R1", xs: [1, 2, 3], ys: [10, 20, 30], color: "--c-run-0" }],
+    { containerWidth: 720 },
+  );
+  assert.equal(compactOpt.dataZoom.length, 2, "Split-screen narrow viewport must not strip dataZoom");
+  assert.equal(compactOpt.dataZoom[0].id, "dzX");
+  assert.equal(compactOpt.dataZoom[1].id, "dzY_core_floors");
+
+  // 2. Tiny Magic Mouse zoom-in ticks accumulate cleanly from [0, 100] instead of snapping back to null
+  let win = null;
+  for (let i = 0; i < 10; i++) {
+    const f = ctx.computeWheelZoomFactor(-0.5);
+    assert.ok(f < 1 && f > 0.99);
+    win = ctx.computeZoomWindow(win, f, 0.5);
+    assert.ok(win !== null, `Tick ${i} must not snap back to null when zooming in`);
+  }
+  assert.ok(win.end - win.start < 95, `10 tiny zoom-in ticks should noticeably zoom, got span=${win.end - win.start}`);
+  // Zooming back out still snaps cleanly to null
+  assert.equal(ctx.computeZoomWindow({ start: 0.1, end: 99.9 }, 1.01, 0.5), null);
+
+  // 3. Notched wheel clicks clamp consistently while small touch deltas remain smooth
+  assert.equal(ctx.computeWheelZoomFactor(-120), ctx.computeWheelZoomFactor(-48));
+  assert.ok(ctx.computeWheelZoomFactor(-2) < 0.98);
+
+  // 4. Modifier intents: Ctrl / Cmd / Alt-only dual zoom, Shift+mod Y-only, Alt+mod X-only
+  assert.equal(ctx.resolveWheelZoomIntent({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }), null);
+  assert.deepEqual({ ...ctx.resolveWheelZoomIntent({ ctrlKey: true }) }, { zoomX: true, zoomY: true });
+  assert.deepEqual({ ...ctx.resolveWheelZoomIntent({ metaKey: true }) }, { zoomX: true, zoomY: true });
+  assert.deepEqual({ ...ctx.resolveWheelZoomIntent({ altKey: true }) }, { zoomX: true, zoomY: true });
+  assert.deepEqual({ ...ctx.resolveWheelZoomIntent({ metaKey: true, shiftKey: true }) }, { zoomX: false, zoomY: true });
+  assert.deepEqual({ ...ctx.resolveWheelZoomIntent({ metaKey: true, altKey: true }) }, { zoomX: true, zoomY: false });
+
+  // 5. Omnidirectional Magic Mouse with Shift+Cmd does not flip sign to deltaX when deltaY is present
+  assert.equal(ctx.resolveWheelZoomDelta({ deltaX: 15, deltaY: -2, deltaMode: 0, shiftKey: true }), -2);
+  assert.equal(ctx.resolveWheelZoomDelta({ deltaX: 15, deltaY: 0, deltaMode: 0, shiftKey: false }), 0);
+
+  // 6. Chart wheel pan suppresses Magic Mouse cross-axis noise so vertical page scroll is never hijacked
+  assert.deepEqual(
+    { ...ctx.resolveChartWheelPan({ deltaX: 3, deltaY: 40, deltaMode: 0, shiftKey: false }, { hasXZoom: true, hasYZoom: false }) },
+    { dx: 0, dy: 0 },
+  );
+  assert.deepEqual(
+    { ...ctx.resolveChartWheelPan({ deltaX: 25, deltaY: 4, deltaMode: 0, shiftKey: false }, { hasXZoom: true, hasYZoom: false }) },
+    { dx: 25, dy: 0 },
+  );
+  assert.deepEqual(
+    { ...ctx.resolveChartWheelPan({ deltaX: 15, deltaY: 12, deltaMode: 0, shiftKey: false }, { hasXZoom: true, hasYZoom: true }) },
+    { dx: 15, dy: 12 },
+  );
+  assert.deepEqual(
+    { ...ctx.resolveChartWheelPan({ deltaX: 2, deltaY: 30, deltaMode: 0, shiftKey: false }, { hasXZoom: true, hasYZoom: true }) },
+    { dx: 0, dy: 30 },
+  );
+});
+
 test("V4 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, and bootstrap pretrain charts and configs", () => {
   const ctx = loadUiSandbox();
   ctx.applyDashboardConfig(DASHBOARD_CFG);
