@@ -625,6 +625,12 @@ async def train_configured_online(
                         await releasing
                         releasing = None
 
+                async def _commit_after_finalize(
+                    round_idx: int, state: TrainingState, finalized: asyncio.Task[_OnlineBatch],
+                ) -> TrainingState:
+                    batch = await finalized
+                    return await commit(round_idx, state, batch)
+
                 try:
                     await evaluate()
                     last_commit = perf_counter()
@@ -640,17 +646,29 @@ async def train_configured_online(
                             cpu_sampler.sample()
                             await install(training_state, perm_round=round_index)
                             actor_behavior = training_state
-                        # Do not retain the raw trajectory owners until the next capture finishes.
-                        batch = await finalize_capture(await capture_rollouts(round_index, actor_behavior))
-                        await drain_commit()
-                        if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
-                            await drain_releasing()
-                            gc.collect()
-                        if round_index < rounds:
-                            await install(training_state, perm_round=round_index + 1)
-                            actor_behavior = training_state
-                        committing = asyncio.create_task(commit(round_index, training_state, batch))
-                        del batch
+                        # Launch pure-CPU qualification/planning immediately after capture so it overlaps with
+                        # both an in-flight prior Learner update (Learner-bound) and the next capture (Capture-bound).
+                        raw = await capture_rollouts(round_index, actor_behavior)
+                        finalizing = asyncio.create_task(finalize_capture(raw))
+                        del raw
+                        try:
+                            await drain_commit()
+                            if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
+                                await finalizing
+                                await drain_releasing()
+                                gc.collect()
+                            if round_index < rounds:
+                                await install(training_state, perm_round=round_index + 1)
+                                actor_behavior = training_state
+                        except BaseException:
+                            finalizing.cancel()
+                            with suppress(BaseException):
+                                await finalizing
+                            raise
+                        committing = asyncio.create_task(
+                            _commit_after_finalize(round_index, training_state, finalizing),
+                        )
+                        del finalizing
                     await drain_commit()
                     await drain_releasing()
                     await evaluate()
