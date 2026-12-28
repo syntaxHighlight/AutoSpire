@@ -525,8 +525,9 @@ def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
     expected_all_trainings = [
         "base.yaml",
         "rloo-64x4-g4-v4.yaml",
+        "rloo-96x4-g4-v4.yaml",
     ]
-    expected_trainings = ["rloo-64x4-g4-v4.yaml"]
+    expected_trainings = ["rloo-64x4-g4-v4.yaml", "rloo-96x4-g4-v4.yaml"]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("*.yaml")) == sorted(expected_all_trainings)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
