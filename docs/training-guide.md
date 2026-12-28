@@ -15,7 +15,7 @@
 | **Colab G4 V4 精悍主力**（默认在线 RL） | [`scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml) | `[A-H]`（8 层）· `256` · `4` 头 · 统一 3D `StaticMoEBranch` + 共享条件化 `ActionHead`（4 路轻量输出头）+ 3 层单 MLP 双域 4 头 Critic | `256` / `384` / `256` | [`rloo-64x4-g4-v4.yaml`](../configs/training/rloo-64x4-g4-v4.yaml) | `8192` 轮 · 每轮 `256` 局（`64×4`）· `ppoEpochs: 1` | `256` / `131072` | `0.0009`（双环自适应 LR） / `1.0` |
 | **V4 离线软标签预热**（Bootstrap） | [`scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml) | 同上（消费 `autospire-bootstrap-v1` 离线语料，经 Rust 确定性重放热启策略与 4 头 Critic） | `256` / `384` / `256` | `autospire bootstrap` CLI 参数 | 默认 `2` epochs · `batch=4096` / `microbatch=512` | Rust 满核重放 | `0.001`（cosine 退火） / `1.0` |
 
-> **说明**：V4 模型 `scene-l8-d256-v4.yaml`（总参约 **35.1M** / 激活参约 **12.4M**）采用统一 `StaticMoEBranch`（`Shared` 独立整批 GEMM + 角色/场景共享 3D 静态路由，Learner 走 `F.grouped_mm`、Actor CUDA Graph 走 Triton grouped kernel）、共享条件化 `ActionHead` + 4 路轻量线性输出头、单 MLP + 2 路域输出头 Critic、`liger-kernel` 融合 SwiGLU/RMSNorm 与 CUDA BF16 + Pinned Slab + Fail-Fast 单栈；采样期通过异步攒批 Critic 估值直接产出每步 `q1..q4`，彻底取消 `VisibleRound` 与 Phase A。
+> **说明**：V4 模型 `scene-l8-d256-v4.yaml`（不含词表总参约 **35.1M** / 激活参约 **12.4M**；含完整词表约 **36.4M** / **13.7M**）采用统一 `StaticMoEBranch`（`Shared` 独立整批 GEMM + 角色/场景共享 3D 静态路由，Learner 走 `F.grouped_mm`、Actor CUDA Graph 走 Triton grouped kernel）、共享条件化 `ActionHead` + 4 路轻量线性输出头、单 MLP + 2 路域输出头 Critic、`liger-kernel` 融合 SwiGLU/RMSNorm 与 CUDA BF16 + Pinned Slab + Fail-Fast 单栈；采样期通过独立 CUDA 流异步攒批 Critic 估值直接产出每步 `q1..q4`，彻底取消 `VisibleRound` 与 Phase A。
 
 ---
 
@@ -25,7 +25,7 @@
 
 | 任务 | 常用命令 | 说明 |
 | --- | --- | --- |
-| **新训（V4 默认）** | `uv run autospire train R1 --gpu local --model configs/models/scene-l8-d256-v4.yaml --training configs/training/rloo-64x4-g4-v4.yaml` | 启动新在线 RL 实验；拒绝覆盖已有检查点。加 `--debug-validation` 开启逐决策 logP 核对与全量参数有限性校验。 |
+| **新训（V4 默认）** | `uv run autospire train R1 --gpu local --model configs/models/scene-l8-d256-v4.yaml --training configs/training/rloo-64x4-g4-v4.yaml` | 启动新在线 RL 实验；拒绝覆盖已有检查点。支持 `--init-curriculum-ascension {0..10}` 指定初始课程前沿、`--critic-warmup-rounds` 覆盖 Critic 校准预热轮数，加 `--debug-validation` 开启逐决策 logP 核对与全量参数有限性校验。 |
 | **导出离线 Bootstrap 语料** | `uv run autospire export-bootstrap v4-corpus --teacher <ckpt-or-exp> --storage s3://autospire` | 从冻结检查点导出架构无关的 `autospire-bootstrap-v1` 分片（支持 `--character`、`--min-ascension` / `--max-ascension`、`--episodes-per-pair`、`--shard-size`、`--greedy`），默认自动对第 0 分片做 Rust 确定性重放核对并上传至 `s3://.../bootstrap/<name>`。 |
 | **离线软标签预热（Bootstrap）** | `uv run autospire bootstrap v4-bs --dataset v2-r8192-a0a9-12000 --epochs 2 --init-curriculum-ascension 4 --storage s3://autospire` | 默认使用 `scene-l8-d256-v4.yaml`；可重复传入 `--dataset` 合并多个 S3 或本地语料，支持 `--lr`（默认 `0.001`）、`--combat-policy-share`（默认 `0.65`）、`--microbatch-decisions`（默认 `512`）、`--batch-decisions`（默认 `4096`）、`--report-every-shards`（默认 `5`，每 5 分片上报一次窗口指标，`0` 表示仅每 epoch 末上报）、`--init-curriculum-ascension`、`--debug-validation`、`--note` 与 `--dashboard-storage`，产出带 `experimentKind: "bootstrap"` 的 `autospire-checkpoint-v6`。 |
 | **从预热检查点接力 RL** | `uv run autospire train v4-rl --model configs/models/scene-l8-d256-v4.yaml --training configs/training/rloo-64x4-g4-v4.yaml --init-from v4-bs --storage s3://autospire` | 仅只读载入 `--init-from` 的模型权重与继承课程进阶，以全新 RL 优化器从第 0 轮起跑（不可与 `resume` 或已有检查点目录混用）；未显式配置 `criticWarmupRounds` 时 CLI 默认自动启用 `8` 轮 Critic 校准预热（`--critic-warmup-rounds` 可覆盖）。 |
@@ -87,7 +87,7 @@
 | `combatPolicyShare` / `adaptiveEntropy` | `0.65` / `{combatTarget: [0.40, 0.22], betweenCombatTarget: [0.35, 0.20]}` | 战斗与局外策略损失占比，以及分阶段 SAC 风格目标熵对偶控制；目标支持单值或 `[start, min]` 区间（联动 `adaptiveLr` 降温进度平滑收紧）。 |
 | `criticLambda` / `combatLambda` / `combatTerminalMix` | `null` / `null` / `0.15` | 宏观步 TD($\lambda$) 与战斗内 GAE $\lambda$；省略时默认固定 `0.985`，显式设 `null` 时按 `(角色, 进阶)` 严格使用上一轮已提交的单幕非战斗步数与单场战斗步数 EMA 因果自适应计算（范围 `[0.92, 0.995]`）；`combatTerminalMix` 控制战斗内混入无自举终局残差的比例 $\alpha \in [0, 1]$。 |
 | `pureVictory` | `false` | 设为 `true` 切入纯通关终局回报模式（`floor_scale = 0`，仅按最终胜利打分），关闭时使用平稳里程碑权重（A0–A9 `(0.03, 0.07, 0.90)` / A10 `(0.03, 0.07, 0.18, 0.72)`，`floor_scale = 0.02`）。 |
-| `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10`, `roleExplorationFraction: 0.25` / 每 `128` 轮 `256` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶与角色自适应抽样配置。 |
+| `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10`, `promotionWinRate: 0.6`, `roleExplorationFraction: 0.25` / 每 `128` 轮 `256` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶（连续 2 次 256 种子合并胜率 ≥ 60% 且单次 ≥ 55%）与角色自适应抽样配置；评估中触发 `decisionBudget` 步数耗尽计作败局（真正引擎异常或超时仍严格拦截）。 |
 
 ---
 

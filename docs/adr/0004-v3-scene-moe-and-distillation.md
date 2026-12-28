@@ -23,7 +23,7 @@ V2 主力模型（`L8·D384·H6`，活跃参数 ~29.2M / 总参 ~73.5M）在全 
 
 ## 决定
 
-1. **精悍高吞吐 `L8·D256·H4` 架构与三路加性 MoE**（[`configs/models/scene-l8-d256-v3.yaml`](../../configs/models/scene-l8-d256-v3.yaml)）：
+1. **精悍高吞吐 `L8·D256·H4` 架构与三路加性 MoE**（`configs/models/scene-l8-d256-v3.yaml`，已于 V4 退役）：
    - 主干收紧至 `width = 256, heads = 4`（每头 64 维匹配 Triton `BLOCK_D = 64`），8 层 Actor Transformer + 3 层共享主干特权 Critic Transformer（总参 ~38.9M、活跃参 ~13.6M，较 V2 活跃参缩小约 `2.1×`）。
    - 全层 Actor（8 层）与 Critic（3 层）FFN 采用三路加性 MoE：`Shared(256) + Character(384 × 6) + Scene(256 × 4)`（活跃前馈宽 `896`），由引擎确定性路由 4 类场景：`0=combat`（含战内选牌）、`1=card_select`（局外抓牌/删牌/升级/变换/水晶球选牌）、`2=map`、`3=meta`（商店/篝火/事件/非选牌奖励确认）。
    - **4 套同构 `ActionHead`**（`sceneActionHeads: true`）与 4 类场景一一对应，各含独立 `CrossActionAttention`、评分层及按操作数角色独立的 2D 标量投影 `scalar_weight[role]`（解决同一动作上多标量确定性后果的求和塌缩；V2 `sceneActionHeads: false` 保留 1D 标量权重仅作冻结教师只读兼容）；Critic 启用**双域读出头**（`domainReadouts: true`，区分 `combat` / `between_combat`）。

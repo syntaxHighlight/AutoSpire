@@ -91,7 +91,7 @@ V4 在全部 Actor 主干层与 Critic 主干层使用的统一 3D 静态路由�
 架构无关的紧凑离线软标签语料契约，头部记录 `format_version`、`sim_version`、`rng_mode="exact"` 与源检查点溯源，按局保存 `(seed, character, ascension, outcome, cleared_act3_first_boss)` 及每步 `chosen_ordinal`（`uint16`）、`action_counts`（`uint16`）、扁平化教师全合法动作 `log_probs`（`float16`）与 4 头 `q_probs`（`float16[N, 4]`）。消费时由 `autospire bootstrap` 经 Rust 确定性重放生成原生帧并严格校验动作数与序号匹配，用于跨代架构热启策略与 4 头 Critic 后以 `--init-from` 接力在线 RL。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
 
 **采样期异步 Critic 估值**
-V4 在线训练中替代双槽 `VisibleRound` 与 Learner Phase A 的冻结价值计算机制。Actor 采出公开 `action_ordinal` 并立即回传 Rust 推进下一步后，异步将 `context.detach()` 与当前帧特权列攒为 4–8 个 Actor 批，复用 Learner 同款 4 头特权 Critic 一次性算出每步 `q1..q4` 随轨迹回传，保证严格同版本的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；评估（`eval`）与实机观战（`play`）永不启用该路径。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
+V4 在线训练中替代双槽 `VisibleRound` 与 Learner Phase A 的冻结价值计算机制。Actor 采出公开 `action_ordinal` 并立即回传 Rust 推进下一步后，在独立 CUDA 流上异步将 `context.detach()` 与当前帧特权列攒批（默认最多 32 个 Actor 批 / 2048 步，或轮末排空），复用 Learner 同款 4 头特权 Critic 一次性算出每步 `q1..q4` 随轨迹回传，保证严格同版本的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；评估（`eval`）与实机观战（`play`）永不启用该路径。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
 
 **整局信用分配（Route B）**
 同种子组内，局外决策按本局与其他合格局的终局进度差结合 RLOO 控制变量基线分配优势，战斗决策只在同场战斗内递推 GAE（支持 `combatTerminalMix` 混入无自举终局残差）。两者共用一个 4 条件 Boss 头（`q1..q4`）、单 MLP + 2 路域输出头的特权 Critic（由采样期异步 Critic 估值提供冻结预测），参见[训练指南](docs/training-guide.md)、[训练与信用分配决策](docs/adr/0003-rloo-combat-gae-and-privileged-critic.md)与[V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
