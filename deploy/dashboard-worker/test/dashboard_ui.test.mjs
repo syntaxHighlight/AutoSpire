@@ -1298,3 +1298,130 @@ test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab,
   const rlTabIds = ctx.getVisibleTabs().map((t) => t.id);
   assert.deepEqual(rlTabIds, ["overview", "core", "eval", "chars", "opt", "critic", "signal", "sys", "changelog", "model"]);
 });
+
+test("selectRun updates tabs immediately on selection, deduplicates background poll races, and reuses cached series", async () => {
+  const ctx = loadUiSandbox();
+  await new Promise((resolve) => setImmediate(resolve));
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+
+  const bsRun = {
+    id: "bs-1",
+    name: "bs-1",
+    active: false,
+    completed: true,
+    latest_round: 20,
+    round_count: 20,
+    eval_count: 0,
+    updated_at: 100,
+    file_bytes: 500,
+    kpi: { bootstrap_policy_kl: 0.02, bootstrap_critic_bce: 0.25 },
+    config: { learning_rate: 0.0008 },
+    adjustment_count: 1,
+  };
+  const rlRun = {
+    id: "rl-1",
+    name: "rl-1",
+    active: false,
+    completed: false,
+    latest_round: 2240,
+    round_count: 2240,
+    eval_count: 17,
+    updated_at: 200,
+    file_bytes: 900000,
+    kpi: { mean_floors: 39.2, win_rate: 0.41 },
+    latest_eval_by_char: { 铁甲战士: { win_rate: 0.45 } },
+    config: { learning_rate: 0.0006 },
+    adjustment_count: 2,
+  };
+  const bsSeries = {
+    round_steps: [1, 2],
+    round_metrics: { "bootstrap/policy_kl": [0.3, 0.02], "bootstrap/critic_bce": [0.35, 0.25], "sys/update_seconds": [80, 75] },
+    eval_steps: [],
+    eval_metrics: {},
+    train_chars: {},
+    eval_chars: {},
+    adjustments: [{ round: 0, config: { learning_rate: 0.0008 } }],
+  };
+  const rlSeries = {
+    round_steps: [1, 2],
+    round_metrics: {
+      "core/mean_floors": [30, 39.2],
+      "opt/approx_kl": [0.002, 0.003],
+      "critic/value_loss": [0.4, 0.35],
+      "signal/combat_entropy": [0.6, 0.55],
+      "sys/throughput_dec_s": [12000, 12500],
+    },
+    eval_steps: [128],
+    eval_metrics: { "eval/win_rate": [0.42] },
+    train_chars: { floors: { 铁甲战士: [30, 39.2] } },
+    eval_chars: {},
+    adjustments: [],
+    config: { learning_rate: 0.0006 },
+  };
+
+  const tabsEl = ctx.document.getElementById("tabs");
+  const appendedTabs = [];
+  Object.defineProperty(tabsEl, "innerHTML", {
+    get() { return ""; },
+    set() { appendedTabs.length = 0; },
+    configurable: true,
+  });
+  tabsEl.appendChild = (node) => { appendedTabs.push(node); };
+
+  state.runs = [bsRun, rlRun];
+  state.selected = ["bs-1"];
+  state.seriesByRun = { "bs-1": bsSeries };
+  state.seriesCache.set("bs-1", { stamp: ctx.buildRunStamp("bs-1"), maxPts: 1200, data: bsSeries });
+  state.lastSeriesStamp = ctx.buildSeriesStamp();
+  ctx.renderTabs();
+
+  const renderedTabLabels = () => appendedTabs
+    .filter((ch) => typeof ch.onclick === "function")
+    .map((ch) => ch.textContent);
+
+  assert.equal(renderedTabLabels().includes("留出评估"), false);
+
+  // Mock a slow /api/series fetch for rl-1 that resolves only when we trigger resolveRlFetch().
+  let resolveRlFetch = null;
+  let seriesFetchCount = 0;
+  ctx.fetch = (url) => {
+    const u = String(url);
+    if (u.startsWith("/api/runs")) {
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ runs: [bsRun, rlRun] }) });
+    }
+    if (u.startsWith("/api/series")) {
+      seriesFetchCount++;
+      return new Promise((resolve) => {
+        resolveRlFetch = () => resolve({ ok: true, status: 200, json: async () => ({ series: { "rl-1": rlSeries } }) });
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+  };
+
+  // Clicking rl-1 must update #tabs synchronously BEFORE /api/series resolves.
+  ctx.selectRun("rl-1");
+  assert.equal(seriesFetchCount, 1);
+  assert.equal(renderedTabLabels().includes("留出评估"), true, "Tabs must update immediately on selectRun before /api/series finishes");
+  assert.equal(renderedTabLabels().includes("核心指标"), true);
+
+  // A 5s background refreshAll poll during the slow fetch must NOT cancel or duplicate the in-flight request.
+  await ctx.refreshAll({ fromPoll: true });
+  assert.equal(seriesFetchCount, 1, "Background poll must not start a duplicate /api/series fetch for the same in-flight stamp");
+
+  // Completing the original fetch populates rl-1 series and caches it.
+  resolveRlFetch();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(state.seriesByRun["rl-1"], "Original in-flight /api/series response must commit cleanly");
+  assert.equal(state.lastSeriesStamp, ctx.buildSeriesStamp());
+
+  // Switching back to cached bs-1 and then back to cached rl-1 must update tabs immediately with ZERO network fetches.
+  ctx.selectRun("bs-1");
+  assert.equal(seriesFetchCount, 1, "Cached bs-1 switch must not trigger /api/series");
+  assert.equal(renderedTabLabels().includes("留出评估"), false);
+
+  ctx.selectRun("rl-1");
+  assert.equal(seriesFetchCount, 1, "Cached rl-1 switch must not trigger /api/series");
+  assert.equal(renderedTabLabels().includes("留出评估"), true);
+});

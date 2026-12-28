@@ -1757,6 +1757,9 @@ const state = {
   zoomRange: null,
   refreshing: false,
   seriesSeq: 0,
+  seriesCache: new Map(),
+  inflightSeriesStamp: '',
+  seriesAbortCtrl: null,
   lastSeriesStamp: '',
   lastSidebarSig: '',
   lastCfgSig: '',
@@ -2178,30 +2181,55 @@ function readTabFromHash() {
   return TABS.some(t => t.id === id) ? id : null;
 }
 
+function isBootstrapOnlyRunMeta(run) {
+  if (!run) return false;
+  const hasBootstrapKpi = run.kpi?.bootstrap_policy_kl != null || run.kpi?.bootstrap_critic_bce != null;
+  const hasRlKpi = run.kpi?.mean_floors != null || run.kpi?.win_rate != null;
+  const hasEval = Boolean(
+    (run.eval_count && run.eval_count > 0)
+    || (run.latest_eval_by_char && Object.keys(run.latest_eval_by_char).length),
+  );
+  return hasBootstrapKpi && !hasRlKpi && !hasEval;
+}
+
 function getVisibleTabs() {
-  if (!state.selected.length || !state.selected.some(id => state.seriesByRun[id])) {
-    return TABS;
-  }
+  if (!state.selected.length) return TABS;
   const tabsWithCharts = new Set();
   for (const spec of getEffectiveCharts()) {
     if (!spec.tab || tabsWithCharts.has(spec.tab)) continue;
     if (buildChartSeries(spec).length > 0) tabsWithCharts.add(spec.tab);
   }
-  const hasEval = tabsWithCharts.has('eval') || state.selected.some((id) => {
+  let hasEval = tabsWithCharts.has('eval');
+  let hasChangelog = false;
+  for (const id of state.selected) {
     const run = state.runs.find(r => r.id === id);
     const data = state.seriesByRun[id];
-    return Boolean(
+    if (
       (run?.latest_eval_by_char && Object.keys(run.latest_eval_by_char).length)
-      || (Array.isArray(data?.eval_steps) && data.eval_steps.length),
-    );
-  });
-  const hasChangelog = state.selected.some((id) => {
-    const data = state.seriesByRun[id];
-    return Boolean(
+      || (run?.eval_count && run.eval_count > 0)
+      || (Array.isArray(data?.eval_steps) && data.eval_steps.length)
+    ) {
+      hasEval = true;
+    }
+    if (
       (Array.isArray(data?.adjustments) && data.adjustments.length)
-      || (data?.config && Object.keys(data.config).length),
-    );
-  });
+      || (data?.config && Object.keys(data.config).length)
+      || (run?.adjustment_count && run.adjustment_count > 0)
+      || (run?.config && Object.keys(run.config).length)
+    ) {
+      hasChangelog = true;
+    }
+    if (!data) {
+      if (!run) return TABS;
+      if (isBootstrapOnlyRunMeta(run)) {
+        for (const tabId of ['opt', 'critic', 'signal', 'sys']) tabsWithCharts.add(tabId);
+      } else if (run.round_count > 0 || run.kpi?.mean_floors != null || run.kpi?.win_rate != null) {
+        for (const tabId of ['core', 'chars', 'opt', 'critic', 'signal', 'sys']) tabsWithCharts.add(tabId);
+      } else if (!hasEval && !(run.benchmark && Object.keys(run.benchmark).length)) {
+        return TABS;
+      }
+    }
+  }
   const visible = TABS.filter((t) => {
     if (t.id === 'overview' || t.id === 'model') return true;
     if (t.id === 'eval') return hasEval;
@@ -2280,12 +2308,37 @@ function selectRun(runId, { multi = false } = {}) {
     state.selected = [runId];
   }
   if (!state.selected.length && state.runs.length) state.selected = [runId];
-  state.lastSeriesStamp = '';
+  const maxPts = getSeriesMaxPoints();
+  const cached = {};
+  let allCached = true;
+  for (const id of state.selected) {
+    const hit = getCachedSeries(id, maxPts);
+    if (hit) cached[id] = hit;
+    else allCached = false;
+  }
+  state.seriesByRun = cached;
   renderSidebar();
   if (!multi && window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
     document.getElementById('appRoot').classList.remove('drawer-open');
   }
+  if (allCached) {
+    if (state.seriesAbortCtrl) {
+      try { state.seriesAbortCtrl.abort(); } catch (_) {}
+      state.seriesAbortCtrl = null;
+    }
+    state.seriesSeq++;
+    state.inflightSeriesStamp = '';
+    state.lastSeriesStamp = buildSeriesStamp();
+    renderMain();
+    return;
+  }
+  state.lastSeriesStamp = '';
+  renderTabs();
+  renderKpiStrip();
+  renderBenchTable();
+  renderEvalTable();
   fetchSeriesAndRender().catch((err) => {
+    if (err && err.name === 'AbortError') return;
     console.error('Failed to fetch series:', err);
     const statusEl = document.getElementById('statusText');
     if (statusEl) statusEl.textContent = '加载失败';
@@ -4837,26 +4890,98 @@ function renderMain() {
   renderCharts();
 }
 
-async function fetchSeriesAndRender() {
-  if (!state.selected.length) { renderMain(); return; }
-  const seq = ++state.seriesSeq;
-  const q = encodeURIComponent(state.selected.join(','));
-  const maxPts = window.matchMedia('(max-width: 900px)').matches ? 480 : 1200;
-  const res = await fetch(`/api/series?runs=${q}&max_points=${maxPts}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`/api/series HTTP ${res.status}`);
-  const data = await res.json();
-  if (seq !== state.seriesSeq) return;
-  if (!data || typeof data.series !== 'object') throw new Error('Invalid /api/series payload');
-  state.seriesByRun = data.series;
-  renderSidebar();
-  renderMain();
+function getSeriesMaxPoints() {
+  return (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 900px)').matches) ? 480 : 1200;
+}
+
+function buildRunStamp(id) {
+  const r = state.runs.find(item => item.id === id);
+  return r ? `${id}:${r.updated_at ?? ''}:${r.latest_round ?? ''}:${r.file_bytes ?? ''}` : id;
 }
 
 function buildSeriesStamp() {
-  return state.selected.map((id) => {
-    const r = state.runs.find(item => item.id === id);
-    return r ? `${id}:${r.updated_at ?? ''}:${r.latest_round ?? ''}:${r.file_bytes ?? ''}` : id;
-  }).join('|');
+  return state.selected.map(buildRunStamp).join('|');
+}
+
+function getCachedSeries(id, maxPts) {
+  const entry = state.seriesCache.get(id);
+  const stamp = buildRunStamp(id);
+  if (entry && entry.stamp === stamp && entry.maxPts === maxPts) return entry.data;
+  return null;
+}
+
+async function fetchSeriesAndRender({ force = false } = {}) {
+  if (!state.selected.length) {
+    state.seriesByRun = {};
+    state.lastSeriesStamp = '';
+    renderMain();
+    return;
+  }
+  const selectedIds = state.selected.slice();
+  const maxPts = getSeriesMaxPoints();
+  const targetStamp = selectedIds.map(buildRunStamp).join('|');
+  const nextSeries = {};
+  const missingIds = [];
+  for (const id of selectedIds) {
+    const hit = force ? null : getCachedSeries(id, maxPts);
+    if (hit) nextSeries[id] = hit;
+    else missingIds.push(id);
+  }
+  if (!missingIds.length) {
+    if (state.seriesAbortCtrl) {
+      try { state.seriesAbortCtrl.abort(); } catch (_) {}
+      state.seriesAbortCtrl = null;
+    }
+    state.seriesSeq++;
+    state.inflightSeriesStamp = '';
+    state.seriesByRun = nextSeries;
+    state.lastSeriesStamp = targetStamp;
+    renderSidebar();
+    renderMain();
+    return;
+  }
+  if (state.seriesAbortCtrl) {
+    try { state.seriesAbortCtrl.abort(); } catch (_) {}
+    state.seriesAbortCtrl = null;
+  }
+  const seq = ++state.seriesSeq;
+  state.inflightSeriesStamp = targetStamp;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.seriesAbortCtrl = controller;
+  const q = encodeURIComponent(missingIds.join(','));
+  try {
+    const fetchOpts = controller ? { cache: 'no-store', signal: controller.signal } : { cache: 'no-store' };
+    const res = await fetch(`/api/series?runs=${q}&max_points=${maxPts}`, fetchOpts);
+    if (!res.ok) throw new Error(`/api/series HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== state.seriesSeq) return;
+    if (!data || typeof data.series !== 'object') throw new Error('Invalid /api/series payload');
+    for (const id of missingIds) {
+      if (data.series[id]) {
+        state.seriesCache.set(id, { stamp: buildRunStamp(id), maxPts, data: data.series[id] });
+        nextSeries[id] = data.series[id];
+      }
+    }
+    const merged = {};
+    for (const id of state.selected) {
+      if (nextSeries[id]) merged[id] = nextSeries[id];
+      else {
+        const hit = getCachedSeries(id, maxPts);
+        if (hit) merged[id] = hit;
+      }
+    }
+    state.seriesByRun = merged;
+    if (buildSeriesStamp() === targetStamp) {
+      state.lastSeriesStamp = targetStamp;
+    }
+    renderSidebar();
+    renderMain();
+  } finally {
+    if (seq === state.seriesSeq) {
+      state.inflightSeriesStamp = '';
+      if (state.seriesAbortCtrl === controller) state.seriesAbortCtrl = null;
+    }
+  }
 }
 
 async function refreshAll({ fromPoll = false } = {}) {
@@ -4882,10 +5007,15 @@ async function refreshAll({ fromPoll = false } = {}) {
     }
     renderSidebar();
     const stamp = buildSeriesStamp();
-    if (stamp !== state.lastSeriesStamp || state.selected.some(id => !state.seriesByRun[id])) {
-      await fetchSeriesAndRender();
-      state.lastSeriesStamp = stamp;
+    const maxPts = getSeriesMaxPoints();
+    const needsSeries = stamp !== state.lastSeriesStamp
+      || state.selected.some(id => !state.seriesByRun[id] && !getCachedSeries(id, maxPts));
+    if (needsSeries) {
+      if (stamp !== state.inflightSeriesStamp) {
+        await fetchSeriesAndRender();
+      }
     } else {
+      renderTabs();
       renderKpiStrip();
       renderBenchTable();
       renderEvalTable();
@@ -4893,6 +5023,7 @@ async function refreshAll({ fromPoll = false } = {}) {
     const now = new Date();
     document.getElementById('statusText').textContent = now.toTimeString().slice(0, 8);
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
     console.error('Dashboard refresh failed:', err);
     document.getElementById('statusText').textContent = '刷新失败';
   } finally {
