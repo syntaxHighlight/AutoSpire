@@ -329,22 +329,6 @@ class _FusedRMSNorm(torch.autograd.Function):
         return dx, dw.sum(0).to(weight.dtype), None, None
 
 
-def rms_norm(
-    x: torch.Tensor, layer: torch.nn.RMSNorm, *, out_dtype: torch.dtype | None = None,
-) -> torch.Tensor:
-    """Compute RMSNorm in FP32 registers while keeping inputs and outputs in requested dtype."""
-    eps = torch.finfo(torch.float32).eps if layer.eps is None else layer.eps
-    shape = x.shape
-    x_2d = x.contiguous().reshape(-1, shape[-1])
-    weight = layer.weight.contiguous()
-    target_dtype = x.dtype if out_dtype is None else out_dtype
-    if torch.is_grad_enabled() and (x_2d.requires_grad or weight.requires_grad):
-        out = _FusedRMSNorm.apply(x_2d, weight, eps, target_dtype)
-    else:
-        out = _FusedRMSNorm.forward(None, x_2d, weight, eps, target_dtype)
-    return out.reshape(shape)
-
-
 @triton.jit
 def _dual_channel_norm_fwd(
     Disc, Num, DiscW, NumW, NumScale, OutW, Out,

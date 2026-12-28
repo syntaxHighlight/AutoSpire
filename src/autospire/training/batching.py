@@ -4,16 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import ceil
-from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
 from autospire.representation.planning import WORK_COLUMN, Column, RecipeDecisionWork, work_columns
-
-type StageName = Literal["actor", "critic"]
 
 _MIN_OBSERVATION_BYTES = 16 << 20
 
@@ -75,10 +71,6 @@ class OnlineStageModel:
     def weights(self) -> tuple[float, ...]:
         return tuple(float(self.margin * t * p) for t, p in zip(self._theta, self._prior, strict=True))
 
-    def predict_bytes(self, features: Sequence[float]) -> int:
-        u = self._prior * np.asarray(features, dtype=np.float64)
-        return int(ceil(float(np.dot(self._theta, u)) * self.margin))
-
     def observe(self, features: Sequence[float], observed_bytes: int) -> None:
         u = self._prior * np.asarray(features, dtype=np.float64)
         prior_total = float(u.sum())
@@ -111,48 +103,37 @@ class OnlineStageModel:
 
 
 class MemoryCalibrator:
-    """Closed-loop per-stage empirical memory model with allocator-retry pressure brake."""
+    """Closed-loop joint empirical memory model with allocator-retry pressure brake."""
 
-    def __init__(
-        self, actor_prior: Sequence[float], critic_prior: Sequence[float],
-    ) -> None:
+    def __init__(self, prior: Sequence[float]) -> None:
         # Joint batches have a dense, repeatable mix of scene and
         # Critic rows. Let measured peaks displace the cold-start prior faster.
-        self.actor = OnlineStageModel(actor_prior, anchor=0.25, min_margin=1.10)
-        self.critic = OnlineStageModel(critic_prior)
+        self.model = OnlineStageModel(prior, anchor=0.25, min_margin=1.10)
         self.alloc_retries = 0
         self.pressure_events = 0
         self._pressure_cooldown = 0
-        self._sample_ticks: dict[StageName, int] = {"actor": 0, "critic": 0}
+        self._sample_tick = 0
 
-    def should_sample(self, stage: StageName) -> bool:
+    def should_sample(self) -> bool:
         """Sample every batch during warmup or pressure cooldown, then every 8th batch."""
-        model = self.stage(stage)
-        if model.observations < 32 or self._pressure_cooldown > 0:
+        if self.model.observations < 32 or self._pressure_cooldown > 0:
             return True
-        tick = self._sample_ticks[stage] + 1
-        self._sample_ticks[stage] = tick
-        return (tick & 7) == 0
-
-    def stage(self, name: StageName) -> OnlineStageModel:
-        if name == "actor":
-            return self.actor
-        return self.critic
+        self._sample_tick += 1
+        return (self._sample_tick & 7) == 0
 
     def observe(
-        self, stage: StageName, features: Sequence[float], *, base_bytes: int, peak_bytes: int,
+        self, features: Sequence[float], *, base_bytes: int, peak_bytes: int,
         retries_delta: int = 0, total_vram_bytes: int = 0,
         update_weights: bool = True,
     ) -> None:
         if update_weights:
-            self.stage(stage).observe(features, max(0, peak_bytes - base_bytes))
+            self.model.observe(features, max(0, peak_bytes - base_bytes))
         high_water = total_vram_bytes > 0 and peak_bytes > int(total_vram_bytes * 0.90)
         if retries_delta > 0 or high_water:
             self.alloc_retries += max(0, retries_delta)
             self.pressure_events += 1
             self._pressure_cooldown = 8
-            self.actor.brake()
-            self.critic.brake()
+            self.model.brake()
         elif self._pressure_cooldown > 0:
             self._pressure_cooldown -= 1
 
@@ -160,8 +141,7 @@ class MemoryCalibrator:
         return {
             "alloc_retries": self.alloc_retries,
             "pressure_events": self.pressure_events,
-            "actor": self.actor.summary(),
-            "critic": self.critic.summary(),
+            "joint": self.model.summary(),
         }
 
 
@@ -205,11 +185,11 @@ class RecipeTrainingMemory:
         return (w_token, w_record, w_pair)
 
     def make_calibrator(self) -> MemoryCalibrator:
-        return MemoryCalibrator(self.actor_prior() + self.critic_prior(), self.critic_prior())
+        return MemoryCalibrator(self.actor_prior() + self.critic_prior())
 
     def _joint_workspace(self, columns: Column) -> NDArray[np.float64]:
         # Both heads retain activations until the same backward.
-        weights = (self.calibrator.actor.weights() if self.calibrator is not None
+        weights = (self.calibrator.model.weights() if self.calibrator is not None
                    else self.actor_prior() + self.critic_prior())
         return _workspace(weights, joint_feature_columns(columns))
 

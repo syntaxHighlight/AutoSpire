@@ -24,16 +24,6 @@ COLD_POOL_SLOTS = _SCENE_SCHEMA.cold_pool_slots
 COLD_POOL_SECTIONS = _SCENE_SCHEMA.cold_pool_sections
 
 
-def section_ranges(sections: Sequence[tuple[str, int]]) -> dict[str, range]:
-    """Map each published section name to its contiguous native row range."""
-    start = 0
-    ranges: dict[str, range] = {}
-    for name, count in sections:
-        ranges[name] = range(start, start + count)
-        start += count
-    return ranges
-
-
 @dataclass(frozen=True, slots=True)
 class _CompiledSceneEdges:
     """Contiguous scene columns for 1-level folds, typed/directed owner bindings, and cold-pile groups."""

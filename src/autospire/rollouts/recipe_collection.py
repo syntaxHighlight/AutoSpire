@@ -52,21 +52,18 @@ if TYPE_CHECKING:
 __all__ = [
     "CollectionError",
     "EvaluationRun",
-    "PolicyResourceError",
     "PreparedRoot",
     "RecipeCollector",
     "RecipeEpisode",
     "RecipeEvaluation",
     "RecipeGroupResult",
     "RecipeRoundResult",
-    "RecipeSample",
     "SinglePlan",
     "collect_recipe_diagnostic",
     "materialize_completed_slot",
     "recipe_vocabulary",
 ]
 
-type RecipeSample = tuple[int, float] | tuple[int, float, PreparedRecipeDecision]
 type PreparedRoot = tuple[PreparedRecipeDecision, float]
 
 
@@ -92,10 +89,6 @@ class RecipeEvaluation:
 
 class CollectionError(ValueError):
     """Collection inputs or native boundaries cannot satisfy the rollout contract."""
-
-
-class PolicyResourceError(RuntimeError):
-    """The policy cannot continue collection within its resource budget."""
 
 
 def _identifier() -> str:

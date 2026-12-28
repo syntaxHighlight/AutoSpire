@@ -193,14 +193,10 @@ class CheckpointStore:
         training: JSONObject,
         *,
         sync_training: bool = False,
-        archive_every_rounds: int = 0,
     ) -> None:
-        if archive_every_rounds < 0:
-            raise ValueError("archive_every_rounds must be >= 0")
         require_distinct(store, experiment)
         self.directory = store
         self.training = training
-        self.archive_every_rounds = archive_every_rounds
         self._sync_training = sync_training
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
@@ -297,16 +293,12 @@ class S3CheckpointStore:
         *,
         restored: CheckpointMetadata | None = None,
         sync_training: bool = False,
-        archive_every_rounds: int = 512,
     ) -> None:
-        if archive_every_rounds < 0:
-            raise ValueError("archive_every_rounds must be >= 0")
         self.backend = backend
         self.experiment = experiment
         self.prefix = _remote_checkpoint_prefix(experiment)
         self.directory = backend.target(self.prefix)
         self.training = training
-        self.archive_every_rounds = archive_every_rounds
         self._published = restored
         self._sync_training = sync_training
         self._archived_cache: dict[int, bool] = (

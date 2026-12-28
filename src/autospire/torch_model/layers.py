@@ -209,10 +209,6 @@ def pad_tokens(tokens: torch.Tensor, length: int) -> torch.Tensor:
     return tokens if missing == 0 else F.pad(tokens, (0, 0, 0, missing))
 
 
-def _swiglu(projected: torch.Tensor) -> torch.Tensor:
-    return liger_swiglu(projected)
-
-
 class PackedMultiHeadAttention(nn.Module):
     """One QKV projection with three independent square Muon matrices and per-head QK-Norm."""
 

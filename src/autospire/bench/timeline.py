@@ -42,7 +42,7 @@ def timeline() -> Generator[list[dict[str, Any]]]:
     def _succeeded_batch(name: str, result: Any) -> bool:
         return name == "sample" or (name == "graph_launch" and result is not None)
 
-    def wrap(fn: Callable[..., Any], name: str, *, pass_mark: bool = False) -> Callable[..., Any]:
+    def wrap(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
         @wraps(fn)
         def timed(*args: Any, **kwargs: Any) -> Any:
             nonlocal deadline, samples, updating
@@ -97,8 +97,6 @@ def timeline() -> Generator[list[dict[str, Any]]]:
                 rows.append(row)
                 start = end
 
-            if pass_mark:
-                kwargs["mark"] = mark
             result = fn(*args, **kwargs)
             if is_batch_attempt and _succeeded_batch(name, result):
                 samples += 1
@@ -113,14 +111,14 @@ def timeline() -> Generator[list[dict[str, Any]]]:
         return timed
 
     with ExitStack() as stack:
-        for source, method, label, pass_mark in (
-            (NativeRollout, "take_batch", "receive", False),
-            (NativeRollout, "submit_batch", "submit", False),
-            (ActorGraphs, "launch_native", "graph_launch", False),
-            (RecipeActor, "_sample_native_eager", "sample", False),
-            (online, "train_rloo", "update", False),
+        for source, method, label in (
+            (NativeRollout, "take_batch", "receive"),
+            (NativeRollout, "submit_batch", "submit"),
+            (ActorGraphs, "launch_native", "graph_launch"),
+            (RecipeActor, "_sample_native_eager", "sample"),
+            (online, "train_rloo", "update"),
         ):
-            stack.enter_context(patch.object(source, method, wrap(getattr(source, method), label, pass_mark=pass_mark)))
+            stack.enter_context(patch.object(source, method, wrap(getattr(source, method), label)))
         yield rows
     if anchor is not None:
         torch.cuda.synchronize(device)

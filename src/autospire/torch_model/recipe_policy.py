@@ -44,11 +44,7 @@ from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
-    CrossActionAttention,
     RecipePolicyDecision,
-    RootSampling,
-    _embedding_rows,
-    _root_segment_log_softmax,
     draw_key,
     score_packed_actions,
     uniform_from_key,
@@ -57,7 +53,6 @@ from .critic import (
     CriticHead,
     PreparedCriticInputs,
     _CriticPlan,
-    _ScaleGrad,
     bind_critic_inputs,
     critic_from_prepared,
     critic_plan_slab_columns,
@@ -80,15 +75,6 @@ __all__ = [
     "forced_recipe_action",
     "uniform_from_key",
 ]
-
-# Re-exported internal symbols used by tests and diagnostics.
-_REEXPORTS = (
-    _ScaleGrad,
-    _embedding_rows,
-    _root_segment_log_softmax,
-    CrossActionAttention,
-    RootSampling,
-)
 
 type _StepMetadata = tuple[RecipeStep, bool]
 

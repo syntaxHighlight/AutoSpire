@@ -144,9 +144,6 @@ def round_directory(checkpoints_directory: Path, completed_rounds: int) -> Path:
     return checkpoints_directory / f"round-{completed_rounds}"
 
 
-_round_directory = round_directory
-
-
 def _open_regular(path: Path) -> BinaryIO:
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -571,7 +568,7 @@ def save_checkpoint(
     training_configuration: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     if not isinstance(model_configuration, dict) or not isinstance(vocabulary, dict):
         raise CheckpointError("Checkpoint model configuration and vocabulary must be objects")
     if not isinstance(optimizer_configuration, dict):
@@ -643,7 +640,7 @@ def save_checkpoint(
 
 def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:
     """Read and validate the manifest without opening PyTorch or the tensor files."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     try:
         mode = directory.lstat().st_mode
     except FileNotFoundError as error:
@@ -670,7 +667,7 @@ def classify_checkpoint_archive(
     checkpoints_directory: Path, completed_rounds: int,
 ) -> tuple[ArchiveStatus, str | None, int | None]:
     """Classify local round archive eligibility independently of file completeness."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     try:
         dir_mode = directory.lstat().st_mode
     except FileNotFoundError:
@@ -711,7 +708,7 @@ def inspect_checkpoint_round(
     checkpoints_directory: Path, completed_rounds: int, *, require_optimizer: bool = True,
 ) -> CheckpointInspection:
     """Classify one round directory into complete, incomplete, corrupt, or read_error."""
-    directory = _round_directory(checkpoints_directory, completed_rounds)
+    directory = round_directory(checkpoints_directory, completed_rounds)
     required_files = _REQUIRED_FILES if require_optimizer else _READONLY_FILES
     try:
         dir_mode = directory.lstat().st_mode
@@ -922,7 +919,7 @@ def prune_checkpoints(
             continue
         removable.append(round_index)
     for round_index in removable:
-        shutil.rmtree(_round_directory(parent, round_index))
+        shutil.rmtree(round_directory(parent, round_index))
     if removable:
         _sync_directory(parent)
 

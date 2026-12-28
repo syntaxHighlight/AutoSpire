@@ -888,7 +888,7 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("winner", [0, 31, 63])
 def test_root_normalization_retains_small_probabilities_and_gradients(winner: int) -> None:
-    from autospire.torch_model.recipe_policy import _root_segment_log_softmax
+    from autospire.torch_model.action_head import _root_segment_log_softmax
 
     dominant = [-8.35] * 64
     dominant[winner] = 8.35
@@ -905,7 +905,7 @@ def test_root_normalization_retains_small_probabilities_and_gradients(winner: in
 
 @pytest.mark.parametrize(("score", "key"), [(8.35, 91199), (8.35, 1110686), (9.0, 1009366)])
 def test_root_sampling_can_reach_small_tail_actions(score: float, key: int) -> None:
-    from autospire.torch_model.recipe_policy import _root_segment_log_softmax, uniform_from_key
+    from autospire.torch_model.action_head import _root_segment_log_softmax, uniform_from_key
 
     scores = torch.tensor([score] + [-score] * 63)
     log_probs = _root_segment_log_softmax(scores, torch.zeros(64, dtype=torch.long), 1)
@@ -1463,7 +1463,7 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
 
 
 def test_cross_action_attention_compares_candidates_and_matches_static_path() -> None:
-    from autospire.torch_model.recipe_policy import CrossActionAttention
+    from autospire.torch_model.action_head import CrossActionAttention
 
     torch.manual_seed(1006)
     attn = CrossActionAttention(width=16, heads=4)
@@ -1496,7 +1496,7 @@ def test_cross_action_attention_packed_matches_reference_forward_and_backward(de
         pytest.skip("CUDA unavailable")
     import torch.nn.functional as F
 
-    from autospire.torch_model.recipe_policy import CrossActionAttention
+    from autospire.torch_model.action_head import CrossActionAttention
     from kernels.torch_scene_attention import _segmented_sdpa
 
     device = torch.device(device_type)

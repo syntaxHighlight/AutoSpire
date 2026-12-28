@@ -640,7 +640,7 @@ def test_dashboard_imports_without_ruamel() -> None:
 def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     from autospire.storage import StorageError
     from autospire.training.dashboard import RunStore, dispatch_get
-    from autospire.training.dashboard_publish import DashboardPublisher, publish_model_preview_from_remote
+    from autospire.training.dashboard_publish import DashboardPublisher
     from autospire.training.run_metrics import RunCache, _downsample_indices
 
     # 1. _downsample_indices with max_points == 2 must not ZeroDivisionError
@@ -667,31 +667,7 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     assert status == HTTPStatus.OK
     assert body == b'{"modules":[]}'
 
-    # 4. publish_model_preview_from_remote uses list_prefixes
-    uploaded: dict[str, bytes] = {}
-
-    class _FakeBackend:
-        def read_bytes_optional(self, key: str) -> bytes | None:
-            if key == "experiments/E1/checkpoints/model.json":
-                return json.dumps({
-                    "width": 64, "heads": 2, "sceneLayers": "A",
-                    "critic": {"layers": 1},
-                }).encode("utf-8")
-            if key == "experiments/E1/checkpoints/round-12/checkpoint.json":
-                return json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}).encode("utf-8")
-            return None
-
-        def list_prefixes(self, prefix: str) -> list[str]:
-            assert prefix == "experiments/E1/checkpoints"
-            return ["round-4", "round-12"]
-
-        def upload_bytes(self, data: bytes, key: str) -> None:
-            uploaded[key] = data
-
-    assert publish_model_preview_from_remote(_FakeBackend(), "E1") is True  # ty: ignore[invalid-argument-type]
-    assert "dashboard/models/E1.json" in uploaded
-
-    # 5. DashboardPublisher.close() fallback catches StorageError when thread was never started
+    # 4. DashboardPublisher.close() fallback catches StorageError when thread was never started
     class _FailingBackend:
         def target(self, rel: str) -> str:
             return f"s3://bucket/{rel}"

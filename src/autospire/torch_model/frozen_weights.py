@@ -51,12 +51,11 @@ class ComputeBuffer:
         source: torch.Tensor,
         dtype: torch.dtype,
         *,
-        force: bool = False,
         active: bool = True,
         training: bool = False,
         check_versions: bool = False,
     ) -> None:
-        if not force and dtype == source.dtype:
+        if dtype == source.dtype:
             self.active = False
             self.training_active = False
             return
@@ -76,11 +75,6 @@ class ComputeBuffer:
         self.version = ver
         self.active = active
         self.training_active = training
-
-    def set_active(self, active: bool) -> None:
-        if active and self.tensor is None:
-            raise RuntimeError("Cannot activate an unpublished ComputeBuffer")
-        self.active = active
 
     def clear(self, *, release: bool = False) -> None:
         self.active = False
@@ -159,9 +153,6 @@ class FrozenLinear(nn.Linear):
         self._weight_buf.publish(
             self.weight, dtype, active=False, training=True, check_versions=check_versions,
         )
-
-    def set_compute_active(self, active: bool) -> None:
-        self._weight_buf.set_active(active)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
         self._weight_buf.clear(release=release)

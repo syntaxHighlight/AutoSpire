@@ -112,22 +112,6 @@ impl View {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub struct Column {
-    data: *const u8,
-    bytes: usize,
-}
-
-impl Column {
-    fn from<T>(values: &[T]) -> Self {
-        Self {
-            data: values.as_ptr().cast(),
-            bytes: std::mem::size_of_val(values),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
 pub struct View {
     pub(crate) owner: *const Published,
     pub(crate) act: u32,
@@ -138,7 +122,6 @@ pub struct View {
     pub(crate) cleared_act3_first_boss: bool,
     pub(crate) advance_ns: u64,
     pub(crate) encode_ns: u64,
-    pub(crate) columns: [Column; 8],
     pub(crate) native_steps: u64,
     pub(crate) forced_steps: u64,
     pub(crate) floors: [u32; 3],
@@ -249,16 +232,6 @@ impl<'a> Settlement<'a> {
         engine: &NativeTrainingEngine,
         scene_policy: Arc<super::scene::ScenePolicy>,
     ) -> View {
-        let columns = [
-            Column::from(&frame.rows.offsets),
-            Column::from(&frame.rows.indices),
-            Column::from(&frame.rows.weights),
-            Column::from(&frame.sections),
-            Column::from(&frame.edges),
-            Column::from(&frame.operations),
-            Column::from(&frame.operands),
-            Column::from(&frame.critic),
-        ];
         let (act, floor, outcome, in_combat, scene_kind, cleared_act3_first_boss, player_hp_fraction) = (
             frame.act,
             frame.floor,
@@ -285,7 +258,6 @@ impl<'a> Settlement<'a> {
             in_combat,
             scene_kind,
             cleared_act3_first_boss,
-            columns,
             advance_ns: self.advance.as_nanos() as u64,
             encode_ns: (self.started.elapsed() - self.advance).as_nanos() as u64,
             native_steps: self.native_steps,

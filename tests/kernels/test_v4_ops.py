@@ -15,7 +15,6 @@ from kernels.v4_ops import (
     fused_residual_norm_add2,
     grouped_moe_ffn,
     liger_rms_norm,
-    liger_silu_mul,
     liger_swiglu,
 )
 
@@ -323,7 +322,7 @@ def test_liger_rms_norm_dispatch_and_validation(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.parametrize("shape", [(0, 32), (9, 32), (2, 5, 48)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
-def test_liger_swiglu_and_silu_mul_match_reference(
+def test_liger_swiglu_matches_reference(
     shape: tuple[int, ...], dtype: torch.dtype, device: str,
 ) -> None:
     torch.manual_seed(404)
@@ -342,23 +341,10 @@ def test_liger_swiglu_and_silu_mul_match_reference(
     (g_act,) = torch.autograd.grad(y_act, (proj_act,), grad_out)
     torch.testing.assert_close(g_act, g_ref, atol=atol, rtol=rtol)
 
-    g_sep = gate_r.detach().contiguous().requires_grad_()
-    u_sep = up_r.detach().contiguous().requires_grad_()
-    y_sep = liger_silu_mul(g_sep, u_sep)
-    torch.testing.assert_close(y_sep, y_ref, atol=atol, rtol=rtol)
-    dg_sep, du_sep = torch.autograd.grad(y_sep, (g_sep, u_sep), grad_out)
-    dg_ref, du_ref = g_ref.chunk(2, dim=-1)
-    torch.testing.assert_close(dg_sep, dg_ref, atol=atol, rtol=rtol)
-    torch.testing.assert_close(du_sep, du_ref, atol=atol, rtol=rtol)
-
 
 def test_liger_swiglu_validation() -> None:
     with pytest.raises(ValueError, match="even trailing dimension"):
         liger_swiglu(torch.zeros((4, 15)))
-    with pytest.raises(ValueError, match="matching shapes"):
-        liger_silu_mul(torch.zeros((4, 8)), torch.zeros((4, 16)))
-    with pytest.raises(ValueError, match="matching device/dtype"):
-        liger_silu_mul(torch.zeros((4, 8), dtype=torch.float32), torch.zeros((4, 8), dtype=torch.bfloat16))
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])

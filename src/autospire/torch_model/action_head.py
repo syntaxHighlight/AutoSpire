@@ -120,12 +120,6 @@ def _apply_logit_softcap(scores: torch.Tensor, cap: float | None) -> torch.Tenso
     return scores if cap is None else cap * torch.tanh(scores / cap)
 
 
-def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
-    probs = torch.exp(log_probs)
-    zero = torch.zeros((), dtype=log_probs.dtype, device=log_probs.device)
-    return -torch.sum(torch.where(probs > 0, probs * log_probs, zero))
-
-
 def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
     # Dense role and control tables have no padding or frequency scaling.
     return table.weight.index_select(0, rows) if rows.is_cuda else table(rows)
@@ -253,18 +247,6 @@ def operand_values(
         sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
         * position_weight.float()
     )
-
-
-def operand_tokens(
-    kind: str, roles: torch.Tensor, indices: torch.Tensor, max_operand: int, *,
-    role_embeddings: nn.Embedding, width: int, scalar_weight: torch.Tensor, position_weight: torch.Tensor,
-    source: torch.Tensor | None = None,
-) -> torch.Tensor:
-    values = operand_values(
-        kind, indices, max_operand, width=width,
-        scalar_weight=scalar_weight, position_weight=position_weight, source=source, roles=roles,
-    )
-    return _embedding_rows(role_embeddings, roles).float() + values
 
 
 def encode_action_routes(

@@ -59,9 +59,12 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
         (view.floors, view.bosses, view.battles),
         ([1, 0, 0], [0; 3], 1)
     );
-    assert_eq!(view.columns.len(), 8);
-    assert_eq!(view.columns[5].bytes, 8);
-    unsafe { training_drop_frame(&mut view) }
+    unsafe {
+        let frame = &(*view.owner).frame;
+        assert_eq!(frame.operations.len(), 2);
+        assert_eq!(std::mem::size_of_val(frame.operations.as_slice()), 8);
+        training_drop_frame(&mut view);
+    }
 }
 
 #[test]

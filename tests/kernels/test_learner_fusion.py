@@ -80,7 +80,8 @@ def test_long_policy_norm_weight_gradient_against_fp64_sum(dtype: torch.dtype) -
 @pytest.mark.parametrize("width", [67, 256, 384, 512, 1024])
 @pytest.mark.parametrize("rows", [0, 3, 4099])
 def test_cuda_rms_norm_and_residual_norm_match_reference(dtype: torch.dtype, width: int, rows: int) -> None:
-    from kernels._triton_learner import residual_norm, rms_norm
+    from kernels._triton_learner import residual_norm
+    from kernels.v4_ops import _triton_rms_norm_weight
 
     torch.manual_seed(20261225)
     layer = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
@@ -89,7 +90,7 @@ def test_cuda_rms_norm_and_residual_norm_match_reference(dtype: torch.dtype, wid
     x = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
     branch = torch.randn((rows, width), device="cuda", dtype=dtype, requires_grad=True)
 
-    out = rms_norm(x, layer)
+    out = _triton_rms_norm_weight(x, layer.weight, 1e-5, dtype)
     x_ref = x.detach().clone().requires_grad_(True)
     w_ref = layer.weight.detach().clone().requires_grad_(True)
     out_ref = (x_ref.float() * torch.rsqrt(x_ref.float().square().mean(-1, keepdim=True) + 1e-5) * w_ref.float()).to(dtype)

@@ -648,8 +648,9 @@ class ActorGraphs:
             context_ready: torch.cuda.Event | None = None
             if capture_rows > 0:
                 context = visible[:capture_rows].detach().clone()
-                context_ready = torch.cuda.Event()
-                context_ready.record()
+                if visible.is_cuda:
+                    context_ready = torch.cuda.Event()
+                    context_ready.record()
         except BaseException:
             self._release_host(host)
             raise

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from math import ceil
 from random import Random
 
 import numpy as np
@@ -18,58 +19,61 @@ from autospire.training.critic_credit import milestone_value_weights
 _DEFAULT_WEIGHTS = milestone_value_weights()
 
 
+def _predict_bytes(model: OnlineStageModel, features: Sequence[float]) -> int:
+    return int(ceil(sum(w * f for w, f in zip(model.weights(), features, strict=True))))
+
+
 def test_online_stage_model_converges_and_clamps_under_collinearity() -> None:
     # Overestimation (0.65x of prior): converges down safely while preserving >= 1.12x margin.
     model = OnlineStageModel((100_000.0, 50_000.0))
     features = (2000.0, 2000.0)  # prior_total = 300 MiB (perfectly collinear across batches)
     true_bytes = int(300_000_000 * 0.65)
-    initial = model.predict_bytes(features)
+    initial = _predict_bytes(model, features)
     for _ in range(15):
         model.observe(features, true_bytes)
     assert model.observations == 15
-    assert model.predict_bytes(features) < initial
-    assert model.predict_bytes(features) >= int(true_bytes * 1.10)
+    assert _predict_bytes(model, features) < initial
+    assert _predict_bytes(model, features) >= int(true_bytes * 1.10)
     assert all(0.25 <= v <= 3.0 for v in model._theta)
 
     # Underestimation (1.5x of prior): margin jumps immediately on first spike, then theta adapts.
     under = OnlineStageModel((100_000.0, 50_000.0))
     spike = int(300_000_000 * 1.50)
     under.observe(features, spike)
-    assert under.predict_bytes(features) >= spike
+    assert _predict_bytes(under, features) >= spike
     for _ in range(12):
         under.observe(features, spike)
-    assert under.predict_bytes(features) >= int(spike * 1.10)
+    assert _predict_bytes(under, features) >= int(spike * 1.10)
     assert all(0.25 <= v <= 3.0 for v in under._theta)
 
 
 def test_memory_calibrator_brakes_on_alloc_retries_and_high_vram_water() -> None:
-    cal = MemoryCalibrator((100_000.0, 50_000.0, 0.0), (80_000.0, 10_000.0, 0.0))
-    base_margins = (cal.actor.margin, cal.critic.margin)
-    cal.observe("actor", (1000.0, 1000.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, retries_delta=1)
+    cal = MemoryCalibrator((100_000.0, 50_000.0, 0.0))
+    base_margin = cal.model.margin
+    cal.observe((1000.0, 1000.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, retries_delta=1)
     assert cal.alloc_retries == 1 and cal.pressure_events == 1
-    assert cal.actor.margin > base_margins[0]
-    assert cal.critic.margin > base_margins[1]
+    assert cal.model.margin > base_margin
 
     # High VRAM watermark (> 90% total VRAM) also triggers global pressure brake even with 0 retries.
-    before = cal.critic.margin
+    before = cal.model.margin
     cal.observe(
-        "critic", (1000.0, 100.0, 0.0),
+        (1000.0, 100.0, 0.0),
         base_bytes=100 << 20, peak_bytes=95 << 20, retries_delta=0, total_vram_bytes=100 << 20,
     )
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
-    assert cal.critic.margin > before
+    assert cal.model.margin > before
 
     # Active peak below 90% total VRAM does not trigger the pressure brake;
     # 8 clean observations recover the cooldown triggered by >90% VRAM watermark.
-    before_clean = cal.actor.margin
+    before_clean = cal.model.margin
     for _ in range(8):
         cal.observe(
-            "actor", (1000.0, 1000.0, 0.0),
+            (1000.0, 1000.0, 0.0),
             base_bytes=40 << 20, peak_bytes=70 << 20, retries_delta=0,
             total_vram_bytes=100 << 20,
         )
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
-    assert cal.actor.margin <= before_clean
+    assert cal.model.margin <= before_clean
     assert cal._pressure_cooldown == 0
 
 
@@ -83,12 +87,12 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
     calibrated = replace(memory, calibrator=cal)
     # Warm up past the 32-observation threshold so normal sampling drops to every 8th batch.
     # Features must exceed the 16 MiB minimum observation signal to register.
-    actor_features = (5000.0, 0.0, 0.0, 5000.0, 100.0, 0.0)
-    prior_bytes = cal.actor.predict_bytes(actor_features)
+    joint_features = (5000.0, 0.0, 0.0, 5000.0, 100.0, 0.0)
+    prior_bytes = _predict_bytes(cal.model, joint_features)
     for _ in range(32):
-        cal.observe("actor", actor_features, base_bytes=0, peak_bytes=prior_bytes)
-    assert cal.actor.observations == 32
-    assert [cal.should_sample("actor") for _ in range(8)] == [False] * 7 + [True]
+        cal.observe(joint_features, base_bytes=0, peak_bytes=prior_bytes)
+    assert cal.model.observations == 32
+    assert [cal.should_sample() for _ in range(8)] == [False] * 7 + [True]
 
     seq = tuple(
         RecipeDecisionWork(
@@ -102,13 +106,13 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
     tight_budget = whole[0].peak_bytes
 
     # Trigger an allocator-retry pressure event: margin backs off and cooldown lasts 8 clean batches.
-    margin_before = cal.actor.margin
+    margin_before = cal.model.margin
     cal.observe(
-        "actor", actor_features, base_bytes=0, peak_bytes=prior_bytes,
+        joint_features, base_bytes=0, peak_bytes=prior_bytes,
         retries_delta=1, update_weights=False,
     )
     assert cal.alloc_retries == 1 and cal.pressure_events == 1
-    assert cal.actor.margin > margin_before
+    assert cal.model.margin > margin_before
     # Under the same budget, backed-off margins must split the batch more tightly.
     after_backoff = calibrated.plan_scenes(seq, resident_bytes=0, budget_bytes=tight_budget)
     assert after_backoff is not None and len(after_backoff) > 1
@@ -117,13 +121,13 @@ def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
 
     # Cooldown forces sampling on every batch for 8 clean observations, then returns to 1-in-8.
     for _ in range(8):
-        assert cal.should_sample("actor") is True
+        assert cal.should_sample() is True
         cal.observe(
-            "actor", actor_features, base_bytes=0, peak_bytes=prior_bytes,
+            joint_features, base_bytes=0, peak_bytes=prior_bytes,
             retries_delta=0, update_weights=False,
         )
     assert cal._pressure_cooldown == 0
-    assert [cal.should_sample("actor") for _ in range(8)] == [False] * 7 + [True]
+    assert [cal.should_sample() for _ in range(8)] == [False] * 7 + [True]
 
 
 def test_scene_planners_respect_monotonicity_and_triton_scaling() -> None:
@@ -374,7 +378,7 @@ def test_candidate_scoring_changes_joint_peak_and_cuts() -> None:
     calibrated = plan(64, estimate=replace(memory, calibrator=calibrator))
     joint, = calibrated.shared_batches
     assert joint.features[2] == 2 * 64 * 32 * memory.width
-    assert joint.peak_bytes == calibrator.actor.predict_bytes(joint.features)
+    assert joint.peak_bytes == _predict_bytes(calibrator.model, joint.features)
 
 
 def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,11 +498,11 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
 
 
 def test_joint_calibration_uses_measured_peak_with_safety_margin() -> None:
-    cal = MemoryCalibrator((100_000., 50_000., 0.), (10.,))
+    cal = MemoryCalibrator((100_000., 50_000., 0.))
     features = (2000., 2000., 0.)
     for _ in range(64):
-        cal.observe("actor", features, base_bytes=0, peak_bytes=195_000_000)
-    assert 1.10 <= cal.actor.predict_bytes(features) / 195_000_000 < 1.14
+        cal.observe(features, base_bytes=0, peak_bytes=195_000_000)
+    assert 1.10 <= _predict_bytes(cal.model, features) / 195_000_000 < 1.14
 
 
 def test_plan_recipe_update_splits_single_huge_group_only_for_prefetch_overlap() -> None:

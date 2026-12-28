@@ -210,12 +210,3 @@ def pack(
         integers = (indices, offsets, *integers)
         floats = (*floats, values)
     return Slab(ColumnTransfer(integers, floats, slab=host), packed_recipes)
-
-
-def upload_indices(
-    integers: Sequence[NDArray[np.integer] | Sequence[int]], device: torch.device,
-) -> tuple[torch.Tensor, ...]:
-    slab = pack(device, integers)
-    assert slab is not None
-    uploaded = slab.transfer.bind(device)
-    return tuple(uploaded[col] for col in integers)

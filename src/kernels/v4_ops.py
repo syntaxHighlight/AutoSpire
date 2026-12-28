@@ -23,16 +23,6 @@ def _load_liger_rms_norm() -> type[torch.autograd.Function] | None:
     return fn if isinstance(fn, type) and issubclass(fn, torch.autograd.Function) else None
 
 
-@lru_cache(maxsize=1)
-def _load_liger_silu_mul() -> type[torch.autograd.Function] | None:
-    try:
-        mod = importlib.import_module("liger_kernel.ops.swiglu")
-    except ImportError:
-        return None
-    fn = getattr(mod, "LigerSiLUMulFunction", None)
-    return fn if isinstance(fn, type) and issubclass(fn, torch.autograd.Function) else None
-
-
 def _triton_rms_norm_weight(
     x: torch.Tensor,
     weight: torch.Tensor,
@@ -96,26 +86,6 @@ def liger_rms_norm(
     return F.rms_norm(x.float(), (width,), weight.float(), resolved_eps).to(target_dtype)
 
 
-def liger_silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
-    """Elementwise ``silu(gate) * up`` using Liger on CUDA when inputs are already separate."""
-    if gate.shape != up.shape:
-        raise ValueError(f"liger_silu_mul requires matching shapes, got {tuple(gate.shape)} and {tuple(up.shape)}")
-    if gate.device != up.device or gate.dtype != up.dtype:
-        raise ValueError(
-            f"liger_silu_mul requires matching device/dtype, got ({gate.device}, {gate.dtype}) "
-            f"and ({up.device}, {up.dtype})",
-        )
-    if gate.numel() == 0:
-        return F.silu(gate) * up
-    if gate.is_cuda and use_scene_kernels(gate.device):
-        liger_fn = _load_liger_silu_mul()
-        if liger_fn is not None:
-            out = liger_fn.apply(gate, up)
-            assert isinstance(out, torch.Tensor)
-            return out
-    return F.silu(gate) * up
-
-
 def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
     """SwiGLU over a fused ``[..., 2 * H]`` gate/up projection.
 
@@ -126,8 +96,7 @@ def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
     ``SplitBackward`` concatenation copy in backward (+4x ``[M, H]`` traffic on a memory-bound op).
     On CUDA BF16 we therefore dispatch directly to ``kernels._triton_cuda.swiglu``, which reads
     and writes both halves of the packed ``[M, 2H]`` tensor in a single pass with zero extra
-    copies and full CUDA Graph compatibility. Callers holding separate contiguous ``(gate, up)``
-    tensors can use ``liger_silu_mul`` to invoke ``LigerSiLUMulFunction`` directly.
+    copies and full CUDA Graph compatibility.
     """
     if projected.ndim < 1 or projected.shape[-1] % 2 != 0:
         raise ValueError(f"liger_swiglu expects even trailing dimension, got {tuple(projected.shape)}")

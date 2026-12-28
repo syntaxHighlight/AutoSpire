@@ -14,14 +14,14 @@ def test_memory_calibrator_adapts_weights_and_brakes_on_alloc_retries() -> None:
     # Simulate true CUDA allocations running at 65% of the analytical prior.
     features = (50_000.0, 0.0, 100 * s.root_score_bytes, 0.0, 0.0, 0.0)
     for _ in range(8):
-        cal.observe("actor", features, base_bytes=0, peak_bytes=int(prior_ws * 0.65))
+        cal.observe(features, base_bytes=0, peak_bytes=int(prior_ws * 0.65))
     calibrated = replace(m, calibrator=cal)
     after = calibrated.plan_scenes([s] * 100, resident_bytes=0, budget_bytes=1 << 60)
     assert after is not None and after[0].peak_bytes < before[0].peak_bytes
     assert after[0].peak_bytes >= int(prior_ws * 0.65)
 
-    # Allocator retry pressure immediately brakes safety margins across all stages.
-    margin_before = cal.actor.margin
-    cal.observe("actor", features, base_bytes=0, peak_bytes=int(prior_ws * 0.65), retries_delta=1)
+    # Allocator retry pressure immediately brakes safety margins.
+    margin_before = cal.model.margin
+    cal.observe(features, base_bytes=0, peak_bytes=int(prior_ws * 0.65), retries_delta=1)
     assert cal.alloc_retries == 1 and cal.pressure_events == 1
-    assert cal.actor.margin > margin_before
+    assert cal.model.margin > margin_before

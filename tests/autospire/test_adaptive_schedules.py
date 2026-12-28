@@ -33,15 +33,6 @@ def test_progress_betas() -> None:
         AdaptiveScheduleState(progress_beta_ema=(1.1, 0.5, 0.5, 0.5))
 
 
-def test_effective_critic_lambda() -> None:
-    assert AdaptiveScheduleState(critic_ev_peak=0.0).effective_critic_lambda(0.95, ramp_ev=0.50) == pytest.approx(1.0)
-    assert AdaptiveScheduleState(critic_ev_peak=0.25).effective_critic_lambda(0.95, ramp_ev=0.50) == pytest.approx(0.975)
-    assert AdaptiveScheduleState(critic_ev_peak=0.50).effective_critic_lambda(0.95, ramp_ev=0.50) == pytest.approx(0.95)
-    assert AdaptiveScheduleState(critic_ev_peak=0.90).effective_critic_lambda(0.95, ramp_ev=0.50) == pytest.approx(0.95)
-    assert AdaptiveScheduleState(critic_ev_peak=0.0).effective_critic_lambda(0.95, ramp_ev=0.0) == pytest.approx(0.95)
-    assert AdaptiveScheduleState(critic_ev_peak=0.0).effective_critic_lambda(0.95, ramp_ev=-0.1) == pytest.approx(0.95)
-
-
 def test_update_ema_and_non_finite_handling() -> None:
     s0 = AdaptiveScheduleState.initial()
     # Non-finite samples are ignored
@@ -130,9 +121,6 @@ def test_causal_step_scale_observation_and_per_opening_adaptive_lambdas() -> Non
         *(CriticCreditStep(0.4, True, battle=2, act=1) for _ in range(40)),
     )
     obs_ironclad = observe_episode_step_scales(
-        "Ironclad", 10, steps_ironclad, boss_cleared=(True, False, False, False),
-    )
-    assert obs_ironclad == AdaptiveScheduleState.observe_episode_step_scales(
         "Ironclad", 10, steps_ironclad, boss_cleared=(True, False, False, False),
     )
     assert obs_ironclad.act_macro_steps == pytest.approx(30.0)

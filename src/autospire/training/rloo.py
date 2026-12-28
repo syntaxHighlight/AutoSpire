@@ -240,8 +240,8 @@ def _compute_update(
             multi_episode_batches += width > 1
             max_width = max(max_width, width)
             base = retries = 0
-            sample_actor = track_mem and calibrator is not None and calibrator.should_sample("actor")
-            if sample_actor:
+            sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
+            if sample_mem:
                 base = memory_active()
                 retries = memory_alloc_retries()
                 sample_memory_peak()
@@ -253,9 +253,9 @@ def _compute_update(
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
                 batch_index=index if cache_batch_metadata else None,
             )
-            if sample_actor and calibrator is not None:
+            if sample_mem and calibrator is not None:
                 calibrator.observe(
-                    "actor", batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
+                    batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
                     retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
                     update_weights=did_bwd,
                 )

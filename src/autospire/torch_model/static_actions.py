@@ -13,7 +13,6 @@ from autospire.engine.native import load_native_extension
 from autospire.engine.rollout import compact_actions
 from autospire.recipes import RecipeError
 from autospire.torch_model.static_buckets import (
-    DENSE_ACTION_BUCKET,  # noqa: F401
     StaticActionBucketSpec,
     default_action_bucket,
 )

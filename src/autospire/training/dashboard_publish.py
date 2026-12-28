@@ -75,40 +75,6 @@ def render_model_graph_bytes(
     return render_model_preview(config, title, training=True, vocabulary_sizes=vocabulary_sizes).encode("utf-8")
 
 
-def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bool:
-    """Render and upload dashboard/models/<key>.json from an experiment's S3 checkpoints."""
-    raw_model = backend.read_bytes_optional(f"experiments/{experiment}/checkpoints/model.json")
-    if raw_model is None:
-        return False
-    model_cfg = json.loads(raw_model.decode("utf-8"))
-    if not isinstance(model_cfg, dict):
-        return False
-    vocab_sizes: tuple[int, int] | None = None
-    prefixes = backend.list_prefixes(f"experiments/{experiment}/checkpoints")
-    ckpt_rounds: list[tuple[int, str]] = []
-    for round_dir in prefixes:
-        if round_dir.startswith("round-") and round_dir[6:].isdigit():
-            ckpt_rounds.append((int(round_dir[6:]), f"experiments/{experiment}/checkpoints/{round_dir}/checkpoint.json"))
-    if ckpt_rounds:
-        ckpt_rounds.sort(reverse=True)
-        for _, ckpt_key in ckpt_rounds:
-            raw_ckpt = backend.read_bytes_optional(ckpt_key)
-            if raw_ckpt is None:
-                continue
-            manifest = json.loads(raw_ckpt.decode("utf-8"))
-            vocab = manifest.get("vocabulary") if isinstance(manifest, dict) else None
-            if isinstance(vocab, dict):
-                ts = vocab.get("tableSize")
-                mc = vocab.get("criticMoveCount")
-                if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
-                    vocab_sizes = (ts, mc)
-                    break
-    payload = render_model_graph_bytes(model_cfg, experiment, vocabulary_sizes=vocab_sizes)
-    key = dashboard_run_key(experiment)
-    backend.upload_bytes(payload, f"dashboard/models/{key}.json")
-    return True
-
-
 def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -> None:
     """Publish a compact dashboard snapshot for an archived benchmark directory."""
     source = directory / "events.jsonl"

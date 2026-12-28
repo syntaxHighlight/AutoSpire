@@ -47,13 +47,13 @@ pub(crate) fn draw_key(seed: u64) -> u64 {
 }
 
 #[inline]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn uniform_from_key(key: u64) -> f64 {
     ((mix64(key) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
 #[inline]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn root_uniform_f32(key: u64) -> f32 {
     let u = uniform_from_key(key);
     if 0.5 < u && u < 1.0 {
@@ -88,7 +88,7 @@ pub(crate) fn canonical_character_index(raw: &str) -> Option<u8> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct BatchedStart {
     pub character: String,
     pub seed: String,
@@ -99,7 +99,7 @@ pub struct BatchedStart {
     pub record_steps: bool,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct RustStepRecord {
     /// Populated only for step index 0 (`None` for `idx > 0`, where step `idx`
     /// reuses step `idx - 1`'s `after_frame`).
@@ -121,7 +121,7 @@ pub struct RustStepRecord {
     pub hp_fraction_before: Option<f32>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct CompletedSlot {
     pub slot: usize,
     pub run_id: String,
@@ -145,7 +145,7 @@ pub struct CompletedSlot {
     pub steps: Vec<RustStepRecord>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct NativeActorBatchItem {
     pub slot: usize,
     pub run_id: String,
@@ -157,7 +157,6 @@ pub struct NativeActorBatchItem {
     pub action_count: usize,
     pub token_count: usize,
     pub reset_flag: bool,
-    pub work: usize,
     pub row_count: usize,
     pub term_count: usize,
     pub frame: Arc<Published>,
@@ -167,7 +166,7 @@ pub struct NativeActorBatchItem {
     pub prev_action_ordinal: usize,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct NativeActorBatch {
     pub rollout_id: u64,
     pub items: Vec<NativeActorBatchItem>,
@@ -177,7 +176,7 @@ pub struct NativeActorBatch {
     pub scene_span: usize,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct TakeBatchOutput {
     pub batch: Option<NativeActorBatch>,
     pub ended: Vec<CompletedSlot>,
@@ -1158,12 +1157,12 @@ impl Rollout {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn rollout_id(&self) -> u64 {
         self.rollout_id
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn new_batched(
         vocab: Arc<Vocabulary>,
         starts: &[BatchedStart],
@@ -1264,7 +1263,7 @@ impl Rollout {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn take_batch(
         &self,
         max_width: usize,
@@ -1463,7 +1462,6 @@ impl Rollout {
                             action_count,
                             token_count,
                             reset_flag,
-                            work,
                             row_count,
                             term_count,
                             frame: Arc::clone(frame),
@@ -1540,7 +1538,7 @@ impl Rollout {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn submit_batch(
         &self,
         rollout_id: u64,

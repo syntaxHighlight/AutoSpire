@@ -587,8 +587,9 @@ def test_replay_plan_copies_results_and_records_done_before_on_visible(read_logp
 
     replayed = graphs._replay_plan(plan, capture_rows=5, read_logps=read_logps)
     assert replayed is not None
-    result_entry, captured_ctx = replayed
+    result_entry, captured_ctx, captured_ready = replayed
     assert result_entry is entry
+    assert captured_ready is None
 
     expected_copy = "copy:host.results" if read_logps else "copy:host.results[0]"
     assert events == ["copy:entry.inputs", "graph.replay", expected_copy, "done.record"]

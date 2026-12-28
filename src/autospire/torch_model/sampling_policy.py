@@ -33,7 +33,7 @@ from autospire.representation.packing import (
     plan_scene_gather,
     prepare_decision,
 )
-from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
+from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.scene_schema import SCENE_KINDS, validate_symbols
 from kernels.actor import use_actor_kernels, use_scene_kernels
@@ -47,7 +47,6 @@ from .action_head import (
     _root_sampling,
     _root_uniforms,
     draw_key,
-    encode_action_routes,
     sample_roots_arrays,
     score_decisions,
     uniform_from_key,
@@ -58,7 +57,6 @@ from .layers import (
     TransformerStack,
     clear_training_weights,
     pad_tokens,
-    policy_linear,
     refresh_training_weights,
     select_rows,
 )
@@ -246,10 +244,6 @@ class SamplingPolicy(nn.Module):
     @property
     def compute_dtype(self) -> torch.dtype:
         return self.entities.compute_dtype
-
-    def project(self, layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
-        dtype = self.entities.compute_dtype if inputs.is_cuda else torch.float32
-        return policy_linear(layer, inputs.to(dtype))
 
     @property
     def has_character_experts(self) -> bool:
@@ -467,17 +461,6 @@ class SamplingPolicy(nn.Module):
             decision, operation_ids=self._operation_ids, role_ids=self._role_ids,
             layout=layout, encoding=encoding, noncombat_map_depth=self.noncombat_map_depth,
             character=resolved_character,
-        )
-
-    def _encode_action_routes(
-        self, routes: ActionRoutes, *, row_source: torch.Tensor, preview_source: torch.Tensor | None = None,
-        uploaded: DeviceColumns | None = None,
-    ) -> torch.Tensor:
-        return encode_action_routes(
-            routes, device=self.device, width=self.entities.width,
-            operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
-            scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-            row_source=row_source, preview_source=preview_source, uploaded=uploaded,
         )
 
     @property

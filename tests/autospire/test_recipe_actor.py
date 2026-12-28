@@ -871,7 +871,9 @@ def test_recipe_actor_requests_high_priority_stream(monkeypatch: pytest.MonkeyPa
 def test_native_batch_isolates_slot_errors_and_propagates_resource_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.engine import EngineError
     from autospire.recipes import RecipeError
-    from autospire.rollouts.recipe_collection import PolicyResourceError
+
+    class PolicyResourceError(RuntimeError):
+        pass
 
     model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     finite = _decision("test", 8, "start", 0)

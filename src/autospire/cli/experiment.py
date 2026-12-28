@@ -262,36 +262,20 @@ def _experiment(args: argparse.Namespace) -> None:
 
         version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
         if remote is not None:
-            from autospire.config import integer
-
             training_fields = read_config(training)
-            effective_archive_every = (
-                checkpoint_archive_every_rounds
-                if checkpoint_archive_every_rounds is not None
-                else integer(training_fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
-            )
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
             train_mirror: Path | CheckpointMirror | None = S3CheckpointStore(
                 remote, name, training_fields, restored=metadata, sync_training=sync_training,
-                archive_every_rounds=effective_archive_every,
             )
         else:
             if archive:
                 archive.mkdir(parents=True)
                 (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
             if mirror is not None and sync_training:
-                from autospire.config import integer
-
                 training_fields = read_config(training)
-                effective_archive_every = (
-                    checkpoint_archive_every_rounds
-                    if checkpoint_archive_every_rounds is not None
-                    else integer(training_fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
-                )
                 train_mirror = CheckpointStore(
-                    mirror, directory, training_fields,
-                    sync_training=sync_training, archive_every_rounds=effective_archive_every,
+                    mirror, directory, training_fields, sync_training=sync_training,
                 )
             else:
                 train_mirror = mirror
@@ -472,7 +456,7 @@ def _bootstrap(args: argparse.Namespace) -> None:
         if remote is not None:
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            checkpoint_mirror = S3CheckpointStore(remote, name, config.to_json(), archive_every_rounds=0)
+            checkpoint_mirror = S3CheckpointStore(remote, name, config.to_json())
         else:
             if archive is not None:
                 archive.mkdir(parents=True)
