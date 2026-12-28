@@ -153,6 +153,7 @@ class AdaptiveLrState:
                 lr_scale=new_lr_scale,
                 lr_cap=new_lr_cap,
                 desired_kl=new_desired_kl,
+                best_eval_score=score,
                 plateau_evals=0,
                 cooldown_count=self.cooldown_count + 1,
             )

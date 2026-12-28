@@ -275,6 +275,42 @@ def _plan_actor_batches(
     return tuple(planned)
 
 
+def partition_groups_minibatches(
+    groups: Sequence[Sequence[object]],
+    episodes: Sequence[PreparedEpisode[RecipeStep]],
+    num_minibatches: int,
+) -> tuple[tuple[PreparedEpisode[RecipeStep], ...], ...]:
+    """Partition episodes into stratified RLOO-group-preserving minibatches."""
+    if num_minibatches <= 1 or len(groups) < 2:
+        return (tuple(episodes),)
+    m = min(num_minibatches, len(groups))
+    # Map each group to its contiguous episode slice while keeping all members of a group together.
+    group_slices: list[tuple[str, tuple[PreparedEpisode[RecipeStep], ...]]] = []
+    cursor = 0
+    for group in groups:
+        size = len(group)
+        ep_slice = tuple(episodes[cursor : cursor + size])
+        cursor += size
+        if not ep_slice:
+            continue
+        char = ep_slice[0].character or ""
+        group_slices.append((char, ep_slice))
+    if len(group_slices) < 2:
+        return (tuple(episodes),)
+    m = min(m, len(group_slices))
+    # Order by character so round-robin assignment balances every character across minibatches.
+    by_char: dict[str, list[tuple[PreparedEpisode[RecipeStep], ...]]] = {}
+    for char, ep_slice in group_slices:
+        by_char.setdefault(char, []).append(ep_slice)
+    ordered_groups: list[tuple[PreparedEpisode[RecipeStep], ...]] = []
+    for char in sorted(by_char):
+        ordered_groups.extend(by_char[char])
+    buckets: list[list[PreparedEpisode[RecipeStep]]] = [[] for _ in range(m)]
+    for idx, ep_slice in enumerate(ordered_groups):
+        buckets[idx % m].extend(ep_slice)
+    return tuple(tuple(bucket) for bucket in buckets if bucket)
+
+
 def plan_recipe_update(
     model: RecipePolicy, episodes: Sequence[PreparedEpisode[RecipeStep]], *, memory: RecipeTrainingMemory,
     budget_bytes: int, optimizer_peak_bytes: int,
@@ -296,3 +332,49 @@ def plan_recipe_update(
         max((peak, *(batch.peak_bytes for batch in batches))),
         batches,
     )
+
+
+def plan_recipe_minibatches(
+    model: RecipePolicy,
+    episodes: Sequence[PreparedEpisode[RecipeStep]],
+    groups: Sequence[Sequence[object]],
+    *,
+    num_minibatches: int,
+    memory: RecipeTrainingMemory,
+    budget_bytes: int,
+    optimizer_peak_bytes: int,
+    precomputed_work: RoundWork | None = None,
+) -> tuple[tuple[Block, ...], int, tuple[tuple[tuple[PreparedEpisode[RecipeStep], ...], RecipeMemoryPlan], ...]]:
+    """Plan full-round episode list plus one or more group-stratified minibatch memory plans."""
+    work = precomputed_work if precomputed_work is not None else round_work(model, episodes, memory)
+    rows = work.episodes
+    full_blocks = tuple(item.block for item in rows)
+    base_peak = optimizer_peak_bytes if any(row.has_signal for row in rows) else memory.active_bytes
+    if base_peak > budget_bytes:
+        raise RLOOError(
+            f"Training memory budget {budget_bytes} bytes cannot fit the estimated optimizer peak of {base_peak} bytes",
+        )
+    partitions = partition_groups_minibatches(groups, episodes, num_minibatches)
+    if len(partitions) == 1:
+        batches = _plan_actor_batches(
+            work, memory, budget_bytes, resident=0,
+            character_order=model._character_order or None,
+        )
+        peak = max((base_peak, *(batch.peak_bytes for batch in batches)))
+        return full_blocks, peak, ((partitions[0], RecipeMemoryPlan(full_blocks, peak, batches)),)
+
+    mb_plans: list[tuple[tuple[PreparedEpisode[RecipeStep], ...], RecipeMemoryPlan]] = []
+    peak = base_peak
+    for mb_eps in partitions:
+        ep_ids = {ep.index for ep in mb_eps}
+        # Preserve work.episodes ascending start/stop order so RoundWork.pack searchsorted stays exact.
+        mb_rows = [row for row in rows if row.block.episode.index in ep_ids]
+        mb_work = RoundWork(mb_rows, work.shapes)
+        mb_batches = _plan_actor_batches(
+            mb_work, memory, budget_bytes, resident=0,
+            character_order=model._character_order or None,
+        )
+        mb_peak = max((base_peak, *(batch.peak_bytes for batch in mb_batches)))
+        peak = max(peak, mb_peak)
+        mb_plans.append((mb_eps, RecipeMemoryPlan(tuple(row.block for row in mb_rows), mb_peak, mb_batches)))
+    return full_blocks, peak, tuple(mb_plans)

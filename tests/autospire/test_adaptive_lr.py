@@ -291,3 +291,30 @@ def test_resume_desired_kl_override_applies_when_uncooled_and_clamps_when_cooled
     # If config lowers desiredKl below the saved cooled value, cap at the new config desiredKl.
     restored_capped = AdaptiveLrState.from_json(lowered_cfg, cooled.to_json())
     assert restored_capped.desired_kl == pytest.approx(0.002)
+
+
+def test_cooldown_resets_best_eval_score_so_recovery_is_not_penalized_by_old_peak() -> None:
+    cfg = AdaptiveLrConfig(plateau_patience=2, plateau_min_delta=0.005, plateau_lr_decay=0.70)
+    s = AdaptiveLrState.initial(cfg)
+    # Reach peak 0.43, then dip to 0.34 -> cooldown #1 triggers and resets baseline to 0.34.
+    s = s.observe_evaluation(0.43)
+    s = s.observe_evaluation(0.36)
+    s = s.observe_evaluation(0.34)
+    assert s.cooldown_count == 1
+    assert s.lr_cap == pytest.approx(0.70)
+    assert s.best_eval_score == pytest.approx(0.34)
+    assert s.plateau_evals == 0
+
+    # Sustained recovery (0.38 -> 0.40 -> 0.42) stays below old 0.43 peak yet must NOT trigger cooldown #2.
+    for score in (0.38, 0.40, 0.42):
+        s = s.observe_evaluation(score)
+        assert s.cooldown_count == 1
+        assert s.plateau_evals == 0
+        assert s.best_eval_score == pytest.approx(score)
+
+    # Genuine plateau at the new regime still triggers cooldown #2.
+    s = s.observe_evaluation(0.421)
+    s = s.observe_evaluation(0.419)
+    assert s.cooldown_count == 2
+    assert s.lr_cap == pytest.approx(0.49)
+    assert s.best_eval_score == pytest.approx(0.419)

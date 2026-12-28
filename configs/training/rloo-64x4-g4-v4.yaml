@@ -10,6 +10,7 @@ rolloutBatchWorkLimit: 131072
 learningRate: 0.0009
 adaptiveLr: true
 ppoEpochs: 1
+updateMinibatches: 4
 targetKl: 0.02
 combatPolicyShare: 0.65
 combatTerminalMix: 0.15

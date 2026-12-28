@@ -313,6 +313,69 @@ def test_rloo_ppo_clip_multi_epoch_and_target_kl_early_stop() -> None:
     assert optimizer2.step_count == 1
 
 
+def test_rloo_sparse_head_scales_ramp_down_rare_q4_and_preserve_balanced_heads() -> None:
+    from autospire.training.rloo_credit import _compute_head_scales
+
+    # A0-A8 (q4=0): exact 1/3 weight per active head.
+    s_a8 = _compute_head_scales((50_000, 40_000, 30_000, 0), (35_000, 28_000, 21_000, 0))
+    assert sum(sc * ch + sb * (tot - ch) for (sc, sb), tot, ch in zip(
+        s_a8, (50_000, 40_000, 30_000, 0), (35_000, 28_000, 21_000, 0), strict=True,
+    )) == pytest.approx(1.0)
+    assert s_a8[3] == (0.0, 0.0)
+    assert s_a8[0][0] * 35_000 + s_a8[0][1] * 15_000 == pytest.approx(1.0 / 3.0)
+
+    # A9 with 10% A10 preview (q4=800 vs max=85_000): q4 gets ramped weight (~1.2%), not 25%.
+    s_a9 = _compute_head_scales((50_000, 75_000, 85_000, 800), (35_000, 50_000, 60_000, 600))
+    w_q4 = s_a9[3][0] * 600 + s_a9[3][1] * 200
+    w_q1 = s_a9[0][0] * 35_000 + s_a9[0][1] * 15_000
+    assert 0.0 < w_q4 < 0.02
+    assert w_q1 > 0.32
+    assert w_q1 * 3 + w_q4 == pytest.approx(1.0)
+
+    # A10 full training (all heads >= 25% of max): exact 1/4 weight each.
+    s_a10 = _compute_head_scales((40_000, 50_000, 60_000, 30_000), (28_000, 35_000, 42_000, 21_000))
+    for (sc, sb), tot, ch in zip(
+        s_a10, (40_000, 50_000, 60_000, 30_000), (28_000, 35_000, 42_000, 21_000), strict=True,
+    ):
+        assert sc * ch + sb * (tot - ch) == pytest.approx(0.25)
+
+
+def test_rloo_update_minibatches_steps_per_stratified_minibatch_and_respects_target_kl() -> None:
+    model = _tiny_model(seed=11)
+    optimizer = _tiny_optimizer(model, lr=0.02)
+    g1 = _make_group(model, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    g2 = _make_group(model, (0.8, 0.2), actions=((1, 0), (0, 1)))
+    g3 = _make_group(model, (0.7, 0.3), actions=((0, 1), (1, 0)))
+    g4 = _make_group(model, (0.6, 0.4), actions=((1, 0), (0, 1)))
+
+    metrics = train_rloo(
+        model, optimizer, (g1, g2, g3, g4),
+        options=RLOOOptions(ppo_epochs=1, update_minibatches=2, ppo_clip_eps=0.2),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True,
+    )
+    assert metrics.did_update is True
+    assert metrics.optimizer_steps_performed == 2
+    assert optimizer.step_count == 2
+    assert metrics.approx_kl is not None
+    assert metrics.actor_gradient_norm is not None
+
+    # Tiny target_kl stops after minibatch 0 (1 step instead of 2).
+    model2 = _tiny_model(seed=11)
+    optimizer2 = _tiny_optimizer(model2, lr=0.2)
+    g1b = _make_group(model2, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    g2b = _make_group(model2, (0.8, 0.2), actions=((1, 0), (0, 1)))
+    stopped = train_rloo(
+        model2, optimizer2, (g1b, g2b),
+        options=RLOOOptions(ppo_epochs=1, update_minibatches=2, ppo_clip_eps=0.2, target_kl=1e-12),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True,
+    )
+    assert stopped.did_update is True
+    assert stopped.optimizer_steps_performed == 1
+    assert optimizer2.step_count == 1
+
+
 def test_rloo_multi_epoch_preserves_epoch0_behavior_audit_error_without_reauditing_updated_policy() -> None:
     from autospire.training import rloo_update
 

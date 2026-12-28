@@ -782,7 +782,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "adaptiveLr", "pureVictory",
     "combatPolicyShare", "adaptiveEntropy",
     "criticLambda", "combatLambda", "combatTerminalMix",
-    "ppoEpochs", "targetKl",
+    "ppoEpochs", "updateMinibatches", "targetKl",
     "engine", "evaluation",
 })
 
@@ -1049,6 +1049,7 @@ class RLOOOptions:
     adaptive_lr: AdaptiveLrConfig | None = None
     pure_victory: bool = False
     ppo_epochs: int = 1
+    update_minibatches: int = 1
     target_kl: float | None = None
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     combat_entropy_weight: float = 0.0
@@ -1104,6 +1105,8 @@ class RLOOOptions:
             raise RLOOError("ppoClipEps must be positive and finite")
         if type(self.ppo_epochs) is not int or self.ppo_epochs < 1:
             raise RLOOError("ppoEpochs must be an integer >= 1")
+        if type(self.update_minibatches) is not int or self.update_minibatches < 1:
+            raise RLOOError("updateMinibatches must be an integer >= 1")
         if self.target_kl is not None and (not isfinite(self.target_kl) or self.target_kl <= 0):
             raise RLOOError("targetKl must be positive and finite")
         if not isfinite(self.efficiency_penalty) or not 0.0 <= self.efficiency_penalty <= 0.2:
@@ -1147,6 +1150,7 @@ class RLOOOptions:
             adaptive_lr=adaptive_lr,
             pure_victory=flag(fields, "pureVictory", False),
             ppo_epochs=integer(fields, "ppoEpochs", 1, minimum=1),
+            update_minibatches=integer(fields, "updateMinibatches", 1, minimum=1),
             target_kl=real(fields, "targetKl") if fields.get("targetKl") is not None else None,
         )
 

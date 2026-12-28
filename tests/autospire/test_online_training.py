@@ -1833,7 +1833,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     panels = _events_of_type(events, "rloo_evaluation")
     assert {panel["character"] for panel in panels if panel["verified_terminal_runs"] == 1} == set(config.rollout_characters)
     checkpoint = load_checkpoint(experiment / "checkpoints", 2)
-    assert checkpoint.metadata.optimizer_updates == 2
+    assert checkpoint.metadata.optimizer_updates == 2 * config.rloo_options.update_minibatches
     fool_idx = model.character_experts.characters.index("Fool")
     assert checkpoint.weights["scene.blocks.0.character_experts.w_out"][fool_idx].count_nonzero().item() > 0
     series = RunStore(experiment).get_series(["six"])["six"]
@@ -1870,18 +1870,19 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
 
     commits = _events_of_type(events, "rloo_round_committed")
     assert len(commits) == 3
-    # Round 1: cold start on-policy (behavior update 0 -> update 1)
+    steps_per_round = min(config.rloo_options.update_minibatches, config.groups_per_round)
+    # Round 1: cold start on-policy (behavior update 0 -> steps_per_round)
     assert commits[0]["behavior_optimizer_updates"] == 0
-    assert commits[0]["optimizer_updates"] == 1
-    # Round 2: lagged by 1 (captured with behavior update 0 while update 1 ran -> update 2)
+    assert commits[0]["optimizer_updates"] == steps_per_round
+    # Round 2: lagged by 1 round (captured with behavior update 0 while round 1 committed)
     assert commits[1]["behavior_optimizer_updates"] == 0
-    assert commits[1]["optimizer_updates"] == 2
+    assert commits[1]["optimizer_updates"] == 2 * steps_per_round
     r2_summary = json_object(commits[1]["summary"], "summary")
     assert r2_summary["approx_kl"] is not None and r2_summary["approx_kl"] >= 0.0
     assert r2_summary["clip_fraction"] is not None
-    # Round 3: after Round 2 evaluation drain, starts freshly on-policy (behavior update 2 -> update 3)
-    assert commits[2]["behavior_optimizer_updates"] == 2
-    assert commits[2]["optimizer_updates"] == 3
+    # Round 3: after Round 2 evaluation drain, starts freshly on-policy
+    assert commits[2]["behavior_optimizer_updates"] == 2 * steps_per_round
+    assert commits[2]["optimizer_updates"] == 3 * steps_per_round
     panels = _events_of_type(events, "rloo_evaluation")
     assert any(panel["round"] == 2 for panel in panels)
 

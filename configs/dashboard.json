@@ -312,6 +312,7 @@
     "active_parameter_count": "活跃参数量",
     "critic_move_count": "Critic 敌招词表大小",
     "ppo_epochs": "PPO 更新轮数",
+    "update_minibatches": "每轮小批更新数",
     "target_kl": "PPO 目标 KL 散度",
     "learning_rate_schedule": "学习率调度",
     "warmup_updates": "预热步数",

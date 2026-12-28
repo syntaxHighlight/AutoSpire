@@ -521,7 +521,7 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
 
 
 def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
-    expected_models = ["scene-l8-d256-v4.yaml"]
+    expected_models = ["scene-l8-d256-v4.yaml", "scene-l12-d384-v4.yaml"]
     expected_all_trainings = [
         "base.yaml",
         "rloo-64x4-g4-v4.yaml",
@@ -543,6 +543,7 @@ def test_all_model_and_training_configs_and_project_defaults_parse() -> None:
     assert g4_v3.adaptive_lr.enabled is True
     assert g4_v3.rloo_options.adaptive_lr == g4_v3.adaptive_lr
     assert g4_v3.rloo_options.ppo_epochs == 1
+    assert g4_v3.rloo_options.update_minibatches == 4
     assert g4_v3.rloo_options.target_kl == pytest.approx(0.02)
     assert g4_v3.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert g4_v3.rloo_options.combat_terminal_mix == pytest.approx(0.15)

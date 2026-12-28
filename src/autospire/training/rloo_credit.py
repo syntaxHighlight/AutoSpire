@@ -163,6 +163,57 @@ def unpack_critic_report_stats(
     )
 
 
+def _compute_head_scales(
+    q_counts: Sequence[int],
+    q_combat_counts: Sequence[int],
+) -> tuple[tuple[float, float], ...]:
+    """Compute per-head (combat, between) loss scales with smooth ramp for sparse heads."""
+    raw: list[tuple[float, float]] = []
+    for tot, ch in zip(q_counts, q_combat_counts, strict=True):
+        bh = tot - ch
+        if ch and bh:
+            raw.append((0.5 / ch, 0.5 / bh))
+        elif tot:
+            raw.append((1.0 / tot, 1.0 / tot))
+        else:
+            raw.append((0.0, 0.0))
+    max_tot = max(q_counts, default=0)
+    if max_tot <= 0:
+        return tuple(raw)
+    # Ramp sparse heads (e.g. A10-only q4 during A9 preview) linearly up to full
+    # equal weight once their step count reaches 25% of the largest head, avoiding
+    # ~100x gradient amplification from 1-3 rare preview episodes.
+    ramp_floor = 0.25 * max_tot
+    rel_weights = [min(1.0, tot / ramp_floor) if tot > 0 else 0.0 for tot in q_counts]
+    weight_sum = sum(rel_weights)
+    if weight_sum <= 0.0:
+        return tuple(raw)
+    return tuple(
+        (sc * (w / weight_sum), sb * (w / weight_sum))
+        for (sc, sb), w in zip(raw, rel_weights, strict=True)
+    )
+
+
+def head_scales_for_episodes(
+    episodes: Sequence[PreparedEpisode[RecipeStep]],
+    credit: _RoundCredit,
+    num_heads: int = 4,
+) -> tuple[tuple[float, float], ...]:
+    """Compute properly normalized Critic head scales for a minibatch subset of episodes."""
+    q_counts = [0] * num_heads
+    q_combat_counts = [0] * num_heads
+    for episode in episodes:
+        if episode.critic is None or episode.index not in credit.macro_masks:
+            continue
+        masks = credit.macro_masks[episode.index]
+        in_combat = credit.step_arrays[episode.index].in_combat
+        for h in range(num_heads):
+            mh = masks[:, h]
+            q_counts[h] += int(np.count_nonzero(mh))
+            q_combat_counts[h] += int(np.count_nonzero(mh & in_combat))
+    return _compute_head_scales(q_counts, q_combat_counts)
+
+
 @dataclass(frozen=True, slots=True)
 class _RoundCriticStats:
     combat_count: int
@@ -602,31 +653,20 @@ class _RoundCredit:
 
         combat_count = int(np.count_nonzero(all_in_combat))
         between_count = total_n - combat_count
-        raw_head_scales: list[tuple[float, float]] = []
         q_counts_list: list[int] = []
+        q_combat_counts_list: list[int] = []
         q_centered_list: list[float] = []
         q_mc_centered_list: list[float] = []
         for h in range(num_heads):
             mask_h = all_masks[:, h]
             tot = int(np.count_nonzero(mask_h))
             ch = int(np.count_nonzero(mask_h & all_in_combat))
-            bh = tot - ch
-            if ch and bh:
-                raw_head_scales.append((0.5 / ch, 0.5 / bh))
-            elif tot:
-                raw_head_scales.append((1.0 / tot, 1.0 / tot))
-            else:
-                raw_head_scales.append((0.0, 0.0))
             q_counts_list.append(tot)
+            q_combat_counts_list.append(ch)
             q_centered_list.append(_centered_sq(all_targets[mask_h, h]))
             mc_n = mc_total[h]
             q_mc_centered_list.append((mc_pos[h] * (mc_n - mc_pos[h])) / mc_n if mc_n else 0.0)
-        active_heads = sum(1 for tot in q_counts_list if tot > 0)
-        head_scales_list = (
-            [(sc / active_heads, sb / active_heads) for sc, sb in raw_head_scales]
-            if active_heads > 0
-            else raw_head_scales
-        )
+        head_scales_tuple = _compute_head_scales(q_counts_list, q_combat_counts_list)
 
         between_choice_mask = all_choices & (~all_in_combat)
         if bool(between_choice_mask.any()):
@@ -648,7 +688,7 @@ class _RoundCredit:
             combat_count=combat_count,
             between_count=between_count,
             critic_decisions=total_n,
-            head_scales=tuple(head_scales_list),
+            head_scales=head_scales_tuple,
             all_y_centered_sq=_centered_sq(all_terminal_y),
             combat_y_centered_sq=_centered_sq(all_terminal_y[all_in_combat]),
             between_y_centered_sq=_centered_sq(all_terminal_y[~all_in_combat]),

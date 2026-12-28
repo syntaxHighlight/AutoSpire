@@ -191,7 +191,8 @@ class _OnlineBatch:
         current = state.version
         update_lag = current.optimizer_updates - self.behavior.optimizer_updates
         round_lag = current.completed_rounds - self.behavior.completed_rounds
-        if not (0 <= update_lag <= options.ppo_epochs and 0 <= round_lag <= 1):
+        max_update_lag = options.ppo_epochs * options.update_minibatches
+        if not (0 <= update_lag <= max_update_lag and 0 <= round_lag <= 1):
             raise ValueError("Training batch exceeded configured asyncPipelineLag")
         off_policy = current.optimizer_updates != self.behavior.optimizer_updates
         round_opts = _round_options(round_index, options, state.adaptive_entropy, state.adaptive_schedules)
@@ -347,6 +348,7 @@ def _started_event(
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),
         "ppo_epochs": options.ppo_epochs,
+        "update_minibatches": options.update_minibatches,
         "pure_victory": options.pure_victory,
         **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
         **(
