@@ -1461,8 +1461,8 @@ html, body {
       </div>
       <span class="view-settings-sep" aria-hidden="true"></span>
       <div class="view-settings-group">
-        <label class="ctrl" title="0 为自动适配，1–4 为固定列数">图表列数
-          <span class="ctrl-right"><input id="colsSlider" type="range" min="0" max="4" step="1" value="0"><span class="val-num" id="colsVal">自动</span></span>
+        <label class="ctrl" title="0 为自动适配，1–6 为固定列数">图表列数
+          <span class="ctrl-right"><input id="colsSlider" type="range" min="0" max="6" step="1" value="0"><span class="val-num" id="colsVal">自动</span></span>
         </label>
         <label class="ctrl">图表高度
           <select id="heightSelect">
@@ -1770,7 +1770,7 @@ function normalizeCols(raw) {
   if (raw === 'auto' || raw === '0' || raw === 0 || raw == null || raw === '') return 'auto';
   const n = parseInt(String(raw), 10);
   if (!Number.isFinite(n) || n < 1) return 'auto';
-  return String(Math.min(4, n));
+  return String(Math.min(6, n));
 }
 
 function formatColsLabel(cols) {
