@@ -11,7 +11,7 @@ use crate::training::{
     inspect_entity, install,
     rollout::{
         root_uniform_f32, BatchedStart, CompletedSlot, Config as RolloutConfig, NativeActorBatch,
-        Rollout, Sample as RolloutSample,
+        Rollout,
     },
     routes::{
         build_routes, select_rows_raw, ActionRoutesData, OperandColumns, Symbols as RouteSymbols,
@@ -41,9 +41,7 @@ use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1}
 use parking_lot::Mutex;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use std::ffi::CString;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Construct a zero-copy read-only 2D C-contiguous NumPy view over `rows * cols` elements of type `T`
 /// starting at `address`, anchored to `owner` via `PyArray_SetBaseObject`.
@@ -989,19 +987,6 @@ impl PyTrajectory {
     }
 }
 
-#[allow(clippy::type_complexity)]
-type TakeItem = (
-    usize,
-    usize,
-    usize,
-    Option<PyFrame>,
-    Option<PyTrajectory>,
-    Option<String>,
-    Option<String>,
-    Option<PySceneLayout>,
-    Option<PySettled>,
-);
-
 #[pyclass(frozen, name = "PyRollout")]
 pub struct PyRollout {
     inner: Rollout,
@@ -1009,112 +994,6 @@ pub struct PyRollout {
 
 #[pymethods]
 impl PyRollout {
-    #[new]
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        vocab: &PyVocabulary,
-        starts: Vec<(String, String, u8)>,
-        workers: usize,
-        capacity: usize,
-        budget: usize,
-        timeout_ms: u64,
-        max_steps: usize,
-        retries: usize,
-        privileged: bool,
-        scene_depth: usize,
-    ) -> PyResult<Self> {
-        let cfg = RolloutConfig {
-            workers,
-            capacity,
-            budget,
-            timeout_ms,
-            max_steps,
-            retries,
-            privileged,
-            scene_depth,
-        };
-        let inner = Rollout::new(Arc::clone(&vocab.inner), &starts, cfg)
-            .map_err(PyRuntimeError::new_err)?;
-        Ok(Self { inner })
-    }
-
-    fn take(
-        &self,
-        py: Python<'_>,
-        width: usize,
-        wait_us: u64,
-        wait_for_first: bool,
-    ) -> PyResult<Vec<TakeItem>> {
-        let outputs = py
-            .detach(|| {
-                self.inner
-                    .take_outputs(width, Duration::from_micros(wait_us), wait_for_first)
-            })
-            .map_err(PyRuntimeError::new_err)?;
-        let mut items = Vec::with_capacity(outputs.len());
-        for out in outputs {
-            let opening = out.opening.and_then(|compiled| {
-                out.frame.as_ref().map(|(arc, _)| PySceneLayout {
-                    inner: compiled,
-                    frame: Arc::clone(arc),
-                })
-            });
-            let py_frame = out.frame.map(|(arc, view)| PyFrame::from_view(arc, &view));
-            let trajectory = out.trajectory.map(|inner| PyTrajectory { inner });
-            let settled = out.settled.map(|boxed| PySettled {
-                inner: Arc::new(*boxed),
-            });
-            items.push((
-                out.slot,
-                out.attempt,
-                out.position,
-                py_frame,
-                trajectory,
-                out.failure,
-                out.retry_reason,
-                opening,
-                settled,
-            ));
-        }
-        Ok(items)
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn submit(
-        &self,
-        samples: Vec<(usize, Option<PyRef<'_, PyFrame>>, usize, f64, Option<String>)>,
-    ) -> PyResult<()> {
-        let mut c_failures: Vec<Option<CString>> = Vec::with_capacity(samples.len());
-        for (_, _, _, _, failure) in &samples {
-            if let Some(msg) = failure {
-                let clean = msg.replace('\0', "?");
-                c_failures.push(Some(
-                    CString::new(clean).map_err(|_| PyValueError::new_err("Invalid failure string"))?,
-                ));
-            } else {
-                c_failures.push(None);
-            }
-        }
-        let mut raw_samples = Vec::with_capacity(samples.len());
-        for ((slot, frame, route, logp, _), c_fail) in samples.iter().zip(&c_failures) {
-            let owner = frame
-                .as_ref()
-                .map_or(std::ptr::null(), |f| Arc::as_ptr(&f.inner));
-            raw_samples.push(RolloutSample {
-                slot: *slot,
-                owner,
-                route: *route,
-                logp: *logp,
-                failure: c_fail
-                    .as_ref()
-                    .map_or(std::ptr::null(), |c| c.as_ptr()),
-            });
-        }
-        self.inner
-            .submit_samples(&raw_samples)
-            .map_err(PyRuntimeError::new_err)
-    }
-
     fn stats(&self) -> (usize, u64, u64, usize, usize, usize, usize) {
         let s = self.inner.stats();
         (
@@ -1126,10 +1005,6 @@ impl PyRollout {
             s.live_frame_bytes,
             s.peak_frame_bytes,
         )
-    }
-
-    fn set_active_workers(&self, limit: usize) {
-        self.inner.set_active_workers(limit);
     }
 
     fn stop(&self) {

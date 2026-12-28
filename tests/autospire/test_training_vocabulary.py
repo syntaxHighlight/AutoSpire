@@ -210,8 +210,15 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
         "state:counter:unknown",
         "state:effect.amount:unknown",
     }
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+    from autospire.representation.scene_layout import unpack_native_eager_batch
+
     chars = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
     starts = [(c, f"vocab-audit-test-{c}-{i}", 0) for c in chars for i in range(2)]
+    batched_starts = [
+        (c, seed, asc, f"r-{idx}", idx, 100 + idx, False, False)
+        for idx, (c, seed, asc) in enumerate(starts)
+    ]
     rng = np.random.default_rng(123)
     unexpected_cats: set[str] = set()
     unexpected_unknowns: set[str] = set()
@@ -219,26 +226,30 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
     symbols_by_slot: dict[int, int] = dict.fromkeys(range(len(starts)), 0)
     combat_by_char: dict[str, int] = dict.fromkeys(chars, 0)
     end_reason_by_slot: dict[int, str] = {}
-    rollout = NativeRollout(
-        installed, starts, workers=2, privileged=True,
+    rollout = NativeRollout.new_batched(
+        installed, batched_starts, workers=2, privileged=True,
         timeout_ms=10000, max_steps=80, retries=0, capacity=6,
     )
     try:
-        while not rollout.done:
-            roots = rollout.take(6, wait_ms=5000, wait_for_first=True)
-            assert roots, "rollout.take returned an empty batch before completion"
-            submit_roots, submit_samples = [], []
-            for root in roots:
-                slot = int(root.slot)
+        while True:
+            batch, ended, done = rollout.take_batch(6, 1, 1 << 30, 5000)
+            for finished in ended:
+                slot = int(finished.slot)
                 char = starts[slot][0]
-                if root.failure:
-                    assert root.failure == "budget", f"Unexpected rollout failure on slot {slot} ({char}): {root.failure}"
+                if finished.failure:
+                    assert finished.failure == "budget", f"Unexpected rollout failure on slot {slot} ({char}): {finished.failure}"
                     end_reason_by_slot[slot] = "budget"
-                    continue
-                if root.view.outcome:
+                else:
                     end_reason_by_slot[slot] = "terminal"
-                    continue
-                decision = root.decision()
+            if batch is None:
+                if done:
+                    break
+                continue
+            ordinals: list[int] = []
+            for eager in unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH):
+                slot = eager.slot
+                char = starts[slot][0]
+                decision = eager.decision
                 decisions_by_slot[slot] += 1
                 if "combat" in dict(decision.sections):
                     combat_by_char[char] += 1
@@ -251,10 +262,8 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
                         elif sym.startswith("state:") and sym.endswith(":unknown") and sym not in allowed_unknown_states:
                             unexpected_unknowns.add(sym)
                 assert decision.routes is not None and len(decision.routes.actions) > 0
-                submit_roots.append(root)
-                submit_samples.append((int(rng.integers(0, len(decision.routes.actions))), 0.0))
-            if submit_roots:
-                rollout.submit(submit_roots, submit_samples)
+                ordinals.append(int(rng.integers(0, len(decision.routes.actions))))
+            rollout.submit_batch(batch, ordinals, None, None)
     finally:
         rollout.close()
 

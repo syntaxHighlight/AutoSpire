@@ -1,4 +1,4 @@
-"""Native rollout scheduler, leased roots, and batched step submission via PyO3."""
+"""Native batched rollout scheduler and step submission via PyO3."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.routes import compact_actions, route_columns
 from autospire.representation.scene_layout import (
     NativeScene,
-    SceneLayout,
     materialize_encoding,
     materialize_layout_graph,
     native_layout,
@@ -38,8 +37,6 @@ from autospire.representation.scene_layout import (
 
 if TYPE_CHECKING:
     from autospire.engine.training_vocabulary import InstalledVocabulary
-    from autospire.recipes import DecisionRecipes
-    from autospire.representation.recipe_steps import RecipeStep
 
 __all__ = [
     "SECTIONS",
@@ -52,7 +49,6 @@ __all__ = [
     "LeasedBatchSlots",
     "NativeRollout",
     "NativeScene",
-    "Root",
     "action_routes",
     "compact_actions",
     "decode_settled",
@@ -68,17 +64,6 @@ __all__ = [
 ]
 
 _rounds = count()
-
-
-class _EmptyView:
-    outcome = 0
-    act = 0
-    floor = 0
-    in_combat = 0
-    player_hp_fraction = -1.0
-
-
-_EMPTY_VIEW = _EmptyView()
 
 
 class LeasedBatchSlots(list[int]):
@@ -122,114 +107,23 @@ class ActorBatch:
         return getattr(self._raw, name)
 
 
-class Root:
-    """Root or final boundary. Only a leased nonterminal root can be submitted."""
-
-    __slots__ = (
-        "_decision", "_frame", "_opening", "_run", "_settled", "_trajectory",
-        "attempt", "failure", "position", "retry_reason", "slot", "view",
-    )
-
-    def __init__(self, run: NativeRollout, item: tuple[Any, ...]) -> None:
-        slot, attempt, position, py_frame, py_traj, failure, retry_reason, py_opening, py_settled = item
-        self._run = run
-        self.slot, self.attempt, self.position = slot, attempt, position
-        self.failure: str | None = failure
-        self.retry_reason: str | None = retry_reason
-        self._trajectory = py_traj
-        self._frame: BorrowedFrame | None = (
-            BorrowedFrame(py_frame, run, ext=run._ext) if py_frame is not None else None
-        )
-        self.view: Any = py_frame if py_frame is not None else _EMPTY_VIEW
-        self._opening = py_opening
-        self._settled = py_settled
-        self._decision: DecisionRecipes | None = None
-
-    def opening_scene(self, depth: int) -> SceneLayout | None:
-        if self._opening is None or self._frame is None:
-            return None
-        return scene_layout_from_native(self._frame, self._opening, depth)
-
-    def take_settled(self, depth: int) -> FusedSettled | None:
-        settled_obj = self._settled
-        if settled_obj is None or self._frame is None:
-            return None
-        self._settled = None
-        return decode_settled(settled_obj, self._frame, depth)
-
-    def decision(self) -> DecisionRecipes:
-        if self.failure:
-            raise EngineError(self.failure)
-        assert self._frame is not None
-        if self._decision is None:
-            revision = f"rollout:{self._run.number}:{self.slot}:{self.attempt}:{self.position}"
-            self._decision = self._frame.decision(revision)
-        return self._decision
-
-    def trajectory(self, steps: Sequence[RecipeStep]) -> BorrowedTrajectory:
-        if self.failure or self._trajectory is None or not self.view.outcome or len(steps) != self.position:
-            raise EngineError("Incomplete native trajectory")
-        boundaries = [step.decision for step in steps]
-        key = f"rollout:{self._run.number}:{self.slot}:{self.attempt}:"
-        if any(d.revision != f"{key}{i}" for i, d in enumerate(boundaries)):
-            raise EngineError("Training positions belong to a different rollout")
-        boundaries.append(self.decision())
-        return BorrowedTrajectory(self._trajectory, self._run, boundaries)
-
-
-def _prepare_starts(starts: Sequence[tuple[str, str, int]]) -> list[tuple[str, str, int]]:
-    items: list[tuple[str, str, int]] = []
-    for character, seed, ascension in starts:
-        if "\0" in character or "\0" in seed or not 0 <= ascension <= 255:
-            raise EngineError("Invalid native start parameters")
-        items.append((normalize_character_name(character), seed, ascension))
-    return items
-
-
 class NativeRollout:
-    def __init__(
-        self,
-        vocabulary: InstalledVocabulary,
-        starts: Sequence[tuple[str, str, int]],
-        *,
-        workers: int,
-        privileged: bool,
-        timeout_ms: int,
-        max_steps: int,
-        retries: int = 1,
-        capacity: int,
-        scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
-    ) -> None:
-        self.number = next(_rounds)
-        self._ext = vocabulary._ext
-        self.vocabulary = vocabulary
-        self._lifetime = Condition()
-        self._take_lock = Lock()
-        self._active = 0
-        self.privileged = privileged
-        self.capacity = capacity
-        self.workers = min(workers, self.capacity)
-        self.budget = rust_frame_budget_bytes()
-        if min(self.workers, self.budget, max_steps, timeout_ms) <= 0 or retries < 0 or scene_depth < 0:
-            raise ValueError("Invalid rollout budgets or concurrency")
-        items = _prepare_starts(starts)
-        self._remaining = len(starts)
-        self._closed = False
-        try:
-            self._raw = self._ext.PyRollout(
-                vocabulary._raw,
-                items,
-                self.workers,
-                self.capacity,
-                self.budget,
-                timeout_ms,
-                max_steps,
-                retries,
-                privileged,
-                scene_depth,
-            )
-        except RuntimeError as exc:
-            raise EngineError(str(exc)) from exc
+    number: int
+    _ext: Any
+    vocabulary: InstalledVocabulary
+    _lifetime: Condition
+    _take_lock: Lock
+    _active: int
+    privileged: bool
+    capacity: int
+    workers: int
+    budget: int
+    _remaining: int
+    _closed: bool
+    _raw: Any
+
+    def __init__(self) -> None:
+        raise TypeError("Use NativeRollout.new_batched(...)")
 
     @classmethod
     def new_batched(
@@ -373,62 +267,6 @@ class NativeRollout:
         with self._lifetime:
             return self._remaining == 0
 
-    def take(self, width: int, wait_ms: float = 0.0, *, wait_for_first: bool = False) -> list[Root]:
-        if width <= 0 or wait_ms < 0:
-            raise ValueError("Invalid batch request")
-        width = min(width, self.capacity)
-        with self._lifetime:
-            if self._closed:
-                raise EngineError("Native rollout closed")
-            self._active += 1
-        try:
-            with self._take_lock:
-                try:
-                    raw_items = self._raw.take(width, int(wait_ms * 1000), wait_for_first)
-                except RuntimeError as exc:
-                    raise EngineError(str(exc)) from exc
-                roots = [Root(self, item) for item in raw_items]
-            finished = sum(1 for r in roots if r.failure or r.view.outcome)
-            if finished:
-                with self._lifetime:
-                    self._remaining -= finished
-            return roots
-        finally:
-            with self._lifetime:
-                self._active -= 1
-                if self._closed and not self._active:
-                    self._lifetime.notify_all()
-
-    def submit(
-        self, roots: Sequence[Root], samples: Sequence[tuple[int, float] | str],
-    ) -> None:
-        payload: list[tuple[int, Any, int, float, str | None]] = []
-        for root, sample in zip(roots, samples, strict=True):
-            if root._run is not self:
-                raise EngineError("Foreign rollout root")
-            raw_frame = root._frame._raw if root._frame is not None else None
-            if isinstance(sample, str):
-                payload.append((root.slot, raw_frame, 0, 0.0, (sample or "policy_failure").replace("\0", "?")))
-                continue
-            route, logp = sample
-            if type(route) is not int or not 0 <= route < 1 << 63 or isinstance(logp, bool):
-                raise EngineError("Invalid native action")
-            payload.append((root.slot, raw_frame, route, float(logp), None))
-        with self._lifetime:
-            if self._closed:
-                raise EngineError("Native rollout closed")
-            self._active += 1
-        try:
-            try:
-                self._raw.submit(payload)
-            except RuntimeError as exc:
-                raise EngineError(str(exc)) from exc
-        finally:
-            with self._lifetime:
-                self._active -= 1
-                if self._closed and not self._active:
-                    self._lifetime.notify_all()
-
     def stats(self) -> dict[str, int]:
         boundaries, forced, steps, submissions, peak_jobs, live_frame_bytes, peak_frame_bytes = self._raw.stats()
         return {
@@ -444,10 +282,6 @@ class NativeRollout:
             "live_frame_bytes": live_frame_bytes,
             "peak_frame_bytes": peak_frame_bytes,
         }
-
-    def set_active_workers(self, limit: int) -> None:
-        if not self._closed:
-            self._raw.set_active_workers(max(1, int(limit)))
 
     def close(self) -> None:
         with self._lifetime:

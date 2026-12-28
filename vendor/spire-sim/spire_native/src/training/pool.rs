@@ -283,8 +283,6 @@ impl Job {
 struct State {
     stopped: bool,
     rollout_failure: bool,
-    active_limit: usize,
-    running: usize,
     jobs: HashMap<usize, Job>,
     pending: VecDeque<usize>,
     ready: VecDeque<(usize, bool, bool)>,
@@ -311,9 +309,7 @@ impl Queue {
     fn work(&self) {
         loop {
             let mut state = self.state.lock();
-            while !state.stopped
-                && (state.pending.is_empty() || state.running >= state.active_limit)
-            {
+            while !state.stopped && state.pending.is_empty() {
                 self.work.wait(&mut state);
             }
             if state.stopped && state.pending.is_empty() {
@@ -322,7 +318,6 @@ impl Queue {
             let Some(id) = state.pending.pop_front() else {
                 return;
             };
-            state.running += 1;
             let job = state.jobs[&id];
             drop(state);
             let (ok, panicked) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -356,11 +351,7 @@ impl Queue {
             };
             {
                 let mut state = self.state.lock();
-                state.running -= 1;
                 state.ready.push_back((id, ok, panicked));
-                if !state.pending.is_empty() && state.running < state.active_limit {
-                    self.work.notify_one();
-                }
             }
             self.results.notify_one();
         }
@@ -419,10 +410,6 @@ impl Pool {
                 limit: budget,
                 ..Budget::default()
             }),
-            state: Mutex::new(State {
-                active_limit: workers,
-                ..State::default()
-            }),
             ..Queue::default()
         });
         let mut threads = Vec::with_capacity(workers);
@@ -446,16 +433,6 @@ impl Pool {
             capacity,
             threads: Mutex::new(threads),
         }))
-    }
-
-    pub(super) fn set_active_limit(&self, limit: usize) {
-        let num_threads = self.threads.lock().len().max(1);
-        let clamped = limit.clamp(1, num_threads);
-        let mut state = self.queue.state.lock();
-        if state.active_limit != clamped {
-            state.active_limit = clamped;
-            self.queue.work.notify_all();
-        }
     }
 
     pub(super) fn live_bytes(&self) -> usize {
@@ -713,10 +690,6 @@ mod tests {
         wait();
         pool.set_rollout_failure(false);
         assert_eq!(pool.queue.state.lock().jobs.len(), 1);
-        pool.set_active_limit(1);
-        assert_eq!(pool.queue.state.lock().active_limit, 1);
-        pool.set_active_limit(8);
-        assert_eq!(pool.queue.state.lock().active_limit, pool.threads.lock().len().max(1));
     }
 
     #[test]

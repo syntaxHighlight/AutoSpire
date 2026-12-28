@@ -9,9 +9,10 @@ import torch
 
 from autospire.config import ModelConfig
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import NativeRollout
+from autospire.engine.rollout import NativeRollout, decode_settled
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.torch_model.scene_encoder import _scene_bucket
 from autospire.torch_model.static_actions import prepare_actions_direct, static_actions_layout
@@ -29,15 +30,18 @@ def _out(layout: tuple[tuple[int, torch.dtype], ...]) -> tuple[np.ndarray, ...]:
 def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
     model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
-    run = NativeRollout(
-        vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
-        privileged=False, max_steps=10, timeout_ms=5000,
+    run = NativeRollout.new_batched(
+        vocab, [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, True, False)],
+        workers=1, capacity=1, privileged=False, max_steps=10, timeout_ms=5000,
+        scene_depth=model.noncombat_map_depth,
     )
     items = []
     steps: list[RecipeStep] = []
     try:
-        root, = run.take(1, 5000)
-        current = root.decision()
+        batch_obj, ended, done = run.take_batch(1, 1, 65536, 5000)
+        assert batch_obj is not None and not ended and not done
+        (eager,) = unpack_native_eager_batch(batch_obj, scene_depth=model.noncombat_map_depth)
+        current = eager.decision
         layout = None
         for _ in range(3):
             item = model.prepare_decision(current, layout=layout)
@@ -63,10 +67,16 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
                 for c in (edges.fold[0] if edges.fold is not None else None, edges.tag_rows)
             )
             before = current
-            run.submit([root], [(0, -0.5)])
-            root, = run.take(1, 5000)
-            current = root.decision()
-            fused = root.take_settled(model.noncombat_map_depth)
+            run.submit_batch(batch_obj, [0], [-0.5], None)
+            batch_obj, ended, done = run.take_batch(1, 1, 65536, 5000)
+            assert batch_obj is not None and not ended and not done
+            (eager,) = unpack_native_eager_batch(batch_obj, scene_depth=model.noncombat_map_depth)
+            current = eager.decision
+            fused = (
+                decode_settled(eager.settled, eager.frame, model.noncombat_map_depth)
+                if eager.settled is not None
+                else None
+            )
             steps.append(RecipeStep(
                 before, 0, item, after=current, _fused=fused,
             ))
@@ -99,15 +109,19 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
 def test_travel_burst_packs_cleanly_into_static_scene_buckets() -> None:
     vocab = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
     model = recipe_policy(vocab.plan.table_size, ModelConfig(16, 2, "A"), device="cpu")
-    run = NativeRollout(
-        vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
-        privileged=False, max_steps=3, timeout_ms=5000,
+    run = NativeRollout.new_batched(
+        vocab, [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, False, False)],
+        workers=1, capacity=1, privileged=False, max_steps=3, timeout_ms=5000,
+        scene_depth=model.noncombat_map_depth,
     )
     try:
-        opening, = run.take(1, 5000)
-        run.submit([opening], [(0, -0.5)])
-        travel, = run.take(1, 5000)
-        item = model.prepare_decision(travel.decision())
+        opening, ended, done = run.take_batch(1, 1, 65536, 5000)
+        assert opening is not None and not ended and not done
+        run.submit_batch(opening, [0], None, None)
+        travel, ended, done = run.take_batch(1, 1, 65536, 5000)
+        assert travel is not None and not ended and not done
+        (eager,) = unpack_native_eager_batch(travel, scene_depth=model.noncombat_map_depth)
+        item = model.prepare_decision(eager.decision)
     finally:
         run.close()
 

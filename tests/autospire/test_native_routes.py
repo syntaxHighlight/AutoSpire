@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 from test_native_scene import check_native_scene
 
+from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import NativeRollout
+from autospire.engine.rollout import BorrowedFrame, NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import DecisionRecipes
 from autospire.representation.packing import prepare_decision
@@ -18,6 +19,7 @@ from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeStep,
 )
+from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,17 +88,17 @@ def test_native_scene_routes_six_characters() -> None:
         end_reason_by_char: dict[str, str] = {}
         for character in characters:
             seed = "batch009-1212-fixed" if character == "Ironclad" else f"native-routes-{character}"
-            rollout = NativeRollout(
-                installed, [(f"CHARACTER.{character.upper()}", seed, 0)],
+            rollout = NativeRollout.new_batched(
+                installed,
+                [(f"CHARACTER.{character.upper()}", seed, 0, f"r-{character}", 0, 101, True, False)],
                 workers=1, capacity=1, privileged=False, max_steps=10, timeout_ms=30_000, retries=0,
             )
             try:
-                roots = rollout.take(1, wait_for_first=True)
-                assert len(roots) == 1, f"{character}: initial take() returned empty batch"
-                (root,) = roots
-                assert root.failure is None, f"{character}: initial failure {root.failure!r}"
-                assert not root.view.outcome, f"{character}: ended immediately before any decision"
-                decision = root.decision()
+                batch, ended, done = rollout.take_batch(1, 1, 65536, 30_000)
+                assert not ended, f"{character}: ended immediately before any decision ({ended[0].failure!r})"
+                assert batch is not None and not done, f"{character}: initial take_batch() returned empty batch"
+                (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+                decision = eager.decision
                 for _ in range(9):
                     check_native_scene(decision)
                     assert decision.routes is not None and len(decision.routes.actions) > 0
@@ -120,15 +122,27 @@ def test_native_scene_routes_six_characters() -> None:
                     if any(a.operation == "travel" for a in decision.routes.actions):
                         assert sk == 2
                         seen.add("travel")
-                    rollout.submit([root], [(0, 0.0)])
-                    roots = rollout.take(1, wait_for_first=True)
-                    assert len(roots) == 1, f"{character}: take() returned empty batch after submit"
-                    (root,) = roots
-                    if root.failure is not None:
-                        assert root.failure == "budget", f"{character}: unexpected failure {root.failure!r}"
-                        end_reason_by_char[character] = "budget"
-                        break
-                    after = root.decision()
+                    rollout.submit_batch(batch, [0], [0.0], None)
+                    batch, ended, done = rollout.take_batch(1, 1, 65536, 30_000)
+                    if ended:
+                        (finished,) = ended
+                        if finished.failure is not None:
+                            assert finished.failure == "budget", f"{character}: unexpected failure {finished.failure!r}"
+                            end_reason_by_char[character] = "budget"
+                            break
+                        raw_steps = finished.materialize_steps()
+                        assert raw_steps, f"{character}: terminal rollout materialized zero steps"
+                        py_after = raw_steps[-1][1]
+                        after_frame = BorrowedFrame(py_after, rollout, ext=rollout._ext)
+                        after = after_frame.decision(f"terminal:{character}:{len(raw_steps)}")
+                        forced_steps = int(py_after.forced_steps)
+                        terminal = True
+                    else:
+                        assert batch is not None, f"{character}: take_batch() returned empty batch after submit"
+                        (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+                        after = eager.decision
+                        forced_steps = int(eager.frame._raw.forced_steps)
+                        terminal = False
                     assert after.native_frame is not None
                     step = _check_step(decision, after)
                     assert step.scene_kind == sk
@@ -142,7 +156,7 @@ def test_native_scene_routes_six_characters() -> None:
                             assert actual_hp == scalars["hp_after_end_turn"], (
                                 f"{character} end_turn preview mismatch: predicted={scalars['hp_after_end_turn']} actual={actual_hp}"
                             )
-                        elif step.action.operation == "play_card" and not root.view.forced_steps:
+                        elif step.action.operation == "play_card" and not forced_steps:
                             if "net_energy_delta" in scalars:
                                 e_before = _decode_two_hot(decision, vocab_ids, 0, "energy", _SMALL_COST_EDGES)
                                 e_after = _decode_two_hot(after, vocab_ids, 0, "energy", _SMALL_COST_EDGES)
@@ -163,9 +177,9 @@ def test_native_scene_routes_six_characters() -> None:
                                 )
                     if step.action.operation == "select_one":
                         seen.add("select_one")
-                    if root.view.forced_steps:
+                    if forced_steps:
                         seen.add("forced")
-                    if root.view.outcome:
+                    if terminal:
                         end_reason_by_char[character] = "terminal"
                         break
                     decision = after
@@ -192,9 +206,9 @@ def test_necrobinder_end_turn_preview_matches_settled_hp() -> None:
 
     installed = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
     vocab_ids = _vocab_ids(installed)
-    rollout = NativeRollout(
+    rollout = NativeRollout.new_batched(
         installed,
-        [("CHARACTER.NECROBINDER", "native-routes-Necrobinder", 0)],
+        [("CHARACTER.NECROBINDER", "native-routes-Necrobinder", 0, "r-necro", 0, 101, False, False)],
         workers=1,
         capacity=1,
         privileged=False,
@@ -205,9 +219,10 @@ def test_necrobinder_end_turn_preview_matches_settled_hp() -> None:
     checked_end_turns = 0
     saw_damage_absorbed = False
     try:
-        (root,) = rollout.take(1, wait_for_first=True)
-        assert root.failure is None
-        decision = root.decision()
+        batch, ended, done = rollout.take_batch(1, 1, 65536, 30_000)
+        assert batch is not None and not ended and not done
+        (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+        decision = eager.decision
         for _ in range(15):
             assert decision.routes is not None and len(decision.routes.actions) > 0
             in_combat = "combat" in dict(decision.sections)
@@ -220,11 +235,12 @@ def test_necrobinder_end_turn_preview_matches_settled_hp() -> None:
             hp_before = _decode_two_hot(decision, vocab_ids, 0, "hp", _COMBAT_VAL_EDGES)
             scalars = _action_scalars(chosen_action)
 
-            rollout.submit([root], [(chosen_idx, 0.0)])
-            (root,) = rollout.take(1, wait_for_first=True)
-            if root.failure is not None or root.view.outcome:
+            rollout.submit_batch(batch, [chosen_idx], None, None)
+            batch, ended, done = rollout.take_batch(1, 1, 65536, 30_000)
+            if ended or batch is None:
                 break
-            after = root.decision()
+            (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
+            after = eager.decision
             if in_combat and chosen_action.operation == "end_turn" and "combat" in dict(after.sections):
                 assert {
                     "incoming_total_damage",

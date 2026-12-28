@@ -39,23 +39,27 @@ def test_compiled_slice_keeps_closed_rollout_alive() -> None:
 
     import pytest
 
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
     from autospire.engine.native import default_extension_path, load_native_extension
     from autospire.engine.rollout import NativeRollout
     from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.representation.scene_layout import unpack_native_eager_batch
 
     root = Path(__file__).resolve().parents[2]
     fork = root / "vendor" / "spire-sim"
     if not default_extension_path(fork).is_file():
         pytest.skip("compiled _spire_native extension not present")
     installed = InstalledVocabulary.load(load_native_extension(fork), root, fork)
-    run = NativeRollout(
-        installed, [("Silent", "native-scene-lifetime", 0)], workers=1, capacity=1, max_steps=1,
-        privileged=False, timeout_ms=10_000,
+    run = NativeRollout.new_batched(
+        installed, [("Silent", "native-scene-lifetime", 0, "r0", 0, 101, True, False)],
+        workers=1, capacity=1, max_steps=1, privileged=False, timeout_ms=10_000,
     )
     try:
-        boundary, = run.take(1, wait_ms=10_000)
+        batch, ended, done = run.take_batch(1, 1, 65536, 10_000)
+        assert batch is not None and not ended and not done
+        (boundary,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
         used = run.stats()["live_frame_bytes"]
-        scene = scene_layout(boundary.decision())
+        scene = scene_layout(boundary.decision)
         assert run.stats()["live_frame_bytes"] > used
         actor = scene.actor_encoding()
         compiled = actor._compiled_edges
@@ -69,7 +73,7 @@ def test_compiled_slice_keeps_closed_rollout_alive() -> None:
         expected = column.copy()
     finally:
         run.close()
-    del boundary, run, scene, actor, compiled
+    del batch, boundary, run, scene, actor, compiled
     gc.collect()
     np.testing.assert_array_equal(column, expected, strict=True)
     assert not column.flags.writeable
