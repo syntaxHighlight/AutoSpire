@@ -10,7 +10,6 @@
 **/__pycache__
 **/*.pyc
 vendor/spire-sim/target
-vendor/sts2-cli
 reports
 issues
 specs

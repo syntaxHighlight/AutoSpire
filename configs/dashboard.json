@@ -463,7 +463,6 @@
       "map_propagation": "地图摘要",
       "operand_fusion": "操作数融合",
       "travel": "路径评分",
-      "gradient_balancing": "梯度平衡",
       "submodules": "子模块",
       "shape": "维度",
       "parameters": "参数",
