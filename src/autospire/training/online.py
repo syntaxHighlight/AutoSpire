@@ -105,6 +105,7 @@ async def train_online(
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
     init_from: CheckpointMetadata | None = None,
     init_from_source: str | None = None,
+    init_curriculum_ascension: int | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
     run_id: str | None = None,
@@ -118,6 +119,7 @@ async def train_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
         experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
         init_from=init_from, init_from_source=init_from_source,
+        init_curriculum_ascension=init_curriculum_ascension,
         telemetry=training_gpu(experiment), checkpoint_every_rounds=checkpoint_every_rounds,
         checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
         run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
@@ -130,6 +132,7 @@ async def train_configured_online(
     restored: CheckpointMetadata | None = None,
     init_from: CheckpointMetadata | None = None,
     init_from_source: str | None = None,
+    init_curriculum_ascension: int | None = None,
     telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
@@ -244,7 +247,8 @@ async def train_configured_online(
             metadata = None if checkpoint is None else checkpoint.metadata
             checkpoint = None
             training_state = _initial_training_state(
-                version, metadata, configuration, learner.ready(), init_from=init_from,
+                version, metadata, configuration, learner.ready(),
+                init_from=init_from, init_curriculum_ascension=init_curriculum_ascension,
             )
             if training_state.adaptive_lr is not None:
                 await run_learner(partial(optimizer.set_lr_scale, training_state.adaptive_lr.lr_scale))

@@ -61,6 +61,7 @@ def _train(
     restored: CheckpointMetadata | None = None,
     init_from: CheckpointMetadata | None = None,
     init_from_source: str | None = None,
+    init_curriculum_ascension: int | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
     run_id: str | None = None,
@@ -87,6 +88,8 @@ def _train(
         if init_from is not None:
             extra["init_from"] = init_from
             extra["init_from_source"] = init_from_source
+        if init_curriculum_ascension is not None:
+            extra["init_curriculum_ascension"] = init_curriculum_ascension
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,
             checkpoint_store=mirror, restored=restored,
@@ -307,11 +310,13 @@ def _experiment(args: argparse.Namespace) -> None:
             publisher.start()
         raw_note = getattr(args, "note", None)
         adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
+        raw_init_asc = getattr(args, "init_curriculum_ascension", None) if args.command == "train" else None
         try:
             _train(
                 model, training, directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata,
                 init_from=init_from_metadata, init_from_source=init_from_source,
+                init_curriculum_ascension=raw_init_asc,
                 checkpoint_every_rounds=checkpoint_every_rounds,
                 checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
                 run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
@@ -567,6 +572,10 @@ def register(subparsers: Any) -> None:
     train.add_argument(
         "--critic-warmup-rounds", type=int, default=None,
         help="initial Critic-only calibration rounds with frozen Actor and detached trunk (default: 8 with --init-from, else 0)",
+    )
+    train.add_argument(
+        "--init-curriculum-ascension", type=int, choices=range(11), default=None,
+        help="override initial frontier ascension for all rollout characters while preserving A0..(N-1) retention",
     )
     resume.add_argument("--training", type=Path, help="override the saved training configuration when resuming")
     resume.add_argument(

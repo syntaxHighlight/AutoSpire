@@ -520,6 +520,38 @@ def _inherit_curriculum(
     return CurriculumState.from_json(configuration, normalized)
 
 
+def _curriculum_at_ascension(
+    configuration: TrainingConfig,
+    ascension: int,
+) -> CurriculumState:
+    """Start all rollout characters at `ascension` while preserving lower-level retention from engine.ascension."""
+    settings = configuration.curriculum
+    if settings is None:
+        raise ValueError("--init-curriculum-ascension requires curriculum to be enabled")
+    initial_asc = configuration.engine_ascension or 0
+    if not initial_asc <= ascension <= settings.max_ascension:
+        raise ValueError(
+            f"--init-curriculum-ascension ({ascension}) must be in [{initial_asc}, {settings.max_ascension}]"
+        )
+    progress_out: JSONObject = {
+        character: {"ascension": ascension, "evalHistory": []}
+        for character in configuration.rollout_characters
+    }
+    observations_out: JSONObject = {character: {} for character in configuration.rollout_characters}
+    normalized: JSONObject = {
+        "progress": progress_out,
+        "observations": observations_out,
+    }
+    if settings.role_exploration_fraction is not None:
+        normalized["roleSampling"] = {
+            character: {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
+            for character in configuration.rollout_characters
+        }
+    if settings.frontier_preview_fraction > 0:
+        normalized["previewVisits"] = dict.fromkeys(configuration.rollout_characters, 0)
+    return CurriculumState.from_json(configuration, normalized)
+
+
 def _initial_training_state(
     version: PolicyVersion,
     metadata: CheckpointMetadata | None,
@@ -527,6 +559,7 @@ def _initial_training_state(
     ready: torch.cuda.Event | None,
     *,
     init_from: CheckpointMetadata | None = None,
+    init_curriculum_ascension: int | None = None,
 ) -> TrainingState:
     options = configuration.rloo_options
     initial_adaptive_entropy: AdaptiveEntropyState | None = None
@@ -552,6 +585,8 @@ def _initial_training_state(
             initial_adaptive_lr = AdaptiveLrState.initial(options.adaptive_lr)
     if metadata is not None:
         curriculum = _resume_curriculum(metadata, configuration)
+    elif init_curriculum_ascension is not None:
+        curriculum = _curriculum_at_ascension(configuration, init_curriculum_ascension)
     elif init_from is not None:
         curriculum = _inherit_curriculum(init_from, configuration)
     else:

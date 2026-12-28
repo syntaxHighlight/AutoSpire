@@ -2877,3 +2877,20 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     assert any(not torch.equal(w1[k], w2[k]) for k in actor_keys)
     r2_commit = _events_of_type(ev2, "rloo_round_committed")[0]
     assert int(r2_commit["committed_policy_decisions"]) > 0  # type: ignore[arg-type]
+
+
+def test_init_curriculum_ascension_sets_frontier_while_keeping_lower_retention() -> None:
+    from autospire.training.online_runtime import _initial_training_state
+    from autospire.training.publication import PolicyVersion
+
+    cfg = TrainingConfig.from_json({
+        **_base_fields(),
+        "rolloutCharacters": ["Ironclad", "Silent"],
+        "curriculum": {"maxAscension": 10, "promotionWinRate": 0.6, "consecutivePasses": 2, "retentionFraction": 0.25},
+        "evaluation": {"everyRounds": 128, "greedy": True, "seeds": {"prefix": "ev", "count": 4}},
+    })
+    state = _initial_training_state(PolicyVersion(0, 0, "p0"), None, cfg, None, init_curriculum_ascension=8)
+    assert state.curriculum is not None
+    assert [t.ascension for t in state.curriculum.evaluation_targets()] == [8, 8]
+    sampled = {t.ascension for t in state.curriculum.targets(1, 32)}
+    assert 8 in sampled and any(a is not None and a < 8 for a in sampled)

@@ -8,7 +8,7 @@ checkpointArchiveEveryRounds: 1024
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 curriculum:
   maxAscension: 10
-  promotionWinRate: 0.5
+  promotionWinRate: 0.6
   consecutivePasses: 2
   frontierMinFraction: 0.5
   retentionFraction: 0.25
