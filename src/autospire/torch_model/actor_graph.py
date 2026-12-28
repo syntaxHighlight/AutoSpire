@@ -350,6 +350,7 @@ class InFlight:
     count: int = 0
     read_logps: bool = True
     context: torch.Tensor | None = None
+    context_ready: torch.cuda.Event | None = None
 
 
 # Keep the normal map budget at 64 roots. The dense bucket (128) is allocated
@@ -614,7 +615,7 @@ class ActorGraphs:
     @torch.inference_mode()
     def _replay_plan(
         self, plan: StaticRoot, *, capture_rows: int = 0, read_logps: bool = True,
-    ) -> tuple[_Captured, torch.Tensor | None] | None:
+    ) -> tuple[_Captured, torch.Tensor | None, torch.cuda.Event | None] | None:
         model = self.model
         cache = model.scene._cuda_graphs
         key = self._graph_key(plan.spec)
@@ -643,11 +644,16 @@ class ActorGraphs:
             host.done.record()
             # Clone valid normalized context AFTER recording host.done so Rust draw
             # submission never waits on context capture or downstream Critic valuation.
-            context = visible[:capture_rows].detach().clone() if capture_rows > 0 else None
+            context: torch.Tensor | None = None
+            context_ready: torch.cuda.Event | None = None
+            if capture_rows > 0:
+                context = visible[:capture_rows].detach().clone()
+                context_ready = torch.cuda.Event()
+                context_ready.record()
         except BaseException:
             self._release_host(host)
             raise
-        return entry, context
+        return entry, context, context_ready
 
     @torch.inference_mode()
     def launch(
@@ -658,8 +664,8 @@ class ActorGraphs:
         replayed = self._replay_plan(plan, capture_rows=capture_rows)
         if replayed is None:
             return None
-        entry, context = replayed
-        return InFlight(host=plan.host, entry=entry, items=items, context=context)
+        entry, context, context_ready = replayed
+        return InFlight(host=plan.host, entry=entry, items=items, context=context, context_ready=context_ready)
 
     def finish(self, in_flight: InFlight) -> list[tuple[int, float, PreparedRecipeDecision]]:
         try:
@@ -687,9 +693,10 @@ class ActorGraphs:
         replayed = self._replay_plan(plan, capture_rows=capture_rows, read_logps=read_logps)
         if replayed is None:
             return None
-        entry, context = replayed
+        entry, context, context_ready = replayed
         return InFlight(
-            host=plan.host, entry=entry, count=count, read_logps=read_logps, context=context,
+            host=plan.host, entry=entry, count=count, read_logps=read_logps,
+            context=context, context_ready=context_ready,
         )
 
     def finish_native(self, in_flight: InFlight) -> tuple[list[int], list[float] | None]:

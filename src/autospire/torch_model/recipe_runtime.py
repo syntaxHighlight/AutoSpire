@@ -166,9 +166,9 @@ def _never_cancelled() -> bool:
 _MIN_HOST_RING_SLOTS = 4
 _DEFAULT_MIN_BATCH = 48
 _REPLAY_DEPTH = 2
-_DEFAULT_CRITIC_FLUSH_BATCHES = 6
-_DEFAULT_CRITIC_FLUSH_STEPS = 384
-_MAX_INFLIGHT_CRITIC_FLUSHES = 2
+_DEFAULT_CRITIC_FLUSH_BATCHES = 32
+_DEFAULT_CRITIC_FLUSH_STEPS = 2048
+_MAX_INFLIGHT_CRITIC_FLUSHES = 4
 
 
 class RecipeActor:
@@ -185,10 +185,11 @@ class RecipeActor:
         self._critic_flush_batches = max(1, int(critic_flush_batches))
         self._critic_flush_steps = max(1, int(critic_flush_steps))
         self._critic_lock = threading.Lock()
-        self._critic_pending: list[tuple[Any, torch.Tensor]] = []
+        self._critic_pending: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]] = []
         self._critic_pending_steps = 0
         self._critic_inflight: deque[Future[tuple[list[int], NDArray[np.float32], float]]] = deque()
         self._critic_values: dict[int, NDArray[np.float32]] = {}
+        self._critic_executor: DeviceExecutor | None = None
         self.graphs: ActorGraphs | None = None
         self._concurrency = concurrency
         self._greedy = greedy
@@ -272,11 +273,16 @@ class RecipeActor:
                     await self.run(self.model.scene.clear_cuda_graphs)
         finally:
             try:
-                self._executor.shutdown()
+                if self._critic_executor is not None:
+                    self._critic_executor.shutdown()
+                    self._critic_executor = None
             finally:
-                if self._prepare_executor is not None:
-                    self._prepare_executor.shutdown()
-                    self._prepare_executor = None
+                try:
+                    self._executor.shutdown()
+                finally:
+                    if self._prepare_executor is not None:
+                        self._prepare_executor.shutdown()
+                        self._prepare_executor = None
 
     async def run[Result](self, work: Callable[[], Result]) -> Result:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
@@ -786,12 +792,17 @@ class RecipeActor:
         return self._submit(self._ensure_prepare_executor(), active, self._prepare_batch), trigger
 
     def begin_critic_recording(self) -> None:
-        """Enable sampling-time async batched Critic valuation for the upcoming training round."""
+        """Enable sampling-time async batched Critic valuation on a dedicated CUDA stream."""
         if not isinstance(self.model, RecipePolicy):
             raise RuntimeError(
                 f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(self.model).__name__}",
             )
         self.stop_critic_recording()
+        if self.model.device.type == "cuda":
+            if self._critic_executor is None:
+                self._critic_executor = DeviceExecutor("autospire-critic", self.model.device, priority=0)
+            weights_ready = self._executor.submit(lambda: torch.cuda.current_stream().record_event()).result()
+            self._critic_executor.submit(lambda: torch.cuda.current_stream().wait_event(weights_ready))
         self.record_critic_values = True
 
     def stop_critic_recording(self) -> None:
@@ -821,7 +832,7 @@ class RecipeActor:
             self._sampling_critic_service += service
 
     def _pack_and_eval_critic_batch(
-        self, items: list[tuple[Any, torch.Tensor]],
+        self, items: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]],
     ) -> tuple[list[int], NDArray[np.float32], float]:
         model = self.model
         if not isinstance(model, RecipePolicy):
@@ -830,14 +841,16 @@ class RecipeActor:
             )
         batches: list[Any] = []
         ctx_tensors: list[torch.Tensor] = []
+        ctx_events: list[torch.cuda.Event | None] = []
         output_spans: list[tuple[int, int]] = []
         visible_keys: list[int] = []
         characters: list[str] = []
         scene_kinds: list[int] = []
         cursor = 0
-        for batch_obj, ctx in items:
+        for batch_obj, ctx, ctx_ready in items:
             batches.append(batch_obj)
             ctx_tensors.append(ctx)
+            ctx_events.append(ctx_ready)
             t_counts = batch_obj.token_counts
             batch_rows = 0
             for tc in t_counts:
@@ -859,19 +872,27 @@ class RecipeActor:
             characters=characters if model.has_character_experts else None,
             scene_kinds=scene_kinds,
         )
+        critic_exec = self._critic_executor if self._critic_executor is not None else self._executor
 
         @torch.no_grad()
         def _run_on_device() -> tuple[NDArray[np.float32], float]:
             started = perf_counter()
+            if model.device.type == "cuda" and self._critic_executor is not None:
+                stream = torch.cuda.current_stream()
+                for ev in ctx_events:
+                    if ev is not None:
+                        stream.wait_event(ev)
+                for ctx_t in ctx_tensors:
+                    ctx_t.record_stream(stream)
             all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
             q_probs = model.evaluate_actor_critic_batch(plan, all_ctx)
             q_np = np.ascontiguousarray(q_probs.cpu().numpy(), dtype=np.float32)
             return q_np, perf_counter() - started
 
-        q_np, service = self._executor.submit(_run_on_device).result()
+        q_np, service = critic_exec.submit(_run_on_device).result()
         return visible_keys, q_np, service
 
-    def _submit_critic_items(self, items: list[tuple[Any, torch.Tensor]]) -> None:
+    def _submit_critic_items(self, items: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]]) -> None:
         if not items:
             return
         to_harvest: list[Future[tuple[list[int], NDArray[np.float32], float]]] = []
@@ -886,15 +907,17 @@ class RecipeActor:
         with self._critic_lock:
             self._critic_inflight.append(future)
 
-    def _enqueue_critic_native(self, batch_obj: Any, ctx: torch.Tensor | None) -> None:
+    def _enqueue_critic_native(
+        self, batch_obj: Any, ctx: torch.Tensor | None, ctx_ready: torch.cuda.Event | None = None,
+    ) -> None:
         if not self.record_critic_values or ctx is None:
             return
-        flush_items: list[tuple[Any, torch.Tensor]] | None = None
+        flush_items: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]] | None = None
         done_futures: list[Future[tuple[list[int], NDArray[np.float32], float]]] = []
         with self._critic_lock:
             while self._critic_inflight and self._critic_inflight[0].done():
                 done_futures.append(self._critic_inflight.popleft())
-            self._critic_pending.append((batch_obj, ctx))
+            self._critic_pending.append((batch_obj, ctx, ctx_ready))
             self._critic_pending_steps += len(batch_obj)
             if (
                 len(self._critic_pending) >= self._critic_flush_batches
@@ -1052,7 +1075,7 @@ class RecipeActor:
                 submit_batch(slots, draws, eager=False)
                 ctx = getattr(flight, "context", None)
                 if ctx is not None:
-                    self._enqueue_critic_native(batch, ctx)
+                    self._enqueue_critic_native(batch, ctx, getattr(flight, "context_ready", None))
 
         def drain_prev(*, submit: bool) -> None:
             nonlocal prev_flight
