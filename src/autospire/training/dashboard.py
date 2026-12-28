@@ -83,10 +83,7 @@ class RunStore:
             return result
 
     def get_model_preview(self, run_id: str) -> bytes | None:
-        from autospire.training.dashboard_publish import (
-            render_model_graph_bytes,
-            resolve_model_preview_inputs,
-        )
+        from autospire.training.dashboard_publish import load_or_render_model_graph_bytes
 
         with self._lock:
             discovered = self._discover()
@@ -101,20 +98,7 @@ class RunStore:
             model_cfg = cache.model_configuration
             config = dict(cache.config)
             run_dir = path.parent
-        reflected_path = run_dir / "model-graph.json"
-        if reflected_path.is_file():
-            try:
-                return reflected_path.read_bytes()
-            except OSError:
-                pass
-        resolved = resolve_model_preview_inputs(run_dir, model_cfg, config)
-        if resolved is None:
-            return None
-        resolved_cfg, vocab_sizes = resolved
-        try:
-            return render_model_graph_bytes(resolved_cfg, run_id, vocabulary_sizes=vocab_sizes)
-        except ValueError:
-            return None
+        return load_or_render_model_graph_bytes(run_dir, run_id, model_cfg, config)
 
 
 class _DashboardServer(ThreadingHTTPServer):

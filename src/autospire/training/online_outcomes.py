@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import pstdev
 from typing import TYPE_CHECKING
 
-from autospire.config import ModelConfig, TrainingConfig, normalize_character_name
+from autospire.config import TrainingConfig, normalize_character_name
 from autospire.engine import EffectiveStart, RunTarget
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
@@ -34,24 +34,6 @@ from autospire.training.rloo import RLOOMetrics, RLOOOptions, Rollout
 
 if TYPE_CHECKING:
     import torch
-
-
-def validate_character_experts(model_config: ModelConfig, characters: Sequence[str]) -> None:
-    if model_config.character_experts is None:
-        return
-    expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
-    missing_characters = [
-        name for name in characters
-        if normalize_character_name(name) not in expert_characters
-    ]
-    if missing_characters:
-        raise ValueError(
-            f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
-        )
-
-
-def _validate_character_experts(model_config: ModelConfig, configuration: TrainingConfig) -> None:
-    validate_character_experts(model_config, configuration.rollout_characters)
 
 
 def _update_opening_length_ema(

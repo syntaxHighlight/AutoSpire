@@ -867,3 +867,18 @@ def test_3d_critic_moe_sparse_adamw_matches_independent_adamw_and_checkpoint_rou
     corrupt[sq_key][2].fill_(0.1)
     with pytest.raises(OptimizerConfigError, match="inactive expert"):
         _optimizer(model, cfg, corrupt, expected_updates=3)
+
+    # Shape, dtype, negative second moment, and missing slot checks on 3D MoE AdamW slots.
+    bad_shape = {**state, sq_key: torch.zeros((3, 4, 8), dtype=torch.float32)}
+    with pytest.raises(OptimizerConfigError, match=sq_key):
+        _optimizer(model, cfg, bad_shape, expected_updates=3)
+    bad_dtype = {**state, sq_key: state[sq_key].to(torch.float64)}
+    with pytest.raises(OptimizerConfigError, match=sq_key):
+        _optimizer(model, cfg, bad_dtype, expected_updates=3)
+    bad_neg = {k: v.clone() for k, v in state.items()}
+    bad_neg[sq_key][0].fill_(-0.01)
+    with pytest.raises(OptimizerConfigError, match="finite and nonnegative"):
+        _optimizer(model, cfg, bad_neg, expected_updates=3)
+    missing_sq = {k: v for k, v in state.items() if k != sq_key}
+    with pytest.raises(OptimizerConfigError, match=f"Missing optimizer slot {sq_key}"):
+        _optimizer(model, cfg, missing_sq, expected_updates=3)

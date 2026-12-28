@@ -253,6 +253,45 @@ def _discover_moe_param_keys(model: nn.Module) -> dict[str, tuple[ExpertKey, ...
     return mapping
 
 
+def _validate_3d_moe_slot(
+    remaining: dict[str, torch.Tensor],
+    param: nn.Parameter,
+    branch_keys: tuple[ExpertKey, ...],
+    slot_key: str,
+    *,
+    step: int,
+    active: set[ExpertKey],
+    restored_expert_steps: dict[ExpertKey, int],
+    training_checkpoint: bool,
+    has_explicit_expert_steps: bool,
+    check_values: bool,
+    nonnegative: bool = False,
+    infer_steps: bool = False,
+) -> torch.Tensor:
+    value = remaining.pop(slot_key, None)
+    if value is None:
+        raise OptimizerConfigError(f"Missing optimizer slot {slot_key}")
+    if value.shape != param.shape or value.dtype != torch.float32:
+        raise OptimizerConfigError(
+            f"Checkpoint {slot_key} has {value.dtype} {tuple(value.shape)}, "
+            f"expected float32 {tuple(param.shape)}"
+        )
+    if check_values and not valid_checkpoint_values(value, nonnegative=nonnegative):
+        required = "finite and nonnegative" if nonnegative else "finite"
+        raise OptimizerConfigError(f"Expected {slot_key} to be {required}")
+    if training_checkpoint:
+        for slice_idx, ek in enumerate(branch_keys):
+            if ek not in active and torch.count_nonzero(value[slice_idx]) != 0:
+                raise OptimizerConfigError(
+                    f"Checkpoint {slot_key}[{slice_idx}] for inactive expert {ek} must be zero"
+                )
+    elif not has_explicit_expert_steps and infer_steps:
+        for slice_idx, ek in enumerate(branch_keys):
+            if restored_expert_steps[ek] == 0 and torch.count_nonzero(value[slice_idx]) != 0:
+                restored_expert_steps[ek] = step
+    return value
+
+
 class MoonlightOptimizer:
     """Composite scheduled Moonlight Muon (2D + 3D StaticMoE) + companion AdamW optimizer."""
 
@@ -430,39 +469,46 @@ class MoonlightOptimizer:
                     else:
                         p.grad.zero_()
 
-    @torch.no_grad()
-    def _step_moe_muon(self) -> set[ExpertKey]:
-        """Run independent Newton-Schulz Muon only on active non-zero-gradient slices of 3D StaticMoEBranch weights."""
-        active_experts: set[ExpertKey] = set()
-        if not self._moe_groups:
-            return active_experts
+    def _collect_active_moe_experts(
+        self, groups: list[dict[str, Any]],
+    ) -> tuple[list[tuple[dict[str, Any], nn.Parameter, torch.Tensor]], set[ExpertKey]]:
+        """Collect 3D MoE parameters with gradients and find active experts via one tiny D2H transfer."""
+        if not groups:
+            return [], set()
 
-        grad_entries: list[tuple[dict[str, Any], nn.Parameter, torch.Tensor, int]] = []
+        grad_entries: list[tuple[dict[str, Any], nn.Parameter, torch.Tensor]] = []
         masks: list[torch.Tensor] = []
-        for group in self._moe_groups:
+        for group in groups:
             for p in group["params"]:
                 grad = p.grad
                 if grad is None:
                     continue
-                grad_entries.append((group, p, grad, int(p.shape[0])))
+                grad_entries.append((group, p, grad))
                 masks.append((grad != 0).flatten(1).any(dim=1))
         if not grad_entries:
-            return active_experts
+            return [], set()
 
         # One single tiny D2H transfer for every 3D MoE parameter across all layers.
         # Union active experts across w_in/w_out of the same (branch, group) so a zero-init
         # w_out on step 1 still steps its companion w_in (which received an all-zero grad tensor)
         # while leaving truly absent experts 100% untouched.
         flat_active = torch.cat(masks).cpu().tolist()
+        active_experts: set[ExpertKey] = set()
         offset = 0
-        for _group, p, _grad, num_experts in grad_entries:
+        for _group, p, _grad in grad_entries:
+            num_experts = int(p.shape[0])
             flags = flat_active[offset : offset + num_experts]
             offset += num_experts
             keys = self._moe_param_keys[self._param_to_name[id(p)]]
             for e, is_active in enumerate(flags):
                 if is_active:
                     active_experts.add(keys[e])
+        return grad_entries, active_experts
 
+    @torch.no_grad()
+    def _step_moe_muon(self) -> set[ExpertKey]:
+        """Run independent Newton-Schulz Muon only on active non-zero-gradient slices of 3D StaticMoEBranch weights."""
+        grad_entries, active_experts = self._collect_active_moe_experts(self._moe_groups)
         if not active_experts:
             return active_experts
 
@@ -471,7 +517,7 @@ class MoonlightOptimizer:
             tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
         ] = defaultdict(lambda: ([], [], []))
 
-        for group, p, grad, _num_experts in grad_entries:
+        for group, p, grad in grad_entries:
             name = self._param_to_name[id(p)]
             keys = self._moe_param_keys[name]
             active_slices = [e for e, ek in enumerate(keys) if ek in active_experts]
@@ -507,31 +553,7 @@ class MoonlightOptimizer:
     @torch.no_grad()
     def _step_moe_adamw(self) -> set[ExpertKey]:
         """Run decoupled AdamW only on active non-zero-gradient slices of 3D StaticMoEBranch weights."""
-        active_experts: set[ExpertKey] = set()
-        if not self._moe_adamw_groups:
-            return active_experts
-
-        grad_entries: list[tuple[dict[str, Any], nn.Parameter, torch.Tensor, int]] = []
-        masks: list[torch.Tensor] = []
-        for group in self._moe_adamw_groups:
-            for p in group["params"]:
-                grad = p.grad
-                if grad is None:
-                    continue
-                grad_entries.append((group, p, grad, int(p.shape[0])))
-                masks.append((grad != 0).flatten(1).any(dim=1))
-        if not grad_entries:
-            return active_experts
-
-        flat_active = torch.cat(masks).cpu().tolist()
-        offset = 0
-        for _group, p, _grad, num_experts in grad_entries:
-            flags = flat_active[offset : offset + num_experts]
-            offset += num_experts
-            keys = self._moe_param_keys[self._param_to_name[id(p)]]
-            for e, is_active in enumerate(flags):
-                if is_active:
-                    active_experts.add(keys[e])
+        grad_entries, active_experts = self._collect_active_moe_experts(self._moe_adamw_groups)
         if not active_experts:
             return active_experts
 
@@ -543,7 +565,7 @@ class MoonlightOptimizer:
             tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
         ] = defaultdict(lambda: ([], [], [], []))
 
-        for group, p, grad, _num_experts in grad_entries:
+        for group, p, grad in grad_entries:
             name = self._param_to_name[id(p)]
             keys = self._moe_param_keys[name]
             active_slices = [(e, ek) for e, ek in enumerate(keys) if ek in active_experts]
@@ -713,70 +735,38 @@ class MoonlightOptimizer:
         groups: list[_SlotGroup] = []
         for name, param in self._name_to_param.items():
             muon = name in self._muon_names
-            if name in self._moe_param_keys and muon and param.ndim == 3:
+            if name in self._moe_param_keys and param.ndim == 3:
                 branch_keys = self._moe_param_keys[name]
-                slot_key = f"muon.{name}.momentum_buffer"
-                if not step or (training_checkpoint and not any(k in active for k in branch_keys)):
-                    continue
-                if not training_checkpoint and slot_key not in remaining:
-                    continue
-                value = remaining.pop(slot_key, None)
-                if value is None:
-                    raise OptimizerConfigError(f"Missing optimizer slot {slot_key}")
-                if value.shape != param.shape or value.dtype != torch.float32:
-                    raise OptimizerConfigError(
-                        f"Checkpoint {slot_key} has {value.dtype} {tuple(value.shape)}, "
-                        f"expected float32 {tuple(param.shape)}"
+                slot_specs = (
+                    (("momentum_buffer", f"muon.{name}.momentum_buffer", False, True),)
+                    if muon
+                    else (
+                        ("exp_avg", f"adamw.{name}.exp_avg", False, False),
+                        ("exp_avg_sq", f"adamw.{name}.exp_avg_sq", True, True),
                     )
-                if check_values and not valid_checkpoint_values(value):
-                    raise OptimizerConfigError(f"Expected {slot_key} to be finite")
-                if training_checkpoint:
-                    for slice_idx, ek in enumerate(branch_keys):
-                        if ek not in active and torch.count_nonzero(value[slice_idx]) != 0:
-                            raise OptimizerConfigError(
-                                f"Checkpoint {slot_key}[{slice_idx}] for inactive expert {ek} must be zero"
-                            )
-                elif not has_explicit_expert_steps:
-                    for slice_idx, ek in enumerate(branch_keys):
-                        if restored_expert_steps[ek] == 0 and torch.count_nonzero(value[slice_idx]) != 0:
-                            restored_expert_steps[ek] = step
-                groups.append((self._moe_state, param, {"momentum_buffer": value}))
-                continue
-
-            if name in self._moe_param_keys and not muon and param.ndim == 3:
-                branch_keys = self._moe_param_keys[name]
-                avg_key = f"adamw.{name}.exp_avg"
-                sq_key = f"adamw.{name}.exp_avg_sq"
+                )
                 if not step or (training_checkpoint and not any(k in active for k in branch_keys)):
                     continue
-                if not training_checkpoint and avg_key not in remaining and sq_key not in remaining:
+                if not training_checkpoint and not any(slot_key in remaining for _, slot_key, _, _ in slot_specs):
                     continue
-                values_3d: dict[str, torch.Tensor] = {}
-                for slot, slot_key in (("exp_avg", avg_key), ("exp_avg_sq", sq_key)):
-                    value = remaining.pop(slot_key, None)
-                    if value is None:
-                        raise OptimizerConfigError(f"Missing optimizer slot {slot_key}")
-                    if value.shape != param.shape or value.dtype != torch.float32:
-                        raise OptimizerConfigError(
-                            f"Checkpoint {slot_key} has {value.dtype} {tuple(value.shape)}, "
-                            f"expected float32 {tuple(param.shape)}"
-                        )
-                    second_moment = slot == "exp_avg_sq"
-                    if check_values and not valid_checkpoint_values(value, nonnegative=second_moment):
-                        required = "finite and nonnegative" if second_moment else "finite"
-                        raise OptimizerConfigError(f"Expected {slot_key} to be {required}")
-                    if training_checkpoint:
-                        for slice_idx, ek in enumerate(branch_keys):
-                            if ek not in active and torch.count_nonzero(value[slice_idx]) != 0:
-                                raise OptimizerConfigError(
-                                    f"Checkpoint {slot_key}[{slice_idx}] for inactive expert {ek} must be zero"
-                                )
-                    elif not has_explicit_expert_steps and second_moment:
-                        for slice_idx, ek in enumerate(branch_keys):
-                            if restored_expert_steps[ek] == 0 and torch.count_nonzero(value[slice_idx]) != 0:
-                                restored_expert_steps[ek] = step
-                    values_3d[slot] = value
-                groups.append((self._moe_adamw_state, param, values_3d))
+                values_3d = {
+                    slot: _validate_3d_moe_slot(
+                        remaining,
+                        param,
+                        branch_keys,
+                        slot_key,
+                        step=step,
+                        active=active,
+                        restored_expert_steps=restored_expert_steps,
+                        training_checkpoint=training_checkpoint,
+                        has_explicit_expert_steps=has_explicit_expert_steps,
+                        check_values=check_values,
+                        nonnegative=nonnegative,
+                        infer_steps=infer_steps,
+                    )
+                    for slot, slot_key, nonnegative, infer_steps in slot_specs
+                }
+                groups.append((self._moe_state if muon else self._moe_adamw_state, param, values_3d))
                 continue
 
             prefix = f"{'muon' if muon else 'adamw'}.{name}"

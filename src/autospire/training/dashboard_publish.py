@@ -38,17 +38,17 @@ def resolve_model_preview_inputs(
     vocab_sizes: tuple[int, int] | None = None
     ckpt_dir = run_dir / "checkpoints"
     if ckpt_dir.is_dir():
-        rounds = sorted(
-            (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
-            key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
-            reverse=True,
-        )
-        for rdir in rounds:
-            manifest_path = rdir / "checkpoint.json"
-            if manifest_path.is_file():
-                try:
-                    from autospire.representation.preview import preview_vocabulary_sizes
+        from autospire.representation.preview import preview_vocabulary_sizes
+        from autospire.training.checkpoint import MANIFEST_NAME, checkpoint_rounds, round_directory
 
+        try:
+            rounds = sorted(checkpoint_rounds(ckpt_dir), reverse=True)
+        except OSError:
+            rounds = []
+        for round_index in rounds:
+            rdir = round_directory(ckpt_dir, round_index)
+            if rdir.is_dir() and (rdir / MANIFEST_NAME).is_file():
+                try:
                     vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
                     break
                 except (OSError, ValueError):
@@ -73,6 +73,29 @@ def render_model_graph_bytes(
 
     config = ModelConfig.from_json(model_configuration)
     return render_model_preview(config, title, training=True, vocabulary_sizes=vocabulary_sizes).encode("utf-8")
+
+
+def load_or_render_model_graph_bytes(
+    run_dir: Path,
+    title: str,
+    model_configuration: dict[str, Any] | None,
+    config: Mapping[str, Any],
+) -> bytes | None:
+    """Load a pre-rendered model-graph.json if present, otherwise render from resolved inputs."""
+    reflected_path = run_dir / "model-graph.json"
+    if reflected_path.is_file():
+        try:
+            return reflected_path.read_bytes()
+        except OSError:
+            pass
+    resolved = resolve_model_preview_inputs(run_dir, model_configuration, config)
+    if resolved is None:
+        return None
+    resolved_cfg, vocab_sizes = resolved
+    try:
+        return render_model_graph_bytes(resolved_cfg, title, vocabulary_sizes=vocab_sizes)
+    except ValueError:
+        return None
 
 
 def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -> None:
@@ -282,25 +305,16 @@ class DashboardPublisher:
     def _try_upload_model_preview(self) -> None:
         if self._cache is None:
             return
-        reflected_path = self.directory / "model-graph.json"
-        if reflected_path.is_file():
-            try:
-                self.backend.upload_bytes(reflected_path.read_bytes(), f"dashboard/models/{self.key}.json")
-                self._model_preview_uploaded = True
-                return
-            except (OSError, StorageError):
-                pass
-        resolved = resolve_model_preview_inputs(
-            self.directory, self._cache.model_configuration, self._cache.config,
+        payload = load_or_render_model_graph_bytes(
+            self.directory,
+            self.experiment or self.run_id,
+            self._cache.model_configuration,
+            self._cache.config,
         )
-        if resolved is None:
+        if payload is None:
             return
-        model_cfg, vocab_sizes = resolved
         try:
-            payload = render_model_graph_bytes(
-                model_cfg, self.experiment or self.run_id, vocabulary_sizes=vocab_sizes,
-            )
             self.backend.upload_bytes(payload, f"dashboard/models/{self.key}.json")
             self._model_preview_uploaded = True
-        except (OSError, StorageError, ValueError):
+        except (OSError, StorageError):
             pass

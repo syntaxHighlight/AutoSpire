@@ -636,3 +636,23 @@ def test_engine_and_evaluation_configs_reject_unknown_fields() -> None:
         TrainingConfig.from_json({**fields, "evaluation": {**evaluation, "gready": False}})
     with pytest.raises(ValueError, match="Unknown evaluation.seeds fields: prefx"):
         EvaluationConfig.from_json({**evaluation, "seeds": {"prefix": "EVAL", "count": 2, "prefx": "typo"}})
+
+
+def test_validate_character_experts_reused_by_rl_config_validation() -> None:
+    from autospire.config import CharacterExpertsConfig, validate_character_experts, validate_rl_training_config
+
+    model = ModelConfig(
+        16, 2, "A",
+        character_experts=CharacterExpertsConfig(
+            layers="A", shared_width=16, expert_width=16, characters=("Ironclad", "Silent"),
+        ),
+    )
+    validate_character_experts(model, ("Ironclad", "SILENT"))
+    with pytest.raises(ValueError, match="missing rollout characters: Defect"):
+        validate_character_experts(model, ("Ironclad", "Defect"))
+
+    cfg_ok = TrainingConfig.from_json(_base_training_fields(rolloutCharacters=["Ironclad", "Silent"]))
+    validate_rl_training_config(model, cfg_ok)
+    cfg_bad = TrainingConfig.from_json(_base_training_fields(rolloutCharacters=["Ironclad", "Defect"]))
+    with pytest.raises(ValueError, match="missing rollout characters: Defect"):
+        validate_rl_training_config(model, cfg_bad)

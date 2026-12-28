@@ -8,7 +8,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from autospire.config import ModelConfig, TrainingConfig, normalize_character_name, read_config, string
+from autospire.config import (
+    ModelConfig,
+    TrainingConfig,
+    normalize_character_name,
+    read_config,
+    string,
+    validate_character_experts,
+)
 from autospire.engine import EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
@@ -32,7 +39,6 @@ from autospire.training.checkpoint_store import (
     latest_complete_checkpoint,
     require_distinct,
 )
-from autospire.training.online_outcomes import _validate_character_experts, validate_character_experts
 
 if TYPE_CHECKING:
     import torch
@@ -92,7 +98,7 @@ async def evaluate_checkpoint(
     if characters is not None:
         fields["rolloutCharacters"] = list(characters)
     config = TrainingConfig.from_json(fields)
-    _validate_character_experts(model_config, config)
+    validate_character_experts(model_config, config.rollout_characters)
     assert config.evaluation is not None
     seeds = config.evaluation.seeds
     targets = [RunTarget(name, ascension) for name in config.rollout_characters]

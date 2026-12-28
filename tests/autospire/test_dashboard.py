@@ -1392,3 +1392,40 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
     assert rm["opt/learning_rate"] == [pytest.approx(0.0003), pytest.approx(0.00015)]
     assert rm["sys/replay_seconds"] == [pytest.approx(0.8), pytest.approx(0.7)]
 
+
+def test_interesting_event_markers_deduped_and_model_preview_round_selection(tmp_path: Path) -> None:
+    from autospire.training import DASHBOARD_EVENT_TYPES
+    from autospire.training.dashboard_publish import load_or_render_model_graph_bytes, resolve_model_preview_inputs
+    from autospire.training.run_metrics import _INTERESTING_EVENT_MARKERS
+
+    assert len(_INTERESTING_EVENT_MARKERS) == len(set(_INTERESTING_EVENT_MARKERS))
+    assert set(_INTERESTING_EVENT_MARKERS) == {f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES}
+
+    run_dir = tmp_path / "run-preview"
+    model_cfg = {"width": 16, "heads": 2, "sceneLayers": "A", "precision": "float32", "critic": {"layers": 1}}
+
+    # Falls back to config vocabulary dimensions when checkpoints dir does not exist.
+    resolved = resolve_model_preview_inputs(run_dir, model_cfg, {"vocabulary_size": 32, "critic_move_count": 7})
+    assert resolved == (model_cfg, (32, 7))
+
+    # Uses highest valid round-N checkpoint manifest and skips corrupt newer round-N manifest.
+    ckpt_dir = run_dir / "checkpoints"
+    (ckpt_dir / "round-2").mkdir(parents=True)
+    (ckpt_dir / "round-2" / "checkpoint.json").write_text(
+        json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}), encoding="utf-8",
+    )
+    (ckpt_dir / "round-10").mkdir(parents=True)
+    (ckpt_dir / "round-10" / "checkpoint.json").write_text("{corrupt", encoding="utf-8")
+    assert resolve_model_preview_inputs(run_dir, model_cfg, {}) == (model_cfg, (100, 12))
+
+    # Renders model graph when model-graph.json is absent, and prefers model-graph.json when present.
+    rendered = load_or_render_model_graph_bytes(run_dir, "run-preview", model_cfg, {})
+    assert rendered is not None
+    doc = json.loads(rendered)
+    assert doc["format"] == "autospire-architecture-v1"
+    assert doc["description"] == "run-preview (training)"
+    assert {"name": "Entity vocabulary rows", "value": "100"} in doc["metadata"]
+
+    (run_dir / "model-graph.json").write_bytes(b'{"precomputed":true}')
+    assert load_or_render_model_graph_bytes(run_dir, "run-preview", model_cfg, {}) == b'{"precomputed":true}'
+
