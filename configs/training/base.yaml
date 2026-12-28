@@ -32,6 +32,6 @@ engine:
   timeoutSeconds: 120
 
 evaluation:
-  everyRounds: 128
+  everyRounds: 64
   greedy: true
   seeds: {prefix: rloo-all-characters, count: 256}

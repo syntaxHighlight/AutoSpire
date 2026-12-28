@@ -393,7 +393,7 @@ def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
     assert config.evaluation is not None
-    assert config.evaluation.every_rounds == 128
+    assert config.evaluation.every_rounds == 64
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
     assert config.rounds == 8192
