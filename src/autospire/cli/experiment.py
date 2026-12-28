@@ -251,7 +251,7 @@ def _experiment(args: argparse.Namespace) -> None:
             effective_archive_every = (
                 checkpoint_archive_every_rounds
                 if checkpoint_archive_every_rounds is not None
-                else integer(training_fields, "checkpointArchiveEveryRounds", 512, minimum=0)
+                else integer(training_fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
             )
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
@@ -270,7 +270,7 @@ def _experiment(args: argparse.Namespace) -> None:
                 effective_archive_every = (
                     checkpoint_archive_every_rounds
                     if checkpoint_archive_every_rounds is not None
-                    else integer(training_fields, "checkpointArchiveEveryRounds", 512, minimum=0)
+                    else integer(training_fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
                 )
                 train_mirror = CheckpointStore(
                     mirror, directory, training_fields,

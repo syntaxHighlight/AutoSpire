@@ -1165,7 +1165,7 @@ class TrainingConfig:
     curriculum: CurriculumConfig | None
     rloo_options: RLOOOptions
     checkpoint_every_rounds: int | None = None
-    checkpoint_archive_every_rounds: int = 512
+    checkpoint_archive_every_rounds: int = 1024
 
     def __post_init__(self) -> None:
         if type(self.rounds) is not int or self.rounds < 1:
@@ -1196,7 +1196,7 @@ class TrainingConfig:
             if fields.get("checkpointEveryRounds") is not None
             else None
         )
-        checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 512, minimum=0)
+        checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
         memory_budget_mib = _training_budget_mib(fields)

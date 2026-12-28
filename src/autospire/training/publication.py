@@ -95,7 +95,7 @@ class CheckpointPublisher:
     local: CheckpointMetadata | None
     confirmed: CheckpointMetadata | None
     checkpoint_every_rounds: int | None = None
-    checkpoint_archive_every_rounds: int = 512
+    checkpoint_archive_every_rounds: int = 1024
     experiment_kind: str | None = None
     training_configuration: JSONObject | None = None
     _mirror_executor: ThreadPoolExecutor | None = field(default=None, init=False)
