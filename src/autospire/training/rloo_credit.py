@@ -210,6 +210,97 @@ def head_scales_for_episodes(
     return _compute_head_scales(q_counts, q_combat_counts)
 
 
+def round_stats_for_episodes(
+    episodes: Sequence[PreparedEpisode[RecipeStep]],
+    credit: _RoundCredit,
+    full_stats: _RoundCriticStats,
+) -> _RoundCriticStats:
+    """Compute exact Critic report denominators for an executed minibatch subset."""
+    num_heads = full_stats.num_heads
+    critic_episodes = [
+        ep for ep in episodes if ep.critic is not None and ep.index in credit.macro_masks
+    ]
+    total_n = sum(len(ep.steps) for ep in critic_episodes)
+    if total_n <= 0:
+        return _RoundCriticStats(
+            combat_count=0,
+            between_count=0,
+            critic_decisions=0,
+            head_scales=full_stats.head_scales,
+            all_y_centered_sq=0.0,
+            combat_y_centered_sq=0.0,
+            between_y_centered_sq=0.0,
+            q_counts=(0,) * num_heads,
+            q_centered_sq=(0.0,) * num_heads,
+            q_mc_counts=(0,) * num_heads,
+            q_mc_centered_sq=(0.0,) * num_heads,
+            between_causal_beta=full_stats.between_causal_beta,
+            mean_abs_advantage=full_stats.mean_abs_advantage,
+            nonzero_advantage_fraction=full_stats.nonzero_advantage_fraction,
+            num_heads=num_heads,
+            effective_critic_lambda=full_stats.effective_critic_lambda,
+            effective_combat_lambda=full_stats.effective_combat_lambda,
+        )
+    all_in_combat = np.empty(total_n, dtype=np.bool_)
+    all_terminal_y = np.empty(total_n, dtype=np.float64)
+    all_targets = np.empty((total_n, num_heads), dtype=np.float64)
+    all_masks = np.empty((total_n, num_heads), dtype=np.bool_)
+    mc_total = [0] * num_heads
+    mc_pos = [0] * num_heads
+    offset = 0
+    for ep in critic_episodes:
+        data = ep.critic
+        assert data is not None
+        step_arr = credit.step_arrays[ep.index]
+        targets_ep = credit.macro_targets[ep.index]
+        masks_ep = credit.macro_masks[ep.index]
+        n = len(ep.steps)
+        end = offset + n
+        all_in_combat[offset:end] = step_arr.in_combat
+        all_terminal_y[offset:end] = data.terminal_y
+        all_targets[offset:end] = targets_ep
+        all_masks[offset:end] = masks_ep
+        outcomes = _normalize_boss_cleared_4(data.boss_cleared)
+        for h in range(num_heads):
+            act_match = (step_arr.act >= 2) if h == 3 else (step_arr.act == h)
+            cnt_h = int(np.count_nonzero(masks_ep[:, h] & act_match))
+            mc_total[h] += cnt_h
+            if outcomes[h]:
+                mc_pos[h] += cnt_h
+        offset = end
+
+    combat_count = int(np.count_nonzero(all_in_combat))
+    between_count = total_n - combat_count
+    q_counts_list: list[int] = []
+    q_centered_list: list[float] = []
+    q_mc_centered_list: list[float] = []
+    for h in range(num_heads):
+        mask_h = all_masks[:, h]
+        q_counts_list.append(int(np.count_nonzero(mask_h)))
+        q_centered_list.append(_centered_sq(all_targets[mask_h, h]))
+        mc_n = mc_total[h]
+        q_mc_centered_list.append((mc_pos[h] * (mc_n - mc_pos[h])) / mc_n if mc_n else 0.0)
+    return _RoundCriticStats(
+        combat_count=combat_count,
+        between_count=between_count,
+        critic_decisions=total_n,
+        head_scales=full_stats.head_scales,
+        all_y_centered_sq=_centered_sq(all_terminal_y),
+        combat_y_centered_sq=_centered_sq(all_terminal_y[all_in_combat]),
+        between_y_centered_sq=_centered_sq(all_terminal_y[~all_in_combat]),
+        q_counts=tuple(q_counts_list),
+        q_centered_sq=tuple(q_centered_list),
+        q_mc_counts=tuple(mc_total),
+        q_mc_centered_sq=tuple(q_mc_centered_list),
+        between_causal_beta=full_stats.between_causal_beta,
+        mean_abs_advantage=full_stats.mean_abs_advantage,
+        nonzero_advantage_fraction=full_stats.nonzero_advantage_fraction,
+        num_heads=num_heads,
+        effective_critic_lambda=full_stats.effective_critic_lambda,
+        effective_combat_lambda=full_stats.effective_combat_lambda,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _RoundCriticStats:
     combat_count: int

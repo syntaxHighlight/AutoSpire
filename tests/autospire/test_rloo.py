@@ -375,6 +375,25 @@ def test_rloo_update_minibatches_steps_per_stratified_minibatch_and_respects_tar
     assert stopped.did_update is True
     assert stopped.optimizer_steps_performed == 1
     assert optimizer2.step_count == 1
+    # Early-stopped multi-minibatch rounds must report the offending minibatch KL
+    # (so adaptive LR sees the overshoot) and exact subset Critic EV (matching minibatch 0 alone).
+    assert stopped.approx_kl is not None
+    assert stopped.approx_kl > 1e-12
+    assert stopped.critic_explained_variance is not None
+    assert stopped.critic_combat_value_loss is not None
+    assert stopped.critic_combat_explained_variance is not None
+
+    model_ref = _tiny_model(seed=11)
+    opt_ref = _tiny_optimizer(model_ref, lr=0.2)
+    g1_ref = _make_group(model_ref, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    ref = train_rloo(
+        model_ref, opt_ref, (g1_ref,),
+        options=RLOOOptions(ppo_epochs=1, update_minibatches=1, ppo_clip_eps=0.2),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True,
+    )
+    assert stopped.critic_explained_variance == pytest.approx(ref.critic_explained_variance, abs=1e-5)
+    assert stopped.critic_combat_value_loss == pytest.approx(ref.critic_combat_value_loss, abs=1e-5)
 
 
 def test_rloo_multi_epoch_preserves_epoch0_behavior_audit_error_without_reauditing_updated_policy() -> None:

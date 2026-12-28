@@ -37,6 +37,7 @@ from autospire.training.rloo_credit import (
 from autospire.training.rloo_math import (
     AdvantageSequence,
     PolicyScales,
+    PreparedEpisode,
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
@@ -294,7 +295,7 @@ def _metrics_from_moments(
     max_width: int,
     estimated_peak_active_bytes: int,
     critic_device_batch_count: int,
-    full_epoch: bool = True,
+    critic_report_stats: rloo_credit._RoundCriticStats | None = None,
     actor_gradient_norm: float | None = None,
     actor_gradient_clip_scale: float | None = None,
     critic_gradient_norm: float | None = None,
@@ -314,7 +315,8 @@ def _metrics_from_moments(
     combat_norm_count = policy_row[13]
     between_norm_count = policy_row[14]
 
-    critic_summary = unpack_critic_report_stats(critic_flat, round_stats)
+    report_stats = critic_report_stats if critic_report_stats is not None else round_stats
+    critic_summary = unpack_critic_report_stats(critic_flat, report_stats)
     value_loss = critic_summary.value_loss
     objective_value = checked_objective(policy_loss, value_loss)
     critic_decisions = round_stats.critic_decisions
@@ -324,27 +326,27 @@ def _metrics_from_moments(
         policy_objective_decisions,
         has_grads, device_batch_count, multi_episode_batches, max_width,
         estimated_peak_active_bytes=estimated_peak_active_bytes,
-        critic_value_loss=value_loss if critic_decisions else None,
-        critic_explained_variance=critic_summary.explained_variance if full_epoch else None,
+        critic_value_loss=value_loss if report_stats.critic_decisions else None,
+        critic_explained_variance=critic_summary.explained_variance,
         critic_decisions=critic_decisions,
-        critic_combat_value_loss=critic_summary.combat_value_loss if full_epoch else None,
-        critic_combat_explained_variance=critic_summary.combat_explained_variance if full_epoch else None,
+        critic_combat_value_loss=critic_summary.combat_value_loss,
+        critic_combat_explained_variance=critic_summary.combat_explained_variance,
         critic_combat_decisions=round_stats.combat_count,
-        critic_between_combat_value_loss=critic_summary.between_value_loss if full_epoch else None,
-        critic_between_combat_explained_variance=critic_summary.between_explained_variance if full_epoch else None,
+        critic_between_combat_value_loss=critic_summary.between_value_loss,
+        critic_between_combat_explained_variance=critic_summary.between_explained_variance,
         critic_between_combat_decisions=round_stats.between_count,
         critic_q1_loss=critic_summary.q1_loss,
         critic_q2_loss=critic_summary.q2_loss,
         critic_q3_loss=critic_summary.q3_loss,
         critic_q4_loss=critic_summary.q4_loss,
-        critic_q1_ev=critic_summary.q1_ev if full_epoch else None,
-        critic_q2_ev=critic_summary.q2_ev if full_epoch else None,
-        critic_q3_ev=critic_summary.q3_ev if full_epoch else None,
-        critic_q4_ev=critic_summary.q4_ev if full_epoch else None,
-        critic_q1_mc_ev=critic_summary.q1_mc_ev if full_epoch else None,
-        critic_q2_mc_ev=critic_summary.q2_mc_ev if full_epoch else None,
-        critic_q3_mc_ev=critic_summary.q3_mc_ev if full_epoch else None,
-        critic_q4_mc_ev=critic_summary.q4_mc_ev if full_epoch else None,
+        critic_q1_ev=critic_summary.q1_ev,
+        critic_q2_ev=critic_summary.q2_ev,
+        critic_q3_ev=critic_summary.q3_ev,
+        critic_q4_ev=critic_summary.q4_ev,
+        critic_q1_mc_ev=critic_summary.q1_mc_ev,
+        critic_q2_mc_ev=critic_summary.q2_mc_ev,
+        critic_q3_mc_ev=critic_summary.q3_mc_ev,
+        critic_q4_mc_ev=critic_summary.q4_mc_ev,
         actor_gradient_norm=actor_gradient_norm,
         actor_gradient_clip_scale=actor_gradient_clip_scale,
         critic_gradient_norm=critic_gradient_norm,
@@ -655,8 +657,11 @@ def train_rloo(
             critic_norms: list[float] = []
             actor_clips: list[float] = []
             critic_clips: list[float] = []
+            ep_executed_episodes: list[PreparedEpisode[RecipeStep]] = []
+            early_stop_kl: float | None = None
+            early_stop_clip: float | None = None
 
-            for mb_index, ((_mb_eps, mb_plan), (mb_p_scales, mb_h_scales)) in enumerate(
+            for mb_index, ((mb_eps, mb_plan), (mb_p_scales, mb_h_scales)) in enumerate(
                 zip(mb_plans, mb_scales, strict=True),
             ):
                 optimizer.zero_grad(set_to_none=True)
@@ -695,11 +700,13 @@ def train_rloo(
                         and mb_kl > options.target_kl
                     ):
                         early_stopped = True
+                        early_stop_kl = mb_kl
+                        early_stop_clip = mb_row[9] / mb_ppo_choices if mb_ppo_choices > 0 else None
                         if last_metrics is not None and ep_mb_executed == 0:
                             last_metrics = replace(
                                 last_metrics,
                                 approx_kl=mb_kl,
-                                clip_fraction=mb_row[9] / mb_ppo_choices if mb_ppo_choices > 0 else None,
+                                clip_fraction=early_stop_clip,
                             )
                         break
                     if mb_has_grads:
@@ -735,11 +742,17 @@ def train_rloo(
                 ep_critic_batches += mb_c_batches
                 ep_any_grads |= mb_has_grads
                 ep_mb_executed += 1
+                ep_executed_episodes.extend(mb_eps)
 
             if ep_mb_executed > 0:
                 avg_critic_flat = list(ep_critic_flat)
                 for h in range(num_heads):
                     avg_critic_flat[h] /= ep_mb_executed
+                report_stats = (
+                    round_stats
+                    if ep_mb_executed == len(mb_plans)
+                    else rloo_credit.round_stats_for_episodes(ep_executed_episodes, credit, round_stats)
+                )
                 last_metrics = _metrics_from_moments(
                     policy_row=ep_policy_row,
                     policy_loss=ep_policy_loss_sum / ep_mb_executed,
@@ -758,12 +771,28 @@ def train_rloo(
                     max_width=ep_max_width,
                     estimated_peak_active_bytes=peak_bytes,
                     critic_device_batch_count=ep_critic_batches,
-                    full_epoch=ep_mb_executed == len(mb_plans),
+                    critic_report_stats=report_stats,
                     actor_gradient_norm=sum(actor_norms) / len(actor_norms) if actor_norms else None,
                     actor_gradient_clip_scale=min(actor_clips) if actor_clips else None,
                     critic_gradient_norm=sum(critic_norms) / len(critic_norms) if critic_norms else None,
                     critic_gradient_clip_scale=min(critic_clips) if critic_clips else None,
                 )
+                if early_stop_kl is not None:
+                    merged_kl = (
+                        early_stop_kl
+                        if last_metrics.approx_kl is None
+                        else max(last_metrics.approx_kl, early_stop_kl)
+                    )
+                    merged_clip = (
+                        last_metrics.clip_fraction
+                        if early_stop_clip is None
+                        else (
+                            early_stop_clip
+                            if last_metrics.clip_fraction is None
+                            else max(last_metrics.clip_fraction, early_stop_clip)
+                        )
+                    )
+                    last_metrics = replace(last_metrics, approx_kl=merged_kl, clip_fraction=merged_clip)
             if early_stopped or not ep_any_grads:
                 break
     finally:
