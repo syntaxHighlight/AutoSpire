@@ -85,9 +85,9 @@ class ComputeBuffer:
     def clear(self, *, release: bool = False) -> None:
         self.active = False
         self.training_active = False
+        self.version = None
         if release:
             self.tensor = None
-            self.version = None
 
     def clear_training(self, *, release: bool = False) -> None:
         self.training_active = False

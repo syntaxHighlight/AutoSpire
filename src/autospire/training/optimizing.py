@@ -351,13 +351,15 @@ class MoonlightOptimizer:
             )
             if muon_groups else None
         )
-        self._fused_adamw = bool(adamw_groups) and all(
+        # PyTorch's CUDA fused AdamW kernel mutates parameters without bumping `_version`,
+        # which breaks ComputeBuffer version checks; use multi-tensor foreach AdamW instead.
+        self._foreach_adamw = bool(adamw_groups) and all(
             p.is_cuda and p.is_floating_point() for g in adamw_groups for p in g["params"]
         )
         self.adamw = (
             torch.optim.AdamW(
                 adamw_groups, lr=self._last_lr, betas=betas, eps=eps, weight_decay=weight_decay,
-                fused=self._fused_adamw,
+                foreach=self._foreach_adamw, fused=False,
             )
             if adamw_groups else None
         )
@@ -836,7 +838,7 @@ class MoonlightOptimizer:
         )
         for _, param, slots in groups:
             for slot, value in slots.items():
-                device = param.device if (slot != "step" or self._fused_adamw) else torch.device("cpu")
+                device = param.device if slot != "step" else torch.device("cpu")
                 slots[slot] = value.detach().to(device=device, copy=True)
         if self.muon is not None:
             self.muon.state.clear()

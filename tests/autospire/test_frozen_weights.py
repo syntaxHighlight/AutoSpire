@@ -301,3 +301,60 @@ def test_frozen_linear_is_bias_free() -> None:
         FrozenLinear(8, 16, bias=True)
     with pytest.raises(ValueError, match="FrozenLinear is bias-free"):
         FrozenLinear(8, 16, True)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_refresh_training_weights_tracks_adamw_updates_for_zero_init_action_head(device: str) -> None:
+    """AdamW-updated FrozenLinear BF16 caches (including zero-init ActionHead layers) must refresh every step."""
+    from autospire.config import OptimizerConfig
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training.rloo_update import commit_gradient_step
+
+    torch.manual_seed(0)
+    policy = RecipePolicy(
+        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB",
+        heads=2, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=1),
+    ).to(device)
+    step = _step()
+    opt = make_optimizer(policy, OptimizerConfig(learning_rate=1e-2, weight_decay=0.0))
+    policy.train()
+    policy.refresh_training_weights()
+
+    film = policy.action_head.scene_film
+    cross_out = policy.action_head.cross_attn.out
+    cross_qkv = policy.action_head.cross_attn.qkv
+    v0_film = film.weight._version
+    v0_out = cross_out.weight._version
+
+    def _loss() -> torch.Tensor:
+        dec = policy.decisions((policy.prepare_decision(step.decision),))[0]
+        return -dec.root_log_probs[0]
+
+    # Step 1 updates zero-initialized scene_film and cross_attn.out via AdamW.
+    _loss().backward()
+    commit_gradient_step(policy, opt, max_grad_norm=None, critic_max_grad_norm=None)
+    assert film.weight._version > v0_film
+    assert cross_out.weight._version > v0_out
+    assert film.weight.abs().max().item() > 0.0
+    assert cross_out.weight.abs().max().item() > 0.0
+    if device == "cuda":
+        assert film._weight_buf.tensor is not None
+        assert cross_out._weight_buf.tensor is not None
+        torch.testing.assert_close(film._weight_buf.tensor, film.weight.detach().bfloat16())
+        torch.testing.assert_close(cross_out._weight_buf.tensor, cross_out.weight.detach().bfloat16())
+
+    # Step 2 must backprop non-zero gradients through updated cross_attn.out into cross_attn.qkv.
+    opt.zero_grad(set_to_none=True)
+    _loss().backward()
+    assert cross_qkv.weight.grad is not None and cross_qkv.weight.grad.abs().max().item() > 0.0
+
+    # Training-cached forward must match fresh eval forward (no drift between BF16 cache and FP32 master).
+    with torch.no_grad():
+        cached_lp = policy.decisions((policy.prepare_decision(step.decision),))[0].root_log_probs.clone()
+    policy.clear_compute_weights("all", release=True)
+    with torch.no_grad(), policy.frozen_weights():
+        fresh_lp = policy.decisions((policy.prepare_decision(step.decision),))[0].root_log_probs.clone()
+    torch.testing.assert_close(cached_lp, fresh_lp, rtol=1e-2, atol=1e-2)
