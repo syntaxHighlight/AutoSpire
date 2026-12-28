@@ -608,8 +608,8 @@ test("Command+K search matches Chinese metric titles, raw metric keys, tabs, and
     "g4-l8-run": {
       round_steps: [1, 2],
       round_metrics: { "opt/approx_kl": [0.01, 0.02], "core/mean_floors": [12, 18] },
-      eval_steps: [],
-      eval_metrics: {},
+      eval_steps: [128],
+      eval_metrics: { "eval/mean_floors": [35] },
       train_chars: {},
       eval_chars: {},
     },
@@ -1225,4 +1225,76 @@ test("checkpoint auth redirect selects the exact training experiment regardless 
 
   // Benchmark-only list must never match as a training experiment.
   assert.equal(ctx.findTrainingRunByExperiment([benchRun], "bench--trial"), null);
+});
+
+test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab, and restores tabs for RL runs", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+
+  // Before any series loads, all configured tabs stay visible.
+  assert.equal(ctx.getVisibleTabs().length, DASHBOARD_CFG.tabs.length);
+
+  // Pure Bootstrap run: only overview, opt, critic, sys, changelog, model should appear.
+  state.runs = [
+    { id: "bs-1", name: "bs-1", active: true, completed: false },
+    { id: "rl-1", name: "rl-1", active: true, completed: false, latest_eval_by_char: { 铁甲战士: { win_rate: 0.4 } } },
+  ];
+  state.selected = ["bs-1"];
+  state.seriesByRun = {
+    "bs-1": {
+      round_steps: [1, 2],
+      round_metrics: {
+        "bootstrap/policy_kl": [0.3, 0.1],
+        "bootstrap/critic_bce": [0.35, 0.26],
+        "sys/update_seconds": [80, 75],
+      },
+      eval_steps: [],
+      eval_metrics: {},
+      train_chars: {},
+      eval_chars: {},
+      adjustments: [{ round: 0, config: { learning_rate: 0.0008 } }],
+    },
+  };
+  const bsTabIds = ctx.getVisibleTabs().map((t) => t.id);
+  assert.deepEqual(bsTabIds, ["overview", "opt", "critic", "sys", "changelog", "model"]);
+  assert.equal(ctx.searchCommandItems("留出评估").some((it) => it.kind === "tab" && it.tabId === "eval"), false);
+
+  // Partial series object without eval_metrics/train_chars must not throw.
+  state.seriesByRun["bs-partial"] = { round_steps: [1], round_metrics: { "bootstrap/policy_kl": [0.2] } };
+  state.selected = ["bs-partial"];
+  assert.deepEqual(ctx.getVisibleTabs().map((t) => t.id), ["overview", "opt", "model"]);
+  state.selected = ["bs-1"];
+
+  // Active hidden tab falls back to overview on renderTabs().
+  state.tab = "eval";
+  ctx.renderTabs();
+  assert.equal(state.tab, "overview");
+
+  // Keyboard navigation steps strictly across visible tabs.
+  assert.equal(ctx.handleGlobalKeydown({ key: "]", target: { tagName: "BODY" } }), true);
+  assert.equal(state.tab, "opt");
+  assert.equal(ctx.handleGlobalKeydown({ key: "2", target: { tagName: "BODY" } }), true);
+  assert.equal(state.tab, "opt");
+
+  // Switching to an RL run restores core, eval, chars, and signal tabs.
+  state.selected = ["rl-1"];
+  state.seriesByRun["rl-1"] = {
+    round_steps: [1, 2],
+    round_metrics: {
+      "core/mean_floors": [30, 35],
+      "opt/approx_kl": [0.002, 0.003],
+      "critic/value_loss": [0.4, 0.35],
+      "signal/combat_entropy": [0.6, 0.55],
+      "sys/throughput_dec_s": [12000, 12500],
+    },
+    eval_steps: [128],
+    eval_metrics: { "eval/win_rate": [0.42] },
+    train_chars: { floors: { 铁甲战士: [30, 35] } },
+    eval_chars: {},
+    adjustments: [],
+    config: { learning_rate: 0.0006 },
+  };
+  const rlTabIds = ctx.getVisibleTabs().map((t) => t.id);
+  assert.deepEqual(rlTabIds, ["overview", "core", "eval", "chars", "opt", "critic", "signal", "sys", "changelog", "model"]);
 });

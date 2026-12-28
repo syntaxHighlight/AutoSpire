@@ -2126,7 +2126,7 @@ function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state
       const buckets = spec.kind === 'by_progress' ? ['0-5%', '5-15%', '15-50%', '50%+'] : ['combat', 'between_combat'];
       const phases = PHASE_LABELS[spec.tab] || PHASE_LABELS.default || {};
       for (const bucket of buckets) {
-        const ys = data.round_metrics[spec.kind + '/' + bucket + '/' + spec.field];
+        const ys = data.round_metrics?.[spec.kind + '/' + bucket + '/' + spec.field];
         if (!ys || !ys.some(Number.isFinite)) continue;
         const name = phases[bucket] ?? bucket;
         series.push({
@@ -2138,16 +2138,16 @@ function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state
         });
       }
     } else if (spec.kind === 'round') {
-      const ys = data.round_metrics[spec.key];
+      const ys = data.round_metrics?.[spec.key];
       if (!ys || !ys.some(v => v !== null)) continue;
       series.push({ label: multiRun ? runId : spec.title, xs: data.round_steps, ys, color: baseColor });
     } else if (spec.kind === 'eval') {
-      const ys = data.eval_metrics[spec.key];
+      const ys = data.eval_metrics?.[spec.key];
       if (!ys || !ys.some(v => v !== null)) continue;
       series.push({ label: multiRun ? runId : spec.title, xs: data.eval_steps, ys, color: baseColor, points: true });
     } else if (spec.kind === 'train_char' || spec.kind === 'eval_char') {
       const isEval = spec.kind === 'eval_char';
-      const bag = isEval ? (data.eval_chars || {}) : (data.train_chars[spec.field] || {});
+      const bag = isEval ? (data.eval_chars || {}) : (data.train_chars?.[spec.field] || {});
       for (const ch of sortedChars(bag)) {
         const ys = isEval ? bag[ch]?.[spec.field] : bag[ch];
         if (!ys || !ys.some(v => v !== null)) continue;
@@ -2178,11 +2178,49 @@ function readTabFromHash() {
   return TABS.some(t => t.id === id) ? id : null;
 }
 
+function getVisibleTabs() {
+  if (!state.selected.length || !state.selected.some(id => state.seriesByRun[id])) {
+    return TABS;
+  }
+  const tabsWithCharts = new Set();
+  for (const spec of getEffectiveCharts()) {
+    if (!spec.tab || tabsWithCharts.has(spec.tab)) continue;
+    if (buildChartSeries(spec).length > 0) tabsWithCharts.add(spec.tab);
+  }
+  const hasEval = tabsWithCharts.has('eval') || state.selected.some((id) => {
+    const run = state.runs.find(r => r.id === id);
+    const data = state.seriesByRun[id];
+    return Boolean(
+      (run?.latest_eval_by_char && Object.keys(run.latest_eval_by_char).length)
+      || (Array.isArray(data?.eval_steps) && data.eval_steps.length),
+    );
+  });
+  const hasChangelog = state.selected.some((id) => {
+    const data = state.seriesByRun[id];
+    return Boolean(
+      (Array.isArray(data?.adjustments) && data.adjustments.length)
+      || (data?.config && Object.keys(data.config).length),
+    );
+  });
+  const visible = TABS.filter((t) => {
+    if (t.id === 'overview' || t.id === 'model') return true;
+    if (t.id === 'eval') return hasEval;
+    if (t.id === 'changelog') return hasChangelog;
+    return tabsWithCharts.has(t.id);
+  });
+  return visible.length ? visible : TABS.slice(0, 1);
+}
+
 function renderTabs() {
+  const visibleTabs = getVisibleTabs();
+  if (visibleTabs.length && !visibleTabs.some(t => t.id === state.tab)) {
+    state.tab = visibleTabs[0].id;
+    syncTabHash();
+  }
   const el = document.getElementById('tabs');
   el.innerHTML = '';
   let prevGroup = '';
-  for (const t of TABS) {
+  for (const t of visibleTabs) {
     if (prevGroup && t.group && t.group !== prevGroup) {
       const sep = document.createElement('span');
       sep.className = 'tab-sep';
@@ -4792,6 +4830,7 @@ function renderCharts() {
 }
 
 function renderMain() {
+  renderTabs();
   renderKpiStrip();
   renderBenchTable();
   renderEvalTable();
@@ -4906,7 +4945,8 @@ function toggleViewSettings() {
 }
 
 function switchTabById(tabId) {
-  if (!TABS.some(t => t.id === tabId)) return;
+  const visibleTabs = getVisibleTabs();
+  if (!visibleTabs.some(t => t.id === tabId)) return;
   state.tab = tabId;
   syncTabHash();
   renderTabs();
@@ -4987,7 +5027,7 @@ function buildCommandCatalog() {
     });
   }
 
-  TABS.forEach((t, idx) => {
+  getVisibleTabs().forEach((t, idx) => {
     const shortcut = idx < 9 ? String(idx + 1) : (idx === 9 ? '0' : '');
     items.push({
       kind: 'tab',
@@ -5318,18 +5358,20 @@ function handleGlobalKeydown(e) {
     return true;
   }
   if (/^[0-9]$/.test(key)) {
+    const visibleTabs = getVisibleTabs();
     const idx = key === '0' ? 9 : parseInt(key, 10) - 1;
-    if (TABS[idx]) {
-      switchTabById(TABS[idx].id);
+    if (visibleTabs[idx]) {
+      switchTabById(visibleTabs[idx].id);
       return true;
     }
     return false;
   }
   if (key === '[' || key === ']') {
-    const curIdx = Math.max(0, TABS.findIndex(t => t.id === state.tab));
-    const nextIdx = (curIdx + (key === ']' ? 1 : -1) + TABS.length) % TABS.length;
-    if (TABS[nextIdx]) {
-      switchTabById(TABS[nextIdx].id);
+    const visibleTabs = getVisibleTabs();
+    const curIdx = Math.max(0, visibleTabs.findIndex(t => t.id === state.tab));
+    const nextIdx = (curIdx + (key === ']' ? 1 : -1) + visibleTabs.length) % visibleTabs.length;
+    if (visibleTabs[nextIdx]) {
+      switchTabById(visibleTabs[nextIdx].id);
       return true;
     }
     return false;
