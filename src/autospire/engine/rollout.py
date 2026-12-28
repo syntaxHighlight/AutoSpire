@@ -10,57 +10,14 @@ from typing import TYPE_CHECKING, Any
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, normalize_character_name
 from autospire.engine import EngineError
 from autospire.engine.native import rust_frame_budget_bytes
-from autospire.engine.native_frame import (
-    _OPERATIONS,
-    _ROLES,
-    BorrowedFrame,
-    BorrowedTrajectory,
-    select_rows,
-    selected_row_columns,
-)
-from autospire.engine.training_vocabulary import SECTIONS
-from autospire.representation.recipe_steps import (
-    FusedSettled,
-    action_routes,
-    decode_settled,
-    settle_step,
-)
-from autospire.representation.routes import compact_actions, route_columns
-from autospire.representation.scene_layout import (
-    NativeScene,
-    materialize_encoding,
-    materialize_layout_graph,
-    native_layout,
-    scene_encoding_from_native,
-    scene_layout_from_native,
-)
 
 if TYPE_CHECKING:
     from autospire.engine.training_vocabulary import InstalledVocabulary
 
 __all__ = [
-    "SECTIONS",
-    "_OPERATIONS",
-    "_ROLES",
     "ActorBatch",
-    "BorrowedFrame",
-    "BorrowedTrajectory",
-    "FusedSettled",
     "LeasedBatchSlots",
     "NativeRollout",
-    "NativeScene",
-    "action_routes",
-    "compact_actions",
-    "decode_settled",
-    "materialize_encoding",
-    "materialize_layout_graph",
-    "native_layout",
-    "route_columns",
-    "scene_encoding_from_native",
-    "scene_layout_from_native",
-    "select_rows",
-    "selected_row_columns",
-    "settle_step",
 ]
 
 _rounds = count()

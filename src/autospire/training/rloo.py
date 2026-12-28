@@ -12,8 +12,8 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
-from autospire.engine import packing as native_slab
 from autospire.host_workers import host_workers
+from autospire.representation.packing import SlabFloat, SlabInteger
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit, rloo_update
@@ -99,8 +99,8 @@ def _prepare_phase_b_batch(
         policy_scales=policy_scales,
         include_behavior=include_behavior,
     )
-    extra_integers: list[native_slab.Integer] = []
-    extra_floats: list[native_slab.Float] = []
+    extra_integers: list[SlabInteger] = []
+    extra_floats: list[SlabFloat] = []
     if policy_report.metadata is not None:
         extra_floats.append(policy_report.metadata)
     critic_report: CriticReportHost | None = None

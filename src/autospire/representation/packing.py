@@ -16,7 +16,6 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     DEFAULT_SCENE_EXPERT_SCENES,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_batch
 from autospire.engine.native import load_native_extension
 from autospire.engine.native_frame import select_rows as native_select_rows
@@ -30,6 +29,7 @@ from autospire.recipes import (
     RecipeUnsignedColumn,
 )
 
+from .critic_inputs import CriticInputs
 from .recipe_steps import (
     ActionRoutes,
     OperandRoutes,
@@ -73,6 +73,10 @@ class PreparedRecipeBatch:
         return RecipeRows(self.row_count, cast(RecipeUnsignedColumn, offsets), cast(RecipeUnsignedColumn, indices), self.coefficients)
 
 
+type SlabInteger = NDArray[np.integer] | Sequence[int] | None
+type SlabFloat = NDArray[np.float32] | None
+
+
 class PreparedSlab(NamedTuple):
     transfer: ColumnTransfer
     recipes: PreparedRecipeBatch | None
@@ -80,8 +84,8 @@ class PreparedSlab(NamedTuple):
 
 def pack_slab(
     device: torch.device,
-    integers: Sequence[native_batch.Integer],
-    floats: Sequence[native_batch.Float] = (),
+    integers: Sequence[SlabInteger],
+    floats: Sequence[SlabFloat] = (),
     *,
     rows: Sequence[RecipeRowGroup] | None = None,
 ) -> PreparedSlab | None:

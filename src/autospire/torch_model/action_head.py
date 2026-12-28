@@ -13,10 +13,9 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.engine import packing as native_slab
-from autospire.engine.packing import IndexColumn
-from autospire.representation.packing import PackedActionBatch, pack_decision_actions
+from autospire.representation.packing import PackedActionBatch, pack_decision_actions, pack_slab
 from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
+from autospire.representation.routes import IndexColumn
 from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.actor import root_cdf, use_actor_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
@@ -530,7 +529,7 @@ def score_decisions(
         packed_actions = pack_decision_actions(
             items, key_spans, output_spans, entity_offset=entity_offset, scene_kinds=scene_kinds,
         )
-        slab = native_slab.pack(device, (
+        slab = pack_slab(device, (
             packed_actions.output_starts,
             packed_actions.root_owners,
             packed_actions.root_starts,

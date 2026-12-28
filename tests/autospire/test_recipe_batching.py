@@ -348,7 +348,7 @@ def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:
 
 
 def test_candidate_scoring_changes_joint_peak_and_cuts() -> None:
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _Episode, _plan_recipe_update
     from autospire.training.rloo_math import CriticEpisodeData
@@ -385,7 +385,7 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
     import torch
 
     from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _Episode, _plan_recipe_update
     from autospire.training.rloo_math import CriticEpisodeData as _CriticEpisode
@@ -431,7 +431,7 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
 def test_forced_value_steps_keep_exact_joint_budget_cuts() -> None:
     import numpy as np
 
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _Episode, _plan_recipe_update
     from autospire.training.rloo_math import CriticEpisodeData
@@ -468,7 +468,7 @@ def test_forced_value_steps_keep_exact_joint_budget_cuts() -> None:
 def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     import numpy as np
 
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _Episode, _plan_recipe_update
     from autospire.training.rloo_math import CriticEpisodeData as _CriticEpisode
@@ -506,7 +506,7 @@ def test_joint_calibration_uses_measured_peak_with_safety_margin() -> None:
 
 
 def test_plan_recipe_update_splits_single_huge_group_only_for_prefetch_overlap() -> None:
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _Episode, _plan_recipe_update
     from autospire.training.rloo_math import CriticEpisodeData as _CriticEpisode

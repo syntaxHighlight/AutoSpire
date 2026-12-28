@@ -7,8 +7,8 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from autospire.config import CharacterExpertsConfig, CriticConfig
-from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeAction
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
 

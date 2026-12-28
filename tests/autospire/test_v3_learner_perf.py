@@ -16,8 +16,8 @@ from autospire.config import (
     OptimizerConfig,
     SceneExpertsConfig,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
 from autospire.torch_model import critic as critic_mod
 from autospire.torch_model import layers as layers_mod

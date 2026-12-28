@@ -12,7 +12,7 @@ import pytest
 from autospire import launcher
 
 if TYPE_CHECKING:
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.recipes import (
         DecisionRecipes,

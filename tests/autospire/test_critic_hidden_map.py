@@ -6,10 +6,10 @@ import numpy as np
 import torch
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, CriticConfig
-from autospire.critic_inputs import CriticInputs
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import RecipeAction, RecipeOperand
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.planning import WORK_COLUMN
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_layout import unpack_native_eager_batch
@@ -149,7 +149,7 @@ def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: Instal
     from pathlib import Path
 
     from autospire.engine.native import load_native_extension
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.representation.scene_schema import SECTIONS
 
     ext = load_native_extension(Path("vendor/spire-sim"))

@@ -23,11 +23,11 @@ from autospire.config import (
     real,
     scene_feed_forward_width,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import EffectiveStart, EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import (
     GroupPlan,

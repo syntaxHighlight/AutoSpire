@@ -10,10 +10,9 @@ import numpy as np
 import pytest
 
 from autospire.engine import load_catalog
-from autospire.engine import rollout as native_frame
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import BorrowedFrame, BorrowedTrajectory
-from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
+from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory
+from autospire.engine.training_vocabulary import SECTIONS, FrozenVocabulary, InstalledVocabulary
 from autospire.recipes import DecisionRecipes, RecipeRows, RecipeVocabulary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +116,7 @@ def test_sections_are_read_lazily_and_cached() -> None:
     assert decision.sections == sections
     assert raw.sections_reads == 1
     del frame
-    assert sections == ((native_frame.SECTIONS[1], 1), (native_frame.SECTIONS[0], 1))
+    assert sections == ((SECTIONS[1], 1), (SECTIONS[0], 1))
     empty = BorrowedFrame(_FakeRawFrame(offsets=[0]))
     assert empty.decision("b").sections == ()
 

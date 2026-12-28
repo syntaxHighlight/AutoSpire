@@ -7,7 +7,6 @@ import pytest
 import torch
 
 from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.engine import packing as native_batch
 from autospire.engine.native import default_extension_path
 from autospire.recipes import (
@@ -17,6 +16,7 @@ from autospire.recipes import (
     RecipeRelation,
     RecipeRows,
 )
+from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.representation.packing import (
     concat_prepared_recipe_batches,
     pack_critic_batch,

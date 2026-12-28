@@ -9,9 +9,9 @@ import torch
 
 from autospire.config import ModelConfig
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import NativeRollout, decode_settled
+from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.recipe_steps import RecipeStep, decode_settled
 from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.torch_model.scene_encoder import _scene_bucket

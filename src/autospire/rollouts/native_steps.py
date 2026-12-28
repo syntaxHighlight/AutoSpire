@@ -6,18 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from autospire.critic_inputs import CriticInputs
-from autospire.engine.rollout import (
-    BorrowedFrame,
-    BorrowedTrajectory,
-    NativeRollout,
-    decode_settled,
-    scene_layout_from_native,
-)
+from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory
+from autospire.engine.rollout import NativeRollout
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
-from autospire.representation.recipe_steps import RecipeStep
-from autospire.representation.scene_layout import SceneLayout
+from autospire.representation.critic_inputs import CriticInputs
+from autospire.representation.recipe_steps import RecipeStep, decode_settled
+from autospire.representation.scene_layout import SceneLayout, scene_layout_from_native
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,

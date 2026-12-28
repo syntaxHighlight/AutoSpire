@@ -6,7 +6,7 @@ from math import sqrt
 import numpy as np
 import pytest
 
-from autospire.critic_inputs import CriticInputs
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.training.critic_credit import (
     CriticCreditStep,
     extract_credit_step_arrays,

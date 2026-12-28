@@ -39,12 +39,12 @@ from autospire.config import (
     normalize_character_name,
     read_config,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import critic_move_vocabulary, load_catalog
 from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, numeric_symbol_ids, vocabulary_symbols
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.recipes import (
         DecisionRecipes,
@@ -59,7 +59,7 @@ def native_frame(
 ) -> BorrowedFrame:
     """Build a real Rust PyFrame via `ext.make_test_frame` wrapped in `BorrowedFrame`."""
     from autospire.engine.native import load_native_extension
-    from autospire.engine.rollout import BorrowedFrame
+    from autospire.engine.native_frame import BorrowedFrame
 
     section_ids, relation_ids, operation_ids, role_ids = _schema_maps()
     vocab = test_vocab()

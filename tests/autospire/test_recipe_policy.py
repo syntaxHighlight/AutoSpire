@@ -12,7 +12,6 @@ import torch
 from torch import nn
 
 from autospire.config import OptimizerConfig
-from autospire.critic_inputs import CriticInputs
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -23,6 +22,7 @@ from autospire.recipes import (
     RecipeRowGroup,
     RecipeRows,
 )
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.layers import TransformerLayer
@@ -317,7 +317,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     precision: str,
 ) -> None:
     from autospire.config import ModelConfig, scene_feed_forward_width
-    from autospire.critic_inputs import CriticDrawOrder
+    from autospire.representation.critic_inputs import CriticDrawOrder
     from autospire.torch_model.recipe_runtime import recipe_policy
     from kernels.torch_device import default_device
 

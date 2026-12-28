@@ -12,8 +12,8 @@ import torch
 from test_recipe_critic import _decode, _moves, _rooms, _rows, _self_step
 
 from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeAction, RecipeRoutes
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
 from autospire.training import rloo, rloo_update

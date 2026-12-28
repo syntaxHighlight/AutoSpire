@@ -18,13 +18,14 @@ from autospire.config import (
     CriticConfig,
     SceneExpertsConfig,
 )
-from autospire.critic_inputs import CriticInputs
-from autospire.engine import packing as native_slab
 from autospire.recipes import RecipeError
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedScenePlan,
     PreparedRecipeBatch,
+    SlabFloat,
+    SlabInteger,
     concat_prepared_recipe_batches,
     pack_actor_critic_batches,
     pack_decision_actions,
@@ -309,8 +310,8 @@ class RecipePolicy(SamplingPolicy):
         requests: Sequence[TrainingLossRequest[RecipeStep]],
         *,
         critic_inputs: Sequence[CriticInputs] | None = None,
-        extra_integers: Sequence[native_slab.Integer] = (),
-        extra_floats: Sequence[native_slab.Float] = (),
+        extra_integers: Sequence[SlabInteger] = (),
+        extra_floats: Sequence[SlabFloat] = (),
         policy_report: Any | None = None,
         critic_report: Any | None = None,
     ) -> PreparedTrainingBatch:
@@ -349,8 +350,8 @@ class RecipePolicy(SamplingPolicy):
         )
         attention = self._training_attention(plan)
         critic = None
-        critic_integers: tuple[native_slab.Integer, ...] = ()
-        critic_floats: tuple[native_slab.Float, ...] = ()
+        critic_integers: tuple[SlabInteger, ...] = ()
+        critic_floats: tuple[SlabFloat, ...] = ()
         if critic_inputs is not None:
             scene_kinds = tuple(item.scene_kind for item in actor_items)
             critic = self._critic_plan(
@@ -384,7 +385,7 @@ class RecipePolicy(SamplingPolicy):
             if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
                 raise RecipeError("Recipe command is outside the decision routes")
             root_indices = starts[:-1] + ordinals
-        integers: tuple[native_slab.Integer, ...] = (
+        integers: tuple[SlabInteger, ...] = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
             actions.root_owners if actions is not None else None,
@@ -395,7 +396,7 @@ class RecipePolicy(SamplingPolicy):
             *critic_integers,
             *extra_integers,
         )
-        floats: tuple[native_slab.Float, ...] = (
+        floats: tuple[SlabFloat, ...] = (
             scene.weights,
             *critic_floats,
             *extra_floats,

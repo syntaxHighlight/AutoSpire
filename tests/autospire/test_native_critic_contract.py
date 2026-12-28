@@ -7,7 +7,7 @@ import numpy as np
 
 from autospire.engine import load_catalog
 from autospire.engine.native import load_native_extension
-from autospire.engine.rollout import BorrowedFrame
+from autospire.engine.native_frame import BorrowedFrame
 from autospire.representation.packing import pack_critic_batch
 
 ROOT = Path(__file__).resolve().parents[2]

@@ -11,12 +11,6 @@ from numpy.typing import NDArray
 from torch import nn
 
 from autospire.config import CharacterExpertsConfig, CriticConfig
-from autospire.critic_inputs import (
-    CriticDrawOrder,
-    CriticEnemyMoves,
-    CriticInputs,
-    CriticUnknownRooms,
-)
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -24,6 +18,12 @@ from autospire.recipes import (
     RecipeRelation,
     RecipeRoutes,
     RecipeRows,
+)
+from autospire.representation.critic_inputs import (
+    CriticDrawOrder,
+    CriticEnemyMoves,
+    CriticInputs,
+    CriticUnknownRooms,
 )
 from autospire.representation.packing import CriticTokenKind, pack_critic_batch
 from autospire.representation.recipe_steps import PreparedRecipeDecision

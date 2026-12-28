@@ -6,10 +6,10 @@ import pytest
 import torch
 
 from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.engine import packing as native_slab
 from autospire.engine.native import default_extension_path
 from autospire.recipes import RecipeAction, RecipeError, RecipeOperand, RecipeRows
+from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.torch_model.recipe_policy import RecipePolicy
 from kernels import torch_device
 

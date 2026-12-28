@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, overload
 import numpy as np
 from numpy.typing import NDArray
 
-from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs, CriticUnknownRooms
 from autospire.engine import EngineError
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.recipes import (
@@ -20,6 +19,12 @@ from autospire.recipes import (
     RecipeRelation,
     RecipeRoutes,
     RecipeRows,
+)
+from autospire.representation.critic_inputs import (
+    CriticDrawOrder,
+    CriticEnemyMoves,
+    CriticInputs,
+    CriticUnknownRooms,
 )
 from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES, validate_symbols
 

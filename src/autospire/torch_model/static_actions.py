@@ -10,8 +10,8 @@ import torch
 from numpy.typing import NDArray
 
 from autospire.engine.native import load_native_extension
-from autospire.engine.rollout import compact_actions
 from autospire.recipes import RecipeError
+from autospire.representation.routes import compact_actions
 from autospire.torch_model.static_buckets import (
     StaticActionBucketSpec,
     default_action_bucket,

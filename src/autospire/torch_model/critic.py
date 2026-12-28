@@ -13,14 +13,16 @@ from numpy.typing import NDArray
 from torch import nn
 
 from autospire.config import DEFAULT_CRITIC_LAYERS
-from autospire.critic_inputs import CriticInputs
-from autospire.engine import packing as native_slab
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     CriticTokenKind,
     PackedCriticAnchors,
     PackedCriticBatch,
+    SlabFloat,
+    SlabInteger,
     pack_critic_batch,
     pack_critic_native,
+    pack_slab,
 )
 from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
 from autospire.representation.scene_schema import SCENE_KINDS
@@ -102,10 +104,10 @@ class CriticLayout:
     none_combat: bool = False
 
     def stage(
-        self, device: torch.device, indices: Sequence[native_slab.Integer] = (), values: Sequence[native_slab.Float] = (),
+        self, device: torch.device, indices: Sequence[SlabInteger] = (), values: Sequence[SlabFloat] = (),
     ) -> ColumnTransfer | None:
         """Stage private records and any public or hidden anchors in the same upload."""
-        slab = native_slab.pack(device, (*self.integers, *indices), (self.packed.availability, *values))
+        slab = pack_slab(device, (*self.integers, *indices), (self.packed.availability, *values))
         return None if slab is None else slab.transfer
 
     def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> PreparedCriticBatch:
@@ -572,15 +574,15 @@ class _CriticPlan:
 
 def _anchor_slab_columns(
     anchors: PackedCriticAnchors,
-) -> tuple[tuple[native_slab.Integer, ...], tuple[native_slab.Float, ...]]:
-    integers: list[native_slab.Integer] = [
+) -> tuple[tuple[SlabInteger, ...], tuple[SlabFloat, ...]]:
+    integers: list[SlabInteger] = [
         anchors.visible_gather,
         anchors.enemy_indices,
         anchors.room_visible_src,
         anchors.room_order,
         anchors.hidden_gather,
     ]
-    values: list[native_slab.Float] = []
+    values: list[SlabFloat] = []
     if (batch := anchors.hidden_map_batch) is not None:
         integers.extend((batch.indices, batch.offsets))
         values.append(batch.coefficients)
@@ -589,7 +591,7 @@ def _anchor_slab_columns(
 
 def critic_plan_slab_columns(
     plan: _CriticPlan,
-) -> tuple[tuple[native_slab.Integer, ...], tuple[native_slab.Float, ...]]:
+) -> tuple[tuple[SlabInteger, ...], tuple[SlabFloat, ...]]:
     """Return all host integer and float columns needed to upload a _CriticPlan in a joint slab."""
     anchor_integers, anchor_values = _anchor_slab_columns(plan.anchors)
     return (*plan.layout.integers, *anchor_integers), (plan.layout.packed.availability, *anchor_values)

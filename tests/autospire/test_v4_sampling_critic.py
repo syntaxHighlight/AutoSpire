@@ -376,7 +376,7 @@ def test_actor_groups_clusters_by_character_and_scene_under_budget_cuts() -> Non
     si_meta = _step(meta_frame, meta_frame, 0, character="Silent")
     assert ic_combat.scene_kind == 0 and ic_meta.scene_kind == 3
 
-    from autospire.critic_inputs import CriticInputs
+    from autospire.representation.critic_inputs import CriticInputs
 
     # Interleaved scenes across characters in episode order: Silent first, Ironclad second.
     w = milestone_value_weights()

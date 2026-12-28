@@ -10,7 +10,8 @@ from test_native_scene import check_native_scene
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.engine.native import default_extension_path, load_native_extension
-from autospire.engine.rollout import BorrowedFrame, NativeRollout
+from autospire.engine.native_frame import BorrowedFrame
+from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import DecisionRecipes
 from autospire.representation.packing import prepare_decision

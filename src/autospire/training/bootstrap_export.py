@@ -28,11 +28,11 @@ from autospire.bootstrap_data import (
     write_bootstrap_shard,
 )
 from autospire.config import EngineConfig, ModelConfig, normalize_character_name
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import EffectiveStart, EngineOptions, critic_move_vocabulary
 from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.host_workers import host_workers
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts import native_round, recipe_collection
 from autospire.rollouts.native_steps import RecipeEpisode

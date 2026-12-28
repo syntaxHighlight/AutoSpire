@@ -19,8 +19,8 @@ from autospire.config import (
     RLOOError,
     RLOOOptions,
 )
-from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.training.critic_credit import (
     CreditStepArrays,
     CriticCreditStep,

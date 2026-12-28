@@ -9,7 +9,7 @@ from itertools import chain
 import numpy as np
 
 from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, normalize_character_name
-from autospire.critic_inputs import CriticInputs
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.planning import Column, add_critic_columns, work_columns
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import RecipePolicy

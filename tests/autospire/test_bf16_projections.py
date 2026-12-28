@@ -6,8 +6,8 @@ import torch
 import torch.nn.functional as F
 
 from autospire.config import CriticConfig
-from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation
+from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy

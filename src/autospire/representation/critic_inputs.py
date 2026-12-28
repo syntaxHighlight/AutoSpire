@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
-from .representation.planning import CriticCounts
+from .planning import CriticCounts
 
 
 @dataclass(frozen=True, slots=True, eq=False)

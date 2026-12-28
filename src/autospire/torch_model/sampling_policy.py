@@ -169,8 +169,8 @@ class SamplingPolicy(nn.Module):
         self.entities = EntityRecipeEncoder(
             table_size, width, compute_dtype, numeric_symbol_ids=numeric_symbol_ids,
         )
-        from autospire.engine.rollout import _OPERATIONS as _NATIVE_OPS
-        from autospire.engine.rollout import _ROLES as _NATIVE_ROLES
+        from autospire.engine.native_frame import _OPERATIONS as _NATIVE_OPS
+        from autospire.engine.native_frame import _ROLES as _NATIVE_ROLES
 
         op_ids = validate_symbols(operations)
         role_ids = validate_symbols(roles)
