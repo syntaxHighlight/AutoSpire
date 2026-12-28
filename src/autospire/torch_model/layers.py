@@ -340,7 +340,6 @@ class StaticMoEBranch(nn.Module):
             w_in.transpose(-2, -1),
             w_out.transpose(-2, -1),
             starts,
-            use_grouped_mm=True,
             offs=offs,
         )
 

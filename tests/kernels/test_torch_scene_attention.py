@@ -109,8 +109,16 @@ def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
             assert torch.all(actual[starts[-1]:] == 0).item()
 
 
+def test_packed_scene_attention_uses_triton_only_for_cuda_low_precision(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    assert PackedSceneAttention.uses_triton(head_width=64, dtype=torch.bfloat16, device=_GPU_DEVICE)
+    assert PackedSceneAttention.uses_triton(head_width=64, dtype=torch.float16, device=_GPU_DEVICE)
+    assert not PackedSceneAttention.uses_triton(head_width=64, dtype=torch.float32, device=_GPU_DEVICE)
+    assert not PackedSceneAttention.uses_triton(head_width=64, dtype=torch.bfloat16, device=torch.device("cpu"))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("head_width", [12, 32, 64, 128])
 def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
     dtype: torch.dtype, head_width: int, monkeypatch: pytest.MonkeyPatch,
@@ -130,7 +138,7 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
     layout = PackedSceneAttention.for_layout(starts, head_width=head_width, dtype=dtype, device=device)
     output, gradients = _packed_vjp(layout.bind(), q, k, v, seed)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
-    tolerance = 2e-5 if dtype == torch.float32 else 0.008
+    tolerance = 0.008 if dtype == torch.bfloat16 else 0.002
     for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
         assert actual.dtype == dtype
         _assert_close(actual, target, atol=tolerance)
@@ -138,7 +146,7 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_triton_self_attention_saves_projection_and_writes_packed_vjp(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     device = torch.device("cuda")
@@ -154,7 +162,7 @@ def test_triton_self_attention_saves_projection_and_writes_packed_vjp(dtype: tor
     q, k, v = qkv.unbind(1)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
     for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
-        _assert_close(actual, target, atol=2e-5 if dtype == torch.float32 else 0.008)
+        _assert_close(actual, target, atol=0.008 if dtype == torch.bfloat16 else 0.002)
 
 
 def test_cuda_readout_padding_depends_on_triton_availability(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,7 +376,7 @@ def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
     starts = tuple(accumulate((6, 129, 0, 4, 128, 0, 72, 5, 0), initial=0))
     attend_self = triton_attn.prepare_tiled_self_attention(starts, device=_GPU_DEVICE)()
     attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.bfloat16, requires_grad=True))
-    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.float32, requires_grad=True))
+    attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.float16, requires_grad=True))
     attend_self(torch.zeros((starts[-1], 3, 4, 128), dtype=torch.bfloat16, requires_grad=True))
 
     assert [item[4] for item in recorded_self] == [triton_attn.AttentionTile(32, 32, 4, 3)] * 3
@@ -389,12 +397,21 @@ def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
     q_bf16 = torch.zeros((q_starts[-1], 6, 64), dtype=torch.bfloat16, requires_grad=True)
     kv_bf16 = torch.zeros((starts[-1], 6, 64), dtype=torch.bfloat16)
     attend_readout(q_bf16, kv_bf16, kv_bf16)
-    attend_readout(q_bf16.float(), kv_bf16.float(), kv_bf16.float())
+    attend_readout(q_bf16.half(), kv_bf16.half(), kv_bf16.half())
 
     assert [item[4] for item in recorded_readout] == [triton_attn.AttentionTile(32, 32, 4, 3)] * 2
     for qs, qst, ks, kst, tile in recorded_readout:
         _assert_tile_table_covers_every_token_once(q_starts, qs, qst, tile.rows)
         _assert_tile_table_covers_every_token_once(starts, ks, kst, tile.columns)
+
+    # _tiled_forward fails fast on FP32 inputs (Triton kernels are narrowed to BF16/FP16).
+    q_fp32 = torch.zeros((4, 2, 32), dtype=torch.float32)
+    offs = torch.tensor([0, 4], dtype=torch.int32)
+    z = torch.zeros(1, dtype=torch.int32)
+    with pytest.raises(ValueError, match="requires bfloat16 or float16"):
+        triton_attn._tiled_forward(
+            q_fp32, q_fp32, q_fp32, offs, offs, z, z, triton_attn._LEARNER_TILE, tile_count=1, padded=False,
+        )
 
 
 def test_triton_attention_skips_lse_allocation_and_store_on_no_grad(
@@ -579,17 +596,9 @@ def test_triton_readout_selects_short_query_tile_for_short_queries(
     attend_custom(torch.zeros((4, 4, 64), dtype=torch.bfloat16, requires_grad=True), kv, kv)
     assert recorded[0][4] == custom_tile
 
-    # Stage selection keeps FP32 shared memory bounded for BLOCK_N=64 while preserving _LEARNER_TILE.
-    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=False, block_d=128) == 3
-    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=32) == 3
-    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=64) == 2
-    assert triton_attn._kernel_stages(triton_attn._SHORT_QUERY_TILE, is_fp32=True, block_d=128) == 1
-    assert triton_attn._kernel_stages(triton_attn._LEARNER_TILE, is_fp32=True, block_d=64) == 3
-    assert triton_attn._kernel_stages(triton_attn._LEARNER_TILE, is_fp32=True, block_d=128) == 2
-
 
 @_CUDA
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("head_width", [32, 64, 128])
 def test_cuda_triton_no_grad_store_lse_false_matches_store_lse_true(
     dtype: torch.dtype, head_width: int, monkeypatch: pytest.MonkeyPatch,
@@ -643,7 +652,7 @@ def test_cuda_triton_no_grad_store_lse_false_matches_store_lse_true(
 
 
 @_CUDA
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("head_width", [32, 64, 128])
 @pytest.mark.parametrize("q_len", [1, 4])
 def test_cuda_triton_short_query_readout_fwd_and_bwd_matches_reference(
@@ -686,7 +695,7 @@ def test_cuda_triton_short_query_readout_fwd_and_bwd_matches_reference(
     output, grads = _vjp3(attend, q, k, v, cotangent)
     expected, expected_grads = _vjp3(reference, q, k, v, cotangent)
 
-    tolerance = 2e-5 if dtype == torch.float32 else 0.008
+    tolerance = 0.008 if dtype == torch.bfloat16 else 0.002
     for actual, target in zip((output, *grads), (expected, *expected_grads), strict=True):
         assert actual.dtype == dtype
         _assert_close(actual, target, atol=tolerance)

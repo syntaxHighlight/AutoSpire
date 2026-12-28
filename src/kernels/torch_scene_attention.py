@@ -110,7 +110,7 @@ class PackedSceneAttention:
         return (
             device.type == "cuda"
             and 1 <= head_width <= 128
-            and dtype in (torch.float32, torch.bfloat16)
+            and dtype in (torch.bfloat16, torch.float16)
             and cuda_triton_enabled()
         )
 
@@ -187,7 +187,19 @@ def prepare_readout_attention(
     if not packed_scene_readout_uses_padding(device=device):
         from kernels._triton_attention import prepare_tiled_attention
 
-        return prepare_tiled_attention(query_starts, key_starts, device=device)
+        bind_triton = prepare_tiled_attention(query_starts, key_starts, device=device)
+
+        def bind() -> PackedAttention:
+            triton_attend = bind_triton()
+
+            def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+                if q.dtype not in (torch.bfloat16, torch.float16):
+                    return _segmented_sdpa(q, k, v, query_starts, key_starts)
+                return triton_attend(q, k, v)
+
+            return attend
+
+        return bind
     return lambda: (lambda q, k, v: _segmented_sdpa(q, k, v, query_starts, key_starts))
 
 

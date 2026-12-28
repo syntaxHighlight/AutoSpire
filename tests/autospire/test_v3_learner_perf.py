@@ -241,7 +241,7 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
     real_pol_to_dev = rloo_update.to_device
     real_crit_to_dev = rloo_credit.to_device
     real_zero = opt_cached.zero_grad
-    real_frozen_credit = rloo._frozen_credit
+    real_compute_credit = rloo._compute_round_credit
 
     def count_adv(*a, **kw):
         counts["build_adv"] += 1
@@ -271,8 +271,8 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
         counts["zero_grads"] += 1
         return real_zero(*a, **kw)
 
-    def spy_frozen(*a, **kw):
-        credit = real_frozen_credit(*a, **kw)
+    def spy_credit(*a, **kw):
+        credit = real_compute_credit(*a, **kw)
         captured_credits.append(credit)
         return credit
 
@@ -284,7 +284,7 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
         patch.object(rloo_update, "to_device", side_effect=count_pol_dev),
         patch.object(rloo_credit, "to_device", side_effect=count_crit_dev),
         patch.object(opt_cached, "zero_grad", side_effect=count_zero),
-        patch.object(rloo, "_frozen_credit", side_effect=spy_frozen),
+        patch.object(rloo, "_compute_round_credit", side_effect=spy_credit),
     ):
         metrics_cached = train_rloo(
             model_cached, opt_cached, (group_cached,), options=options,
@@ -299,7 +299,7 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
     assert counts["compute_scales"] == 1
     assert counts["build_policy_report"] == n_batches
     assert counts["build_critic_report"] == n_batches
-    # Single-slab Phase B merges policy and critic reports into pack_slab: zero separate to_device calls!
+    # Single-slab joint microbatch merges policy and critic reports into pack_slab: zero separate to_device calls!
     assert counts["policy_to_device"] == 0
     assert counts["critic_to_device"] == 0
     # 1 initial zero_grad before epoch 0 + 1 finally zero_grad per epoch (not 2 per epoch).
@@ -959,12 +959,28 @@ def test_cuda_v4_8layer_transformer_stack_packed_fwd_and_bwd_parity(
     x = torch.randn((total_rows, 64), device="cuda", dtype=torch.bfloat16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
 
-    # Reference disables _grouped_mm inside grouped_moe_ffn to compare grouped_mm vs eager loop parity.
-    real_moe = layers_mod.grouped_moe_ffn
-    with patch.object(
-        layers_mod, "grouped_moe_ffn",
-        side_effect=lambda *a, **kw: real_moe(*a, **{**kw, "use_grouped_mm": False}),
-    ):
+    # Reference uses eager per-expert torch.mm loop to compare F.grouped_mm vs eager loop parity.
+    def _eager_moe_ffn(
+        x_in: torch.Tensor,
+        w_in_t: torch.Tensor,
+        w_out_t: torch.Tensor,
+        starts: tuple[int, ...],
+        *,
+        offs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        del offs
+        active = starts[-1]
+        if active == 0:
+            return torch.zeros_like(x_in)
+        chunks = [
+            torch.mm(layers_mod.liger_swiglu(torch.mm(x_in[s:e], w_in_t[i])), w_out_t[i])
+            for i, (s, e) in enumerate(zip(starts[:-1], starts[1:], strict=True))
+            if s != e
+        ]
+        y_act = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+        return y_act if active == x_in.shape[0] else torch.nn.functional.pad(y_act, (0, 0, 0, x_in.shape[0] - active))
+
+    with patch.object(layers_mod, "grouped_moe_ffn", side_effect=_eager_moe_ffn):
         expected = reference.packed(
             x_ref, _attend, compute_dtype=torch.bfloat16,
             character_slices=char_slices, scene_slices=scene_slices,

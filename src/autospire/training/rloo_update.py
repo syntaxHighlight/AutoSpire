@@ -1,4 +1,4 @@
-"""Phase B: joint forward/backward, gradient clipping, validation, and parameter publication."""
+"""Joint forward/backward, gradient clipping, validation, and parameter publication."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class _Reports:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PolicyReportHost:
-    """Pure-CPU policy report metadata staged into the Phase B single Pinned Slab."""
+    """Pure-CPU policy report metadata staged into the joint microbatch single Pinned Slab."""
 
     num_choices: int
     active_count: int
@@ -265,7 +265,7 @@ def _differentiate_device_batch(
     prepared_batch: PreparedTrainingBatch | None = None,
     batch_index: int | None = None,
 ) -> tuple[bool, float | None]:
-    """Phase B. All heads consume the same scene graph and contribute to one backward."""
+    """Joint microbatch forward/backward: all heads share one scene graph and backward pass."""
     blocks = batch.blocks
     if prepared_batch is not None and prepared_batch.uploaded is None and prepared_batch.transfer is not None:
         prepared_batch = prepared_batch.bind_device(device)

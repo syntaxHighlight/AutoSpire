@@ -183,6 +183,7 @@ class _PinnedPool(threading.local):
         self.slots: dict[tuple[torch.device, int], list[tuple[torch.Tensor, torch.cuda.Event]]] = {}
 
     def acquire(self, target: torch.Tensor) -> tuple[torch.Tensor, torch.cuda.Event]:
+        # NumPy has no bfloat16 dtype; stage through pinned fp32 and cast on copy_.
         dtype = torch.float32 if target.dtype == torch.bfloat16 else target.dtype
         size = target.numel() * dtype.itemsize
         capacity = 1 << max(12, (size - 1).bit_length())

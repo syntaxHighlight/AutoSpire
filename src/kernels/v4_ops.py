@@ -247,10 +247,14 @@ def grouped_moe_ffn(
     w_out_t: torch.Tensor,
     starts: Sequence[int],
     *,
-    use_grouped_mm: bool = True,
     offs: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Unified static-routing MoE SwiGLU FFN over contiguous expert slices.
+
+    On CUDA BF16, runs PyTorch native ``F.grouped_mm`` with ``grad_out`` contiguity protection
+    (fail-fast if alignment/dtype constraints are violated). On CPU, runs the per-expert
+    ``torch.mm`` loop. On SM89, ``F.grouped_mm`` performs an internal CPU copy incompatible with
+    CUDA Graph capture, so Actor CUDA Graphs keep ``kernels._triton_cuda.triton_grouped_linear*``.
 
     Args:
         x: Packed activations ``[M, W]`` sorted by expert; rows ``[starts[-1]:M]`` are treated
@@ -259,11 +263,6 @@ def grouped_moe_ffn(
         w_out_t: Stacked output projection weights ``[E, H, W]`` (row-major or transposed col-major).
         starts: Monotonically non-decreasing length ``E + 1`` boundary tuple with ``starts[0] == 0``
             and ``starts[-1] <= M``. Empty expert slices ``starts[e] == starts[e + 1]`` are supported.
-        use_grouped_mm: On CUDA BF16, run PyTorch native ``F.grouped_mm`` with ``grad_out``
-            contiguity protection (Fail-Fast if alignment/dtype constraints are violated).
-            Note: on SM89, ``F.grouped_mm`` performs an internal CPU copy incompatible with CUDA
-            Graph capture; Learner uses ``grouped_moe_ffn`` while Actor CUDA Graphs keep
-            ``kernels._triton_cuda.triton_grouped_linear{,_swiglu}``.
         offs: Optional pre-uploaded 1D ``int32`` device tensor of length ``E`` equal to
             ``starts[1:]`` to avoid per-layer H2D copies across transformer layers.
     """
@@ -281,10 +280,10 @@ def grouped_moe_ffn(
             f"device={offs.device}, stride={offs.stride()}",
         )
 
-    if x.is_cuda and use_grouped_mm:
+    if x.is_cuda:
         if x.dtype != torch.bfloat16:
             raise ValueError(
-                f"grouped_moe_ffn with use_grouped_mm=True on CUDA requires bfloat16, got {x.dtype}",
+                f"grouped_moe_ffn on CUDA requires bfloat16, got {x.dtype}",
             )
         alignment = 16 // x.element_size()
         if width % alignment != 0 or hidden % alignment != 0:

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from math import fsum, inf, nextafter
 from unittest.mock import patch
 
@@ -703,14 +704,12 @@ def test_four_head_round_credit_mixed_a9_a10_q4_stats_and_per_opening_lambdas() 
     assert lam_ironclad != pytest.approx(lam_silent)
     assert stats.effective_critic_lambda == pytest.approx((8 * lam_ironclad + 12 * lam_silent) / 20)
 
-    # Explicit critic_lambdas lookup table overrides adaptive_schedules.
+    # Explicit options.critic_lambda/combat_lambda override adaptive_schedules.
     credit_override = rloo_credit._RoundCredit()
     credit_override.add(
         plan.episodes,
         torch.sigmoid(logits.detach()),
-        options,
-        critic_lambdas={("Silent", 10): 0.5},
-        combat_lambdas={("Silent", 10): 0.5},
+        replace(options, critic_lambda=0.5, combat_lambda=0.5),
         adaptive_schedules=schedules,
     )
     assert not np.allclose(credit_override.macro_targets[2], credit.macro_targets[2])
@@ -800,7 +799,7 @@ def test_online_outcomes_stationary_weights_a10_act3_boss1_and_causal_step_scale
     assert groups[0][0].reward == pytest.approx(expected_r0)
     assert groups[0][1].reward == pytest.approx(expected_r1)
     assert groups[0][0].reward > groups[0][1].reward
-    # Capture-side _round_objectives leaves lambdas unset so Phase A resolves them causally at commit.
+    # Capture-side _round_objectives leaves lambdas unset so commit-time credit synthesis resolves them causally.
     assert groups[0][0].critic_lambda is None and groups[0][0].combat_lambda is None
 
     # pure_victory=True gives 0.0 reward for clearing only Act 3 Boss 1.

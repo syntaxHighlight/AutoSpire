@@ -1,4 +1,4 @@
-"""Pure-CPU sampled credit synthesis, Phase B prefetch, and production publication guards."""
+"""Pure-CPU sampled credit synthesis, joint microbatch prefetch, and production publication guards."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _model() -> RecipePolicy:
     )
 
 
-def test_frozen_credit_consumes_sampled_critic_values_with_zero_gpu_forward() -> None:
+def test_compute_round_credit_consumes_sampled_critic_values_with_zero_gpu_forward() -> None:
     model = _model()
     steps = (_step(model, combat=True, visible_key=101), _step(model, combat=False, visible_key=102))
     private = (
@@ -55,7 +55,7 @@ def test_frozen_credit_consumes_sampled_critic_values_with_zero_gpu_forward() ->
     )
 
     # Reference via offline fallback.
-    expected = rloo._frozen_credit(model, plan, options)
+    expected = rloo._compute_round_credit(model, plan, options)
     with torch.no_grad():
         logits = model.training_critic_values(
             ((steps, (0, 1), (True, True)),), critic_inputs=private,
@@ -64,15 +64,15 @@ def test_frozen_credit_consumes_sampled_critic_values_with_zero_gpu_forward() ->
     sampled = {101: probs[0], 102: probs[1]}
 
     with patch.object(
-        model, "training_critic_values", side_effect=AssertionError("Phase A GPU forward must not run"),
+        model, "training_critic_values", side_effect=AssertionError("Offline critic GPU forward must not run"),
     ):
-        actual = rloo._frozen_credit(model, plan, options, sampled_critic_values=sampled)
+        actual = rloo._compute_round_credit(model, plan, options, sampled_critic_values=sampled)
 
     for index, reference in expected.advantages.items():
         np.testing.assert_allclose(actual.advantages[index], reference, atol=1e-6)
 
 
-def test_frozen_credit_rejects_missing_sampled_critic_key() -> None:
+def test_compute_round_credit_rejects_missing_sampled_critic_key() -> None:
     model = _model()
     steps = (_step(model, combat=True, visible_key=201), _step(model, combat=False, visible_key=202))
     private = (
@@ -88,7 +88,7 @@ def test_frozen_credit_rejects_missing_sampled_critic_key() -> None:
     )
     incomplete = {201: np.array([0.5, 0.5, 0.5, 0.5], dtype=np.float32)}
     with pytest.raises(rloo.RLOOError, match="Missing sampled critic value for visible_key=202"):
-        rloo._frozen_credit(model, plan, options, sampled_critic_values=incomplete)
+        rloo._compute_round_credit(model, plan, options, sampled_critic_values=incomplete)
 
 
 def test_production_publish_skips_full_state_finite_sync_and_debug_rolls_back() -> None:
@@ -123,7 +123,7 @@ def test_production_publish_skips_full_state_finite_sync_and_debug_rolls_back() 
     torch.testing.assert_close(model.weight, saved_weight)
 
 
-def test_phase_b_prefetch_cancels_pending_futures_on_error() -> None:
+def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
     model = _model()
     steps = (_step(model, combat=True, visible_key=301), _step(model, combat=False, visible_key=302))
     private = (
@@ -166,8 +166,8 @@ def test_phase_b_prefetch_cancels_pending_futures_on_error() -> None:
 
         with (
             patch.object(pool, "submit", side_effect=tracking_submit),
-            patch.object(rloo, "_differentiate_device_batch", side_effect=RuntimeError("boom in phase B")),
-            pytest.raises(RuntimeError, match="boom in phase B"),
+            patch.object(rloo, "_differentiate_device_batch", side_effect=RuntimeError("boom in joint batch")),
+            pytest.raises(RuntimeError, match="boom in joint batch"),
         ):
             rloo._compute_update(
                 model, episodes, groups=(group,), tied_groups=tied_groups,

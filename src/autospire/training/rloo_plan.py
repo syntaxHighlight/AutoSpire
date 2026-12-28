@@ -280,7 +280,7 @@ def plan_recipe_update(
     budget_bytes: int, optimizer_peak_bytes: int,
     precomputed_work: RoundWork | None = None,
 ) -> RecipeMemoryPlan:
-    """Plan (character, scene)-clustered joint Phase B microbatches without Phase A."""
+    """Plan (character, scene)-clustered joint training microbatches."""
     work = precomputed_work if precomputed_work is not None else round_work(model, episodes, memory)
     rows = work.episodes
     peak = optimizer_peak_bytes if any(row.has_signal for row in rows) else memory.active_bytes

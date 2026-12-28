@@ -44,7 +44,7 @@ _NVTX_TARGETS: tuple[tuple[Any, str, str], ...] = (
     (online, "train_rloo", "learner/train_rloo"),
     (rloo, "_prepare", "learner/prepare"),
     (rloo, "_plan_recipe_update", "learner/plan"),
-    (rloo, "_frozen_credit", "learner/frozen_credit"),
+    (rloo, "_compute_round_credit", "learner/round_credit"),
     (rloo, "_differentiate_device_batch", "learner/joint_microbatch"),
     (rloo, "_validate_and_publish", "learner/publish"),
     (RecipePolicy, "publish_compute_weights", "model/publish_weights"),

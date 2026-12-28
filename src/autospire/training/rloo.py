@@ -28,8 +28,8 @@ from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
     CriticReportHost,
+    _compute_round_credit,
     _empty_round_stats,
-    _frozen_credit,
     _RoundCredit,
     critic_report_stat_width,
     unpack_critic_report_stats,
@@ -83,7 +83,7 @@ __all__ = [
 ]
 
 
-def _prepare_phase_b_batch(
+def _prepare_joint_batch(
     model: RecipePolicy,
     batch: _ActorBatch,
     *,
@@ -130,7 +130,7 @@ def _compute_update(
     host_executor: ThreadPoolExecutor | None = None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> tuple[RLOOMetrics, bool, _RoundCredit]:
-    """Accumulate gradients over all Phase B device batches at the frozen learner weights."""
+    """Accumulate gradients over all joint device microbatches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
 
     batches = memory_plan.shared_batches
@@ -149,7 +149,7 @@ def _compute_update(
     multi_episode_batches = max_width = 0
     credit: _RoundCredit | None = None
     try:
-        credit = _frozen_credit(
+        credit = _compute_round_credit(
             model, memory_plan, options,
             debug_validation=debug_validation,
             device=device,
@@ -185,7 +185,7 @@ def _compute_update(
             upfront = min(prefetch_depth, len(batches))
             for idx in range(upfront):
                 pending_futures.append(executor.submit(
-                    _prepare_phase_b_batch,
+                    _prepare_joint_batch,
                     model, batches[idx],
                     credit=credit,
                     advantages_by_episode=advantages_by_episode,
@@ -204,7 +204,7 @@ def _compute_update(
                     next_prefetch = index
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
                     pending_futures.append(executor.submit(
-                        _prepare_phase_b_batch,
+                        _prepare_joint_batch,
                         model, batches[next_prefetch],
                         credit=credit,
                         advantages_by_episode=advantages_by_episode,
@@ -215,7 +215,7 @@ def _compute_update(
                 prepared_batch = pending_futures.popleft().result()
                 while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
                     pending_futures.append(executor.submit(
-                        _prepare_phase_b_batch,
+                        _prepare_joint_batch,
                         model, batches[next_prefetch],
                         credit=credit,
                         advantages_by_episode=advantages_by_episode,
@@ -224,7 +224,7 @@ def _compute_update(
                     ))
                     next_prefetch += 1
             else:
-                prepared_batch = _prepare_phase_b_batch(
+                prepared_batch = _prepare_joint_batch(
                     model, batch,
                     credit=credit,
                     advantages_by_episode=advantages_by_episode,
