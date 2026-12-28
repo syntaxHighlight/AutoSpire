@@ -324,11 +324,14 @@ def macro_step_gae_targets_numpy(
     one_minus_lambda = 1.0 - critic_lambda
     in_unit_lambda = 0.0 <= critic_lambda <= 1.0
     empty_idx = not_combat_idx[:0]
+    # q4 predicts P(clear Act 3 Boss 2 | cleared Act 3 Boss 1); during Act 1-3 it is
+    # sparse and Boss 2 itself has no non-combat macro steps, so keep q4 on unbiased
+    # pure Monte Carlo targets instead of ~100-step self-bootstrapped TD(lambda).
     head_active_indices = (
         not_combat_idx[not_combat_acts == 0],
         not_combat_idx[not_combat_acts <= 1] if outcomes[0] else empty_idx,
         not_combat_idx[not_combat_acts <= 2] if outcomes[1] else empty_idx,
-        not_combat_idx if (outcomes[2] and is_dual) else empty_idx,
+        empty_idx,
     )
     scratch: NDArray[np.float64] | None = None
 

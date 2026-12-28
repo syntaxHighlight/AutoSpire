@@ -267,7 +267,7 @@ def _ref_macro_step_gae_targets_4(
         q_next = 0.0
         has_future_macro = False
         for i in range(n - 1, -1, -1):
-            if critic_lambda == 1.0:
+            if h == 3 or critic_lambda == 1.0:
                 targets[i, h] = outcome
             elif not steps[i].in_combat and masks[i, h]:
                 t = next_t if not has_future_macro else min(max((1.0 - critic_lambda) * q_next + critic_lambda * next_t, 0.0), 1.0)
@@ -642,19 +642,22 @@ def test_four_head_macro_step_gae_targets_a0_a9_mask_and_a10_strict_conditional(
     assert bool(masks_a10_b1_fail[:, 2].all())
     assert not bool(masks_a10_b1_fail[:, 3].any())
 
-    # A10 cleared Act 3 Boss 1, lost Boss 2: all 4 heads active on their conditional domains.
+    # A10 cleared Act 3 Boss 1, lost Boss 2: all 4 heads active on their conditional domains,
+    # and q4 uses unbiased pure Monte Carlo outcome regardless of critic_lambda.
     targets_a10, masks_a10 = macro_step_gae_targets_numpy(
         arr.act, arr.in_combat, q_frozen, (True, True, True, False),
         critic_lambda=critic_lambda, dual_boss=True,
     )
     assert bool(masks_a10[:, 3].all())
-    if critic_lambda == 1.0:
-        assert np.allclose(targets_a10[:, 3], 0.0)
-    elif critic_lambda == 0.5:
-        # Active non-combat indices for head 3: 0, 2, 3, 5.
-        # T[5]=0.0, T[4]=0.0, T[3]=0.5*0.8 + 0.5*0.0=0.4,
-        # T[2]=0.5*0.7 + 0.5*0.4=0.55, T[1]=0.55, T[0]=0.5*0.6 + 0.5*0.55=0.575.
-        assert targets_a10[:, 3].tolist() == pytest.approx([0.575, 0.55, 0.55, 0.4, 0.0, 0.0])
+    assert np.allclose(targets_a10[:, 3], 0.0)
+
+    # A10 cleared both Act 3 bosses: q4 target is identically 1.0 across all steps.
+    targets_a10_win, masks_a10_win = macro_step_gae_targets_numpy(
+        arr.act, arr.in_combat, q_frozen, (True, True, True, True),
+        critic_lambda=critic_lambda, dual_boss=True,
+    )
+    assert bool(masks_a10_win[:, 3].all())
+    assert np.allclose(targets_a10_win[:, 3], 1.0)
 
 
 def test_credit_step_arrays_compact_dtypes_passthrough_and_caching() -> None:
