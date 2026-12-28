@@ -376,3 +376,45 @@ def test_bootstrap_online_fail_fast_on_sim_version_and_action_count_mismatch(tmp
             config=BootstrapConfig(epochs=1, decision_budget=250, timeout_seconds=30.0),
             device=torch.device("cpu"),
         )
+
+
+def test_bootstrap_online_reports_intermediate_shard_progress(tmp_path: Path) -> None:
+    ds1, model_cfg = _export_mini_corpus(tmp_path, seed_prefix="BS-PROG-1", subdir="ds-p1")
+    ds2, _ = _export_mini_corpus(tmp_path, seed_prefix="BS-PROG-2", subdir="ds-p2")
+    exp_dir = tmp_path / "exp-shard-report"
+    events: list[dict[str, object]] = []
+
+    bootstrap_online(
+        model_cfg,
+        (ds1, ds2),
+        exp_dir,
+        config=BootstrapConfig(
+            epochs=2,
+            learning_rate=1e-3,
+            microbatch_decisions=64,
+            batch_decisions=128,
+            report_every_shards=1,
+            decision_budget=250,
+            timeout_seconds=30.0,
+        ),
+        emit=lambda ev: events.append(ev) if isinstance(ev, dict) else None,
+        device=torch.device("cpu"),
+    )
+
+    started = [ev for ev in events if ev.get("type") == "bootstrap_started"][0]
+    committed = [ev for ev in events if ev.get("type") == "bootstrap_epoch_committed"]
+    assert started["rounds"] == 4
+    assert started["report_every_shards"] == 1
+    assert [(ev["round"], ev["epoch"], ev["shards_completed"], ev["shards_total"]) for ev in committed] == [
+        (1, 1, 1, 2),
+        (2, 1, 2, 2),
+        (3, 2, 1, 2),
+        (4, 2, 2, 2),
+    ]
+    cache = RunCache(run_id="exp-shard-report", path=exp_dir / "events.jsonl")
+    assert cache.refresh()
+    assert cache.round_steps == [1, 2, 3, 4]
+    summary = cache.summary_payload(now=cache.mtime)
+    assert summary["completed"] is True
+    assert summary["latest_round"] == 4
+    assert summary["target_rounds"] == 4

@@ -2824,3 +2824,56 @@ def test_online_training_partial_evaluation_does_not_drive_lr_plateau_but_preser
     assert meta_b.adaptive_lr_state is not None
     assert meta_b.adaptive_lr_state["bestEvalScore"] is None
     assert meta_b.adaptive_lr_state["plateauEvals"] == 0
+
+
+def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    from autospire.training.checkpoint import load_checkpoint_weights
+    from autospire.training.online import train_configured_online
+
+    exp = tmp_path / "critic-warmup"
+    _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints")
+    model_cfg = _default_model_config()
+    base = _base_fields(
+        rounds=1,
+        criticWarmupRounds=1,
+        checkpointEveryRounds=1,
+        checkpointArchiveEveryRounds=0,
+    )
+
+    ev1: list[JSONValue] = []
+    w0: dict[str, torch.Tensor] = {}
+
+    def _capture_ev1(event: JSONValue) -> None:
+        ev1.append(event)
+        if not w0 and (exp / "checkpoints" / "round-0" / "checkpoint.json").is_file():
+            w0.update(load_checkpoint_weights(load_checkpoint(exp / "checkpoints", 0).metadata))
+
+    asyncio.run(train_configured_online(model_cfg, TrainingConfig.from_json(base), exp, emit=_capture_ev1))
+    assert w0
+    w1 = load_checkpoint_weights(load_checkpoint(exp / "checkpoints", 1).metadata)
+
+    # Round 1 is Critic-only warmup: Actor & shared trunk weights must be bit-for-bit unchanged, Critic must update.
+    actor_keys = [k for k in w0 if not k.startswith("critic.")]
+    critic_keys = [k for k in w0 if k.startswith("critic.")]
+    assert all(torch.equal(w0[k], w1[k]) for k in actor_keys)
+    assert any(not torch.equal(w0[k], w1[k]) for k in critic_keys)
+    started = _events_of_type(ev1, "rloo_started")[0]
+    assert started["critic_warmup_rounds"] == 1
+    r1_commit = _events_of_type(ev1, "rloo_round_committed")[0]
+    assert r1_commit["committed_policy_decisions"] == 0
+
+    # Resume into Round 2 (post-warmup): checkpoint loads cleanly and Actor unfreezes and updates.
+    restored = load_checkpoint(exp / "checkpoints", 1).metadata
+    ev2: list[JSONValue] = []
+    asyncio.run(train_configured_online(
+        model_cfg, TrainingConfig.from_json({**base, "rounds": 2}), exp,
+        emit=ev2.append, restored=restored,
+    ))
+    w2 = load_checkpoint_weights(load_checkpoint(exp / "checkpoints", 2).metadata)
+    assert any(not torch.equal(w1[k], w2[k]) for k in actor_keys)
+    r2_commit = _events_of_type(ev2, "rloo_round_committed")[0]
+    assert int(r2_commit["committed_policy_decisions"]) > 0  # type: ignore[arg-type]

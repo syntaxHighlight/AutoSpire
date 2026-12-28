@@ -777,7 +777,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
-    "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale",
+    "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "adaptiveLr", "pureVictory",
     "combatPolicyShare", "adaptiveEntropy",
@@ -1043,6 +1043,8 @@ class RLOOOptions:
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
     critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
+    critic_warmup_rounds: int = 0
+    policy_update_enabled: bool = True
     adaptive_entropy: AdaptiveEntropyConfig | None = None
     adaptive_lr: AdaptiveLrConfig | None = None
     pure_victory: bool = False
@@ -1090,6 +1092,10 @@ class RLOOOptions:
             raise RLOOError("criticMaxGradNorm must be positive and finite")
         if not 0 <= self.critic_trunk_grad_scale <= _FLOAT32_MAX:
             raise RLOOError("criticTrunkGradScale must be finite and nonnegative")
+        if type(self.critic_warmup_rounds) is not int or self.critic_warmup_rounds < 0:
+            raise RLOOError("criticWarmupRounds must be a nonnegative integer")
+        if not isinstance(self.policy_update_enabled, bool):
+            raise RLOOError("policy_update_enabled must be a boolean")
         if self.advantage_norm_floor is not None and (
             not isfinite(self.advantage_norm_floor) or self.advantage_norm_floor <= 0
         ):
@@ -1136,6 +1142,7 @@ class RLOOOptions:
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
             critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
+            critic_warmup_rounds=integer(fields, "criticWarmupRounds", 0, minimum=0),
             adaptive_entropy=adaptive_entropy,
             adaptive_lr=adaptive_lr,
             pure_victory=flag(fields, "pureVictory", False),

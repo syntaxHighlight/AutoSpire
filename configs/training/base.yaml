@@ -17,7 +17,7 @@ curriculum:
 
 rolloutBatchSize: 64
 
-criticLearningRateMultiplier: 2.0
+criticLearningRateMultiplier: 1.0
 warmupUpdates: 32
 
 adaptiveEntropy:

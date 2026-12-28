@@ -66,7 +66,6 @@ def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
 
     expected = frozenset({
         "backbone.layers.blocks.0.projection.weight", "history.mingru.layers.0.weight", "history.readout.weight",
-        "critic.transformer.0.weight", "critic.readout_hidden.weight",
     })
     assert muon_parameter_names(model) == expected
     optimizer_config = _optimizer_settings({"learningRate": 0.01})
@@ -555,7 +554,7 @@ def test_moonlight_dynamic_lr_scale_composes_with_warmup_schedule_and_critic_mul
     assert optimizer.critic_learning_rate == pytest.approx(0.0125)
     _assign_ones_grads(model)
     optimizer.step()
-    assert [g["lr"] for g in optimizer.muon.param_groups] == pytest.approx([0.005, 0.0125])
+    assert [g["lr"] for g in optimizer.muon.param_groups] == pytest.approx([0.005])
     assert [g["lr"] for g in optimizer.adamw.param_groups] == pytest.approx([0.005, 0.0125])
 
     # Step 1: warmup ratio = 1.0, lr_scale = 0.7 -> lr = 0.014, critic = 0.035.
@@ -644,14 +643,14 @@ def test_critic_learning_rate_multiplier_scales_critic_groups_and_resumes_cleanl
     boosted = _optimizer(boosted_model, boosted_cfg, saved)
     assert isinstance(boosted, MoonlightOptimizer)
     assert boosted.muon is not None and boosted.adamw is not None
-    assert len(boosted.muon.param_groups) == 2
+    assert len(boosted.muon.param_groups) == 1
     assert len(boosted.adamw.param_groups) == 2
     # Resumed after 1 step -> next step is step index 1 -> warmup ratio (1 + 1) / 4 = 0.5 -> base lr 0.01, critic 0.025.
     _assign_ones_grads(boosted_model)
     boosted.step()
     assert boosted.learning_rate == pytest.approx(0.01)
     assert boosted.critic_learning_rate == pytest.approx(0.025)
-    assert [g["lr"] for g in boosted.muon.param_groups] == pytest.approx([0.01, 0.025])
+    assert [g["lr"] for g in boosted.muon.param_groups] == pytest.approx([0.01])
     assert [g["lr"] for g in boosted.adamw.param_groups] == pytest.approx([0.01, 0.025])
     assert optimizer_learning_rates(boosted) == {
         "learning_rate": pytest.approx(0.01),
@@ -798,5 +797,73 @@ def test_v4_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validatio
     # 4) Corrupt checkpoint with non-zero momentum in inactive slice (defect=2) is rejected!
     corrupt = {k: v.clone() for k, v in state.items()}
     corrupt[buf_key][2].fill_(0.25)
+    with pytest.raises(OptimizerConfigError, match="inactive expert"):
+        _optimizer(model, cfg, corrupt, expected_updates=3)
+
+
+def test_3d_critic_moe_sparse_adamw_matches_independent_adamw_and_checkpoint_roundtrip() -> None:
+    from autospire.torch_model.layers import StaticMoEBranch
+    from autospire.training._support import _optimizer, _training_optimizer_state
+
+    class _CriticMoEModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Linear(8, 8)
+            self.critic = nn.Module()
+            self.critic.character_experts = StaticMoEBranch(3, 8, 4, names=("ironclad", "silent", "defect"))
+            self.critic.readout = nn.Linear(8, 4)
+
+    torch.manual_seed(2027)
+    model = _CriticMoEModel()
+    assert "critic.character_experts.w_in" not in muon_parameter_names(model)
+    assert "critic.character_experts.w_out" not in muon_parameter_names(model)
+
+    ref_in = [nn.Parameter(model.critic.character_experts.w_in[i].detach().clone()) for i in range(3)]
+    ref_out = [nn.Parameter(model.critic.character_experts.w_out[i].detach().clone()) for i in range(3)]
+    ref_opts_in = [torch.optim.AdamW([p], lr=0.01, weight_decay=0.05) for p in ref_in]
+    ref_opts_out = [torch.optim.AdamW([p], lr=0.01, weight_decay=0.05) for p in ref_out]
+
+    cfg = _optimizer_settings({"learningRate": 0.01, "weightDecay": 0.05, "learningRateSchedule": "constant"})
+    opt = make_optimizer(model, cfg)
+    absent_in_snap = model.critic.character_experts.w_in[2].detach().clone()
+    absent_out_snap = model.critic.character_experts.w_out[2].detach().clone()
+
+    for active_chars in ((0,), (0, 1), (0,)):
+        model.scene.weight.grad = torch.randn_like(model.scene.weight)
+        model.scene.bias.grad = torch.randn_like(model.scene.bias)
+        model.critic.readout.weight.grad = torch.randn_like(model.critic.readout.weight)
+        model.critic.readout.bias.grad = torch.randn_like(model.critic.readout.bias)
+        in_g = torch.zeros_like(model.critic.character_experts.w_in)
+        out_g = torch.zeros_like(model.critic.character_experts.w_out)
+        for ci in active_chars:
+            gi = torch.randn_like(ref_in[ci])
+            go = torch.randn_like(ref_out[ci])
+            in_g[ci] = gi
+            out_g[ci] = go
+            ref_in[ci].grad = gi.clone()
+            ref_out[ci].grad = go.clone()
+            ref_opts_in[ci].step()
+            ref_opts_out[ci].step()
+        model.critic.character_experts.w_in.grad = in_g
+        model.critic.character_experts.w_out.grad = out_g
+        opt.step()
+
+    for ci in (0, 1):
+        torch.testing.assert_close(model.critic.character_experts.w_in[ci].detach(), ref_in[ci].detach(), atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(model.critic.character_experts.w_out[ci].detach(), ref_out[ci].detach(), atol=1e-6, rtol=1e-5)
+    assert torch.equal(model.critic.character_experts.w_in[2].detach(), absent_in_snap)
+    assert torch.equal(model.critic.character_experts.w_out[2].detach(), absent_out_snap)
+
+    state = _training_optimizer_state(model, opt)
+    assert state["optimizer.active_experts"].tolist() == [False, True, True]
+    assert state["optimizer.expert_steps"].tolist() == [0, 3, 1]
+    sq_key = "adamw.critic.character_experts.w_in.exp_avg_sq"
+    assert torch.count_nonzero(state[sq_key][2]) == 0
+
+    restored = _optimizer(model, cfg, state, expected_updates=3)
+    torch.testing.assert_close(restored.state_tensors(), opt.state_tensors(), rtol=0, atol=0)
+
+    corrupt = {k: v.clone() for k, v in state.items()}
+    corrupt[sq_key][2].fill_(0.1)
     with pytest.raises(OptimizerConfigError, match="inactive expert"):
         _optimizer(model, cfg, corrupt, expected_updates=3)

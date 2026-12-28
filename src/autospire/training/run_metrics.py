@@ -871,9 +871,9 @@ class RunCache:
         self._rebuild_latest_kpi()
 
     def _ingest_bootstrap_epoch(self, event: dict[str, Any]) -> None:
-        raw_step = event.get("epoch")
+        raw_step = event.get("round")
         if type(raw_step) is not int:
-            raw_step = event.get("round")
+            raw_step = event.get("epoch")
         if type(raw_step) is not int:
             return
         self.completed = False

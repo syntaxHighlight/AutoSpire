@@ -202,7 +202,8 @@ def _batch_report(
     approx_kl_sum = clipped_count = ppo_choice_count = zero
     errors = None
     if cached.metadata is not None:
-        reports.policy_objective_decisions += cached.active_count
+        if options.policy_update_enabled:
+            reports.policy_objective_decisions += cached.active_count
         metadata = cached.metadata
         combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
@@ -222,7 +223,7 @@ def _batch_report(
             combat_norm_count = (combat_mask * multi_mask).sum()
             between_norm_count = (between_mask * multi_mask).sum()
 
-        if cached.has_policy_signal:
+        if cached.has_policy_signal and options.policy_update_enabled:
             if off_policy:
                 behavior_logp = metadata[4]
                 eps = options.ppo_clip_eps
@@ -517,6 +518,7 @@ def commit_gradient_step(
     max_grad_norm: float | None,
     critic_max_grad_norm: float | None,
     debug_validation: bool = False,
+    critic_only: bool = False,
 ) -> GradientStepStats:
     """Group actor/critic grads, zero-fill missing non-expert params, clip, step, and publish."""
     actor: list[torch.Tensor] = []
@@ -525,14 +527,18 @@ def commit_gradient_step(
     missing: list[nn.Parameter] = []
     for name, param in model.named_parameters():
         all_params.append(param)
+        is_critic = name.startswith("critic.")
         if param.grad is not None:
-            (critic if name.startswith("critic.") else actor).append(param.grad)
-        elif param.requires_grad and expert_key_for_parameter(name) is None:
+            if critic_only and not is_critic:
+                param.grad = None
+                continue
+            (critic if is_critic else actor).append(param.grad)
+        elif param.requires_grad and expert_key_for_parameter(name) is None and (not critic_only or is_critic):
             missing.append(param)
     (actor_norm, actor_scale), (critic_norm, critic_scale) = _clip_gradient_groups(
         ((actor, max_grad_norm), (critic, critic_max_grad_norm)), debug_validation,
     )
-    # Leave absent experts untouched. Zero-fill other parameters for global optimizer decay.
+    # Leave absent experts (and frozen Actor params during Critic warmup) untouched.
     for param in missing:
         param.grad = torch.zeros_like(param)
     _publish_update(model, optimizer, debug_validation=debug_validation, params=all_params)
@@ -555,6 +561,7 @@ def _validate_and_publish(
         max_grad_norm=options.max_grad_norm,
         critic_max_grad_norm=options.critic_max_grad_norm,
         debug_validation=debug_validation,
+        critic_only=not options.policy_update_enabled,
     )
     return replace(
         metrics,

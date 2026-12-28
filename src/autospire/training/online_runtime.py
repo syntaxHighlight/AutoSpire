@@ -345,6 +345,7 @@ def _started_event(
         "combat_terminal_mix": options.combat_terminal_mix,
         "combat_policy_share": options.combat_policy_share,
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
+        **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),
         "ppo_epochs": options.ppo_epochs,
         "pure_victory": options.pure_victory,
         **({"target_kl": options.target_kl} if options.target_kl is not None else {}),

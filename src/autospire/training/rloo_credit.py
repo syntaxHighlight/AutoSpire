@@ -602,7 +602,7 @@ class _RoundCredit:
 
         combat_count = int(np.count_nonzero(all_in_combat))
         between_count = total_n - combat_count
-        head_scales_list: list[tuple[float, float]] = []
+        raw_head_scales: list[tuple[float, float]] = []
         q_counts_list: list[int] = []
         q_centered_list: list[float] = []
         q_mc_centered_list: list[float] = []
@@ -612,15 +612,21 @@ class _RoundCredit:
             ch = int(np.count_nonzero(mask_h & all_in_combat))
             bh = tot - ch
             if ch and bh:
-                head_scales_list.append((0.5 / ch, 0.5 / bh))
+                raw_head_scales.append((0.5 / ch, 0.5 / bh))
             elif tot:
-                head_scales_list.append((1.0 / tot, 1.0 / tot))
+                raw_head_scales.append((1.0 / tot, 1.0 / tot))
             else:
-                head_scales_list.append((0.0, 0.0))
+                raw_head_scales.append((0.0, 0.0))
             q_counts_list.append(tot)
             q_centered_list.append(_centered_sq(all_targets[mask_h, h]))
             mc_n = mc_total[h]
             q_mc_centered_list.append((mc_pos[h] * (mc_n - mc_pos[h])) / mc_n if mc_n else 0.0)
+        active_heads = sum(1 for tot in q_counts_list if tot > 0)
+        head_scales_list = (
+            [(sc / active_heads, sb / active_heads) for sc, sb in raw_head_scales]
+            if active_heads > 0
+            else raw_head_scales
+        )
 
         between_choice_mask = all_choices & (~all_in_combat)
         if bool(between_choice_mask.any()):

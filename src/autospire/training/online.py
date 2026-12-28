@@ -539,7 +539,7 @@ async def train_configured_online(
                         summary["lr_scale"] = used_adaptive_lr.lr_scale
                         summary["lr_cap"] = used_adaptive_lr.lr_cap
                         summary["desired_kl"] = used_adaptive_lr.desired_kl
-                        if metrics.did_update:
+                        if metrics.did_update and round_index > options.critic_warmup_rounds:
                             next_adaptive_lr = used_adaptive_lr.observe_round(metrics.approx_kl)
                     cooldown_progress = next_adaptive_lr.cooldown_progress if next_adaptive_lr is not None else 0.0
                     if state.adaptive_entropy is not None:

@@ -346,7 +346,16 @@ class TrainingConsole:
         raw_summary = event.get("summary")
         summary = json_object(raw_summary, "Bootstrap summary") if isinstance(raw_summary, dict) else {}
         epoch = cast(int, event.get("epoch", event.get("round", 0)))
-        self._training_title = _line(f"预热指标 · 第 {epoch}/{self._rounds} 轮", "bold cyan")
+        epochs = event.get("epochs")
+        shards_done = event.get("shards_completed")
+        shards_total = event.get("shards_total")
+        epoch_label = f"第 {epoch}/{epochs} 轮" if isinstance(epochs, int) and epochs > 0 else f"第 {epoch} 轮"
+        shard_suffix = (
+            f" · 分片 {shards_done}/{shards_total}"
+            if isinstance(shards_done, int) and isinstance(shards_total, int) and shards_total > 0
+            else ""
+        )
+        self._training_title = _line(f"预热指标 · {epoch_label}{shard_suffix}", "bold cyan")
         self._training = ()
         details = Table.grid(padding=(0, 1))
         details.add_column(style="dim", no_wrap=True)
@@ -410,7 +419,7 @@ class TrainingConsole:
                 live.start(refresh=True)
                 return
             case "bootstrap_started":
-                self._rounds = cast(int, event.get("epochs", event.get("rounds", 1)))
+                self._rounds = cast(int, event.get("rounds", event.get("epochs", 1)))
                 self._mode = "bootstrap"
                 self._model = _model_lines(event)
                 self._plan = _line(
@@ -426,8 +435,8 @@ class TrainingConsole:
             case "bootstrap_epoch_committed":
                 self._clear_phases()
                 assert self._overall is not None
-                epoch = cast(int, event.get("epoch", event.get("round", 0)))
-                progress.update(self._overall, completed=epoch)
+                step = cast(int, event.get("round", event.get("epoch", 0)))
+                progress.update(self._overall, completed=step)
                 self._bootstrap_epoch_result(event)
             case "bootstrap_completed":
                 self._clear_phases()

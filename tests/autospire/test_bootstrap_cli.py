@@ -125,6 +125,7 @@ def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
     assert args.combat_policy_share == pytest.approx(0.65)
     assert args.microbatch_decisions == 512
     assert args.batch_decisions == 4096
+    assert args.report_every_shards == 5
     assert args.init_curriculum_ascension is None
     assert args.debug_validation is False
     assert args.note is None
@@ -139,6 +140,7 @@ def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
         "--combat-policy-share", "0.7",
         "--microbatch-decisions", "256",
         "--batch-decisions", "2048",
+        "--report-every-shards", "10",
         "--init-curriculum-ascension", "5",
         "--debug-validation",
         "--note", "multi-corpus warmup",
@@ -152,6 +154,7 @@ def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
     assert full.combat_policy_share == pytest.approx(0.7)
     assert full.microbatch_decisions == 256
     assert full.batch_decisions == 2048
+    assert full.report_every_shards == 10
     assert full.init_curriculum_ascension == 5
     assert full.debug_validation is True
     assert full.note == "multi-corpus warmup"

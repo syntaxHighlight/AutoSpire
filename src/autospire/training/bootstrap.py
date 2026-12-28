@@ -96,6 +96,7 @@ class BootstrapConfig:
     critic_max_grad_norm: float | None = DEFAULT_CRITIC_MAX_GRAD_NORM
     microbatch_decisions: int = 1024
     batch_decisions: int = 8192
+    report_every_shards: int = 5
     training_seed: int = 1
     decision_budget: int = 1500
     timeout_seconds: float = 120.0
@@ -114,6 +115,8 @@ class BootstrapConfig:
             raise ValueError("BootstrapConfig.microbatch_decisions must be a positive integer")
         if type(self.batch_decisions) is not int or self.batch_decisions < 1:
             raise ValueError("BootstrapConfig.batch_decisions must be a positive integer")
+        if type(self.report_every_shards) is not int or self.report_every_shards < 0:
+            raise ValueError("BootstrapConfig.report_every_shards must be a nonnegative integer")
         if not math.isfinite(self.warmup_ratio) or not (0.0 <= self.warmup_ratio <= 1.0):
             raise ValueError("BootstrapConfig.warmup_ratio must be in [0, 1]")
 
@@ -148,6 +151,7 @@ class BootstrapConfig:
             "criticLossWeight": self.critic_loss_weight, "criticTrunkGradScale": self.critic_trunk_grad_scale,
             "maxGradNorm": self.max_grad_norm, "criticMaxGradNorm": self.critic_max_grad_norm,
             "microbatchDecisions": self.microbatch_decisions, "batchDecisions": self.batch_decisions,
+            "reportEveryShards": self.report_every_shards,
             "trainingSeed": self.training_seed, "decisionBudget": self.decision_budget,
         }
 
@@ -547,10 +551,19 @@ def bootstrap_online(
         materialize()
         _write_model_graph_preview(experiment, model, model_config)
 
+        num_shards = len(shard_entries)
+        reports_per_epoch = (
+            math.ceil(num_shards / cfg.report_every_shards)
+            if cfg.report_every_shards > 0 and num_shards > 0
+            else 1
+        )
+        total_reports = cfg.epochs * reports_per_epoch
+
         _emit({
             "type": "bootstrap_started", "mode": "bootstrap", "experiment_dir": str(experiment.resolve()),
-            "epochs": cfg.epochs, "rounds": cfg.epochs, "completed_rounds": 0, "datasets": list(dataset_labels),
-            "shards": len(shard_entries), "episodes": total_episodes, "decisions": total_decisions,
+            "epochs": cfg.epochs, "rounds": total_reports, "completed_rounds": 0, "datasets": list(dataset_labels),
+            "shards": num_shards, "report_every_shards": cfg.report_every_shards,
+            "episodes": total_episodes, "decisions": total_decisions,
             "learning_rate": cfg.learning_rate, "weight_decay": cfg.weight_decay,
             "learning_rate_schedule": cfg.learning_rate_schedule, "warmup_updates": optimizer_config.warmup_updates,
             "combat_policy_share": cfg.combat_policy_share, "critic_loss_weight": cfg.critic_loss_weight,
@@ -562,7 +575,15 @@ def bootstrap_online(
             "critic_move_count": critic_move_count, "elapsed_seconds": perf_counter() - started,
         })
 
+        def _combine_kl(c_sum: float, c_cnt: int, b_sum: float, b_cnt: int) -> tuple[float, float | None, float | None]:
+            c_kl = c_sum / c_cnt if c_cnt > 0 else None
+            b_kl = b_sum / b_cnt if b_cnt > 0 else None
+            if c_kl is not None and b_kl is not None:
+                return cfg.combat_policy_share * c_kl + (1.0 - cfg.combat_policy_share) * b_kl, c_kl, b_kl
+            return (c_kl if c_kl is not None else (b_kl if b_kl is not None else 0.0)), c_kl, b_kl
+
         epoch_reports: list[BootstrapEpochMetrics] = []
+        report_step = 0
         for epoch in range(1, cfg.epochs + 1):
             epoch_started = perf_counter()
             rng = np.random.default_rng(cfg.training_seed + epoch * 1009)
@@ -570,43 +591,92 @@ def bootstrap_online(
             epoch_decisions = combat_choices = between_choices = critic_updates = 0
             last_grads: GradientStepStats | None = None
 
-            for shard_pos in rng.permutation(len(shard_entries)).tolist():
+            win_started = epoch_started
+            win_replay_s = win_update_s = win_c_kl = win_b_kl = win_c_bce = 0.0
+            win_decisions = win_c_cnt = win_b_cnt = win_c_upd = 0
+            shard_order = rng.permutation(num_shards).tolist()
+
+            for shard_done, shard_pos in enumerate(shard_order, 1):
                 shard_path, shard_meta = shard_entries[shard_pos]
                 shard = read_bootstrap_shard(shard_path, expected_sha256=shard_meta.sha256)
-                if shard.decision_count == 0:
-                    continue
-                t0 = perf_counter()
-                steps, critic_inputs, dual_boss = _replay_shard_frames(
-                    shard, vocabulary, scene_depth=model_config.noncombat_map_depth, config=cfg,
-                )
-                replay_seconds += perf_counter() - t0
-                t1 = perf_counter()
-                perm = rng.permutation(shard.decision_count).astype(np.int64, copy=False)
-                for offset in range(0, shard.decision_count, cfg.batch_decisions):
-                    c_kl, b_kl, n_c, n_b, c_bce, has_critic, grad_stats = _train_update_batch(
-                        model, optimizer, shard, steps, critic_inputs, dual_boss,
-                        perm[offset:offset + cfg.batch_decisions],
-                        config=cfg, pool=pool, debug_validation=debug_validation,
+                if shard.decision_count > 0:
+                    t0 = perf_counter()
+                    steps, critic_inputs, dual_boss = _replay_shard_frames(
+                        shard, vocabulary, scene_depth=model_config.noncombat_map_depth, config=cfg,
                     )
-                    combat_kl_sum += c_kl
-                    between_kl_sum += b_kl
-                    combat_choices += n_c
-                    between_choices += n_b
-                    if has_critic:
-                        critic_bce_sum += c_bce
-                        critic_updates += 1
-                    if grad_stats is not None:
-                        last_grads = grad_stats
-                update_seconds += perf_counter() - t1
-                epoch_decisions += shard.decision_count
+                    dt_replay = perf_counter() - t0
+                    replay_seconds += dt_replay
+                    win_replay_s += dt_replay
+                    t1 = perf_counter()
+                    perm = rng.permutation(shard.decision_count).astype(np.int64, copy=False)
+                    for offset in range(0, shard.decision_count, cfg.batch_decisions):
+                        c_kl, b_kl, n_c, n_b, c_bce, has_critic, grad_stats = _train_update_batch(
+                            model, optimizer, shard, steps, critic_inputs, dual_boss,
+                            perm[offset:offset + cfg.batch_decisions],
+                            config=cfg, pool=pool, debug_validation=debug_validation,
+                        )
+                        combat_kl_sum += c_kl
+                        between_kl_sum += b_kl
+                        combat_choices += n_c
+                        between_choices += n_b
+                        win_c_kl += c_kl
+                        win_b_kl += b_kl
+                        win_c_cnt += n_c
+                        win_b_cnt += n_b
+                        if has_critic:
+                            critic_bce_sum += c_bce
+                            critic_updates += 1
+                            win_c_bce += c_bce
+                            win_c_upd += 1
+                        if grad_stats is not None:
+                            last_grads = grad_stats
+                    dt_update = perf_counter() - t1
+                    update_seconds += dt_update
+                    win_update_s += dt_update
+                    epoch_decisions += shard.decision_count
+                    win_decisions += shard.decision_count
+
+                is_last_shard = shard_done == num_shards
+                should_report = is_last_shard or (
+                    cfg.report_every_shards > 0 and shard_done % cfg.report_every_shards == 0
+                )
+                if should_report:
+                    report_step += 1
+                    win_seconds = perf_counter() - win_started
+                    w_kl, w_c_kl, w_b_kl = _combine_kl(win_c_kl, win_c_cnt, win_b_kl, win_b_cnt)
+                    w_bce = win_c_bce / win_c_upd if win_c_upd > 0 else 0.0
+                    lr = optimizer.learning_rate
+                    summary: JSONObject = {
+                        "bootstrap_policy_kl": w_kl, "bootstrap_combat_policy_kl": w_c_kl,
+                        "bootstrap_between_combat_policy_kl": w_b_kl, "bootstrap_critic_bce": w_bce,
+                        "actor_gradient_norm": None if last_grads is None else last_grads.actor_gradient_norm,
+                        "actor_gradient_clip_scale": None if last_grads is None else last_grads.actor_gradient_clip_scale,
+                        "critic_gradient_norm": None if last_grads is None else last_grads.critic_gradient_norm,
+                        "critic_gradient_clip_scale": None if last_grads is None else last_grads.critic_gradient_clip_scale,
+                        "learning_rate": lr, "adamw_learning_rate": lr,
+                        **({"critic_learning_rate": optimizer.critic_learning_rate} if optimizer.critic_learning_rate != lr else {}),
+                        "replay_seconds": win_replay_s, "update_seconds": win_update_s, "epoch_seconds": win_seconds,
+                    }
+                    _emit({
+                        "type": "bootstrap_epoch_committed",
+                        "epoch": epoch, "epochs": cfg.epochs,
+                        "round": report_step, "rounds": total_reports,
+                        "shards_completed": shard_done, "shards_total": num_shards,
+                        "optimizer_updates": optimizer.step_count, "committed_policy_decisions": win_decisions,
+                        "committed_policy_decisions_per_second": win_decisions / max(win_seconds, 1e-6),
+                        "commit_interval_seconds": win_seconds, "elapsed_seconds": perf_counter() - started,
+                        "bootstrap_policy_kl": w_kl, "bootstrap_combat_policy_kl": w_c_kl,
+                        "bootstrap_between_combat_policy_kl": w_b_kl, "bootstrap_critic_bce": w_bce,
+                        "learning_rate": lr, "summary": summary,
+                    })
+                    win_started = perf_counter()
+                    win_replay_s = win_update_s = win_c_kl = win_b_kl = win_c_bce = 0.0
+                    win_decisions = win_c_cnt = win_b_cnt = win_c_upd = 0
 
             epoch_seconds = perf_counter() - epoch_started
-            combat_kl = combat_kl_sum / combat_choices if combat_choices > 0 else None
-            between_kl = between_kl_sum / between_choices if between_choices > 0 else None
-            if combat_kl is not None and between_kl is not None:
-                policy_kl = cfg.combat_policy_share * combat_kl + (1.0 - cfg.combat_policy_share) * between_kl
-            else:
-                policy_kl = combat_kl if combat_kl is not None else (between_kl if between_kl is not None else 0.0)
+            policy_kl, combat_kl, between_kl = _combine_kl(
+                combat_kl_sum, combat_choices, between_kl_sum, between_choices,
+            )
             critic_bce = critic_bce_sum / critic_updates if critic_updates > 0 else 0.0
             lr = optimizer.learning_rate
 
@@ -615,26 +685,6 @@ def bootstrap_online(
                 critic_bce, lr, replay_seconds, update_seconds, epoch_seconds,
             )
             epoch_reports.append(report)
-            summary: JSONObject = {
-                "bootstrap_policy_kl": policy_kl, "bootstrap_combat_policy_kl": combat_kl,
-                "bootstrap_between_combat_policy_kl": between_kl, "bootstrap_critic_bce": critic_bce,
-                "actor_gradient_norm": None if last_grads is None else last_grads.actor_gradient_norm,
-                "actor_gradient_clip_scale": None if last_grads is None else last_grads.actor_gradient_clip_scale,
-                "critic_gradient_norm": None if last_grads is None else last_grads.critic_gradient_norm,
-                "critic_gradient_clip_scale": None if last_grads is None else last_grads.critic_gradient_clip_scale,
-                "learning_rate": lr, "adamw_learning_rate": lr,
-                **({"critic_learning_rate": optimizer.critic_learning_rate} if optimizer.critic_learning_rate != lr else {}),
-                "replay_seconds": replay_seconds, "update_seconds": update_seconds, "epoch_seconds": epoch_seconds,
-            }
-            _emit({
-                "type": "bootstrap_epoch_committed", "epoch": epoch, "round": epoch, "epochs": cfg.epochs,
-                "optimizer_updates": optimizer.step_count, "committed_policy_decisions": epoch_decisions,
-                "committed_policy_decisions_per_second": epoch_decisions / max(epoch_seconds, 1e-6),
-                "commit_interval_seconds": epoch_seconds, "elapsed_seconds": perf_counter() - started,
-                "bootstrap_policy_kl": policy_kl, "bootstrap_combat_policy_kl": combat_kl,
-                "bootstrap_between_combat_policy_kl": between_kl, "bootstrap_critic_bce": critic_bce,
-                "learning_rate": lr, "summary": summary,
-            })
 
         checkpoints.mkdir(parents=True, exist_ok=True)
         weights = _cpu_snapshot(model.state_dict())
@@ -660,7 +710,8 @@ def bootstrap_online(
 
         final = epoch_reports[-1]
         _emit({
-            "type": "bootstrap_completed", "epoch": cfg.epochs, "round": cfg.epochs, "epochs": cfg.epochs,
+            "type": "bootstrap_completed", "epoch": cfg.epochs, "round": report_step, "epochs": cfg.epochs,
+            "rounds": total_reports,
             "optimizer_updates": optimizer.step_count, "checkpoint": str(metadata.directory),
             "bootstrap_policy_kl": final.policy_kl, "bootstrap_combat_policy_kl": final.combat_policy_kl,
             "bootstrap_between_combat_policy_kl": final.between_combat_policy_kl,

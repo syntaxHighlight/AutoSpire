@@ -201,6 +201,20 @@ def _experiment(args: argparse.Namespace) -> None:
                 init_from_metadata = stack.enter_context(open_readonly_checkpoint(
                     init_from_source, remote=remote, local_root=ctx.local_root,
                 ))
+            raw_critic_warmup = getattr(args, "critic_warmup_rounds", None)
+            if raw_critic_warmup is not None or (raw_init_from is not None and training.is_file()):
+                from autospire.config import TrainingConfig
+                from autospire.json_types import write_json
+
+                training_data = dict(read_config(training))
+                if raw_critic_warmup is not None:
+                    training_data["criticWarmupRounds"] = int(raw_critic_warmup)
+                elif "criticWarmupRounds" not in training_data:
+                    training_data["criticWarmupRounds"] = 8
+                TrainingConfig.from_json(training_data)
+                directory.mkdir(parents=True, exist_ok=True)
+                training = directory / "training.json"
+                write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
         elif remote is not None or mirror is not None:
             if directory.exists():
                 directory = directory.with_name(f"{directory.name}-{run_id}")
@@ -425,6 +439,7 @@ def _bootstrap(args: argparse.Namespace) -> None:
         combat_policy_share=args.combat_policy_share,
         microbatch_decisions=args.microbatch_decisions,
         batch_decisions=args.batch_decisions,
+        report_every_shards=args.report_every_shards,
     )
     curriculum_state = (
         initial_curriculum_state({ch: args.init_curriculum_ascension for ch in DEFAULT_CHARACTER_EXPERT_CHARACTERS})
@@ -549,6 +564,10 @@ def register(subparsers: Any) -> None:
         "--init-from", type=str,
         help="initialize model weights and curriculum from a local or S3 checkpoint (starts fresh RL at round 0)",
     )
+    train.add_argument(
+        "--critic-warmup-rounds", type=int, default=None,
+        help="initial Critic-only calibration rounds with frozen Actor and detached trunk (default: 8 with --init-from, else 0)",
+    )
     resume.add_argument("--training", type=Path, help="override the saved training configuration when resuming")
     resume.add_argument(
         "--rounds", type=int,
@@ -611,6 +630,10 @@ def register(subparsers: Any) -> None:
     bootstrap.add_argument(
         "--batch-decisions", type=int, default=4096,
         help="decisions per optimizer update step (default: 4096)",
+    )
+    bootstrap.add_argument(
+        "--report-every-shards", type=int, default=5,
+        help="emit intermediate dashboard/console progress every N shards (0 = epoch-end only, default: 5)",
     )
     bootstrap.add_argument(
         "--init-curriculum-ascension", type=int, choices=range(11), default=None,

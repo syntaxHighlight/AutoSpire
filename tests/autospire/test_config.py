@@ -404,7 +404,8 @@ def test_project_preset_collects_full_groups_and_uses_v3_defaults() -> None:
     assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.02)
     assert config.optimizer.learning_rate == pytest.approx(0.0009)
-    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.0)
+    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(1.0)
+    assert config.checkpoint_archive_every_rounds == 1024
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
     assert config.optimizer.decay_updates is None

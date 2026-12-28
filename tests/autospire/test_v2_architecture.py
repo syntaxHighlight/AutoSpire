@@ -264,17 +264,16 @@ def test_v4_config_builds_unified_moe_shared_action_head_and_simplified_critic()
     assert sum(pb_active.values()) == active
 
     muon_names = muon_parameter_names(model)
-    assert "critic.readout_combat.weight" not in muon_names
-    assert "critic.readout_between.weight" not in muon_names
-    assert "critic.readout_blocks.0.weight" in muon_names
+    # Only Actor hidden Transformer backbone blocks use Muon; encoders, action_head, and all of Critic use AdamW.
+    assert "scene.blocks.0.self_attention.qkv_proj.weight" in muon_names
+    assert "scene.blocks.0.self_attention.out_proj.weight" in muon_names
+    assert "scene.blocks.0.feed_forward_in.weight" in muon_names
+    assert "scene.blocks.0.feed_forward_out.weight" in muon_names
     assert "scene.blocks.0.character_experts.w_in" in muon_names
     assert "scene.blocks.0.character_experts.w_out" in muon_names
     assert "scene.blocks.0.scene_experts.w_in" in muon_names
     assert "scene.blocks.0.scene_experts.w_out" in muon_names
-    assert "action_head.scorer_in.weight" in muon_names
-    assert "action_head.scene_film.weight" in muon_names
-    assert "action_head.scorer_out_w" not in muon_names
-    assert "action_head.scene_embed.weight" not in muon_names
+    assert not any(name.startswith(("critic.", "entities.", "scene_encoder.", "action_head.")) for name in muon_names)
     assert "scalar_weight" not in muon_names
 
 

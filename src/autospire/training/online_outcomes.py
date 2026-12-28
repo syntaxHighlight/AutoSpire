@@ -120,7 +120,7 @@ def _round_options(
     adaptive_entropy: AdaptiveEntropyState | None,
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> RLOOOptions:
-    del round_index
+    in_critic_warmup = round_index <= options.critic_warmup_rounds
     schedules = adaptive_schedules if adaptive_schedules is not None else AdaptiveScheduleState.initial()
     progress_betas = schedules.progress_betas()
     combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
@@ -129,10 +129,14 @@ def _round_options(
         if adaptive_entropy is not None
         else options.between_combat_entropy_weight
     )
+    policy_enabled = False if in_critic_warmup else options.policy_update_enabled
+    trunk_scale = 0.0 if in_critic_warmup else options.critic_trunk_grad_scale
     if (
         progress_betas == options.progress_betas
         and combat_ent == options.combat_entropy_weight
         and between_ent == options.between_combat_entropy_weight
+        and policy_enabled == options.policy_update_enabled
+        and trunk_scale == options.critic_trunk_grad_scale
     ):
         return options
     return replace(
@@ -140,6 +144,8 @@ def _round_options(
         progress_betas=progress_betas,
         combat_entropy_weight=combat_ent,
         between_combat_entropy_weight=between_ent,
+        policy_update_enabled=policy_enabled,
+        critic_trunk_grad_scale=trunk_scale,
     )
 
 
@@ -435,14 +441,19 @@ def _committed_state(
     updates = current.optimizer_updates + step_delta
     resolved_lr = state.adaptive_lr if next_adaptive_lr is None else next_adaptive_lr
     cooldown_progress = resolved_lr.cooldown_progress if resolved_lr is not None else 0.0
+    in_critic_warmup = round_index <= options.critic_warmup_rounds
     next_adaptive_entropy = (
-        state.adaptive_entropy.update(
-            combat_normalized_entropy=metrics.combat_normalized_entropy,
-            between_combat_normalized_entropy=metrics.between_combat_normalized_entropy,
-            cooldown_progress=cooldown_progress,
+        state.adaptive_entropy
+        if in_critic_warmup
+        else (
+            state.adaptive_entropy.update(
+                combat_normalized_entropy=metrics.combat_normalized_entropy,
+                between_combat_normalized_entropy=metrics.between_combat_normalized_entropy,
+                cooldown_progress=cooldown_progress,
+            )
+            if state.adaptive_entropy is not None
+            else None
         )
-        if state.adaptive_entropy is not None
-        else None
     )
     next_adaptive_schedules = state.adaptive_schedules.update(
         round_index,
