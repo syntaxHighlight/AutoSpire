@@ -51,13 +51,19 @@ from .action_head import (
     score_decisions,
     uniform_from_key,
 )
-from .frozen_weights import ComputeBuffer, FrozenLinear
-from .layers import (
-    TransformerLayer,
-    TransformerStack,
+from .frozen_weights import (
+    ComputeBinding,
+    ComputeBuffer,
+    clear_compute_weights,
     clear_training_weights,
-    pad_tokens,
+    publish_compute_weights,
     refresh_training_weights,
+    restore_compute_weights,
+    snapshot_compute_weights,
+)
+from .layers import (
+    TransformerStack,
+    pad_tokens,
     select_rows,
 )
 from .recipe_embedding import EntityRecipeEncoder
@@ -298,25 +304,8 @@ class SamplingPolicy(nn.Module):
                 total += param.numel()
         return total
 
-    @staticmethod
-    def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[Literal["frozen", "training"] | None, ...]:
-        return tuple(
-            "frozen" if block.frozen
-            else ("training" if block.self_attention.qkv_proj.training_cached else None)
-            for block in blocks
-        )
-
-    @staticmethod
-    def _restore_block_weights(
-        blocks: Sequence[TransformerLayer],
-        states: Sequence[Literal["frozen", "training"] | None],
-        dtype: torch.dtype,
-    ) -> None:
-        for block, state in zip(blocks, states, strict=True):
-            if state is None:
-                block.clear_compute_weights(release=False)
-            else:
-                block.publish_compute_weights(dtype, frozen=(state == "frozen"), check_versions=True)
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (ComputeBinding(self._summary_buf, self.scene_summary, cuda_only=True),)
 
     @contextmanager
     def frozen_weights(self) -> Generator[None]:
@@ -325,13 +314,7 @@ class SamplingPolicy(nn.Module):
             if self._frozen_cache_valid:
                 yield
                 return
-            compute_dtype = self.entities.compute_dtype
-            prev_scene = self._block_weight_states(self.scene.blocks)
-            prev_entities_active = self.entities._embedding_buf.active
-            prev_training_cached = (
-                self.scene_encoder.fold_projection.training_cached
-                or self.action_head.scorer_in.training_cached
-            )
+            snap = snapshot_compute_weights(self)
             try:
                 self._cache_frozen = True
                 self.publish_compute_weights("all", check_versions=True)
@@ -339,15 +322,7 @@ class SamplingPolicy(nn.Module):
             finally:
                 self._cache_frozen = False
                 self._frozen_cache_valid = False
-                if not prev_entities_active:
-                    self.entities.clear_compute_weights(release=False)
-                self._summary_buf.clear(release=False)
-                self.action_head.clear_compute_weights(release=False)
-                self._clear_frozen_linears(self.scene_encoder, release=False)
-                self._clear_frozen_linears(self.action_head, release=False)
-                self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
-                if prev_training_cached and self.device.type == "cuda" and compute_dtype == torch.bfloat16:
-                    refresh_training_weights(self)
+                restore_compute_weights(snap)
 
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
@@ -357,30 +332,10 @@ class SamplingPolicy(nn.Module):
         self._cache_frozen = False
         self.clear_compute_weights("all", release=False)
 
-    @staticmethod
-    def _publish_frozen_linears(module: nn.Module, dtype: torch.dtype, *, check_versions: bool = False) -> None:
-        for layer in module.modules():
-            if isinstance(layer, FrozenLinear):
-                layer.publish_compute_weights(dtype, active=True, check_versions=check_versions)
-
-    @staticmethod
-    def _clear_frozen_linears(module: nn.Module, *, release: bool) -> None:
-        for layer in module.modules():
-            if isinstance(layer, FrozenLinear):
-                layer.clear_compute_weights(release=release)
-
     def _publish_non_scene_weights(self, *, check_versions: bool = False) -> None:
-        self.entities.publish_compute_weights(check_versions=check_versions)
-        if self.device.type == "cuda":
-            dtype = self.entities.compute_dtype
-            self._summary_buf.publish(self.scene_summary, dtype, check_versions=check_versions)
-            self.action_head.publish_compute_weights(dtype, check_versions=check_versions)
-            self._publish_frozen_linears(
-                self.scene_encoder, dtype, check_versions=check_versions,
-            )
-            self._publish_frozen_linears(
-                self.action_head, dtype, check_versions=check_versions,
-            )
+        critic = getattr(self, "critic", None)
+        exclude: tuple[nn.Module, ...] = (self.scene, critic) if isinstance(critic, nn.Module) else (self.scene,)
+        publish_compute_weights(self, self.entities.compute_dtype, check_versions=check_versions, exclude=exclude)
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
@@ -397,9 +352,7 @@ class SamplingPolicy(nn.Module):
         )
         if first_qkv is not None and (first_qkv.device != device or first_qkv.dtype != compute_dtype):
             self.clear_compute_weights("all", release=True)
-        self._publish_non_scene_weights(check_versions=check_versions)
-        for block in self.scene.blocks:
-            block.publish_compute_weights(compute_dtype, frozen=True, check_versions=check_versions)
+        publish_compute_weights(self, compute_dtype, check_versions=check_versions)
         self._frozen_cache_valid = True
 
     def clear_compute_weights(
@@ -409,13 +362,7 @@ class SamplingPolicy(nn.Module):
             clear_training_weights(self, release=release)
             return
         self._frozen_cache_valid = False
-        self.entities.clear_compute_weights(release=release)
-        self._summary_buf.clear(release=release)
-        self.action_head.clear_compute_weights(release=release)
-        self._clear_frozen_linears(self.scene_encoder, release=release)
-        self._clear_frozen_linears(self.action_head, release=release)
-        for block in self.scene.blocks:
-            block.clear_compute_weights(release=release)
+        clear_compute_weights(self, release=release)
         if release:
             self.scene.clear_cuda_graphs()
 

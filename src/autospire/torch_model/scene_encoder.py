@@ -184,7 +184,7 @@ class SceneEncoder(nn.Module):
         self.owner_rel_scale = nn.Embedding(2 * len(OWNER_BIND_ORDER), width)
         self.owner_rel_bias = nn.Embedding(2 * len(OWNER_BIND_ORDER), width)
         self.owner_pos_weight = nn.Parameter(torch.zeros(width))
-        self.fold_projection = FrozenLinear(width, width, bias=False)
+        self.fold_projection = FrozenLinear(width, width, bias=False, cuda_only=True)
         self.fold_kind_scale = nn.Embedding(len(LEAF_FOLD_KINDS), width)
         self.fold_kind_bias = nn.Embedding(len(LEAF_FOLD_KINDS), width)
         with torch.no_grad():
@@ -198,12 +198,12 @@ class SceneEncoder(nn.Module):
         self.cold_pool_queries = nn.Parameter(
             torch.randn(self.cold_pile_count, self.cold_pool_slots, width) * scale,
         )
-        self.cold_pool_ctx = FrozenLinear(width, width, bias=False)
+        self.cold_pool_ctx = FrozenLinear(width, width, bias=False, cuda_only=True)
         with torch.no_grad():
             nn.init.zeros_(self.cold_pool_ctx.weight)
-        self.cold_pool_q = FrozenLinear(width, width, bias=False)
-        self.cold_pool_kv = FrozenLinear(width, 2 * width, bias=False)
-        self.cold_pool_out = FrozenLinear(width, width, bias=False)
+        self.cold_pool_q = FrozenLinear(width, width, bias=False, cuda_only=True)
+        self.cold_pool_kv = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
+        self.cold_pool_out = FrozenLinear(width, width, bias=False, cuda_only=True)
         self.cold_pool_norm = nn.RMSNorm(width, eps=1e-5)
 
     @property

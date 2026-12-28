@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import threading
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
@@ -16,17 +18,15 @@ from torch import nn
 from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, normalize_character_name
 from autospire.engine.native import load_native_extension
 from autospire.representation.scene_schema import SCENE_KINDS
-from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture
+from kernels.actor import cuda_triton_enabled
+from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture, to_device
 from kernels.torch_scene_attention import varlen_self_attention
 
 from .frozen_weights import FrozenLinear
 from .layers import (
     StaticMoEBranch,
     _cuda_grouped_mm_enabled,
-    _GraphExperts,
     apply_qk_norm,
-    cuda_graph_enabled,
-    pack_static_grouped_slices,
 )
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene, _scene_bucket
@@ -46,6 +46,118 @@ from .static_buckets import (
 if TYPE_CHECKING:
     from autospire.representation.packing import PackedScenePlan, PreparedRecipeBatch
     from autospire.representation.recipe_steps import PreparedRecipeDecision
+
+type CudaGraphKey = tuple[int, int, tuple[int, ...], bool]
+
+_DEFAULT_MAX_CUDA_GRAPHS = 32
+
+
+def cuda_graph_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_CUDA_GRAPH", "1") != "0" and cuda_triton_enabled()
+
+
+def _max_cuda_graphs() -> int:
+    raw = os.environ.get("AUTOSPIRE_CUDA_GRAPH_MAX_ENTRIES")
+    return _DEFAULT_MAX_CUDA_GRAPHS if raw is None else max(1, int(raw))
+
+
+def pack_static_grouped_slices(
+    character_slices: Sequence[tuple[str, int, int]],
+    char_index: Mapping[str, int],
+    *,
+    bucket_len: int,
+    out: tuple[NDArray[np.int32], NDArray[np.int32]] | None = None,
+) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
+    """Map rows to dense, ordered groups and groups to the fixed expert weight table."""
+    if out is None:
+        group_ids = np.empty(bucket_len, dtype=np.int32)
+        expert_ids = np.zeros(max(len(char_index), len(character_slices)), dtype=np.int32)
+    else:
+        group_ids, expert_ids = out
+        expert_ids.fill(0)
+    for group, (name, start, stop) in enumerate(character_slices):
+        group_ids[start:stop] = group
+        expert_ids[group] = char_index[name]
+    group_ids[character_slices[-1][2]:] = len(character_slices) - 1
+    return group_ids, expert_ids
+
+
+class _CudaGraphCache:
+    """Bounded LRU cache for captured CUDA Graphs."""
+
+    def __init__(self, max_entries: int | None = None) -> None:
+        self._max_entries = max_entries
+        self._entries: OrderedDict[CudaGraphKey, Any] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
+        self.captures = 0
+        self.fallbacks = 0
+        self.replay_only = False
+
+    def seal(self) -> None:
+        self.replay_only = True
+
+    def _limit(self) -> int:
+        return _max_cuda_graphs() if self._max_entries is None else self._max_entries
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, key: CudaGraphKey) -> bool:
+        return key in self._entries
+
+    def get(self, key: CudaGraphKey) -> Any | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        self._entries.move_to_end(key)
+        self.hits += 1
+        return entry
+
+    def put(self, key: CudaGraphKey, entry: Any) -> None:
+        if key in self._entries:
+            self._entries.move_to_end(key)
+        self.captures += 1
+        self._entries[key] = entry
+        limit = self._limit()
+        while len(self._entries) > limit:
+            self._entries.popitem(last=False)
+            self.evictions += 1
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "entries": len(self._entries),
+            "hits": self.hits,
+            "misses": self.misses,
+            "evictions": self.evictions,
+            "captures": self.captures,
+            "fallbacks": self.fallbacks,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _GraphExperts:
+    group_ids: torch.Tensor
+    expert_ids: torch.Tensor
+
+
+def _prepare_grouped_slices(
+    character_slices: Sequence[tuple[str, int, int]], device: torch.device,
+    char_index: Mapping[str, int], bucket_len: int,
+) -> _GraphExperts:
+    """Upload one routing table for the entire frozen eager stack, including padding."""
+    expert_slots = max(len(char_index), len(character_slices))
+    packed = np.empty(bucket_len + expert_slots, dtype=np.int32)
+    pack_static_grouped_slices(
+        character_slices, char_index, bucket_len=bucket_len, out=(packed[:bucket_len], packed[bucket_len:]),
+    )
+    columns = to_device(packed, device, dtype=torch.int32)
+    return _GraphExperts(columns[:bucket_len], columns[bucket_len:])
 
 
 def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:

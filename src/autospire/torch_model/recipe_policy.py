@@ -59,6 +59,7 @@ from .critic import (
     plan_critic_batch,
     plan_critic_from_native,
 )
+from .frozen_weights import frozen_compute_weights
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene
 
@@ -171,37 +172,20 @@ class RecipePolicy(SamplingPolicy):
             if self._frozen_cache_valid:
                 yield
                 return
-            compute_dtype = self.entities.compute_dtype
-            prev_critic = self._block_weight_states(self.critic.transformer.blocks)
             if critic_only:
-                try:
-                    self.entities.publish_compute_weights()
-                    self.publish_compute_weights("critic", check_versions=True)
+                with frozen_compute_weights((self.entities, self.critic), self.entities.compute_dtype):
                     yield
-                finally:
-                    self.entities.clear_compute_weights(release=False)
-                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
-                    self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
                 return
-            prev_critic_proj_active = any(layer.frozen for layer in self.critic.projections)
-            try:
-                with super().frozen_weights():
-                    yield
-            finally:
-                if not prev_critic_proj_active:
-                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
-                self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
+            with super().frozen_weights():
+                yield
 
     def publish_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, check_versions: bool = False,
     ) -> None:
-        compute_dtype = self.entities.compute_dtype
         if scope == "critic":
-            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
+            self.critic.publish_compute_weights(self.entities.compute_dtype, check_versions=check_versions)
             return
         super().publish_compute_weights(scope, check_versions=check_versions)
-        if scope == "all":
-            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
 
     def clear_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, release: bool = False,
@@ -210,8 +194,6 @@ class RecipePolicy(SamplingPolicy):
             self.critic.clear_compute_weights(release=release)
             return
         super().clear_compute_weights(scope, release=release)
-        if scope == "all":
-            self.critic.clear_compute_weights(release=release)
 
     def load_weights(
         self, weights: Mapping[str, torch.Tensor] | Sequence[tuple[str, torch.Tensor]], *, strict: bool = True,

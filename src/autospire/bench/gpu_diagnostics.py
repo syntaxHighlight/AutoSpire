@@ -14,7 +14,7 @@ from unittest.mock import patch
 import torch
 
 from autospire.gpu_telemetry import utilization
-from autospire.torch_model.layers import _CudaGraphCache
+from autospire.torch_model.actor_graph import _CudaGraphCache
 from autospire.training import online
 from kernels.torch_device import pinned_slabs
 

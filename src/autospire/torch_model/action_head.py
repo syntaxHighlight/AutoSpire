@@ -23,7 +23,13 @@ from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_devic
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
 from kernels.v4_ops import fused_residual_norm, liger_swiglu
 
-from .frozen_weights import ComputeBuffer, FrozenLinear
+from .frozen_weights import (
+    ComputeBinding,
+    ComputeBuffer,
+    FrozenLinear,
+    clear_compute_weights,
+    publish_compute_weights,
+)
 from .layers import apply_qk_norm, policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 
@@ -156,13 +162,13 @@ class CrossActionAttention(nn.Module):
         self.heads = heads
         self.head_width = width // heads
         self.norm = nn.RMSNorm(width, eps=1e-5)
-        self.qkv = FrozenLinear(width, 3 * width, bias=False)
+        self.qkv = FrozenLinear(width, 3 * width, bias=False, cuda_only=True)
         self.q_norm = nn.RMSNorm(self.head_width, eps=1e-5)
         self.k_norm = nn.RMSNorm(self.head_width, eps=1e-5)
-        self.out = FrozenLinear(width, width, bias=False)
+        self.out = FrozenLinear(width, width, bias=False, cuda_only=True)
         self.ffn_norm = nn.RMSNorm(width, eps=1e-5)
-        self.ffn_in = FrozenLinear(width, 2 * width, bias=False)
-        self.ffn_out = FrozenLinear(width, width, bias=False)
+        self.ffn_in = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
+        self.ffn_out = FrozenLinear(width, width, bias=False, cuda_only=True)
         with torch.no_grad():
             self.out.weight.zero_()
             self.ffn_out.weight.zero_()
@@ -317,9 +323,9 @@ class ActionHead(nn.Module):
         self.num_scenes = num_scenes
         self.logit_softcap = logit_softcap
         self.action_norm = nn.RMSNorm(width, eps=1e-5)
-        self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False)
+        self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False, cuda_only=True)
         self.scene_embed = nn.Embedding(num_scenes, width)
-        self.scene_film = FrozenLinear(width, 2 * width, bias=False)
+        self.scene_film = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
         self.cross_attn = CrossActionAttention(width, heads)
         self.scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
         self.scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
@@ -332,11 +338,14 @@ class ActionHead(nn.Module):
             self.scorer_out_w.mul_(0.1)
             self.scorer_out_b.zero_()
 
+    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        return (ComputeBinding(self._scene_embed_buf, self.scene_embed.weight, cuda_only=True),)
+
     def publish_compute_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
-        self._scene_embed_buf.publish(self.scene_embed.weight, dtype, check_versions=check_versions)
+        publish_compute_weights(self, dtype, check_versions=check_versions, include_cuda_only=True)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
-        self._scene_embed_buf.clear(release=release)
+        clear_compute_weights(self, release=release)
 
     def _prepare_hidden(
         self,
