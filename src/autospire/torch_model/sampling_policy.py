@@ -101,6 +101,7 @@ def active_parameter_numel(name: str, param: torch.Tensor) -> int:
         or ".scene_experts." in name
         or name in (
             "action_head.scene_embed.weight",
+            "action_head.group_pool_w",
             "action_head.scorer_out_w",
             "action_head.scorer_out_b",
             "action_head.group_scorer_out_w",

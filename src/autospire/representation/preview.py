@@ -92,7 +92,7 @@ def _actor_attributes(config: ModelConfig, widths: dict[str, int], dense_layers:
 
 def _policy_attributes(config: ModelConfig) -> JSONObject:
     return {
-        "readout": "Candidate self-attention, group mean pooling and group self-attention with independent linear scores",
+        "readout": "2-layer candidate cross-action attention, learned group attention pooling and group self-attention with independent linear scores",
         "joint_log_probability": "log P(group | state) + log P(action | group, state)",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
         "scalar_projection": "per-role",

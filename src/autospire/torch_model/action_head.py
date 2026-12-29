@@ -337,6 +337,8 @@ class ActionHead(nn.Module):
         self.scene_embed = nn.Embedding(num_scenes, width)
         self.scene_film = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
         self.cross_attn = CrossActionAttention(width, heads)
+        self.cross_attn2 = CrossActionAttention(width, heads)
+        self.group_pool_w = nn.Parameter(torch.zeros((num_scenes, width)))
         self.group_attn = CrossActionAttention(width, heads)
         self.group_scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
         self.group_scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
@@ -387,15 +389,19 @@ class ActionHead(nn.Module):
         scores = (hidden.float() * select_rows(weight, kinds)).sum(dim=-1) + select_rows(bias, kinds)
         return _apply_logit_softcap(scores, self.logit_softcap)
 
-    @staticmethod
     def _pool_groups(
-        hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor, count: int,
+        self, hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor, count: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # Each group belongs to one decision and therefore has a single scene kind.
         group_kinds = kinds.new_zeros(count).scatter_reduce_(0, groups, kinds, reduce="amax")
-        sizes = hidden.new_zeros(count).index_add_(0, groups, hidden.new_ones(len(hidden)))
-        sums = hidden.new_zeros((count, hidden.shape[-1])).index_add_(0, groups, hidden)
-        return sums / sizes.clamp_min_(1)[:, None], group_kinds
+        # Learned attention pooling: starts exact-uniform when group_pool_w == 0 and
+        # sharpens onto the strongest candidate(s) within each action category.
+        pool_scores = (hidden.float() * select_rows(self.group_pool_w, kinds)).sum(dim=-1)
+        weights = torch.exp(_root_segment_log_softmax(pool_scores, groups, count))
+        pooled = hidden.new_zeros((count, hidden.shape[-1])).index_add_(
+            0, groups, hidden * weights[:, None].to(hidden.dtype),
+        )
+        return pooled, group_kinds
 
     def _joint_log_probs(
         self, hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor,
@@ -432,6 +438,9 @@ class ActionHead(nn.Module):
         hidden = self.cross_attn(
             hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
         )
+        hidden = self.cross_attn2(
+            hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
+        )
         groups = action_groups.long()
         pooled, group_kinds = self._pool_groups(hidden, safe_kinds, groups, int(group_starts[-1]))
         if cu_groups is None:
@@ -459,6 +468,9 @@ class ActionHead(nn.Module):
             action_vecs, summaries, action_scene_kinds, compute_dtype=compute_dtype,
         )
         hidden = self.cross_attn.forward_static(
+            hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
+        )
+        hidden = self.cross_attn2.forward_static(
             hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
         )
         # At most one group per action. If there are unused action slots,

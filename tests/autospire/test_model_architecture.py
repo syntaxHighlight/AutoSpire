@@ -208,6 +208,8 @@ def test_v5_config_builds_separate_expert_layers_hierarchical_actor_and_dense_cr
     assert model.scalar_weight.shape == (len(ROLES), cfg.width)
     assert model.action_head.group_scorer_out_w.shape == (4, cfg.width)
     assert model.action_head.group_scorer_out_b.shape == (4,)
+    assert model.action_head.group_pool_w.shape == (4, cfg.width)
+    assert model.action_head.cross_attn2.qkv.weight.shape == (3 * cfg.width, cfg.width)
     assert len(model.scene.blocks) == 12
     assert all(
         isinstance(b.character_experts, StaticMoEBranch) and b.scene_experts is None
@@ -228,9 +230,8 @@ def test_v5_config_builds_separate_expert_layers_hierarchical_actor_and_dense_cr
 
     total = sum(p.numel() for p in model.parameters())
     active = model.active_parameter_count()
-    # Same counts as the co-located expert baseline with the same vocabulary and move table.
-    assert total == 52_392_585
-    assert active == 37_053_699
+    assert total == 53_427_209
+    assert active == 38_087_171
     pb_total = parameter_breakdown(cfg, training=True, vocabulary_size=4096, critic_move_count=256)
     pb_active = parameter_breakdown(cfg, training=True, vocabulary_size=4096, critic_move_count=256, active_only=True)
     assert sum(pb_total.values()) == total

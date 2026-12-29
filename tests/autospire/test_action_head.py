@@ -152,3 +152,38 @@ def test_score_static_clears_uninitialized_tail_before_group_pooling() -> None:
     assert inputs.grad is not None
     assert torch.isfinite(inputs.grad).all()
     assert not inputs.grad[3:].any()
+
+
+def test_second_cross_attention_and_learned_group_pooling_activate_cleanly() -> None:
+    torch.manual_seed(404)
+    head = ActionHead(16, 2)
+    actions = torch.randn(4, 16)
+    contexts = torch.randn(4, 16)
+    scenes = torch.zeros(4, dtype=torch.long)
+    groups = torch.tensor([0, 0, 1, 1])
+
+    # Cold start: group_pool_w == 0 and cross_attn2.out == 0 match baseline exactly.
+    base = head.score(
+        actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
+        group_starts=(0, 2), compute_dtype=torch.float32,
+    )
+    # Learned group pooling shifts group odds when group_pool_w != 0.
+    with torch.no_grad():
+        head.group_pool_w[0].normal_(std=0.5)
+        head.group_scorer_out_w[0].normal_(std=0.5)
+    pooled = head.score(
+        actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
+        group_starts=(0, 2), compute_dtype=torch.float32,
+    )
+    assert not torch.allclose(base, pooled)
+    torch.testing.assert_close(pooled.exp().sum(), torch.tensor(1.0))
+
+    # Enabling cross_attn2 mixes leaf candidates across groups.
+    with torch.no_grad():
+        head.cross_attn2.out.weight.normal_(std=0.2)
+    deep = head.score(
+        actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
+        group_starts=(0, 2), compute_dtype=torch.float32,
+    )
+    assert not torch.allclose(pooled, deep)
+    torch.testing.assert_close(deep.exp().sum(), torch.tensor(1.0))
