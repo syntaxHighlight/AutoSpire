@@ -34,14 +34,12 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, boss2: int 
             "wins": wins,
             "act1_boss_wins": boss,
             "act2_boss_wins": boss2,
-            "mean_progress": 0.4,
+            "mean_native_progress": 0.4,
             "policy_loss": -0.05,
             "actor_gradient_norm": 1.2,
             "actor_gradient_clip_scale": 1.0,
             "critic_gradient_norm": 2.0,
             "critic_gradient_clip_scale": 0.75,
-            "critic_trunk_grad_cos": -0.32,
-            "critic_trunk_grad_ratio": 1.4,
             "critic_value_loss": 0.02,
             "critic_combat_value_loss": 0.018,
             "critic_between_combat_value_loss": 0.022,
@@ -79,9 +77,9 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     events_path = tmp_path / "exp-a" / "events.jsonl"
     _write_events(events_path, [
         {"type": "rloo_started", "rounds": 100, "optimizer": "muon", "learning_rate": 0.0003, "rollout_concurrency": 28,
-         "max_grad_norm": 3.0, "critic_max_grad_norm": 1.5, "critic_trunk_grad_scale": 0.5,
-         "critic_hl_gauss_sigma_ratio": 1.25, "combat_lambda": 0.95, "scene_encoder_ema_decay": 0.98,
-         "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35, "dualLr": 0.05}},
+         "max_grad_norm": 3.0, "critic_max_grad_norm": 1.5, "combat_lambda": 0.985,
+         "combat_entropy_weight": 0.0025, "between_combat_entropy_weight": 0.006,
+         "rollout_ascensions": {"Ironclad": 9, "Defect": 10}},
         {"type": "rloo_group", "round": 1, "ignored": True},
         _sample_round(1, floors=10.0, boss=4, boss2=2, wins=0),
         {
@@ -105,11 +103,10 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     config = runs[0]["config"]
     assert config["max_grad_norm"] == 3.0
     assert config["critic_max_grad_norm"] == 1.5
-    assert config["critic_trunk_grad_scale"] == 0.5
-    assert config["critic_hl_gauss_sigma_ratio"] == 1.25
-    assert config["combat_lambda"] == 0.95
-    assert config["scene_encoder_ema_decay"] == 0.98
-    assert config["adaptive_entropy"] == {"combatTarget": 0.42, "betweenCombatTarget": 0.35, "dualLr": 0.05}
+    assert config["combat_lambda"] == 0.985
+    assert config["combat_entropy_weight"] == 0.0025
+    assert config["between_combat_entropy_weight"] == 0.006
+    assert config["rollout_ascensions"] == {"Ironclad": 9, "Defect": 10}
     assert runs[0]["kpi"]["act2_boss_win_rate"] == pytest.approx(2 / 16)
     assert runs[0]["latest_eval_by_char"]["铁甲战士"]["mean_floors"] == pytest.approx(16.0)
     assert runs[0]["latest_eval_by_char"]["铁甲战士"]["boss2_rate"] == pytest.approx(4 / 32)
@@ -216,7 +213,6 @@ def test_phase_credit_diagnostics_and_sparse_metrics_follow_checkpoint_sync(tmp_
             "gpu": {"utilization.gpu": 63.2, "memory.used": 13780, "power.draw": 62.5},
             "cpu_utilization": 74.5,
             "credit_diagnostics": {
-                "by_progress": {"5-15%": {"critic_explained_variance": -0.25}},
                 "combat": {"advantage_rms": 0.12, "decision_count": 683},
                 "between_combat": {"advantage_rms": 0.0, "decision_count": 85, "critic_bias": -0.4},
             },
@@ -242,7 +238,6 @@ def test_phase_credit_diagnostics_and_sparse_metrics_follow_checkpoint_sync(tmp_
     assert metrics["credit/combat/decision_count"] == [683, None]
     assert metrics["credit/between_combat/decision_count"] == [85, None]
     assert metrics["credit/between_combat/critic_bias"] == [-0.4, None]
-    assert metrics["by_progress/5-15%/critic_explained_variance"] == [-0.25, None]
     assert metrics["sys/decisions"] == [768, 1024]
     assert metrics["signal/mean_abs_advantage"] == [0.09, 0.15]
     assert metrics["signal/nonzero_advantage_fraction"] == [0.875, None]
@@ -256,7 +251,7 @@ def test_round_without_valid_games_preserves_missing_rates_and_gradients(tmp_pat
     _write_events(tmp_path / "train" / "events.jsonl", [
         {"type": "rloo_round_committed", "round": 1, "committed_policy_decisions": 0, "summary": {
             "valid_runs": 0, "wins": 0, "terminal_runs": 0, "budget_exhausted": 4, "credit_diagnostics": {},
-            "actor_gradient_norm": None, "critic_trunk_grad_cos": None,
+            "actor_gradient_norm": None,
         }},
         _sample_round(2, wins=4),
     ])
@@ -272,7 +267,7 @@ def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:
         root.mkdir(parents=True)
         (root / "benchmark.json").write_text(json.dumps({
             "configuration": {"rounds": 1, "group_size": 4, "groups_per_round": 2},
-            "rounds": [{"round": 1, "round_peak_active_bytes": 3 * 1024**3, "mean_progress": 0.3}],
+            "rounds": [{"round": 1, "round_peak_active_bytes": 3 * 1024**3, "mean_native_progress": 0.3}],
             "warmup_rounds": 0, "drain_rounds": 0, "measured_rounds": 1, "capture_decisions_per_second": 1200,
         }))
     _write_events(tmp_path / "ab/cand/events.jsonl", [_sample_round(1)])
@@ -327,7 +322,7 @@ def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) 
     result = store.get_series(["resume"])["resume"]
     assert result["eval_steps"] == [32]
     assert result["eval_metrics"] == {
-        "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
+        "eval/mean_win_rate": [None], "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
         "eval/act2_boss_win_rate": [None],
         "eval/mean_floors": [20], "eval/mean_progress": [pytest.approx(0.4)],
     }
@@ -339,11 +334,11 @@ def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) 
     assert result["eval_steps"] == [32, 64]
     assert result["eval_chars"]["铁甲战士"]["steps"] == [32, 64]
     assert result["latest_eval_by_char"]["铁甲战士"]["round"] == 64
-    assert store.list_runs()[0]["latest_eval"] == {"round": 64, "mean_floors": 25}
+    assert store.list_runs()[0]["latest_eval"] == {"mean_win_rate": None, "round": 64, "mean_floors": 25}
     assert RunStore(tmp_path).get_series(["resume"])["resume"] == result
     _write_events(path, [start, restored], append=True)
     assert store.get_series(["resume"])["resume"]["eval_steps"] == [32]
-    assert store.list_runs()[0]["latest_eval"] == {"round": 32, "mean_floors": 20}
+    assert store.list_runs()[0]["latest_eval"] == {"mean_win_rate": None, "round": 32, "mean_floors": 20}
 
 
 def test_single_target_restored_evaluation_replaces_the_whole_result(tmp_path: Path) -> None:
@@ -549,16 +544,14 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert "critic/critic_rel_loss" not in charts_by_key
     assert "sys/history_adjoint_cohort_count" not in cfg["metric_labels"]
 
-    progress_by_id = {c["id"]: c for c in cfg["progress_charts"]}
-    assert progress_by_id["beta_progress"]["field"] == "optimal_beta"
-    assert progress_by_id["beta_progress"]["tab"] == "signal"
+    assert charts_by_key["signal/between_causal_beta"]["tab"] == "signal"
 
     for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share"):
         assert key in cfg["config_labels"]
     for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "difference_grad_cap", "beta_target_ev"):
         assert removed not in cfg["config_labels"]
-    assert cfg["config_labels"]["combatTarget"] == "战斗目标熵"
-    assert cfg["config_labels"]["betweenCombatTarget"] == "非战斗目标熵"
+    assert cfg["config_labels"]["combat_entropy_weight"] == "战斗熵系数"
+    assert cfg["config_labels"]["between_combat_entropy_weight"] == "局外熵系数"
     assert "experiment_dir" in cfg["config_hidden"]
     assert "opt/critic_trunk_grad_cos" not in cfg["metric_labels"]
     assert "opt/critic_trunk_grad_ratio" not in cfg["metric_labels"]
@@ -619,7 +612,7 @@ def test_seed_from_snapshot_preserves_elapsed_and_eval_char_entries(tmp_path: Pa
     sparse = RunCache(run_id="sparse", path=resumed_path)
     sparse.seed_from_snapshot({"round_steps": [1, 2], "round_metrics": {"core/mean_floors": [5.0]}, "eval_steps": [2], "eval_metrics": {}})
     assert sparse.latest_kpi["mean_floors"] is None
-    assert sparse.summary_payload(now=0.0)["latest_eval"] == {"round": 2, "mean_floors": None}
+    assert sparse.summary_payload(now=0.0)["latest_eval"] == {"mean_win_rate": None, "round": 2, "mean_floors": None}
 
 
 def test_dashboard_imports_without_ruamel() -> None:
@@ -698,7 +691,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "completed_rounds": 0,
             "optimizer_updates": 0,
             "rounds": 4096,
-            "critic_lambda": 0.92,
+            "combat_policy_share": 0.92,
             "combat_lambda": 0.95,
             "learning_rate": 0.00045,
             "timestamp": "2026-12-24T20:00:00+00:00",
@@ -713,7 +706,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert snap["adjustments"][0]["round"] == 0
     assert snap["adjustments"][0]["changes"] == []
 
-    # Simulate a resumed run seeding from the prior snapshot and overriding critic_lambda & combat_lambda.
+    # Simulate a resumed run seeding from the prior snapshot and overriding combat_policy_share & combat_lambda.
     resumed_events = tmp_path / "exp-adj-resumed" / "events.jsonl"
     _write_events(resumed_events, [
         {
@@ -721,11 +714,11 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "mode": "resume",
             "run_id": "resume-002",
             "commit": "bbb22222",
-            "adjustment_note": "提高 criticLambda 与 combatLambda",
+            "adjustment_note": "提高 combatPolicyShare 与 combatLambda",
             "completed_rounds": 2,
             "optimizer_updates": 4,
             "rounds": 4096,
-            "critic_lambda": 0.985,
+            "combat_policy_share": 0.985,
             "combat_lambda": 0.985,
             "learning_rate": 0.00045,
             "timestamp": "2026-12-25T06:00:00+00:00",
@@ -741,12 +734,12 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert adj["round"] == 2
     assert adj["mode"] == "resume"
     assert adj["commit"] == "bbb22222"
-    assert adj["note"] == "提高 criticLambda 与 combatLambda"
+    assert adj["note"] == "提高 combatPolicyShare 与 combatLambda"
     assert adj["changes"] == [
         {"key": "combat_lambda", "before": 0.95, "after": 0.985},
-        {"key": "critic_lambda", "before": 0.92, "after": 0.985},
+        {"key": "combat_policy_share", "before": 0.92, "after": 0.985},
     ]
-    assert adj["config"]["critic_lambda"] == 0.985
+    assert adj["config"]["combat_policy_share"] == 0.985
     assert resumed.summary_payload(0.0)["adjustment_count"] == 2
 
     # Rolling back to round 2 again replaces the prior round-2 entry instead of duplicating it.
@@ -757,7 +750,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "run_id": "resume-003",
             "completed_rounds": 2,
             "rounds": 4096,
-            "critic_lambda": 0.99,
+            "combat_policy_share": 0.99,
             "combat_lambda": 0.985,
             "learning_rate": 0.00045,
         },
@@ -765,7 +758,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert resumed.refresh()
     assert len(resumed.adjustments) == 2
     assert resumed.adjustments[1]["run_id"] == "resume-003"
-    assert resumed.adjustments[1]["config"]["critic_lambda"] == 0.99
+    assert resumed.adjustments[1]["config"]["combat_policy_share"] == 0.99
 
 
 def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp_path: Path) -> None:
@@ -782,7 +775,7 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
             "rounds": 4096,
             "ppo_epochs": 2,
             "target_kl": 0.01,
-            "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35},
+            "init_from": "s3://example/seed",
             "learning_rate": 0.0004,
             "model_configuration": {"width": 256, "heads": 4, "sceneLayers": "[A-D]"},
         },
@@ -805,21 +798,21 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
     # Current config reflects ONLY the latest segment; turned-off optional fields must not linger.
     assert cache.config["ppo_epochs"] == 1
     assert "target_kl" not in cache.config
-    assert "adaptive_entropy" not in cache.config
+    assert "init_from" not in cache.config
     summary_cfg = cache.summary_payload(0.0)["config"]
     assert "target_kl" not in summary_cfg
-    assert "adaptive_entropy" not in summary_cfg
+    assert "init_from" not in summary_cfg
 
     # Historical segment snapshots remain intact and changes record exact removals.
     assert len(cache.adjustments) == 2
     assert cache.adjustments[0]["config"]["ppo_epochs"] == 2
     assert cache.adjustments[0]["config"]["target_kl"] == pytest.approx(0.01)
-    assert cache.adjustments[0]["config"]["adaptive_entropy"] == {"combatTarget": 0.42, "betweenCombatTarget": 0.35}
+    assert cache.adjustments[0]["config"]["init_from"] == "s3://example/seed"
     assert cache.adjustments[1]["config"]["ppo_epochs"] == 1
     assert "target_kl" not in cache.adjustments[1]["config"]
-    assert "adaptive_entropy" not in cache.adjustments[1]["config"]
+    assert "init_from" not in cache.adjustments[1]["config"]
     assert cache.adjustments[1]["changes"] == [
-        {"key": "adaptive_entropy", "before": {"combatTarget": 0.42, "betweenCombatTarget": 0.35}, "after": None},
+        {"key": "init_from", "before": "s3://example/seed", "after": None},
         {"key": "ppo_epochs", "before": 2, "after": 1},
         {"key": "target_kl", "before": 0.01, "after": None},
     ]
@@ -835,7 +828,7 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
             "rounds": 4096,
             "ppo_epochs": 2,
             "target_kl": 0.01,
-            "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35},
+            "init_from": "s3://example/seed",
         },
         _sample_round(1, floors=10.0),
     ])
@@ -860,19 +853,18 @@ def test_run_cache_replaces_config_per_segment_when_optional_fields_disabled(tmp
     assert resumed_cache.refresh()
     assert resumed_cache.config["ppo_epochs"] == 1
     assert "target_kl" not in resumed_cache.config
-    assert "adaptive_entropy" not in resumed_cache.config
+    assert "init_from" not in resumed_cache.config
     assert resumed_cache.adjustments[0]["config"]["target_kl"] == pytest.approx(0.01)
     assert "target_kl" not in resumed_cache.adjustments[1]["config"]
 
 
-def test_training_separates_native_progress_from_stationary_and_pure_victory_return(tmp_path: Path) -> None:
+def test_training_separates_native_progress_from_victory_return(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from autospire.engine import EffectiveStart
     from autospire.rollouts.qualification import GroupPlan, SlotReport
     from autospire.rollouts.recipe_collection import RecipeGroupResult
     from autospire.rollouts.trajectory import ArchiveOutcome, NativeMilestones
-    from autospire.training.critic_credit import milestone_value_weights, terminal_return
     from autospire.training.online_outcomes import _round_objectives
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
@@ -902,276 +894,131 @@ def test_training_separates_native_progress_from_stationary_and_pure_victory_ret
         scores=(8.0 / 115.0, 8.0 / 115.0),
     )
 
-    events_stationary: list[dict[str, object]] = []
-    _, _, summary_stationary, _ = _round_objectives(
+    emitted: list[dict[str, object]] = []
+    _, _, summary = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
-        emit=lambda ev: events_stationary.append(ev),  # type: ignore[arg-type]
-        track_curriculum=False,
-        decision_budget=1500, pure_victory=False,
+        emit=emitted.append,  # type: ignore[arg-type]
     )
-    events_pure: list[dict[str, object]] = []
-    _, _, summary_pure, _ = _round_objectives(
-        [collection], [plan], evidence=tmp_path / "g1.json", round_index=2,
-        emit=lambda ev: events_pure.append(ev),  # type: ignore[arg-type]
-        track_curriculum=False,
-        decision_budget=1500, pure_victory=True,
-    )
-
     expected_native = 8.0 / 115.0
-    expected_stationary = terminal_return(
-        (False, False, False, False),
-        (8.0 / 16.0, 0.0, 0.0),
-        150,
-        1500,
-        milestone_value_weights(pure_victory=False, dual_boss=False),
-        efficiency_penalty=0.0,
-    )
-    assert summary_stationary["mean_native_progress"] == pytest.approx(expected_native)
-    assert summary_pure["mean_native_progress"] == pytest.approx(expected_native)
-    assert events_stationary[0]["mean_native_progress"] == pytest.approx(expected_native)
-    assert events_pure[0]["mean_native_progress"] == pytest.approx(expected_native)
+    assert summary["mean_native_progress"] == pytest.approx(expected_native)
+    assert emitted[0]["mean_native_progress"] == pytest.approx(expected_native)
+    assert summary["mean_return"] == 0.0
 
-    # Stationary milestone return stays positive for Act 1 progress, while pure_victory zeroes defeats.
-    assert summary_stationary["mean_return"] == pytest.approx(expected_stationary)
-    assert summary_stationary["mean_return"] != pytest.approx(expected_native)
-    assert summary_pure["mean_return"] == pytest.approx(0.0)
-
-    # Verify RunCache ingests both into distinct series keys and dashboard.json defines distinct charts.
     events_path = tmp_path / "progress-split" / "events.jsonl"
-    _write_events(events_path, [
-        {"type": "rloo_round_committed", "round": 1, "summary": summary_stationary},
-        {"type": "rloo_round_committed", "round": 2, "summary": summary_pure},
-    ])
+    _write_events(events_path, [{"type": "rloo_round_committed", "round": 1, "summary": summary}])
     cache = RunCache(run_id="progress-split", path=events_path)
     assert cache.refresh()
     metrics = cache.series_payload(max_points=None)["round_metrics"]
-    assert metrics["core/mean_native_progress"] == [pytest.approx(expected_native), pytest.approx(expected_native)]
-    assert metrics["core/mean_progress"] == [
-        pytest.approx(expected_stationary),
-        pytest.approx(0.0),
-    ]
+    assert metrics["core/mean_native_progress"] == [pytest.approx(expected_native)]
+    assert metrics["core/win_rate"] == [0.0]
 
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
     assert charts_by_key["core/mean_native_progress"]["title"] == "训练原生进度"
-    assert charts_by_key["core/mean_progress"]["title"] == "训练回报"
+    assert charts_by_key["core/win_rate"]["title"] == "训练通关率"
     assert charts_by_key["eval/mean_progress"]["title"] == "评估原生进度"
 
 
 def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
-    # 1. RL run with list-in-dict started config, adaptive LR/entropy, Q4 critic, adaptive combat lambda, and init_from.
     rl_events = tmp_path / "rl-run" / "events.jsonl"
+    scene_experts = {
+        "layers": "IJKL", "sharedWidth": 896, "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"],
+    }
+    start = {
+        "type": "rloo_started", "rounds": 4096, "scene_experts": scene_experts,
+        "target_kl": 0.02, "rollout_ascensions": {"Ironclad": 9, "Regent": 10},
+    }
     _write_events(rl_events, [
         {
-            "type": "rloo_started",
-            "mode": "train",
-            "run_id": "rl-001",
-            "completed_rounds": 0,
-            "rounds": 4096,
-            "learning_rate": 0.0006,
-            "pure_victory": False,
+            **start, "mode": "train", "completed_rounds": 0,
             "init_from": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
-            "scene_experts": {
-                "layers": "ABCDEFGH",
-                "expertWidth": 256,
-                "scenes": ["combat", "card_select", "map", "meta"],
-            },
-            "adaptive_lr": {
-                "enabled": True,
-                "desiredKl": 0.004,
-                "minLrRatio": 0.15,
-                "maxLrRatio": 2.0,
-                "plateauPatience": 5,
-            },
-            "adaptive_entropy": {
-                "combatTarget": [0.40, 0.22],
-                "betweenCombatTarget": [0.35, 0.20],
-            },
             "model_configuration": {
-                "width": 256,
-                "heads": 4,
-                "sceneLayers": "[A-H]",
-                "characterExperts": {"layers": "[A-H]", "sharedWidth": 256, "expertWidth": 384},
-                "sceneExperts": {"layers": "[A-H]", "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
-                "critic": {"layers": 3},
+                "width": 384, "heads": 6, "sceneLayers": "[A-L]",
+                "characterExperts": {"layers": "[A-D]", "sharedWidth": 640, "expertWidth": 512},
+                "sceneExperts": scene_experts, "critic": {"layers": 4},
             },
         },
-        {
-            "type": "rloo_round_committed",
-            "round": 1,
-            "committed_policy_decisions": 4096,
-            "summary": {
-                "valid_runs": 16,
-                "wins": 4,
-                "act1_boss_wins": 12,
-                "act2_boss_wins": 8,
-                "mean_floors_reached": 32.0,
-                "lr_scale": 0.95,
-                "lr_cap": 1.0,
-                "desired_kl": 0.004,
-                "combat_entropy_target": 0.40,
-                "between_combat_entropy_target": 0.35,
-                "critic_q4_loss": 0.41,
-                "critic_q4_ev": 0.28,
-                "critic_q4_mc_ev": 0.22,
-                "effective_critic_lambda": 0.982,
-                "effective_combat_lambda": 0.974,
-            },
-        },
-        {
-            "type": "rloo_started",
-            "mode": "resume",
-            "run_id": "rl-002",
-            "completed_rounds": 1,
-            "rounds": 4096,
-            "learning_rate": 0.0006,
-            "pure_victory": True,
-            "scene_experts": {
-                "layers": "ABCDEFGH",
-                "expertWidth": 256,
-                "scenes": ["combat", "card_select", "map", "meta"],
-            },
-            "adaptive_lr": {
-                "enabled": True,
-                "desiredKl": 0.003,
-                "minLrRatio": 0.15,
-                "maxLrRatio": 2.0,
-                "plateauPatience": 5,
-            },
-            "adaptive_entropy": {
-                "combatTarget": [0.35, 0.18],
-                "betweenCombatTarget": [0.30, 0.16],
-            },
-        },
-        {
-            "type": "rloo_round_committed",
-            "round": 2,
-            "committed_policy_decisions": 4200,
-            "summary": {
-                "valid_runs": 16,
-                "wins": 6,
-                "act1_boss_wins": 14,
-                "act2_boss_wins": 10,
-                "mean_floors_reached": 36.0,
-                "lr_scale": 0.70,
-                "lr_cap": 0.70,
-                "desired_kl": 0.003,
-                "combat_entropy_target": 0.34,
-                "between_combat_entropy_target": 0.29,
-                "critic_q4_loss": 0.36,
-                "critic_q4_ev": 0.35,
-                "critic_q4_mc_ev": 0.31,
-                "effective_critic_lambda": 0.985,
-                "effective_combat_lambda": 0.978,
-            },
-        },
+        {"type": "rloo_round_committed", "round": 1, "summary": {
+            "actor_steps_performed": 0, "optimizer_steps_performed": 4, "kl_early_stop": False,
+            "critic_brier_score": 0.25, "critic_combat_brier_score": 0.24, "critic_between_combat_brier_score": 0.26,
+            "critic_value_loss": 0.70, "effective_combat_lambda": 0.985,
+        }},
+        {**start, "mode": "resume", "completed_rounds": 1, "target_kl": 0.015,
+         "rollout_ascensions": {"Ironclad": 10, "Regent": 10}},
+        {"type": "rloo_round_committed", "round": 2, "summary": {
+            "actor_steps_performed": 2, "optimizer_steps_performed": 2, "kl_early_stop": True,
+            "critic_brier_score": 0.22, "critic_combat_brier_score": 0.21, "critic_between_combat_brier_score": 0.23,
+            "critic_value_loss": 0.62, "effective_combat_lambda": 0.985,
+        }},
     ])
-
-    rl_cache = RunCache(run_id="rl-run", path=rl_events)
-    assert rl_cache.refresh()
-    rl_cfg = rl_cache.summary_payload(now=0.0)["config"]
-    assert rl_cfg["model_spec"] == "L8·D256·H4"
-    assert rl_cfg["model_moe_layers"] == 8
-    assert rl_cfg["model_scene_moe_layers"] == 8
-    assert rl_cfg["model_critic_layers"] == 3
-    assert rl_cfg["scene_experts"] == {
-        "layers": "ABCDEFGH",
-        "expertWidth": 256,
-        "scenes": ["combat", "card_select", "map", "meta"],
+    cache = RunCache(run_id="rl-run", path=rl_events)
+    assert cache.refresh()
+    config = cache.summary_payload(now=0.0)["config"]
+    assert config["model_spec"] == "L12·D384·H6"
+    assert config["model_moe_layers"] == config["model_scene_moe_layers"] == config["model_critic_layers"] == 4
+    assert config["scene_experts"] == scene_experts
+    assert config["target_kl"] == 0.015
+    assert config["rollout_ascensions"] == {"Ironclad": 10, "Regent": 10}
+    metrics = cache.series_payload(max_points=None)["round_metrics"]
+    assert metrics["opt/actor_steps_performed"] == [0, 2]
+    assert metrics["opt/optimizer_steps_performed"] == [4, 2]
+    assert metrics["opt/kl_early_stop"] == [0, 1]
+    assert metrics["critic/brier_score"] == [0.25, 0.22]
+    assert metrics["critic/combat_brier_score"] == [0.24, 0.21]
+    assert metrics["critic/between_combat_brier_score"] == [0.26, 0.23]
+    assert metrics["critic/value_loss"] == [0.70, 0.62]
+    assert metrics["signal/effective_combat_lambda"] == [0.985, 0.985]
+    assert not any(k.startswith("bootstrap/") for k in metrics)
+    assert len(cache.adjustments) == 2
+    changes = {c["key"]: c for c in cache.adjustments[1]["changes"]}
+    assert changes["target_kl"] == {"key": "target_kl", "before": 0.02, "after": 0.015}
+    assert changes["init_from"] == {
+        "key": "init_from", "before": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192", "after": None,
     }
-    assert rl_cfg["pure_victory"] is True
-    assert rl_cfg["adaptive_lr"]["desiredKl"] == pytest.approx(0.003)
-    assert rl_cfg["adaptive_entropy"] == {"combatTarget": [0.35, 0.18], "betweenCombatTarget": [0.30, 0.16]}
+    assert changes["rollout_ascensions"]["before"] == start["rollout_ascensions"]
+    assert changes["rollout_ascensions"]["after"] == config["rollout_ascensions"]
 
-    rl_metrics = rl_cache.series_payload(max_points=None)["round_metrics"]
-    assert rl_metrics["opt/lr_scale"] == [pytest.approx(0.95), pytest.approx(0.70)]
-    assert rl_metrics["opt/lr_cap"] == [pytest.approx(1.0), pytest.approx(0.70)]
-    assert rl_metrics["opt/desired_kl"] == [pytest.approx(0.004), pytest.approx(0.003)]
-    assert rl_metrics["signal/combat_entropy_target"] == [pytest.approx(0.40), pytest.approx(0.34)]
-    assert rl_metrics["signal/between_combat_entropy_target"] == [pytest.approx(0.35), pytest.approx(0.29)]
-    assert rl_metrics["critic/critic_q4_loss"] == [pytest.approx(0.41), pytest.approx(0.36)]
-    assert rl_metrics["critic/critic_q4_ev"] == [pytest.approx(0.28), pytest.approx(0.35)]
-    assert rl_metrics["critic/critic_q4_mc_ev"] == [pytest.approx(0.22), pytest.approx(0.31)]
-    assert rl_metrics["critic/effective_critic_lambda"] == [pytest.approx(0.982), pytest.approx(0.985)]
-    assert rl_metrics["critic/effective_combat_lambda"] == [pytest.approx(0.974), pytest.approx(0.978)]
-    # Normal RL runs must not pollute round_metrics with empty distill or bootstrap series.
-    assert not any(k.startswith("distill/") for k in rl_metrics)
-    assert not any(k.startswith("bootstrap/") for k in rl_metrics)
-
-    # Adjustment diff captures config transitions cleanly.
-    assert len(rl_cache.adjustments) == 2
-    changes_by_key = {c["key"]: c for c in rl_cache.adjustments[1]["changes"]}
-    assert changes_by_key["pure_victory"] == {"key": "pure_victory", "before": False, "after": True}
-    assert changes_by_key["init_from"] == {
-        "key": "init_from",
-        "before": "s3://autospire/experiments/bootstrap-seed/checkpoints/round-192",
-        "after": None,
-    }
-    assert changes_by_key["adaptive_entropy"]["before"] == {
-        "combatTarget": [0.40, 0.22],
-        "betweenCombatTarget": [0.35, 0.20],
-    }
-    assert changes_by_key["adaptive_entropy"]["after"] == {
-        "combatTarget": [0.35, 0.18],
-        "betweenCombatTarget": [0.30, 0.16],
-    }
-
-    # 2. Verify configs/dashboard.json declares all active charts and Chinese config labels (and no removed keys).
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
-    charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
-    for required_key in (
-        "opt/lr_scale",
-        "opt/lr_cap",
-        "opt/desired_kl",
-        "signal/combat_entropy_target",
-        "signal/between_combat_entropy_target",
-        "critic/critic_q4_loss",
-        "critic/critic_q4_ev",
-        "critic/critic_q4_mc_ev",
-        "critic/effective_combat_lambda",
-        "bootstrap/policy_kl",
-        "bootstrap/combat_policy_kl",
+    charts = {c["key"]: c for c in cfg["charts"] if "key" in c}
+    for key in (
+        "opt/actor_steps_performed", "opt/optimizer_steps_performed", "opt/kl_early_stop",
+        "critic/brier_score", "critic/combat_brier_score", "critic/between_combat_brier_score",
+        "signal/effective_combat_lambda", "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
         "bootstrap/between_combat_policy_kl",
-        "bootstrap/critic_bce",
     ):
-        assert required_key in charts_by_key, f"Missing chart for {required_key}"
-    for removed_key in ("distill/policy_kl", "distill/critic_bce", "distill/phase", "opt/difference_loss"):
-        assert removed_key not in charts_by_key
-    for required_cfg_key in (
-        "adaptive_lr",
-        "pure_victory",
-        "scene_experts",
-        "init_from",
-    ):
-        assert required_cfg_key in cfg["config_labels"], f"Missing config_label for {required_cfg_key}"
+        assert key in charts
+    assert charts["eval/mean_win_rate"]["overview"] is True
+    assert not any("critic_q" in key or key == "bootstrap/critic_bce" for key in charts)
+    for key in ("between_causal_beta", "rollout_ascensions", "scene_experts", "init_from", "ppo_clip_eps"):
+        assert key in cfg["config_labels"]
 
 
-def test_sparse_a10_metrics_keep_first_and_last_valid_points_within_budget(tmp_path: Path) -> None:
+def test_sparse_critic_metrics_keep_first_and_last_valid_points_within_budget(tmp_path: Path) -> None:
     from autospire.training.run_metrics import RunCache, _downsample_round_indices
 
-    # Shared 4,096-round sparse fixture: flat mean floors (22.0), single late A10 q4_mc_ev at R4095,
-    # and two-point sparse q4_ev at R3500 & R4095.
+    # Shared 4,096-round sparse fixture: flat mean floors (22.0), single late Brier score at R4095,
+    # and two-point sparse ev at R3500 & R4095.
     total_rounds = 4096
     round_steps = list(range(1, total_rounds + 1))
     mean_floors: list[float | None] = [22.0] * total_rounds
-    q4_mc_ev: list[float | None] = [None] * total_rounds
-    q4_mc_ev[4094] = 0.25  # R4095
-    q4_ev: list[float | None] = [None] * total_rounds
-    q4_ev[3499] = 0.15  # R3500
-    q4_ev[4094] = 0.35  # R4095
+    brier: list[float | None] = [None] * total_rounds
+    brier[4094] = 0.25  # R4095
+    ev: list[float | None] = [None] * total_rounds
+    ev[3499] = 0.15  # R3500
+    ev[4094] = 0.35  # R4095
 
-    events_path = tmp_path / "sparse-a10" / "events.jsonl"
+    events_path = tmp_path / "sparse-critic" / "events.jsonl"
     events_path.parent.mkdir(parents=True, exist_ok=True)
     events_path.write_text("", encoding="utf-8")
-    cache = RunCache(run_id="sparse-a10", path=events_path)
+    cache = RunCache(run_id="sparse-critic", path=events_path)
     cache.seed_from_snapshot({
         "round_steps": round_steps,
         "round_metrics": {
             "core/mean_floors": mean_floors,
-            "critic/critic_q4_mc_ev": q4_mc_ev,
-            "critic/critic_q4_ev": q4_ev,
+            "critic/brier_score": brier,
+            "critic/explained_variance": ev,
         },
     })
 
@@ -1186,14 +1033,14 @@ def test_sparse_a10_metrics_keep_first_and_last_valid_points_within_budget(tmp_p
 
         assert 4095 in steps
         r4095_pos = steps.index(4095)
-        mc_vals = series["round_metrics"]["critic/critic_q4_mc_ev"]
+        mc_vals = series["round_metrics"]["critic/brier_score"]
         assert len(mc_vals) == len(steps)
         assert mc_vals[r4095_pos] == pytest.approx(0.25)
         assert all(v is None for i, v in enumerate(mc_vals) if i != r4095_pos)
 
         assert 3500 in steps
         r3500_pos = steps.index(3500)
-        ev_vals = series["round_metrics"]["critic/critic_q4_ev"]
+        ev_vals = series["round_metrics"]["critic/explained_variance"]
         assert len(ev_vals) == len(steps)
         assert ev_vals[r3500_pos] == pytest.approx(0.15)
         assert ev_vals[r4095_pos] == pytest.approx(0.35)
@@ -1218,18 +1065,94 @@ def test_sparse_a10_metrics_keep_first_and_last_valid_points_within_budget(tmp_p
     assert set(idx[1:-1]) == {10, 15, 20, 25}
 
 
-def test_mean_return_takes_precedence_over_legacy_mean_progress(tmp_path: Path) -> None:
+def test_equal_weight_greedy_win_rate_survives_snapshot_and_rollback(tmp_path: Path) -> None:
     from autospire.training.run_metrics import RunCache
 
-    events_path = tmp_path / "return-compat" / "events.jsonl"
-    _write_events(events_path, [
-        {"type": "rloo_round_committed", "round": 1, "summary": {"mean_progress": 0.31}},
-        {"type": "rloo_round_committed", "round": 2, "summary": {"mean_return": 0.62, "mean_progress": 0.11}},
+    events = tmp_path / "eval" / "events.jsonl"
+    summary = {"type": "rloo_evaluation_summary", "round": 1, "greedy": True, "mean_win_rate": 0.625}
+    _write_events(events, [
+        {"type": "rloo_evaluation", "round": 1, "character": "Ironclad", "wins": 1, "verified_terminal_runs": 4},
+        {"type": "rloo_evaluation", "round": 1, "character": "Silent", "wins": 4, "verified_terminal_runs": 4},
+        summary,
+        {"type": "rloo_evaluation", "round": 2, "character": "Ironclad", "wins": 1, "verified_terminal_runs": 4},
+        {"type": "rloo_evaluation", "round": 2, "character": "Silent", "wins": 2, "verified_terminal_runs": 2},
+        {**summary, "round": 2, "mean_win_rate": None},
+        {**summary, "round": 3, "greedy": False},
     ])
-    cache = RunCache(run_id="return-compat", path=events_path)
+    cache = RunCache(run_id="eval", path=events)
     assert cache.refresh()
-    vals = cache.series_payload(max_points=None)["round_metrics"]["core/mean_progress"]
-    assert vals == [pytest.approx(0.31), pytest.approx(0.62)]
+    snapshot = cache.series_payload(max_points=None)
+    assert snapshot["eval_metrics"]["eval/mean_win_rate"] == [0.625, None, None]
+    assert snapshot["eval_metrics"]["eval/win_rate"] == [0.625, 0.5, None]
+    assert cache.summary_payload(0)["latest_eval"]["mean_win_rate"] is None
+
+    resumed = RunCache(run_id="eval", path=tmp_path / "resume" / "events.jsonl")
+    _write_events(resumed.path, [{"type": "rloo_started", "completed_rounds": 1}])
+    resumed.seed_from_snapshot(snapshot)
+    assert resumed.refresh()
+    assert resumed.summary_payload(0)["latest_eval"]["mean_win_rate"] == 0.625
+    _write_events(resumed.path, [{**summary, "round": 2, "mean_win_rate": 0}], append=True)
+    assert resumed.refresh()
+    assert resumed.series_payload()["eval_metrics"]["eval/mean_win_rate"] == [0.625, 0]
+
+
+def test_curriculum_keeps_frontier_win_rates_separate_and_retains_promotion_evidence(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import RunCache
+
+    events = tmp_path / "course" / "events.jsonl"
+    summary = {"type": "rloo_evaluation_summary", "round": 1, "greedy": True, "mean_win_rate": 0.25}
+    result = {"type": "rloo_evaluation", "character": "Ironclad", "ascension": 1, "wins": 1, "verified_terminal_runs": 4}
+    gate = {
+        "character": "Ironclad", "ascension": 2, "next_ascension": 3, "attempts": 4, "wins": 3,
+        "verified_terminal_runs": 4, "win_rate": 0.75, "promoted": True, "passed": True, "consecutive_passes": 2,
+        "critic_runs": 16, "critic_ev": 0.26, "critic_bss": 0.1, "preview_runs": 4, "preview_ev": -0.3,
+        "preview_bss": -0.4, "reasons": [],
+    }
+    _write_events(events, [
+        {"type": "rloo_started", "curriculum": {"promotionWinRate": 0.55, "minCriticEv": 0.15}},
+        {**result, "round": 1}, summary,
+        {**result, "type": "rloo_evaluation_restored", "round": 2, "panel": "curriculum", "ascension": 2, "wins": 3},
+    ])
+    cache = RunCache(run_id="course", path=events)
+    assert cache.refresh()
+    assert cache.summary_payload(0)["latest_eval"]["panel"] == "curriculum"
+    _write_events(events, [
+        {**summary, "panel": "curriculum", "round": 2, "mean_win_rate": 0.75},
+        {"type": "rloo_curriculum", "round": 2, "characters": [gate]},
+    ], append=True)
+    assert cache.refresh()
+    payload = cache.summary_payload(0)
+    assert payload["latest_eval"]["mean_win_rate"] is None
+    assert payload["latest_eval"]["curriculum_mean_win_rate"] == 0.75
+    assert payload["latest_eval_by_char"]["铁甲战士"]["ascension"] == 2
+    diag = payload["latest_eval_by_char"]["铁甲战士"]["curriculum"]
+    assert diag["next_ascension"] == 3 and diag["promoted"]
+    assert diag["critic_ev"] == 0.26 and diag["critic_bss"] == 0.1 and diag["preview_ev"] == -0.3
+    series = cache.series_payload()
+    assert series["eval_metrics"]["eval/mean_win_rate"] == [0.25, None]
+    assert series["eval_metrics"]["eval/curriculum_mean_win_rate"] == [None, 0.75]
+
+    restored = RunCache(run_id="course", path=tmp_path / "resume" / "events.jsonl")
+    _write_events(restored.path, [{"type": "rloo_started", "completed_rounds": 2}])
+    restored.seed_from_snapshot(series)
+    assert restored.refresh()
+    assert restored.summary_payload(0)["latest_eval_by_char"] == payload["latest_eval_by_char"]
+    assert restored.eval_metrics == series["eval_metrics"]
+    _write_events(restored.path, [
+        {**result, "round": 3, "panel": "curriculum", "ascension": 3, "verified_terminal_runs": 2},
+        {**summary, "panel": "curriculum", "round": 3, "mean_win_rate": None},
+        {"type": "rloo_curriculum", "round": 3, "characters": [{
+            **gate, "ascension": 3, "next_ascension": 3, "wins": 1, "verified_terminal_runs": 2,
+            "win_rate": None, "passed": False, "promoted": False, "reasons": ["incomplete_evaluation"],
+        }]},
+    ], append=True)
+    assert restored.refresh()
+    assert restored.summary_payload(0)["latest_eval_by_char"]["铁甲战士"]["curriculum"]["win_rate"] is None
+    assert restored.eval_metrics["eval/curriculum_mean_win_rate"] == [None, 0.75, None]
+    _write_events(restored.path, [{"type": "rloo_started", "completed_rounds": 1}], append=True)
+    assert restored.refresh()
+    assert restored.summary_payload(0)["latest_eval"]["mean_win_rate"] == 0.25
+    assert "curriculum" not in restored.summary_payload(0)["latest_eval_by_char"]["铁甲战士"]
 
 
 def test_run_cache_requires_explicit_rloo_completed_event_for_completion(tmp_path: Path) -> None:
@@ -1310,16 +1233,13 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
             "bootstrap_policy_kl": 0.42,
             "bootstrap_combat_policy_kl": 0.45,
             "bootstrap_between_combat_policy_kl": 0.36,
-            "bootstrap_critic_bce": 0.51,
             "learning_rate": 0.0003,
             "summary": {
                 "bootstrap_policy_kl": 0.42,
                 "bootstrap_combat_policy_kl": 0.45,
                 "bootstrap_between_combat_policy_kl": 0.36,
-                "bootstrap_critic_bce": 0.51,
                 "learning_rate": 0.0003,
                 "actor_gradient_norm": 1.1,
-                "critic_gradient_norm": 0.9,
                 "replay_seconds": 0.8,
                 "update_seconds": 1.2,
             },
@@ -1336,16 +1256,13 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
             "bootstrap_policy_kl": 0.18,
             "bootstrap_combat_policy_kl": 0.20,
             "bootstrap_between_combat_policy_kl": 0.14,
-            "bootstrap_critic_bce": 0.31,
             "learning_rate": 0.00015,
             "summary": {
                 "bootstrap_policy_kl": 0.18,
                 "bootstrap_combat_policy_kl": 0.20,
                 "bootstrap_between_combat_policy_kl": 0.14,
-                "bootstrap_critic_bce": 0.31,
                 "learning_rate": 0.00015,
                 "actor_gradient_norm": 0.8,
-                "critic_gradient_norm": 0.6,
                 "replay_seconds": 0.7,
                 "update_seconds": 1.1,
             },
@@ -1355,7 +1272,6 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
             "epoch": 2,
             "round": 2,
             "bootstrap_policy_kl": 0.18,
-            "bootstrap_critic_bce": 0.31,
             "learning_rate": 0.00015,
         },
     ])
@@ -1368,17 +1284,16 @@ def test_run_cache_ingests_bootstrap_events_and_kpis(tmp_path: Path) -> None:
     assert summary["completed"] is True
     assert summary["completed_round"] == 2
     assert summary["kpi"]["bootstrap_policy_kl"] == pytest.approx(0.18)
-    assert summary["kpi"]["bootstrap_critic_bce"] == pytest.approx(0.31)
     assert summary["config"]["model_spec"] == "L8·D256·H4"
     assert summary["config"]["datasets"] == ["v2-r8192-a0a9-2400", "v2-r8192-a0a9-9600"]
 
     series = cache.series_payload(max_points=None)
     assert series["round_steps"] == [1, 2]
     rm = series["round_metrics"]
+    assert not any("critic" in key for key in rm)
     assert rm["bootstrap/policy_kl"] == [pytest.approx(0.42), pytest.approx(0.18)]
     assert rm["bootstrap/combat_policy_kl"] == [pytest.approx(0.45), pytest.approx(0.20)]
     assert rm["bootstrap/between_combat_policy_kl"] == [pytest.approx(0.36), pytest.approx(0.14)]
-    assert rm["bootstrap/critic_bce"] == [pytest.approx(0.51), pytest.approx(0.31)]
     assert rm["opt/learning_rate"] == [pytest.approx(0.0003), pytest.approx(0.00015)]
     assert rm["sys/replay_seconds"] == [pytest.approx(0.8), pytest.approx(0.7)]
 

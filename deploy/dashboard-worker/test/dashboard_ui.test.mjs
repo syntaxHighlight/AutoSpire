@@ -400,7 +400,7 @@ test("export buttons require full data for every selected run and never download
 });
 
 test("UI reads config/model/character translations from dashboard.json without hardcoding training keys", () => {
-  for (const coupledKey of ["combat_lambda", "logit_softcap", "combatTarget", "Public entities", "Ironclad"]) {
+  for (const coupledKey of ["combat_lambda", "logit_softcap", "combat_entropy_weight", "Public entities", "Ironclad"]) {
     assert.equal(UI_HTML.includes(coupledKey), false, `dashboard_ui.html must not hardcode ${coupledKey}`);
   }
   assert.deepEqual(DASHBOARD_CFG.config_hidden, [
@@ -410,8 +410,8 @@ test("UI reads config/model/character translations from dashboard.json without h
   ctx.applyDashboardConfig(DASHBOARD_CFG);
   assert.equal(ctx.formatConfigValue(["Ironclad", "Silent"]), "铁甲战士、静默猎手");
   assert.equal(
-    ctx.formatConfigValue({ combatTarget: 0.42, betweenCombatTarget: 0.35 }),
-    "战斗目标熵 0.42 / 非战斗目标熵 0.35",
+    ctx.formatConfigValue({ combat_entropy_weight: 0.0025, between_combat_entropy_weight: 0.006 }),
+    "战斗熵系数 0.0025 / 局外熵系数 0.006",
   );
   assert.equal(ctx.modelNodeTitle("Public scene"), "场景主干");
   assert.equal(ctx.modelPortLabel("public_entity_recipes"), "公开实体");
@@ -1096,31 +1096,30 @@ test("omnidirectional Magic Mouse zoom, tiny deltas, narrow desktop viewports, a
   );
 });
 
-test("V4 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, and bootstrap pretrain charts and configs", () => {
+test("V5 dashboard presents greedy evaluation, single-win Critic, fixed PPO and policy distillation", () => {
   const ctx = loadUiSandbox();
   ctx.applyDashboardConfig(DASHBOARD_CFG);
 
-  // V4 charts exist with non-empty Chinese titles (legacy distill/difference charts removed)
   const byKey = Object.fromEntries(DASHBOARD_CFG.charts.filter((c) => c.key).map((c) => [c.key, c]));
   for (const key of [
-    "opt/lr_scale",
-    "opt/lr_cap",
-    "opt/desired_kl",
-    "signal/combat_entropy_target",
-    "signal/between_combat_entropy_target",
-    "critic/critic_q4_loss",
-    "critic/critic_q4_ev",
-    "critic/critic_q4_mc_ev",
-    "critic/effective_combat_lambda",
+    "eval/mean_win_rate",
+    "opt/actor_steps_performed",
+    "opt/optimizer_steps_performed",
+    "opt/kl_early_stop",
+    "critic/value_loss",
+    "critic/brier_score",
+    "critic/combat_brier_score",
+    "critic/between_combat_brier_score",
+    "signal/effective_combat_lambda",
     "bootstrap/policy_kl",
     "bootstrap/combat_policy_kl",
     "bootstrap/between_combat_policy_kl",
-    "bootstrap/critic_bce",
   ]) {
-    assert.ok(byKey[key], `Expected V4 chart spec for ${key}`);
+    assert.ok(byKey[key], `Expected V5 chart spec for ${key}`);
     assert.ok(byKey[key].title && byKey[key].title.length >= 4, `Expected readable Chinese title for ${key}`);
   }
   for (const removed of [
+    "bootstrap/critic_bce",
     "distill/policy_kl",
     "distill/critic_bce",
     "distill/phase",
@@ -1129,27 +1128,26 @@ test("V4 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, a
     assert.equal(byKey[removed], undefined, `Removed legacy chart ${removed} must not exist`);
   }
 
-  // V4 config formatting & model preview localization
+  // Character keys and model output ports use the same locale as their charts.
   assert.equal(ctx.formatConfigValue(["combat", "card_select", "map", "meta"]), "战斗、局外选牌、地图选路、商店/篝火/事件");
   assert.equal(
-    ctx.formatConfigValue({ desiredKl: 0.004, plateauPatience: 5 }),
-    "目标 KL 散度 0.004 / 平台期耐心评估次数 5",
+    ctx.formatConfigValue({ Ironclad: 9, Defect: 10 }),
+    "铁甲战士 9 / 故障机器人 10",
   );
-  assert.equal(ctx.modelPortLabel("act3_boss1_logit"), "三幕第一首领价值");
-  assert.equal(ctx.modelPortLabel("act3_boss2_logit"), "三幕第二首领价值");
+  assert.equal(ctx.modelPortLabel("win_logit"), "整局胜率 Logit");
+  assert.equal(ctx.modelPortLabel("action_scores"), "动作联合对数概率");
   assert.equal(ctx.modelNodeTitle("Entity FFN"), "实体前馈变换");
 
-  // Command+K search surfaces V4 adaptive LR, Q4, and bootstrap charts when series are present
-  ctx.__test.state.runs = [{ id: "v4-run", name: "v4-run", active: true, completed: false, latest_round: 3, target_rounds: 3 }];
-  ctx.__test.state.selected = ["v4-run"];
+  // Search also finds the new measurements by Chinese title.
+  ctx.__test.state.runs = [{ id: "v5-run", name: "v5-run", active: true, completed: false, latest_round: 3, target_rounds: 3 }];
+  ctx.__test.state.selected = ["v5-run"];
   ctx.__test.state.seriesByRun = {
-    "v4-run": {
+    "v5-run": {
       round_steps: [1, 2],
       round_metrics: {
-        "opt/lr_scale": [1.0, 0.9],
-        "critic/critic_q4_ev": [0.25, 0.35],
+        "opt/actor_steps_performed": [4, 2],
+        "critic/brier_score": [0.25, 0.35],
         "bootstrap/policy_kl": [0.5, 0.2],
-        "bootstrap/critic_bce": [0.4, 0.2],
       },
       eval_steps: [],
       eval_metrics: {},
@@ -1157,10 +1155,50 @@ test("V4 dashboard config translates adaptive LR, 4-head Critic Q4, scene MoE, a
       eval_chars: {},
     },
   };
-  assert.ok(ctx.searchCommandItems("lr_scale").some((it) => it.kind === "chart" && it.spec.key === "opt/lr_scale"));
-  assert.ok(ctx.searchCommandItems("三幕第二首领").some((it) => it.kind === "chart" && it.spec.key === "critic/critic_q4_ev"));
+  assert.ok(ctx.searchCommandItems("actor_steps_performed").some((it) => it.kind === "chart" && it.spec.key === "opt/actor_steps_performed"));
+  assert.ok(ctx.searchCommandItems("Brier").some((it) => it.kind === "chart" && it.spec.key === "critic/brier_score"));
   assert.ok(ctx.searchCommandItems("离线预热策略").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/policy_kl"));
-  assert.ok(ctx.searchCommandItems("软交叉熵").some((it) => it.kind === "chart" && it.spec.key === "bootstrap/critic_bce"));
+  const { state } = ctx.__test;
+  state.tab = "overview";
+  state.runs[0].latest_eval = { round: 2, mean_win_rate: 0.625, mean_floors: 30 };
+  ctx.renderKpiStrip();
+  const strip = ctx.document.getElementById("kpiStrip");
+  assert.match(strip.innerHTML, /角色等权贪心胜率[\s\S]*62.5%/);
+  state.runs[0].latest_eval.mean_win_rate = null;
+  ctx.renderKpiStrip();
+  assert.doesNotMatch(strip.innerHTML, /62.5%/);
+});
+
+test("curriculum evaluations label changing difficulty and retain the promotion diagnostics", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+  state.tab = "overview";
+  state.selected = ["course"];
+  state.runs = [{
+    id: "course", name: "course", latest_round: 16, eval_count: 1,
+    latest_eval: { round: 16, panel: "curriculum", mean_win_rate: null, curriculum_mean_win_rate: 0.625 },
+    latest_eval_by_char: {
+      铁甲战士: { round: 16, ascension: 2, valid_runs: 4, wins: 3, win_rate: 0.75,
+        curriculum: { promoted: true, win_rate: 0.75, next_ascension: 3, attempts: 4, critic_runs: 20, critic_ev: 0.235,
+          critic_bss: 0.11, preview_runs: 4, preview_ev: -0.03, preview_bss: -0.1, reasons: [] } },
+      静默猎手: { round: 16, ascension: 3, valid_runs: 4, wins: 2, win_rate: 0.5,
+        curriculum: { promoted: false, passed: false, win_rate: 0.5, next_ascension: 3, attempts: 4,
+          critic_ev: null, critic_bss: null, reasons: ["win_rate", "single_class"] } },
+    },
+  }];
+  ctx.renderKpiStrip();
+  const strip = ctx.document.getElementById("kpiStrip").innerHTML;
+  assert.match(strip, /课程贪心胜率（角色等权）[\s\S]*62.5%/);
+  assert.doesNotMatch(strip, /角色等权贪心胜率/);
+  ctx.renderEvalTable();
+  const table = ctx.document.getElementById("evalTableWrap").innerHTML;
+  assert.match(table, /课程评估/);
+  assert.match(table, /A2[\s\S]*升至 A3/);
+  assert.match(table, /75.0%[\s\S]*0.235[\s\S]*0.110/);
+  assert.match(table, /胜率不足、训练样本单类/);
+  assert.ok(DASHBOARD_CFG.charts.some(c => c.key === "eval/curriculum_mean_win_rate" && c.title.includes("课程")));
+  assert.match(ctx.formatConfigValue({ promotionWinRate: 0.55, minCriticEv: 0.15 }), /升阶胜率门槛 0.55.*EV 门槛 0.15/);
 });
 
 test("checkpoint auth redirect selects the exact training experiment regardless of benchmark ordering", async () => {
@@ -1235,7 +1273,7 @@ test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab,
   // Before any series loads, all configured tabs stay visible.
   assert.equal(ctx.getVisibleTabs().length, DASHBOARD_CFG.tabs.length);
 
-  // Pure Bootstrap run: only overview, opt, critic, sys, changelog, model should appear.
+  // Pure Bootstrap run: only overview, opt, sys, changelog, model should appear.
   state.runs = [
     { id: "bs-1", name: "bs-1", active: true, completed: false },
     { id: "rl-1", name: "rl-1", active: true, completed: false, latest_eval_by_char: { 铁甲战士: { win_rate: 0.4 } } },
@@ -1246,7 +1284,6 @@ test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab,
       round_steps: [1, 2],
       round_metrics: {
         "bootstrap/policy_kl": [0.3, 0.1],
-        "bootstrap/critic_bce": [0.35, 0.26],
         "sys/update_seconds": [80, 75],
       },
       eval_steps: [],
@@ -1257,7 +1294,7 @@ test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab,
     },
   };
   const bsTabIds = ctx.getVisibleTabs().map((t) => t.id);
-  assert.deepEqual(bsTabIds, ["overview", "opt", "critic", "sys", "changelog", "model"]);
+  assert.deepEqual(bsTabIds, ["overview", "opt", "sys", "changelog", "model"]);
   assert.equal(ctx.searchCommandItems("留出评估").some((it) => it.kind === "tab" && it.tabId === "eval"), false);
 
   // Partial series object without eval_metrics/train_chars must not throw.
@@ -1315,7 +1352,7 @@ test("selectRun updates tabs immediately on selection, deduplicates background p
     eval_count: 0,
     updated_at: 100,
     file_bytes: 500,
-    kpi: { bootstrap_policy_kl: 0.02, bootstrap_critic_bce: 0.25 },
+    kpi: { bootstrap_policy_kl: 0.02 },
     config: { learning_rate: 0.0008 },
     adjustment_count: 1,
   };
@@ -1336,7 +1373,7 @@ test("selectRun updates tabs immediately on selection, deduplicates background p
   };
   const bsSeries = {
     round_steps: [1, 2],
-    round_metrics: { "bootstrap/policy_kl": [0.3, 0.02], "bootstrap/critic_bce": [0.35, 0.25], "sys/update_seconds": [80, 75] },
+    round_metrics: { "bootstrap/policy_kl": [0.3, 0.02], "sys/update_seconds": [80, 75] },
     eval_steps: [],
     eval_metrics: {},
     train_chars: {},
@@ -1433,15 +1470,15 @@ test("groupChartsForTab buckets charts by tab config, falls back to flat on sing
 
   const sampleItems = (specs) => specs.map((spec) => ({ spec, series: [{ label: "r1", xs: [1], ys: [0.5], color: "--c-run-0" }] }));
 
-  // Critic tab has 6 configured groups; items across multiple groups must stay ordered by dashboard.json chart_groups.
+  // Critic tab has 3 configured groups; items across multiple groups must stay ordered by dashboard.json chart_groups.
   const criticSpecs = DASHBOARD_CFG.charts.filter((c) => c.tab === "critic");
   const criticGrouped = ctx.groupChartsForTab("critic", sampleItems(criticSpecs));
   assert.equal(criticGrouped.grouped, true);
   assert.deepEqual(
     Array.from(criticGrouped.groups, (g) => g.id),
-    ["overall", "mc_ev", "td_ev", "head_loss", "schedule"],
+    ["overall", "calibration", "schedule"],
   );
-  assert.equal(criticGrouped.groups[1].label, "分幕真实终局解释方差 (MC EV)");
+  assert.equal(criticGrouped.groups[1].label, "分域校准");
 
   // Overview tab uses overview_group to group progress / diag / sys cleanly.
   const overviewSpecs = DASHBOARD_CFG.charts.filter((c) => c.overview);
@@ -1464,19 +1501,19 @@ test("groupChartsForTab buckets charts by tab config, falls back to flat on sing
   const store = new Map();
   ctx.localStorage.setItem = (k, v) => { store.set(k, String(v)); };
   ctx.localStorage.getItem = (k) => (store.has(k) ? store.get(k) : null);
-  ctx.setChartGroupCollapsed("critic:td_ev", true);
-  assert.equal(state.collapsedGroups.has("critic:td_ev"), true);
-  assert.match(store.get("autospire.collapsedGroups") || "", /critic:td_ev/);
+  ctx.setChartGroupCollapsed("critic:calibration", true);
+  assert.equal(state.collapsedGroups.has("critic:calibration"), true);
+  assert.match(store.get("autospire.collapsedGroups") || "", /critic:calibration/);
   state.tab = "critic";
-  const q1TdSpec = DASHBOARD_CFG.charts.find((c) => c.id === "cr_q1_ev");
-  ctx.expandChartGroupForSpec(q1TdSpec);
-  assert.equal(state.collapsedGroups.has("critic:td_ev"), false);
+  const brierSpec = DASHBOARD_CFG.charts.find((c) => c.id === "cr_brier");
+  ctx.expandChartGroupForSpec(brierSpec);
+  assert.equal(state.collapsedGroups.has("critic:calibration"), false);
 
   // Cmd+K search matches Chinese group labels too.
   state.runs = [{ id: "r1", name: "r1", active: true, completed: false }];
   state.selected = ["r1"];
-  state.seriesByRun = { r1: { round_steps: [1], round_metrics: { "critic/critic_q1_mc_ev": [0.4] } } };
-  assert.ok(ctx.searchCommandItems("真实终局").some((it) => it.kind === "chart" && it.spec.id === "cr_q1_mc_ev"));
+  state.seriesByRun = { r1: { round_steps: [1], round_metrics: { "critic/brier_score": [0.4] } } };
+  assert.ok(ctx.searchCommandItems("分域校准").some((it) => it.kind === "chart" && it.spec.id === "cr_brier"));
 
   // Column count slider normalizes 0/auto and 1..6 cleanly and toggles cols-fixed + --grid-cols.
   assert.equal(ctx.normalizeCols("0"), "auto");

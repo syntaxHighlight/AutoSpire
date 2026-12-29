@@ -1731,9 +1731,6 @@ function applyDashboardConfig(cfg) {
   for (const [tab, field, title, fmt = 'num4', overview = false, group = null] of (cfg.credit_charts || [])) {
     charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview, ...(group ? { group } : {}) });
   }
-  for (const spec of (cfg.progress_charts || [])) {
-    charts.push(spec);
-  }
   CHARTS = charts;
   FORMAT_RULES = Array.isArray(cfg.format_rules) ? cfg.format_rules : [];
   CHARACTER_LABELS = cfg.character_labels || {};
@@ -2180,8 +2177,8 @@ function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state
     const data = seriesSource[runId];
     if (!data) continue;
     const baseColor = runColor(runId);
-    if (spec.kind === 'credit' || spec.kind === 'by_progress') {
-      const buckets = spec.kind === 'by_progress' ? ['0-5%', '5-15%', '15-50%', '50%+'] : ['combat', 'between_combat'];
+    if (spec.kind === 'credit') {
+      const buckets = ['combat', 'between_combat'];
       const phases = PHASE_LABELS[spec.tab] || PHASE_LABELS.default || {};
       for (const bucket of buckets) {
         const ys = data.round_metrics?.[spec.kind + '/' + bucket + '/' + spec.field];
@@ -2238,7 +2235,7 @@ function readTabFromHash() {
 
 function isBootstrapOnlyRunMeta(run) {
   if (!run) return false;
-  const hasBootstrapKpi = run.kpi?.bootstrap_policy_kl != null || run.kpi?.bootstrap_critic_bce != null;
+  const hasBootstrapKpi = run.kpi?.bootstrap_policy_kl != null;
   const hasRlKpi = run.kpi?.mean_floors != null || run.kpi?.win_rate != null;
   const hasEval = Boolean(
     (run.eval_count && run.eval_count > 0)
@@ -2277,7 +2274,7 @@ function getVisibleTabs() {
     if (!data) {
       if (!run) return TABS;
       if (isBootstrapOnlyRunMeta(run)) {
-        for (const tabId of ['opt', 'critic', 'signal', 'sys']) tabsWithCharts.add(tabId);
+        for (const tabId of ['opt', 'sys']) tabsWithCharts.add(tabId);
       } else if (run.round_count > 0 || run.kpi?.mean_floors != null || run.kpi?.win_rate != null) {
         for (const tabId of ['core', 'chars', 'opt', 'critic', 'signal', 'sys']) tabsWithCharts.add(tabId);
       } else if (!hasEval && !(run.benchmark && Object.keys(run.benchmark).length)) {
@@ -2400,6 +2397,16 @@ function selectRun(runId, { multi = false } = {}) {
   });
 }
 
+function evaluationKpi(run) {
+  const latest = run.latest_eval;
+  const course = latest ? latest.panel === 'curriculum' : Boolean(run.config?.curriculum);
+  return {
+    label: course ? '课程贪心胜率（角色等权）' : '角色等权贪心胜率',
+    rate: course ? latest?.curriculum_mean_win_rate : latest?.mean_win_rate,
+    panel: course ? '课程评估' : '留出评估',
+  };
+}
+
 function renderSidebar() {
   const list = document.getElementById('runList');
   const compareBar = document.getElementById('compareBar');
@@ -2422,7 +2429,7 @@ function renderSidebar() {
         r.config && r.config.model_spec,
         r.config && r.config.active_parameter_count,
         r.config && r.config.parameter_count,
-        r.kpi && r.kpi.mean_floors, r.kpi && r.kpi.act1_boss_win_rate,
+        r.kpi?.win_rate, r.latest_eval?.panel, r.latest_eval?.mean_win_rate, r.latest_eval?.curriculum_mean_win_rate, r.kpi?.bootstrap_policy_kl,
         r.benchmark && r.benchmark.measured_rounds,
         r.benchmark && r.benchmark.committed_policy_decisions_per_second,
         eta ? fmtDuration(eta.seconds) : '',
@@ -2446,20 +2453,19 @@ function renderSidebar() {
     const card = document.createElement('div');
     card.className = 'run-item' + (checked ? ' selected' : '') + (isPrimary ? ' primary' : '');
     const pct = r.target_rounds ? Math.min(100, (r.latest_round / r.target_rounds) * 100) : 0;
-    const fl = fmtVal(r.kpi && r.kpi.mean_floors, 'num1');
-    const boss = fmtVal(r.kpi && r.kpi.act1_boss_win_rate, 'pct');
+    const evaluation = evaluationKpi(r);
     const ms = formatModelScale(r.config);
     const eta = getRunEta(r);
     const etaLabel = eta ? fmtDuration(eta.seconds) : '';
     const msTip = [ms.detail, ms.params, eta ? `预计剩余 ~${etaLabel}（${eta.modelLabel}）` : ''].filter(Boolean).join(' · ');
     const statusCls = r.completed ? 'done' : (r.active ? 'live' : 'idle');
     const statusLabel = r.completed ? '已完成' : (r.active ? '运行中' : '已停止');
-    const isBootstrap = (r.kpi?.bootstrap_policy_kl != null || r.kpi?.bootstrap_critic_bce != null) && r.kpi?.mean_floors == null;
+    const isBootstrap = isBootstrapOnlyRunMeta(r);
     const rightMeta = r.benchmark?.measured_rounds != null
       ? fmtVal(r.benchmark.committed_policy_decisions_per_second, 'num1') + ' dec/s'
       : (isBootstrap
-        ? `策略 KL ${fmtVal(r.kpi?.bootstrap_policy_kl, 'num3')} · 价值损失 ${fmtVal(r.kpi?.bootstrap_critic_bce, 'num3')}`
-        : (r.eval_count && !r.round_count ? '留出评估' : `楼层 ${fl} · 首领 ${boss}`));
+        ? `策略 KL ${fmtVal(r.kpi?.bootstrap_policy_kl, 'num3')}`
+        : (r.eval_count ? `${evaluation.label} ${fmtVal(evaluation.rate, 'pct')}` : `训练通关率 ${fmtVal(r.kpi?.win_rate, 'pct')}`));
     const leftProgress = isBootstrap
       ? `第 ${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : ''} 轮`
       : `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : ''}`;
@@ -2492,7 +2498,7 @@ function formatConfigValue(v) {
   if (Array.isArray(v)) return v.map(localizeToken).join('、');
   if (typeof v === 'object') {
     return Object.entries(v)
-      .map(([k, val]) => `${CONFIG_LABELS[k] || k} ${localizeToken(val)}`)
+      .map(([k, val]) => `${CONFIG_LABELS[k] || localizeToken(k)} ${formatConfigValue(val)}`)
       .join(' / ');
   }
   if (typeof v === 'boolean') return v ? '是' : '否';
@@ -2588,7 +2594,7 @@ function renderKpiStrip() {
   let html = '';
   if (primary) {
     const k = primary.kpi || {};
-    const evalFloors = primary.latest_eval?.mean_floors;
+    const evaluation = evaluationKpi(primary);
     const evalRound = primary.latest_eval?.round;
     const ms = formatModelScale(primary.config);
     const moeNote = primary.config?.model_moe_layers != null
@@ -2616,7 +2622,7 @@ function renderKpiStrip() {
     const progSubTitle = eta
       ? `预计 ${etaClock || '—'} 完成 · 仅基于轮次时间轨迹（${eta.modelLabel}）`
       : '';
-    const isBootstrap = (k.bootstrap_policy_kl != null || k.bootstrap_critic_bce != null) && k.mean_floors == null;
+    const isBootstrap = isBootstrapOnlyRunMeta(primary);
     const cards = isBootstrap
       ? [
         {
@@ -2628,7 +2634,6 @@ function renderKpiStrip() {
         },
         ...(hasModelScale ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }] : []),
         { label: '离线预热策略 KL 散度', val: fmtVal(k.bootstrap_policy_kl, 'num4'), sub: '前向 KL · 离线软标签目标' },
-        { label: 'Critic 软交叉熵损失', val: fmtVal(k.bootstrap_critic_bce, 'num4'), sub: '四头首领生存概率按幕掩码' },
         {
           label: '决策吞吐',
           val: `${fmtVal(k.throughput_dec_s, 'num1')}<span class="kpi-unit">dec/s</span>`,
@@ -2646,9 +2651,9 @@ function renderKpiStrip() {
         ...(hasModelScale
           ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }]
           : [{ label: 'Critic 解释方差', val: fmtVal(k.critic_ev, 'num3'), sub: '—' }]),
+        { label: evaluation.label, val: fmtVal(evaluation.rate, 'pct'), sub: evalRound != null ? `${evaluation.panel} R${esc(evalRound)}` : '暂无评估' },
         { label: '训练平均楼层', val: fmtVal(k.mean_floors, 'num1'), sub: floorSubParts.join(' · ') },
-        { label: '一幕 / 二幕首领胜率', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
-        { label: '评估平均楼层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近 R${esc(evalRound)}` : '暂无评估' },
+        { label: '训练通关率', val: fmtVal(k.win_rate, 'pct'), sub: `一幕 / 二幕首领 ${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}` },
         {
           label: '决策吞吐',
           val: `${fmtVal(k.throughput_dec_s, 'num1')}<span class="kpi-unit">dec/s</span>`,
@@ -2709,6 +2714,23 @@ function renderBenchTable() {
   setHtmlPreservingScroll(wrap, html, 'lastBenchHtml');
 }
 
+function curriculumCells(entry) {
+  const gate = entry.curriculum;
+  if (!gate) return '<td colspan="7">等待升阶判定</td>';
+  const status = gate.promoted ? `升至 A${gate.next_ascension}`
+    : gate.passed ? `连续达标 ${gate.consecutive_passes} 次`
+    : formatConfigValue(gate.reasons);
+  const preview = gate.preview_runs
+    ? `${fmtVal(gate.preview_runs, 'int')} 局 · ${fmtVal(gate.preview_ev, 'num3')} / ${fmtVal(gate.preview_bss, 'num3')}`
+    : '—';
+  return `<td>${esc(status)}</td>
+    <td>${fmtVal(gate.win_rate, 'pct')} (${esc(entry.wins)}/${esc(entry.valid_runs)})</td>
+    <td>${esc(entry.valid_runs)}/${fmtVal(gate.attempts, 'int')}</td>
+    <td>${fmtVal(gate.critic_runs, 'int')}</td>
+    <td>${fmtVal(gate.critic_ev, 'num3')}</td><td>${fmtVal(gate.critic_bss, 'num3')}</td>
+    <td>${preview}</td>`;
+}
+
 function renderEvalTable() {
   const wrap = document.getElementById('evalTableWrap');
   let html = '';
@@ -2716,23 +2738,27 @@ function renderEvalTable() {
     const primary = state.runs.find(r => r.id === state.selected[0]);
     const map = primary && primary.latest_eval_by_char;
     if (map && Object.keys(map).length) {
+      const course = primary.latest_eval?.panel === 'curriculum';
+      const headings = course
+        ? '<th>升阶判定</th><th>胜率（胜/有效）</th><th>有效/计划</th><th>训练局数</th><th>训练 EV</th><th>训练 BSS</th><th>下一阶预览 EV / BSS</th>'
+        : '<th>平均楼层</th><th>最高楼层</th><th>一幕首领胜率</th><th>二幕首领胜率</th><th>通关率</th>';
       const rowsHtml = sortedChars(map).map(ch => {
         const e = map[ch];
         const col = Object.hasOwn(CHAR_COLORS, ch) ? CHAR_COLORS[ch] : 'var(--accent)';
         return `<tr>
           <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
           <td>R${esc(e.round)}</td><td>A${esc(e.ascension)}</td>
-          <td>${fmtVal(e.mean_floors, 'num1')}</td><td>${fmtVal(e.max_floors, 'int')}</td>
-          <td>${fmtVal(e.boss_rate, 'pct')}</td><td>${fmtVal(e.boss2_rate, 'pct')}</td><td>${fmtVal(e.win_rate, 'pct')} (${esc(e.wins)}/${esc(e.valid_runs)})</td>
+          ${course ? curriculumCells(e) : `<td>${fmtVal(e.mean_floors, 'num1')}</td><td>${fmtVal(e.max_floors, 'int')}</td>
+          <td>${fmtVal(e.boss_rate, 'pct')}</td><td>${fmtVal(e.boss2_rate, 'pct')}</td><td>${fmtVal(e.win_rate, 'pct')} (${esc(e.wins)}/${esc(e.valid_runs)})</td>`}
         </tr>`;
       }).join('');
       const titleSuffix = state.selected.length > 1 ? ` · ${esc(primary.name)}` : '';
       html = `<div class="section-card">
         <div class="section-head">
-          <div class="section-title" title="${esc(primary.name)}">最新留出评估${titleSuffix}</div>
+          <div class="section-title" title="${esc(primary.name)}">最新${course ? "课程评估 · 各角色当前进阶" : "留出评估"}${titleSuffix}</div>
         </div>
         <table class="eval-table">
-          <thead><tr><th>角色</th><th>轮次</th><th>进阶</th><th>平均楼层</th><th>最高楼层</th><th>一幕首领胜率</th><th>二幕首领胜率</th><th>通关率</th></tr></thead>
+          <thead><tr><th>角色</th><th>轮次</th><th>评估进阶</th>${headings}</tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>`;
     }
@@ -3338,14 +3364,11 @@ function inferAutoChartGroup(tab, key) {
   if (tab === 'opt') {
     if (low.includes('bootstrap')) return 'bootstrap';
     if (low.includes('grad')) return 'grad';
-    if (low.includes('lr') || low.includes('learning_rate') || low.includes('desired_kl')) return 'lr';
+    if (low.includes('lr') || low.includes('learning_rate')) return 'lr';
     return 'policy';
   }
   if (tab === 'critic') {
-    if (low.includes('decision') || low.includes('batch') || low.includes('lambda') || low.includes('learning_rate')) return 'schedule';
-    if (low.includes('mc_ev')) return 'mc_ev';
-    if (/_q[1-4]_ev/.test(low)) return 'td_ev';
-    if (/_q[1-4]_loss/.test(low)) return 'head_loss';
+    if (low.includes('decision') || low.includes('batch') || low.includes('learning_rate')) return 'schedule';
     return 'overall';
   }
   if (tab === 'signal') {
@@ -3442,11 +3465,9 @@ function expandChartGroupForSpec(spec) {
 function getEffectiveCharts() {
   const knownRoundKeys = new Set();
   const knownCreditFields = new Set();
-  const knownProgressFields = new Set();
   for (const c of CHARTS) {
     if (c.kind === 'round' && c.key) knownRoundKeys.add(c.key);
     if (c.kind === 'credit' && c.field) knownCreditFields.add(c.field);
-    if (c.kind === 'by_progress' && c.field) knownProgressFields.add(c.field);
   }
   const extraKeys = new Set();
   for (const runId of state.selected) {
@@ -3457,10 +3478,6 @@ function getEffectiveCharts() {
       if (key.startsWith('credit/')) {
         const parts = key.split('/');
         if (parts.length === 3 && knownCreditFields.has(parts[2])) continue;
-      }
-      if (key.startsWith('by_progress/')) {
-        const parts = key.split('/');
-        if (parts.length === 3 && knownProgressFields.has(parts[2])) continue;
       }
       if (Array.isArray(ys) && ys.some(v => v !== null && Number.isFinite(v))) {
         extraKeys.add(key);
@@ -3473,7 +3490,7 @@ function getEffectiveCharts() {
     const slash = key.indexOf('/');
     const prefix = slash > 0 ? key.slice(0, slash) : '';
     const suffix = slash > 0 ? key.slice(slash + 1) : key;
-    const tab = validTabs.has(prefix) ? prefix : (prefix === 'by_progress' ? 'critic' : 'sys');
+    const tab = validTabs.has(prefix) ? prefix : 'sys';
     const title = METRIC_LABELS[key] || METRIC_LABELS[suffix] || suffix;
     const spec = { id: 'auto:' + key, tab, group: inferAutoChartGroup(tab, key), title, kind: 'round', key, fmt: 'num4' };
     for (const rule of FORMAT_RULES) {

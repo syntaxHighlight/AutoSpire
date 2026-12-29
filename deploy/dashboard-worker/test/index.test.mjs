@@ -393,7 +393,7 @@ test("protects checkpoints, model preview, and series adjustments via RS256 Acce
         if (key === "dashboard/runs/R1.json.gz") {
           return new Response(gzipSync(JSON.stringify({
             round_steps: [1],
-            adjustments: [{ round: 1, note: "tune lambda", changes: [{ key: "critic_lambda", before: 0.92, after: 0.985 }] }],
+            adjustments: [{ round: 1, note: "tune lambda", changes: [{ key: "combat_lambda", before: 0.92, after: 0.985 }] }],
           })));
         }
         if (key === "experiments/R1/checkpoints/round-64/model.pt") return { body: new Uint8Array([1, 2, 3]), size: 3 };

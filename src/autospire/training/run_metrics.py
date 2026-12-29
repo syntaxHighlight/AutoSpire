@@ -38,8 +38,8 @@ _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
 _INTERESTING_EVENT_MARKERS = tuple(dict.fromkeys(f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES))
 
 _HANDLED_SUMMARY_KEYS = frozenset({
-    "mean_floors_reached", "max_floors_reached", "mean_progress", "mean_return",
-    "mean_native_progress", "native_progress", "valid_runs", "planned_runs",
+    "mean_floors_reached", "max_floors_reached", "mean_return",
+    "mean_native_progress", "valid_runs", "planned_runs",
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
     "did_update", "optimizer_updates", "round",
@@ -297,6 +297,10 @@ def _downsample_round_indices(
     return sorted(set(base_indices) | set(extra_pins))
 
 
+_CURRICULUM_FIELDS = (
+    "next_ascension", "attempts", "win_rate", "critic_runs", "critic_ev", "critic_bss", "preview_runs",
+    "preview_ev", "preview_bss", "passed", "consecutive_passes", "promoted", "reasons",
+)
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
 _CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "boss2_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
 
@@ -342,6 +346,9 @@ class RunCache:
         default_factory=lambda: {k: {} for k in _TRAIN_CHAR_FIELDS}
     )
     eval_char_entries: dict[int, dict[str | None, _CharEvalEntry]] = field(default_factory=dict)
+    eval_mean_win_rates: dict[int, float | None] = field(default_factory=dict)
+    # An empty table marks a curriculum evaluation while its promotion decisions are pending.
+    eval_curriculum: dict[int, dict[str, dict[str, Any]]] = field(default_factory=dict)
     latest_kpi: dict[str, Any] = field(default_factory=dict)
     adjustments: list[dict[str, Any]] = field(default_factory=list)
 
@@ -367,6 +374,8 @@ class RunCache:
         for store in self.train_chars.values():
             store.clear()
         self.eval_char_entries.clear()
+        self.eval_mean_win_rates.clear()
+        self.eval_curriculum.clear()
         self.latest_kpi.clear()
         self.adjustments.clear()
 
@@ -468,6 +477,24 @@ class RunCache:
                 if step_map:
                     restored_entries[step_int] = step_map
         self.eval_char_entries = restored_entries
+        self.eval_mean_win_rates.clear()
+        self.eval_curriculum.clear()
+        curriculum = series.get("eval_curriculum")
+        if isinstance(curriculum, dict):
+            for step in restored_entries:
+                rows = curriculum.get(str(step))
+                if isinstance(rows, dict):
+                    self.eval_curriculum[step] = {
+                        label: row for label, row in rows.items() if isinstance(row, dict)
+                    }
+        eval_metrics = series.get("eval_metrics")
+        if isinstance(e_steps, list) and isinstance(eval_metrics, dict):
+            for key in ("eval/mean_win_rate", "eval/curriculum_mean_win_rate"):
+                rates = eval_metrics.get(key)
+                if isinstance(rates, list) and len(rates) == len(e_steps):
+                    for step, rate in zip(e_steps, rates, strict=True):
+                        if type(step) is int and (number := _finite(rate)) is not None:
+                            self.eval_mean_win_rates[step] = number
         cfg = series.get("config")
         if isinstance(cfg, dict):
             self.config = dict(cfg)
@@ -533,6 +560,19 @@ class RunCache:
             self._ingest_completed(event)
         elif kind in ("rloo_evaluation", "rloo_evaluation_restored"):
             self._ingest_evaluation(event)
+        elif kind == "rloo_evaluation_summary" and type(event.get("round")) is int:
+            step = event["round"]
+            self.eval_char_entries.setdefault(step, {})
+            if event.get("panel") == "curriculum":
+                self.eval_curriculum.setdefault(step, {})
+            self.eval_mean_win_rates[step] = _finite(event.get("mean_win_rate")) if event.get("greedy") else None
+        elif kind == "rloo_curriculum" and type(event.get("round")) is int:
+            rows = event.get("characters")
+            if isinstance(rows, list):
+                self.eval_curriculum[event["round"]] = {
+                    character_label(row["character"]): {key: row.get(key) for key in _CURRICULUM_FIELDS}
+                    for row in rows if isinstance(row, dict) and isinstance(row.get("character"), str)
+                }
 
     def _ingest_completed(self, event: dict[str, Any]) -> None:
         self.completed = True
@@ -633,10 +673,8 @@ class RunCache:
             "elapsed_seconds": self.round_elapsed[idx] if idx < len(self.round_elapsed) else None,
         }
         bs_kl = _metric_at("bootstrap/policy_kl")
-        bs_bce = _metric_at("bootstrap/critic_bce")
-        if bs_kl is not None or bs_bce is not None:
+        if bs_kl is not None:
             self.latest_kpi["bootstrap_policy_kl"] = bs_kl
-            self.latest_kpi["bootstrap_critic_bce"] = bs_bce
 
     @staticmethod
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
@@ -671,10 +709,15 @@ class RunCache:
     def eval_metrics(self) -> dict[str, list[float | None]]:
         steps = self.eval_steps
         out: dict[str, list[float | None]] = {
+            "eval/mean_win_rate": [self.eval_mean_win_rates.get(step) if step not in self.eval_curriculum else None for step in steps],
             "eval/win_rate": [], "eval/mean_floors": [],
             "eval/act1_boss_win_rate": [], "eval/act2_boss_win_rate": [],
             "eval/mean_progress": [],
         }
+        if self.eval_curriculum:
+            out["eval/curriculum_mean_win_rate"] = [
+                self.eval_mean_win_rates.get(step) if step in self.eval_curriculum else None for step in steps
+            ]
         for step in steps:
             valid = wins = boss_wins = boss_denom = boss2_wins = boss2_denom = 0.0
             floor_sum = floor_weight = progress_sum = progress_weight = 0.0
@@ -722,6 +765,8 @@ class RunCache:
                 cs["boss_rate"].append(summary["boss_rate"])
                 cs["boss2_rate"].append(summary["boss2_rate"])
                 cs["ascension"].append(entry.ascension)
+                if step in self.eval_curriculum:
+                    summary["curriculum"] = self.eval_curriculum[step].get(label)
                 latest_by_char[label] = summary
         return char_series, latest_by_char
 
@@ -742,6 +787,8 @@ class RunCache:
             self._rebuild_latest_kpi()
         for step in [s for s in self.eval_char_entries if s >= cutoff_step]:
             del self.eval_char_entries[step]
+            self.eval_mean_win_rates.pop(step, None)
+            self.eval_curriculum.pop(step, None)
 
     def _ingest_round(self, event: dict[str, Any]) -> None:
         step = event.get("round")
@@ -759,12 +806,7 @@ class RunCache:
         values: dict[str, float | None] = {}
         values["core/mean_floors"] = _finite(summary.get("mean_floors_reached"))
         values["core/max_floors"] = _finite(summary.get("max_floors_reached"))
-        mean_return = _finite(summary.get("mean_return"))
-        values["core/mean_progress"] = mean_return if mean_return is not None else _finite(summary.get("mean_progress"))
-        mean_native = _finite(summary.get("mean_native_progress"))
-        if mean_native is None:
-            mean_native = _finite(summary.get("native_progress"))
-        values["core/mean_native_progress"] = mean_native
+        values["core/mean_native_progress"] = _finite(summary.get("mean_native_progress"))
 
         valid = _finite(summary.get("valid_runs"))
         if valid is not None and valid > 0:
@@ -776,18 +818,15 @@ class RunCache:
             values["core/act2_boss_win_rate"] = boss2 / valid if boss2 is not None else None
 
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
-            values[dst] = _finite(summary.get(src))
+            value = summary.get(src)
+            values[dst] = float(value) if src == "kl_early_stop" and isinstance(value, bool) else _finite(value)
 
         buckets = summary.get("credit_diagnostics")
         if isinstance(buckets, dict):
             for bucket, metrics in buckets.items():
                 if isinstance(metrics, dict):
                     for name, metric in metrics.items():
-                        if isinstance(metric, dict):
-                            for field_name, value in metric.items():
-                                values[f"{bucket}/{name}/{field_name}"] = _finite(value)
-                        else:
-                            values[f"credit/{bucket}/{name}"] = _finite(metric)
+                        values[f"credit/{bucket}/{name}"] = _finite(metric)
 
         eligible = _finite(event.get("eligible_groups", summary.get("eligible_groups")))
         tied = _finite(summary.get("tied_groups"))
@@ -887,7 +926,7 @@ class RunCache:
         for src, dst in _BOOTSTRAP_FIELDS:
             raw = src_map.get(src) if src in src_map else event.get(src)
             values[dst] = _finite(raw)
-        for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
+        for src, dst in _OPTIMIZATION_FIELDS:
             raw = src_map.get(src) if src in src_map else event.get(src)
             if (val := _finite(raw)) is not None:
                 values[dst] = val
@@ -921,6 +960,8 @@ class RunCache:
         character = event.get("character")
         label = character_label(character) if isinstance(character, str) else None
         ascension = _finite(event.get("ascension"))
+        if event.get("panel") == "curriculum":
+            self.eval_curriculum.setdefault(step, {})
         self.eval_char_entries.setdefault(step, {})[label] = _CharEvalEntry(
             valid=valid,
             wins=_finite(event.get("wins")),
@@ -964,6 +1005,11 @@ class RunCache:
             "kpi": dict(self.latest_kpi),
             "latest_eval": {
                 "round": eval_steps[-1],
+                "mean_win_rate": eval_metrics["eval/mean_win_rate"][-1],
+                **({
+                    "panel": "curriculum",
+                    "curriculum_mean_win_rate": eval_metrics["eval/curriculum_mean_win_rate"][-1],
+                } if eval_steps[-1] in self.eval_curriculum else {}),
                 "mean_floors": eval_metrics["eval/mean_floors"][-1] if eval_metrics.get("eval/mean_floors") else None,
             } if eval_steps else None,
             "latest_eval_by_char": latest_eval_by_char,
@@ -1001,6 +1047,7 @@ class RunCache:
                 for key, vals in eval_metrics.items()
             },
             "eval_chars": eval_chars,
+            "eval_curriculum": {str(step): rows for step, rows in self.eval_curriculum.items()},
             "eval_char_entries": {
                 str(step): [[label, asdict(entry)] for label, entry in entries.items()]
                 for step, entries in self.eval_char_entries.items()

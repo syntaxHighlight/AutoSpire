@@ -52,23 +52,23 @@ test("/api/checkpoints classifies complete (all 3 files), inference-ready, and i
   assert.deepEqual(byRound[192].missing_files, ["checkpoint.json", "model.pt"]);
 });
 
-test("/api/series preserves sparse A10 first/last valid points under desktop (1200) and mobile (480) budgets", async () => {
+test("/api/series preserves sparse Critic first/last valid points under desktop (1200) and mobile (480) budgets", async () => {
   // Same 4,096-round sparse fixture as tests/autospire/test_dashboard.py.
   const totalRounds = 4096;
   const roundSteps = Array.from({ length: totalRounds }, (_, i) => i + 1);
   const meanFloors = Array(totalRounds).fill(22.0);
-  const q4McEv = Array(totalRounds).fill(null);
-  q4McEv[4094] = 0.25; // R4095
-  const q4Ev = Array(totalRounds).fill(null);
-  q4Ev[3499] = 0.15; // R3500
-  q4Ev[4094] = 0.35; // R4095
+  const brier = Array(totalRounds).fill(null);
+  brier[4094] = 0.25; // R4095
+  const ev = Array(totalRounds).fill(null);
+  ev[3499] = 0.15; // R3500
+  ev[4094] = 0.35; // R4095
 
   const gzipped = gzipSync(JSON.stringify({
     round_steps: roundSteps,
     round_metrics: {
       "core/mean_floors": meanFloors,
-      "critic/critic_q4_mc_ev": q4McEv,
-      "critic/critic_q4_ev": q4Ev,
+      "critic/brier_score": brier,
+      "critic/explained_variance": ev,
     },
   }));
   const env = {
@@ -97,16 +97,16 @@ test("/api/series preserves sparse A10 first/last valid points under desktop (12
 
     const r4095Pos = steps.indexOf(4095);
     assert.notEqual(r4095Pos, -1, `R4095 must be retained under max_points=${budget}`);
-    const mcVals = series.round_metrics["critic/critic_q4_mc_ev"];
-    assert.equal(mcVals.length, steps.length);
-    assert.equal(mcVals[r4095Pos], 0.25);
-    for (let i = 0; i < mcVals.length; i += 1) {
-      if (i !== r4095Pos) assert.equal(mcVals[i], null);
+    const brierVals = series.round_metrics["critic/brier_score"];
+    assert.equal(brierVals.length, steps.length);
+    assert.equal(brierVals[r4095Pos], 0.25);
+    for (let i = 0; i < brierVals.length; i += 1) {
+      if (i !== r4095Pos) assert.equal(brierVals[i], null);
     }
 
     const r3500Pos = steps.indexOf(3500);
     assert.notEqual(r3500Pos, -1, `R3500 must be retained under max_points=${budget}`);
-    const evVals = series.round_metrics["critic/critic_q4_ev"];
+    const evVals = series.round_metrics["critic/explained_variance"];
     assert.equal(evVals.length, steps.length);
     assert.equal(evVals[r3500Pos], 0.15);
     assert.equal(evVals[r4095Pos], 0.35);
