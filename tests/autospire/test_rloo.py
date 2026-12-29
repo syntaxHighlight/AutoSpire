@@ -711,3 +711,54 @@ def test_critic_warmup_skips_actor_autograd_while_keeping_entropy_metrics() -> N
     for name, before in actor_before.items():
         assert torch.equal(model.get_parameter(name), before)
     assert any(not torch.equal(model.get_parameter(name), before) for name, before in critic_before.items())
+
+
+def test_critic_warmup_does_not_poison_joint_memory_calibrator() -> None:
+    model = _tiny_model(seed=31)
+    optimizer = _tiny_optimizer(model, lr=0.05)
+    group = _make_group(model, (1.0, 0.0))
+    plan_grad_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+    calibrator = model.training_memory(0, plan_grad_bytes).make_calibrator()
+    calibrator.model._min_signal_bytes = 1
+    observed_update_flags: list[bool] = []
+    real_observe = calibrator.observe
+
+    def spy_observe(*args, **kwargs):
+        observed_update_flags.append(bool(kwargs.get("update_weights", True)))
+        return real_observe(*args, **kwargs)
+
+    with (
+        patch.object(calibrator, "observe", side_effect=spy_observe),
+        patch.object(rloo, "_track_calibrator_memory", return_value=True),
+        patch.object(rloo, "memory_device_total", return_value=1 << 36),
+        patch.object(rloo, "sample_memory_peak", return_value=1 << 20),
+        patch.object(rloo, "memory_active", return_value=0),
+        patch.object(rloo, "memory_alloc_retries", return_value=0),
+    ):
+        train_rloo(
+            model, optimizer, (group,),
+            options=RLOOOptions(policy_update_enabled=False, update_minibatches=1),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+            calibrator=calibrator,
+        )
+    assert observed_update_flags and all(flag is False for flag in observed_update_flags)
+    assert calibrator.model.observations == 0
+    assert calibrator.model.summary()["theta"] == [1.0] * len(calibrator.model.summary()["theta"])
+
+    observed_update_flags.clear()
+    with (
+        patch.object(calibrator, "observe", side_effect=spy_observe),
+        patch.object(rloo, "_track_calibrator_memory", return_value=True),
+        patch.object(rloo, "memory_device_total", return_value=1 << 36),
+        patch.object(rloo, "sample_memory_peak", return_value=1 << 20),
+        patch.object(rloo, "memory_active", return_value=0),
+        patch.object(rloo, "memory_alloc_retries", return_value=0),
+    ):
+        train_rloo(
+            model, optimizer, (group,),
+            options=RLOOOptions(policy_update_enabled=True, update_minibatches=1),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+            calibrator=calibrator,
+        )
+    assert observed_update_flags and all(flag is True for flag in observed_update_flags)
+    assert calibrator.model.observations > 0

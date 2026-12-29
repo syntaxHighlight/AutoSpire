@@ -116,6 +116,10 @@ def _prepare_joint_batch(
     )
 
 
+def _track_calibrator_memory(device: torch.device) -> bool:
+    return device.type == "cuda"
+
+
 def _accumulate_batches(
     model: RecipePolicy,
     batches: Sequence[_ActorBatch],
@@ -140,7 +144,7 @@ def _accumulate_batches(
     pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
     next_prefetch = 0
     prefetch_depth = 3
-    track_mem = calibrator is not None and device.type == "cuda"
+    track_mem = calibrator is not None and _track_calibrator_memory(device)
     total_vram = memory_device_total() if track_mem else 0
     reports = _Reports()
     has_signal_grad = False
@@ -221,10 +225,19 @@ def _accumulate_batches(
                 off_policy=off_policy, prepared_batch=prepared_batch,
             )
             if sample_mem and calibrator is not None:
+                # Calibrate joint Actor+Critic memory weights only when Actor autograd actually ran;
+                # critic-only warmup skips Actor saved activations and would under-calibrate joint batches.
+                policy_report = prepared_batch.policy_report
+                joint_backward = (
+                    did_bwd
+                    and options.policy_update_enabled
+                    and policy_report is not None
+                    and policy_report.has_policy_signal
+                )
                 calibrator.observe(
                     batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
                     retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
-                    update_weights=did_bwd,
+                    update_weights=joint_backward,
                 )
             has_signal_grad |= did_bwd
             if batch_error is not None:
