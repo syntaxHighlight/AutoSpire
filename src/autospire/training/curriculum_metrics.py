@@ -93,11 +93,15 @@ def collect_observations(
         first = group[0]
         assert first.character is not None and first.ascension is not None
         target = RunTarget(first.character, first.ascension)
-        wins = critic_runs = critic_wins = 0
+        wins = verified = critic_runs = critic_wins = 0
         error_sum = squared_error_sum = 0.0
         for run in group:
-            wins += int(run.reward)
             count = len(run.steps)
+            if run.fork is not None:
+                cursor += count
+                continue
+            verified += 1
+            wins += int(run.reward)
             if not count:
                 continue
             # Every settled state is supervised, including forced steps. A run with
@@ -110,7 +114,7 @@ def collect_observations(
             critic_runs += 1
             critic_wins += int(run.reward)
         observations.append(CurriculumObservation(
-            target, wins, len(group), CriticMoments(critic_runs, critic_wins, error_sum, squared_error_sum),
+            target, wins, verified, CriticMoments(critic_runs, critic_wins, error_sum, squared_error_sum),
         ))
     assert cursor == len(probabilities)
     return tuple(observations)

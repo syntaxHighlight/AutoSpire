@@ -93,7 +93,12 @@ def prepare_actions_direct(
 
 
 def sample_actions(
-    model: SamplingPolicy, context: torch.Tensor, keys: torch.Tensor, columns: tuple[torch.Tensor, ...],
+    model: SamplingPolicy,
+    context: torch.Tensor,
+    keys: torch.Tensor,
+    columns: tuple[torch.Tensor, ...],
+    *,
+    include_alternatives: bool = False,
 ) -> torch.Tensor:
     """Use the same ActionHead, segment normalization and strict-CDF draw as eager CUDA."""
     from kernels._triton_actor import root_pairs, static_sample_roots
@@ -111,4 +116,11 @@ def sample_actions(
         max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
     )
     ordinals, selected = static_sample_roots(logp, draws, starts)
-    return torch.stack((ordinals.float(), selected))
+    if not include_alternatives:
+        return torch.stack((ordinals.float(), selected))
+    from autospire.torch_model.action_head import sample_counterfactual_alternatives
+
+    alt_ordinals, alt_logps, entropies = sample_counterfactual_alternatives(
+        logp, starts, ordinals, draws, max_choices=max_choices,
+    )
+    return torch.stack((ordinals.float(), selected, alt_ordinals.float(), alt_logps, entropies))

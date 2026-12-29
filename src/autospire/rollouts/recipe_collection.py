@@ -14,6 +14,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 from uuid import uuid4
 
+from autospire.config import ForkingConfig
 from autospire.engine import (
     EngineOptions,
     RunTarget,
@@ -26,6 +27,7 @@ from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import native_round
+from autospire.rollouts.forking import ExAnteForkController
 from autospire.rollouts.native_steps import (
     EvaluationRun,
     RecipeEpisode,
@@ -68,6 +70,7 @@ class RecipeGroupResult:
     reports: tuple[SlotReport, ...]
     episodes: tuple[RecipeEpisode | None, ...]
     scores: tuple[float, ...] | None
+    fork_episodes: tuple[RecipeEpisode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +252,8 @@ class RecipeCollector:
         on_slot_finished: Callable[[int], None] | None = None,
         write_summary: Callable[[Path, JSONObject], None] = write_json,
         opening_priority: Mapping[tuple[str, int], float] | None = None,
+        forking: ForkingConfig | None = None,
+        training_seed: int = 0,
     ) -> RecipeRoundResult:
         if (not plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
@@ -278,6 +283,11 @@ class RecipeCollector:
             if opening_priority
             else plans
         )
+        fork_controller = (
+            ExAnteForkController(forking, plans, training_seed=training_seed)
+            if forking is not None and forking.enabled
+            else None
+        )
         # The collector owns this mapping so cancellation can publish already settled groups.
         settled: dict[str, tuple[_Attempt, str | None]] = {}
         try:
@@ -285,9 +295,16 @@ class RecipeCollector:
                 launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
                 timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
                 executor=self._host_executor, on_finished=on_slot_finished, completed=settled,
+                fork_controller=fork_controller,
             )
-            if results.keys() != run_ids:
+            if not run_ids.issubset(results.keys()):
                 raise CollectionError("Native capture did not return the planned runs")
+            extra_keys = results.keys() - run_ids
+            if extra_keys and (
+                fork_controller is None
+                or any(fork_controller.parent_for_child(k) is None for k in extra_keys)
+            ):
+                raise CollectionError("Native capture returned unexpected non-fork run identities")
         except BaseException:
             if settled:
                 partial: list[JSONValue] = [
@@ -299,13 +316,32 @@ class RecipeCollector:
                     with suppress(Exception):
                         write_summary(evidence, {"groups": partial})
             raise
-        groups = tuple(_group_result(plan, results, vocabulary) for plan in plans)
+        forks_by_parent: dict[str, list[RecipeEpisode]] = {}
+        if fork_controller is not None:
+            for key in results.keys() - run_ids:
+                attempt, _ = results[key]
+                ep = attempt.run
+                if (
+                    ep is not None
+                    and attempt.row.get("stop") == "terminal"
+                    and attempt.row.get("failure") is None
+                    and native_score(ep.outcome) is not None
+                    and ep.fork is not None
+                ):
+                    forks_by_parent.setdefault(ep.fork.parent_run_id, []).append(ep)
+        groups = tuple(
+            _group_result(plan, results, vocabulary, forks_by_parent.get(plan.slots[0].run_id, ()))
+            for plan in plans
+        )
         write_summary(evidence, {"groups": [group.manifest for group in groups]})
         return RecipeRoundResult(groups, stats)
 
 
 def _group_result(
-    plan: GroupPlan, results: dict[str, tuple[_Attempt, str | None]], vocabulary: RecipeVocabulary,
+    plan: GroupPlan,
+    results: dict[str, tuple[_Attempt, str | None]],
+    vocabulary: RecipeVocabulary,
+    fork_episodes: Sequence[RecipeEpisode] = (),
 ) -> RecipeGroupResult:
     attempts, retry_counts = [], Counter[str]()
     for slot in plan.slots:
@@ -327,10 +363,11 @@ def _group_result(
             "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
             "victories": sum(report.qualified and report.score == 1.0 for report in reports),
             "defeats": sum(report.qualified and report.score == 0.0 for report in reports),
+            "fork_count": len(fork_episodes),
             "slots": [report.to_json() for report in reports],
         },
     }
-    return RecipeGroupResult(manifest, reports, tuple(item.run for item in attempts), scores)
+    return RecipeGroupResult(manifest, reports, tuple(item.run for item in attempts), scores, tuple(fork_episodes))
 
 
 def _report(slot: GroupSlot, result: _Attempt) -> SlotReport:

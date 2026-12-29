@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import MISSING, dataclass, field
+from dataclasses import MISSING, dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from fractions import Fraction
 from math import isfinite
@@ -792,10 +792,99 @@ def _rollout_ascensions(value: JSONValue, characters: tuple[str, ...]) -> dict[s
     return result
 
 
+_DEFAULT_FORK_SCENE_WEIGHTS: dict[str, float] = {
+    "meta": 0.14,
+    "card_select": 0.10,
+    "map": 0.04,
+    "combat_entry": 0.05,
+}
+_FORK_SCENE_KEYS = frozenset(_DEFAULT_FORK_SCENE_WEIGHTS)
+
+
+@dataclass(frozen=True, slots=True)
+class ForkingConfig:
+    """Ex-ante shared-prefix counterfactual branching for Y-tree RLOO groups."""
+
+    enabled: bool = True
+    group_rate: float = 1.0
+    scene_weights: dict[str, float] = field(default_factory=lambda: dict(_DEFAULT_FORK_SCENE_WEIGHTS))
+    min_entropy: float = 0.25
+    min_floor: int = 1
+    suffix_causal_beta: float = 0.35
+    critic_rank_weight: float = 0.05
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("forking.enabled must be a boolean")
+        if isinstance(self.group_rate, bool) or not 0 < self.group_rate <= 1:
+            raise ValueError("forking.groupRate must be in (0, 1]")
+        if not isinstance(self.scene_weights, dict):
+            raise ValueError("forking.sceneWeights must be a mapping")
+        unknown_scenes = sorted(set(self.scene_weights) - _FORK_SCENE_KEYS)
+        if unknown_scenes:
+            raise ValueError(f"Unknown forking.sceneWeights keys: {', '.join(unknown_scenes)}")
+        for name, weight in self.scene_weights.items():
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0 <= float(weight) <= 1:
+                raise ValueError(f"forking.sceneWeights.{name} must be in [0, 1]")
+        if isinstance(self.min_entropy, bool) or not isfinite(self.min_entropy) or self.min_entropy < 0:
+            raise ValueError("forking.minEntropy must be finite and nonnegative")
+        if type(self.min_floor) is not int or self.min_floor < 0:
+            raise ValueError("forking.minFloor must be a nonnegative integer")
+        if isinstance(self.suffix_causal_beta, bool) or not 0 <= self.suffix_causal_beta <= 1:
+            raise ValueError("forking.suffixCausalBeta must be in [0, 1]")
+        if isinstance(self.critic_rank_weight, bool) or not 0 <= self.critic_rank_weight <= 1:
+            raise ValueError("forking.criticRankWeight must be in [0, 1]")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> ForkingConfig:
+        allowed = frozenset({
+            "enabled", "groupRate", "sceneWeights", "minEntropy",
+            "minFloor", "suffixCausalBeta", "criticRankWeight",
+        })
+        unknown = sorted(set(fields) - allowed)
+        if unknown:
+            raise ValueError(f"Unknown forking fields: {', '.join(unknown)}")
+        enabled = fields.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("forking.enabled must be a boolean")
+        raw_weights = fields.get("sceneWeights")
+        if raw_weights is None:
+            weights = dict(_DEFAULT_FORK_SCENE_WEIGHTS)
+        else:
+            raw_obj = json_object(raw_weights, "forking.sceneWeights")
+            weights = dict(_DEFAULT_FORK_SCENE_WEIGHTS)
+            for k, v in raw_obj.items():
+                if k not in _FORK_SCENE_KEYS:
+                    raise ValueError(f"Unknown forking.sceneWeights keys: {k}")
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"forking.sceneWeights.{k} must be a real number")
+                weights[k] = float(v)
+        return cls(
+            enabled=enabled,
+            group_rate=real(fields, "groupRate", 1.0),
+            scene_weights=weights,
+            min_entropy=real(fields, "minEntropy", 0.25),
+            min_floor=integer(fields, "minFloor", 1, minimum=0),
+            suffix_causal_beta=real(fields, "suffixCausalBeta", 0.35),
+            critic_rank_weight=real(fields, "criticRankWeight", 0.05),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "enabled": self.enabled,
+            "groupRate": self.group_rate,
+            "sceneWeights": {k: float(self.scene_weights.get(k, 0.0)) for k in sorted(_FORK_SCENE_KEYS)},
+            "minEntropy": self.min_entropy,
+            "minFloor": self.min_floor,
+            "suffixCausalBeta": self.suffix_causal_beta,
+            "criticRankWeight": self.critic_rank_weight,
+        }
+
+
 _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
-    "rolloutCharacters", "rolloutAscensions", "curriculum",
+    "rolloutCharacters", "rolloutAscensions", "curriculum", "forking",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
@@ -828,6 +917,8 @@ class RLOOOptions:
     between_combat_entropy_weight: float = _codec_field("real", default=0.006)
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
     ppo_clip_eps: float = _codec_field("real", default=DEFAULT_PPO_CLIP_EPS)
+    fork_suffix_causal_beta: float = 0.35
+    critic_fork_rank_weight: float = 0.0
 
     def __post_init__(self) -> None:
         for key, value in (
@@ -841,6 +932,8 @@ class RLOOOptions:
             ("combatLambda", self.combat_lambda),
             ("betweenCausalBeta", self.between_causal_beta),
             ("combatPolicyShare", self.combat_policy_share),
+            ("forkSuffixCausalBeta", self.fork_suffix_causal_beta),
+            ("criticForkRankWeight", self.critic_fork_rank_weight),
         ):
             if isinstance(value, bool) or not 0 <= value <= 1:
                 raise RLOOError(f"{key} must be in [0, 1]")
@@ -891,6 +984,7 @@ class TrainingConfig:
     rollout_ascensions: dict[str, int]
     rloo_options: RLOOOptions
     curriculum: CurriculumConfig | None = None
+    forking: ForkingConfig | None = None
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
 
@@ -937,6 +1031,18 @@ class TrainingConfig:
             if raw_curriculum is not None
             else None
         )
+        raw_forking = fields.get("forking")
+        forking = (
+            ForkingConfig.from_json(json_object(raw_forking, "forking"))
+            if raw_forking is not None
+            else None
+        )
+        if forking is not None and forking.enabled:
+            rloo_options = replace(
+                rloo_options,
+                fork_suffix_causal_beta=forking.suffix_causal_beta,
+                critic_fork_rank_weight=forking.critic_rank_weight,
+            )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -951,6 +1057,7 @@ class TrainingConfig:
             rollout_characters=characters,
             rollout_ascensions=_rollout_ascensions(fields.get("rolloutAscensions"), characters),
             curriculum=curriculum,
+            forking=forking,
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,

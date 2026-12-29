@@ -13,6 +13,7 @@ from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep, decode_settled
 from autospire.representation.scene_layout import SceneLayout, scene_layout_from_native
+from autospire.rollouts.forking import ForkMetadata
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,
@@ -41,6 +42,7 @@ class RecipeEpisode:
     critic_credit: tuple[CriticCreditStep, ...] | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
     terminal_hp_fraction: float | None = None
+    fork: ForkMetadata | None = None
 
     @property
     def victory(self) -> bool:
@@ -246,6 +248,19 @@ def materialize_completed_slot(
     if diagnostic and not audit:
         return _Attempt(row)
 
+    fork_parent: str | None = getattr(completed, "fork_parent_run_id", None)
+    fork_step: int | None = getattr(completed, "fork_step", None)
+    fork_p0: float | None = getattr(completed, "fork_p0", None)
+    fork_meta = (
+        ForkMetadata(fork_parent, int(fork_step), float(fork_p0))
+        if fork_parent is not None and fork_step is not None and fork_p0 is not None
+        else None
+    )
+    if fork_meta is not None:
+        row["fork_parent_run_id"] = fork_meta.parent_run_id
+        row["fork_step"] = fork_meta.fork_step
+        row["fork_p0"] = fork_meta.fork_p0
+
     raw_steps = None if summary_only and not audit else completed.materialize_steps()
     if not substantive or (raw_steps is not None and not raw_steps):
         row["failure"] = "empty_trajectory"
@@ -253,7 +268,8 @@ def materialize_completed_slot(
         return _Attempt(row)
     if raw_steps is None:
         return _Attempt(row, summary=_evaluation_run(completed, run_id, ascension))
-    if audit and len(raw_steps) != substantive:
+    expected_steps = substantive - (0 if fork_meta is None else fork_meta.fork_step)
+    if audit and len(raw_steps) != expected_steps:
         raise RecipeError("Native trajectory disagrees with the number of substantive decisions")
 
     materialized = _materialize_raw_steps(
@@ -292,5 +308,6 @@ def materialize_completed_slot(
         None if materialized.critic_credit is None else tuple(materialized.critic_credit),
         trajectory,
         terminal_hp_fraction=None if terminal_hp is None else float(terminal_hp),
+        fork=fork_meta,
     )
     return _Attempt(row, episode)

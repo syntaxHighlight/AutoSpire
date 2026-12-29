@@ -105,6 +105,7 @@ def _group_objectives(
     group: list[Rollout[RecipeStep]] = []
     eligible = collection.scores is not None
     ascension = plan.start.ascension
+    qualified_parent_lengths: dict[str, int] = {}
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if not report.qualified:
             continue
@@ -119,13 +120,40 @@ def _group_objectives(
             group_act2_boss_wins += int(episode.progress.bosses_by_act[1] > 0)
             group_floors.add(sum(episode.progress.floors_by_act))
         if eligible:
+            qualified_parent_lengths[episode.run_id] = len(episode.steps)
             group.append(Rollout(
                 episode.steps, reward, episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
                 character=plan.start.character,
                 ascension=ascension,
+                run_id=episode.run_id,
             ))
             sources.append(episode.run_id)
+    if eligible and collection.fork_episodes:
+        seen_parents: set[str] = set()
+        for fork_ep in collection.fork_episodes:
+            meta = fork_ep.fork
+            if meta is None or meta.parent_run_id in seen_parents:
+                continue
+            parent_len = qualified_parent_lengths.get(meta.parent_run_id)
+            if (
+                parent_len is None
+                or not (0 <= meta.fork_step < parent_len)
+                or not (0.0 < meta.fork_p0 < 1.0)
+                or not fork_ep.steps
+            ):
+                continue
+            seen_parents.add(meta.parent_run_id)
+            fork_reward = float(fork_ep.outcome.victory_score)
+            group.append(Rollout(
+                fork_ep.steps, fork_reward, fork_ep.behavior_logps,
+                critic_inputs=fork_ep.critic_inputs, critic_credit=fork_ep.critic_credit,
+                character=plan.start.character,
+                ascension=ascension,
+                run_id=fork_ep.run_id,
+                fork=meta,
+            ))
+            sources.append(fork_ep.run_id)
     outcomes.append(_GroupOutcome(
         plan.start, len(collection.reports), eligible, scores, native_progress_scores,
         group_wins, group_act1_boss_wins, group_floors, act2_boss_wins=group_act2_boss_wins,

@@ -11,10 +11,11 @@ import torch
 import torch.nn.functional as F
 from numpy.typing import NDArray
 
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training.credit_diagnostics import CreditDiagnostics
-from autospire.training.critic_credit import policy_advantages_numpy
+from autospire.training.critic_credit import combat_gae_numpy, policy_advantages_numpy
 from autospire.training.curriculum_metrics import CurriculumObservation, collect_observations
 from autospire.training.rloo_math import RLOOError, RLOOOptions, Rollout, explained_variance_from_moments
 from autospire.training.rloo_plan import Block as _Block
@@ -71,10 +72,17 @@ def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
     for block in blocks:
         data = block.episode.critic
         assert data is not None
+        pos = np.asarray(block.positions, dtype=np.intp)
         end = offset + len(block.positions)
-        metadata[0, offset:end] = data.terminal_y
-        metadata[1, offset:end] = data.step_arrays.in_combat[np.asarray(block.positions, dtype=np.intp)]
-        metadata[2, offset:end] = 1.0 / sqrt(max(1, len(block.episode.steps)))
+        if data.step_targets is not None:
+            metadata[0, offset:end] = data.step_targets[pos]
+        else:
+            metadata[0, offset:end] = data.terminal_y
+        metadata[1, offset:end] = data.step_arrays.in_combat[pos]
+        if data.step_weights is not None:
+            metadata[2, offset:end] = data.step_weights[pos]
+        else:
+            metadata[2, offset:end] = 1.0 / sqrt(max(1, len(block.episode.steps)))
         offset = end
     return CriticReportHost(metadata)
 
@@ -94,6 +102,18 @@ def _critic_value_report(
     return (losses * weights).sum() / minibatch_weight_sum, stats.unsqueeze(0)
 
 
+@dataclass(frozen=True, slots=True)
+class ForkRankPair:
+    """Post-fork sibling transition pair (s_{t*+1}^A, s_1^A') with binary preference label."""
+
+    parent_episode_index: int
+    parent_step: RecipeStep
+    parent_critic: CriticInputs
+    child_step: RecipeStep
+    child_critic: CriticInputs
+    parent_won: float
+
+
 @dataclass(slots=True)
 class _RoundCredit:
     advantages: dict[int, NDArray[np.float64]] = field(default_factory=dict)
@@ -101,6 +121,19 @@ class _RoundCredit:
     curriculum_observations: tuple[CurriculumObservation, ...] = ()
     mean_abs_advantage: float | None = None
     nonzero_advantage_fraction: float | None = None
+    fork_count: int = 0
+    fork_diverged_count: int = 0
+    fork_rank_correct: float = 0.0
+    fork_rank_total: int = 0
+    fork_rank_pairs: list[ForkRankPair] = field(default_factory=list)
+
+    @property
+    def fork_divergence_rate(self) -> float | None:
+        return self.fork_diverged_count / self.fork_count if self.fork_count else None
+
+    @property
+    def fork_rank_accuracy(self) -> float | None:
+        return self.fork_rank_correct / self.fork_rank_total if self.fork_rank_total else None
 
     def add(self, blocks: Sequence[_Block], probabilities: NDArray[np.floating], options: RLOOOptions) -> None:
         if not np.isfinite(probabilities).all() or np.any((probabilities < 0) | (probabilities > 1)):
@@ -115,6 +148,14 @@ class _RoundCredit:
         advantages = np.empty(count, dtype=np.float64)
         acts = np.full(count, -1, dtype=np.int32)
         has_acts = False
+
+        ep_slices: dict[int, tuple[_Block, slice]] = {}
+        offset = 0
+        for block in blocks:
+            n = len(block.episode.steps)
+            ep_slices[block.episode.index] = (block, slice(offset, offset + n))
+            offset += n
+
         offset = 0
         for block in blocks:
             episode = block.episode
@@ -131,20 +172,95 @@ class _RoundCredit:
                 if frame is not None:
                     acts[offset + local_idx] = int(frame.act)
                     has_acts = True
-            advantages[section] = policy_advantages_numpy(
-                steps.in_combat, steps.battle, v_ep,
-                terminal_y=data.terminal_y, mean_other_y=data.mean_other_y,
-                combat_lambda=options.combat_lambda, between_causal_beta=options.between_causal_beta,
-            )
+
+            link = data.fork_link
+            if link is None:
+                adv_ep = policy_advantages_numpy(
+                    steps.in_combat, steps.battle, v_ep,
+                    terminal_y=data.terminal_y, mean_other_y=data.mean_other_y,
+                    combat_lambda=options.combat_lambda, between_causal_beta=options.between_causal_beta,
+                )
+            elif link.role == "parent":
+                t_star = link.fork_step
+                p0 = link.fork_p0
+                y_a = data.terminal_y
+                y_b = link.sibling_y
+                v_rb = p0 * y_a + (1.0 - p0) * y_b
+                adv_ep = combat_gae_numpy(
+                    steps.in_combat, steps.battle, v_ep,
+                    terminal_y=y_a, combat_lambda=options.combat_lambda,
+                )
+                # Shared prefix t < t*: Rao-Blackwellized return with root-level peer control variate.
+                if t_star > 0:
+                    prefix_between = ~steps.in_combat[:t_star]
+                    if bool(prefix_between.any()):
+                        root_ctrl = options.between_causal_beta * (data.mean_other_y - v_ep[0])
+                        adv_ep[:t_star][prefix_between] = v_rb - v_ep[:t_star][prefix_between] - root_ctrl
+                # Fork point t == t*: exact unbiased Rao-Blackwellized counterfactual advantage.
+                adv_ep[t_star] = (1.0 - p0) * (y_a - y_b)
+                # Suffix t > t*: local control variate from sibling branch centered at V(s_{t*}).
+                if t_star + 1 < len(steps):
+                    suffix_between = ~steps.in_combat[t_star + 1:]
+                    if bool(suffix_between.any()):
+                        local_ctrl = options.fork_suffix_causal_beta * (y_b - v_ep[t_star])
+                        adv_ep[t_star + 1:][suffix_between] = (
+                            y_a - v_ep[t_star + 1:][suffix_between] - local_ctrl
+                        )
+                self.fork_count += 1
+                if y_a != y_b:
+                    self.fork_diverged_count += 1
+                    sib_entry = ep_slices.get(link.sibling_index)
+                    if sib_entry is not None:
+                        sib_block, sib_slice = sib_entry
+                        sib_ep = sib_block.episode
+                        if (
+                            sib_ep.critic is not None
+                            and t_star + 1 < len(episode.steps)
+                            and len(sib_ep.steps) > 1
+                        ):
+                            v_parent_next = float(v_ep[t_star + 1])
+                            v_child_next = float(values[sib_slice][1])
+                            parent_won = 1.0 if y_a > y_b else 0.0
+                            self.fork_rank_total += 1
+                            if v_parent_next == v_child_next:
+                                self.fork_rank_correct += 0.5
+                            elif (v_parent_next > v_child_next) == (y_a > y_b):
+                                self.fork_rank_correct += 1.0
+                            self.fork_rank_pairs.append(ForkRankPair(
+                                parent_episode_index=episode.index,
+                                parent_step=episode.steps[t_star + 1],
+                                parent_critic=data.inputs[t_star + 1],
+                                child_step=sib_ep.steps[1],
+                                child_critic=sib_ep.critic.inputs[1],
+                                parent_won=parent_won,
+                            ))
+            else:
+                # Forked child suffix (role == "child"): step 0 is s_{t*} with action a1 != a0.
+                p0 = link.fork_p0
+                y_c = data.terminal_y
+                y_p = link.sibling_y
+                adv_ep = combat_gae_numpy(
+                    steps.in_combat, steps.battle, v_ep,
+                    terminal_y=y_c, combat_lambda=options.combat_lambda,
+                )
+                adv_ep[0] = (1.0 - p0) * (y_c - y_p)
+                if len(steps) > 1:
+                    suffix_between = ~steps.in_combat[1:]
+                    if bool(suffix_between.any()):
+                        local_ctrl = options.fork_suffix_causal_beta * (y_p - v_ep[0])
+                        adv_ep[1:][suffix_between] = y_c - v_ep[1:][suffix_between] - local_ctrl
+
+            advantages[section] = adv_ep
             if len(steps) > 1:
                 exits = steps.in_combat[:-1] & (~steps.in_combat[1:])
                 if bool(exits.any()):
                     self.diagnostics.add_combat_exit_jumps(v_ep[1:][exits] - v_ep[:-1][exits])
-            between_choices = (~steps.in_combat) & episode.choice_mask
-            if bool(between_choices.any()) and len(steps) > 0:
-                residuals = data.terminal_y - v_ep[between_choices]
-                controls = np.full(residuals.shape, data.mean_other_y - v_ep[0], dtype=np.float64)
-                self.diagnostics.add_between_control_variate(residuals, controls)
+            if link is None or link.role == "parent":
+                between_choices = (~steps.in_combat) & episode.choice_mask
+                if bool(between_choices.any()) and len(steps) > 0:
+                    residuals = data.terminal_y - v_ep[between_choices]
+                    controls = np.full(residuals.shape, data.mean_other_y - v_ep[0], dtype=np.float64)
+                    self.diagnostics.add_between_control_variate(residuals, controls)
             self.advantages[episode.index] = advantages[section]
             offset += len(steps)
 

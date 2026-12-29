@@ -436,16 +436,28 @@ async def train_configured_online(
                             openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
                         )
                         plan_options = _round_options(round_index, options)
-                        collection = await collector.collect_recipe_round(
-                            attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
-                            decision_budget=decision_budget, policy_id=behavior_id,
-                            actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
-                            on_slot_finished=lambda completed, round_index=round_index: emit({
+                        def _on_slot(completed: int, round_index: int = round_index) -> None:
+                            emit({
                                 "type": "rloo_rollout_progress", "round": round_index,
                                 "completed_runs": completed, "planned_runs": planned_runs,
-                            }),
-                            opening_priority=opening_length_ema,
-                        )
+                            })
+
+                        if configuration.forking is not None and configuration.forking.enabled:
+                            collection = await collector.collect_recipe_round(
+                                attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
+                                decision_budget=decision_budget, policy_id=behavior_id,
+                                actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
+                                on_slot_finished=_on_slot, opening_priority=opening_length_ema,
+                                forking=configuration.forking,
+                                training_seed=(training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFFFFFFFFFF,
+                            )
+                        else:
+                            collection = await collector.collect_recipe_round(
+                                attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
+                                decision_budget=decision_budget, policy_id=behavior_id,
+                                actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
+                                on_slot_finished=_on_slot, opening_priority=opening_length_ema,
+                            )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
 
                         sampled_values = await asyncio.to_thread(actor.flush_critic_values)

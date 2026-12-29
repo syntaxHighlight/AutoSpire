@@ -279,12 +279,19 @@ class RecipeActor:
         plan: StaticRoot,
         token_counts: Sequence[int],
         read_logps: bool,
+        include_alternatives: bool = False,
     ) -> InFlight | None:
         assert self.graphs is not None
         capture_rows = sum(1 + int(tc) for tc in token_counts) if self.record_critic_values else 0
-        flight = self.graphs.launch_native(
-            plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
-        )
+        if include_alternatives:
+            flight = self.graphs.launch_native(
+                plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
+                include_alternatives=True,
+            )
+        else:
+            flight = self.graphs.launch_native(
+                plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
+            )
         if flight is not None:
             # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
             rows = int(plan.host.views[7][-1])
@@ -302,7 +309,26 @@ class RecipeActor:
         scene_depth: int,
         read_logps: bool = True,
     ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
+        ords, lps, ctx, _ = self._sample_native_eager_impl(
+            batch_obj, scene_depth, read_logps, need_alternatives=False,
+        )
+        return ords, lps, ctx
+
+    @torch.inference_mode()
+    def _sample_native_eager_impl(
+        self,
+        batch_obj: Any,
+        scene_depth: int,
+        read_logps: bool = True,
+        need_alternatives: bool = False,
+    ) -> tuple[
+        list[int],
+        list[float] | None,
+        torch.Tensor | None,
+        tuple[list[int], list[float], list[float]] | None,
+    ]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
+        from autospire.torch_model.action_head import sample_counterfactual_alternatives, uniform_from_key
 
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
@@ -332,14 +358,40 @@ class RecipeActor:
         )
         if not read_logps:
             valid = (root_logps > -torch.inf) & (root_logps <= 0)
-            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice
+            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice, None
+
+        alt_bundle: tuple[list[int], list[float], list[float]] | None = None
+        if need_alternatives and decisions:
+            packed_lp = decisions[0]._packed_log_probs
+            if all(d._packed_log_probs is packed_lp for d in decisions):
+                starts_list = [d._root_start for d in decisions] + [decisions[-1]._root_stop]
+            else:
+                packed_lp = torch.cat([d.root_log_probs for d in decisions], dim=0)
+                starts_list = [0]
+                for d in decisions:
+                    starts_list.append(starts_list[-1] + len(d.command_ordinals))
+            starts_t = torch.tensor(starts_list, dtype=torch.long, device=self.model.device)
+            max_choices = max(len(d.command_ordinals) for d in decisions)
+            alt_u = torch.tensor(
+                [uniform_from_key((k ^ 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF) for k in draw_keys_list],
+                dtype=torch.float32, device=self.model.device,
+            )
+            alt_ord_t, alt_lp_t, ent_t = sample_counterfactual_alternatives(
+                packed_lp, starts_t, ordinals_arr, alt_u, max_choices=max_choices, alt_uniforms=alt_u,
+            )
+            alt_bundle = (
+                [int(o) for o in alt_ord_t.cpu().tolist()],
+                [float(lp) for lp in alt_lp_t.cpu().tolist()],
+                [float(h) for h in ent_t.cpu().tolist()],
+            )
+
         if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
             ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
         else:
             ordinal_values = ordinals_arr.cpu().tolist()
             logp_values = root_logps.cpu().tolist()
 
-        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice
+        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice, alt_bundle
 
     def drive_native_rollout(
         self,
@@ -352,12 +404,14 @@ class RecipeActor:
         wait_ms: int | None = None,
         scene_depth: int = 0,
         read_logps: bool = True,
+        fork_controller: Any | None = None,
     ) -> None:
         """Pull Rust PyActorBatches, run GPU/CPU inference with 2-deep CUDA overlap, and submit_batch directly."""
         eff_max_width = self._width if max_width is None else max_width
         eff_min_batch = self._min_batch if min_batch is None else min_batch
         eff_work_limit = self._work_limit if work_limit is None else work_limit
         eff_wait_ms = max(0, int(self._wait_seconds * 1000)) if wait_ms is None else wait_ms
+        want_forks = fork_controller is not None and read_logps and not self._greedy
 
         # 2-deep double-buffered CUDA graph replay: (slots, batch_obj, future)
         prev_flight: tuple[
@@ -372,7 +426,26 @@ class RecipeActor:
                 self._native_wait += waited
             return result
 
-        def submit_batch(slots: list[int], draws: tuple[list[int], list[float] | None], *, eager: bool) -> None:
+        def submit_batch(
+            slots: list[int],
+            batch: Any,
+            draws: tuple[list[int], list[float] | None],
+            *,
+            eager: bool,
+            alternatives: tuple[list[int], list[float], list[float]] | None = None,
+        ) -> None:
+            if want_forks and fork_controller is not None and alternatives is not None and draws[1] is not None:
+                alt_ords, alt_lps, ents = alternatives
+                forks = fork_controller.select_forks(
+                    batch,
+                    ordinals=draws[0],
+                    logps=draws[1],
+                    alt_ordinals=alt_ords,
+                    alt_logps=alt_lps,
+                    entropies=ents,
+                )
+                if forks:
+                    engine.fork_batch(batch, forks)
             _, elapsed = _timed(engine.submit_batch, slots, *draws, None)
             with self._lock:
                 self._native_submit += elapsed
@@ -382,21 +455,39 @@ class RecipeActor:
                     self._resident_eager_batches += 1
 
         def run_eager(slots: list[int], batch: Any) -> None:
-            future = self._executor.submit(
-                _timed, self._sample_native_eager, batch, scene_depth, read_logps,
-            )
-            ordinals, logps, ctx = resolve(future)
-            submit_batch(slots, (ordinals, logps), eager=True)
+            if want_forks:
+                future = self._executor.submit(
+                    _timed, self._sample_native_eager_impl, batch, scene_depth, read_logps, True,
+                )
+                ordinals, logps, ctx, alt_bundle = resolve(future)
+                submit_batch(slots, batch, (ordinals, logps), eager=True, alternatives=alt_bundle)
+            else:
+                future_plain = self._executor.submit(
+                    _timed, self._sample_native_eager, batch, scene_depth, read_logps,
+                )
+                ordinals, logps, ctx = resolve(future_plain)
+                submit_batch(slots, batch, (ordinals, logps), eager=True)
             if ctx is not None:
                 self._enqueue_critic_native(batch, ctx)
 
         def finish(slots: list[int], batch: Any, flight: InFlight, *, submit: bool) -> None:
             assert self.graphs is not None
+            if want_forks:
+                alt_result, elapsed = _timed(self.graphs.finish_native_alternatives, flight)
+                with self._lock:
+                    self._native_wait += elapsed
+                if submit:
+                    ords, lps, alt_ords, alt_lps, ents = alt_result
+                    submit_batch(slots, batch, (ords, lps), eager=False, alternatives=(alt_ords, alt_lps, ents))
+                    ctx = getattr(flight, "context", None)
+                    if ctx is not None:
+                        self._enqueue_critic_native(batch, ctx, getattr(flight, "context_ready", None))
+                return
             draws, elapsed = _timed(self.graphs.finish_native, flight)
             with self._lock:
                 self._native_wait += elapsed
             if submit:
-                submit_batch(slots, draws, eager=False)
+                submit_batch(slots, batch, draws, eager=False)
                 ctx = getattr(flight, "context", None)
                 if ctx is not None:
                     self._enqueue_critic_native(batch, ctx, getattr(flight, "context_ready", None))
@@ -432,7 +523,11 @@ class RecipeActor:
                 batch_slots: list[int] = batch.slots
                 if self.graphs is not None:
                     started = perf_counter()
-                    static = self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    static = (
+                        self.graphs.prepare_native_batch(batch, greedy=self._greedy, include_alternatives=True)
+                        if want_forks
+                        else self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    )
                     elapsed = perf_counter() - started
                     with self._lock:
                         self._native_prepare += elapsed
@@ -449,6 +544,7 @@ class RecipeActor:
                                 plan,
                                 t_counts,
                                 read_logps,
+                                want_forks,
                             )
 
                         if prev_flight is None:

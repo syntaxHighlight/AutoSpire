@@ -396,6 +396,14 @@ class _Host:
     done: torch.cuda.Event
     views: tuple[np.ndarray, ...]
     busy: bool = False
+    alt_results: torch.Tensor | None = None
+
+    def ensure_alt_results(self) -> torch.Tensor:
+        if self.alt_results is None:
+            batch = int(self.results.shape[1])
+            with cuda_capture_lock:
+                self.alt_results = torch.empty((5, batch), dtype=torch.float32, device="cpu", pin_memory=True)
+        return self.alt_results
 
     @classmethod
     def allocate(cls, layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> _Host:
@@ -436,7 +444,7 @@ class StaticRoot:
         return self.spec.label
 
     def forward(
-        self, model: SamplingPolicy, inputs: torch.Tensor,
+        self, model: SamplingPolicy, inputs: torch.Tensor, *, include_alternatives: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         pieces = inputs.split([length for length, _ in self.layout])
         columns = tuple(part.view(dtype) for part, (_, dtype) in zip(pieces, self.layout, strict=True))
@@ -449,7 +457,12 @@ class StaticRoot:
         source = torch.cat((model._summary_token(keys.dtype), keys))
         tokens = source.index_select(0, gather)
         context = run_backbone(model, tokens, columns[7:self.backbone_end])
-        draws = sample_actions(model, context, keys, columns[self.backbone_end:])
+        if include_alternatives:
+            draws = sample_actions(
+                model, context, keys, columns[self.backbone_end:], include_alternatives=True,
+            )
+        else:
+            draws = sample_actions(model, context, keys, columns[self.backbone_end:])
         return draws, context.index_select(0, visible)
 
 
@@ -519,8 +532,10 @@ class ActorGraphs:
         self._layouts[bucket] = spec
         return spec
 
-    def _graph_key(self, bucket: StaticActorBucketSpec) -> tuple[int, int, tuple[int, ...], bool]:
-        return (-bucket.batch, bucket.backbone_cap, tuple(self.model._actor_order), True)
+    def _graph_key(
+        self, bucket: StaticActorBucketSpec, *, include_alternatives: bool = False,
+    ) -> tuple[int, int, tuple[int, ...], bool]:
+        return (-bucket.batch, bucket.backbone_cap, tuple(self.model._actor_order), not include_alternatives)
 
     def prepare(self, root: PreparedRootBatch) -> StaticRoot | None:
         model = self.model
@@ -575,7 +590,7 @@ class ActorGraphs:
             host.busy = False
 
     def prepare_native_batch(
-        self, batch_obj: Any, *, greedy: bool = False,
+        self, batch_obj: Any, *, greedy: bool = False, include_alternatives: bool = False,
     ) -> StaticRoot | None:
         """Pack a Rust PyActorBatch directly into a free pinned _Host slab."""
         model = self.model
@@ -609,7 +624,7 @@ class ActorGraphs:
                     or total_rows >= bucket.scene_rows or span > bucket.backbone_cap
                     or max_scene_len > bucket.backbone_cap):
                 continue
-            if replay_only and self._graph_key(bucket) not in cache:
+            if replay_only and self._graph_key(bucket, include_alternatives=include_alternatives) not in cache:
                 skipped_uncaptured = True
                 continue
             spec = self._bucket_layout(bucket)
@@ -715,25 +730,26 @@ class ActorGraphs:
     def release(self, plan: StaticRoot) -> None:
         self._release_host(plan.host)
 
-    def _capture(self, root: StaticRoot) -> _Captured:
+    def _capture(self, root: StaticRoot, *, include_alternatives: bool = False) -> _Captured:
         device = self.model.device
         stream = torch.cuda.current_stream(device)
         inputs = root.host.inputs.to(device, non_blocking=True)
-        root.forward(self.model, inputs)
+        root.forward(self.model, inputs, include_alternatives=include_alternatives)
         graph = torch.cuda.CUDAGraph()
         with cuda_graph_capture(), torch.cuda.graph(
             graph, stream=stream, capture_error_mode="thread_local"
         ):
-            outputs = root.forward(self.model, inputs)
+            outputs = root.forward(self.model, inputs, include_alternatives=include_alternatives)
         return _Captured(graph, inputs, outputs)
 
     @torch.inference_mode()
     def _replay_plan(
         self, plan: StaticRoot, *, capture_rows: int = 0, read_logps: bool = True,
+        include_alternatives: bool = False,
     ) -> tuple[_Captured, torch.Tensor | None, torch.cuda.Event | None] | None:
         model = self.model
         cache = model.scene._cuda_graphs
-        key = self._graph_key(plan.spec)
+        key = self._graph_key(plan.spec, include_alternatives=include_alternatives)
         host = plan.host
         entry: _Captured | None = cache.get(key)
         if entry is None:
@@ -742,7 +758,7 @@ class ActorGraphs:
                 self._release_host(host)
                 return None
             try:
-                entry = self._capture(plan)
+                entry = self._capture(plan, include_alternatives=include_alternatives)
             except BaseException:
                 self._release_host(host)
                 raise
@@ -752,7 +768,10 @@ class ActorGraphs:
             entry.graph.replay()
             draws, visible = entry.outputs
             if read_logps:
-                host.results.copy_(draws, non_blocking=True)
+                if include_alternatives:
+                    host.ensure_alt_results().copy_(draws, non_blocking=True)
+                else:
+                    host.results.copy_(draws, non_blocking=True)
             else:
                 # The sampler marks invalid probabilities with a negative ordinal.
                 host.results[0].copy_(draws[0], non_blocking=True)
@@ -787,7 +806,7 @@ class ActorGraphs:
         try:
             in_flight.host.done.synchronize()
             items = in_flight.items
-            ordinals, logps = in_flight.host.results[:, :len(items)].tolist()
+            ordinals, logps = in_flight.host.results[:2, :len(items)].tolist()
             return [(int(ordinals[i]), logps[i], item) for i, item in enumerate(items)]
         finally:
             self._release_host(in_flight.host)
@@ -804,9 +823,11 @@ class ActorGraphs:
     @torch.inference_mode()
     def launch_native(
         self, plan: StaticRoot, count: int,
-        *, capture_rows: int = 0, read_logps: bool = True,
+        *, capture_rows: int = 0, read_logps: bool = True, include_alternatives: bool = False,
     ) -> InFlight | None:
-        replayed = self._replay_plan(plan, capture_rows=capture_rows, read_logps=read_logps)
+        replayed = self._replay_plan(
+            plan, capture_rows=capture_rows, read_logps=read_logps, include_alternatives=include_alternatives,
+        )
         if replayed is None:
             return None
         entry, context, context_ready = replayed
@@ -820,7 +841,25 @@ class ActorGraphs:
             in_flight.host.done.synchronize()
             if not in_flight.read_logps:
                 return [int(o) for o in in_flight.host.results[0, :in_flight.count].tolist()], None
-            ordinals, logps = in_flight.host.results[:, :in_flight.count].tolist()
+            ordinals, logps = in_flight.host.results[:2, :in_flight.count].tolist()
             return [int(o) for o in ordinals], [float(lp) for lp in logps]
+        finally:
+            self._release_host(in_flight.host)
+
+    def finish_native_alternatives(
+        self, in_flight: InFlight,
+    ) -> tuple[list[int], list[float], list[int], list[float], list[float]]:
+        try:
+            in_flight.host.done.synchronize()
+            alt_buf = in_flight.host.alt_results
+            assert alt_buf is not None
+            ordinals, logps, alt_ords, alt_lps, ents = alt_buf[:, :in_flight.count].tolist()
+            return (
+                [int(o) for o in ordinals],
+                [float(lp) for lp in logps],
+                [int(o) for o in alt_ords],
+                [float(lp) for lp in alt_lps],
+                [float(h) for h in ents],
+            )
         finally:
             self._release_host(in_flight.host)

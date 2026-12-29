@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
 from math import fsum, isfinite, sqrt
-from typing import NamedTuple, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 import numpy as np
 import torch
@@ -19,6 +19,7 @@ from autospire.config import (
 )
 from autospire.json_types import JSONObject
 from autospire.representation.critic_inputs import CriticInputs
+from autospire.rollouts.forking import ForkMetadata
 from autospire.training.critic_credit import (
     CreditStepArrays,
     CriticCreditStep,
@@ -30,6 +31,8 @@ __all__ = [
     "DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE",
     "DEFAULT_PPO_CLIP_EPS",
     "CriticEpisodeData",
+    "ForkLink",
+    "ForkMetadata",
     "PolicyScales",
     "PreparedEpisode",
     "RLOOBehaviorAuditError",
@@ -90,7 +93,7 @@ class RLOOStep(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One qualified complete run with its observed terminal return and critic facts."""
+    """One qualified complete run (or forked counterfactual suffix) with terminal return and critic facts."""
 
     steps: Sequence[Step]
     reward: float
@@ -99,6 +102,8 @@ class Rollout[Step: RLOOStep]:
     critic_credit: Sequence[CriticCreditStep] | None = None
     character: str | None = None
     ascension: int | None = None
+    run_id: str | None = None
+    fork: ForkMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +156,9 @@ class RLOOMetrics:
     kl_early_stop: bool = False
     combat_exit_value_jump: float | None = None
     between_control_variate_corr: float | None = None
+    fork_rate: float | None = None
+    fork_divergence_rate: float | None = None
+    critic_fork_rank_accuracy: float | None = None
     curriculum_observations: tuple[CurriculumObservation, ...] = ()
     credit_diagnostics: JSONObject = field(default_factory=dict)
 
@@ -208,6 +216,9 @@ class RLOOMetrics:
             ("clip_fraction", self.clip_fraction),
             ("combat_exit_value_jump", self.combat_exit_value_jump),
             ("between_control_variate_corr", self.between_control_variate_corr),
+            ("fork_rate", self.fork_rate),
+            ("fork_divergence_rate", self.fork_divergence_rate),
+            ("critic_fork_rank_accuracy", self.critic_fork_rank_accuracy),
         ):
             if value is not None:
                 result[key] = value
@@ -236,15 +247,36 @@ def group_advantages(rewards: Sequence[float]) -> tuple[float, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class ForkLink:
+    """Pairwise linkage between a trunk episode and its without-replacement counterfactual suffix."""
+
+    role: Literal["parent", "child"]
+    sibling_index: int
+    fork_step: int
+    fork_p0: float
+    sibling_y: float
+
+
+@dataclass(frozen=True, slots=True)
 class CriticEpisodeData:
     inputs: tuple[CriticInputs, ...]
     credit: InitVar[Sequence[CriticCreditStep]]
     terminal_y: float
     mean_other_y: float
+    fork_link: ForkLink | None = None
+    step_targets: NDArray[np.float32] | None = None
+    step_weights: NDArray[np.float32] | None = None
     step_arrays: CreditStepArrays = field(init=False, repr=False, compare=False)
 
     def __post_init__(self, credit: Sequence[CriticCreditStep]) -> None:
         object.__setattr__(self, "step_arrays", extract_credit_step_arrays(credit))
+
+    @property
+    def weight_sum(self) -> float:
+        if self.step_weights is not None:
+            return float(self.step_weights.sum())
+        n = len(self.step_arrays)
+        return sqrt(n) if n else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,11 +321,61 @@ def prepare_episodes[Step: RLOOStep](
     tied_groups = 0
     policy_decisions = 0
     for group in groups:
-        advantages = group_advantages([run.reward for run in group])
+        roots = [run for run in group if run.fork is None]
+        forks = [run for run in group if run.fork is not None]
+        # Validate >= 2 finite root rewards before binary outcome check.
+        group_advantages([run.reward for run in roots])
         if any(run.reward not in (0.0, 1.0) for run in group):
             raise RLOOError("RLOO requires binary terminal outcomes")
-        tied_groups += not any(advantages)
-        for run, advantage in zip(group, advantages, strict=True):
+        parent_to_fork: dict[int, Rollout[Step]] = {}
+        root_by_id = {
+            run.run_id: idx for idx, run in enumerate(roots) if run.run_id is not None
+        }
+        matched_forks: list[tuple[int, Rollout[Step]]] = []
+        for child in forks:
+            meta = child.fork
+            assert meta is not None
+            parent_local = root_by_id.get(meta.parent_run_id)
+            if (
+                parent_local is None
+                or parent_local in parent_to_fork
+                or not (0 <= meta.fork_step < len(roots[parent_local].steps))
+                or not (0.0 < meta.fork_p0 < 1.0)
+                or not child.steps
+            ):
+                raise RLOOError(
+                    f"Invalid or unmatched forked rollout (parent_run_id={meta.parent_run_id!r}, "
+                    f"fork_step={meta.fork_step}, fork_p0={meta.fork_p0})"
+                )
+            parent_to_fork[parent_local] = child
+            matched_forks.append((parent_local, child))
+
+        # Rao-Blackwellized effective root reward V_rb = p0 * Y_A + (1 - p0) * Y_A'
+        # has exact expectation V(s_0) and strictly lower variance for prefix & peer credit.
+        effective_root_rewards: list[float] = []
+        for local_idx, run in enumerate(roots):
+            child = parent_to_fork.get(local_idx)
+            if child is not None and child.fork is not None:
+                p0 = child.fork.fork_p0
+                effective_root_rewards.append(p0 * float(run.reward) + (1.0 - p0) * float(child.reward))
+            else:
+                effective_root_rewards.append(float(run.reward))
+
+        root_advantages = group_advantages(effective_root_rewards)
+        has_fork_divergence = any(
+            roots[parent_local].reward != child.reward for parent_local, child in matched_forks
+        )
+        tied_groups += (not any(root_advantages)) and (not has_fork_divergence)
+
+        base_ep_idx = len(episodes)
+        child_ep_idx_by_parent: dict[int, int] = {
+            parent_local: base_ep_idx + len(roots) + pos
+            for pos, (parent_local, _) in enumerate(matched_forks)
+        }
+
+        for local_idx, (run, advantage, eff_y) in enumerate(
+            zip(roots, root_advantages, effective_root_rewards, strict=True),
+        ):
             choices = tuple(step.has_choice for step in run.steps)
             choice_count = sum(choices)
             policy_decisions += choice_count
@@ -305,13 +387,34 @@ def prepare_episodes[Step: RLOOStep](
                 if len(inputs) != len(run.steps) or len(run.critic_inputs) != len(inputs) or len(run.critic_credit) != len(inputs):
                     raise RLOOError("Critic rollout data must match every settled step")
                 terminal_y = float(run.reward)
+                mean_other_y = eff_y - advantage
+                child = parent_to_fork.get(local_idx)
+                fork_link = None
+                step_targets = None
+                step_weights = None
+                if child is not None and child.fork is not None:
+                    t_star = child.fork.fork_step
+                    p0 = child.fork.fork_p0
+                    fork_link = ForkLink(
+                        role="parent",
+                        sibling_index=child_ep_idx_by_parent[local_idx],
+                        fork_step=t_star,
+                        fork_p0=p0,
+                        sibling_y=float(child.reward),
+                    )
+                    n_steps = len(run.steps)
+                    step_targets = np.full(n_steps, terminal_y, dtype=np.float32)
+                    step_targets[:t_star + 1] = np.float32(eff_y)
+                    step_weights = np.full(n_steps, 1.0 / sqrt(max(1, n_steps)), dtype=np.float32)
                 critic = CriticEpisodeData(
                     inputs=inputs,
                     credit=run.critic_credit,
                     terminal_y=terminal_y,
-                    mean_other_y=terminal_y - advantage,
+                    mean_other_y=mean_other_y,
+                    fork_link=fork_link,
+                    step_targets=step_targets,
+                    step_weights=step_weights,
                 )
-            # Tied groups still have valid residuals and combat GAE.
             policy_signal = choice_count > 0 and options.policy_update_enabled
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
@@ -319,6 +422,52 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, choices,
                 run.behavior_log_probabilities, advantage, policy_signal, critic,
                 character=run.character, ascension=run.ascension,
+            ))
+
+        for parent_local, child in matched_forks:
+            meta = child.fork
+            assert meta is not None
+            parent_run = roots[parent_local]
+            choices = tuple(step.has_choice for step in child.steps)
+            choice_count = sum(choices)
+            policy_decisions += choice_count
+            if child.critic_inputs is None or child.critic_credit is None:
+                raise RLOOError("Critic updates require private input and credit data for each rollout")
+            inputs = tuple(value for value in child.critic_inputs if value is not None)
+            if len(inputs) != len(child.steps) or len(child.critic_inputs) != len(inputs) or len(child.critic_credit) != len(inputs):
+                raise RLOOError("Critic rollout data must match every settled step")
+            terminal_y = float(child.reward)
+            n_child = len(child.steps)
+            eff_len = max(1, meta.fork_step + n_child)
+            step_targets = np.full(n_child, terminal_y, dtype=np.float32)
+            step_weights = np.full(n_child, 1.0 / sqrt(eff_len), dtype=np.float32)
+            # Step 0 of the forked suffix is identical to parent[t*]; zero its Critic BCE weight
+            # so s_{t*} is never double-counted.
+            step_weights[0] = 0.0
+            fork_link = ForkLink(
+                role="child",
+                sibling_index=base_ep_idx + parent_local,
+                fork_step=meta.fork_step,
+                fork_p0=meta.fork_p0,
+                sibling_y=float(parent_run.reward),
+            )
+            critic = CriticEpisodeData(
+                inputs=inputs,
+                credit=child.critic_credit,
+                terminal_y=terminal_y,
+                mean_other_y=float(parent_run.reward),
+                fork_link=fork_link,
+                step_targets=step_targets,
+                step_weights=step_weights,
+            )
+            policy_signal = choice_count > 0 and options.policy_update_enabled
+            if debug_validation and not valid_behavior_logs(child.behavior_log_probabilities, choices):
+                raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
+            episodes.append(PreparedEpisode(
+                len(episodes), child.steps, choices,
+                child.behavior_log_probabilities, terminal_y - float(parent_run.reward),
+                policy_signal, critic,
+                character=child.character, ascension=child.ascension,
             ))
     return episodes, tied_groups, policy_decisions
 

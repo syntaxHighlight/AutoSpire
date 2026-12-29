@@ -1,0 +1,65 @@
+# V5 Y 型共享前缀分叉预设：160 组 × 2 根轨迹 + 最多 1 条无放回反事实分支（≈400 局等价算力/轮）。
+rounds: 2048
+groupsPerRound: 160
+groupSize: 2
+trainingSeed: 20261205
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 1024
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierMinFraction: 0.70
+  retentionFraction: 0.10
+  frontierPreviewFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  minCriticEv: 0.15
+  consecutivePasses: 2
+forking:
+  enabled: true
+  groupRate: 1.0
+  sceneWeights:
+    meta: 0.14
+    card_select: 0.10
+    map: 0.04
+    combat_entry: 0.05
+  minEntropy: 0.25
+  minFloor: 1
+  suffixCausalBeta: 0.35
+  criticRankWeight: 0.05
+rolloutAscensions:
+  Ironclad: 9
+  Silent: 9
+  Defect: 10
+  Regent: 10
+  Necrobinder: 9
+  Fool: 9
+rolloutConcurrency: 256
+rolloutBatchSize: 64
+rolloutBatchWorkLimit: 131072
+
+criticWarmupRounds: 8
+learningRate: 0.00009
+criticLearningRateMultiplier: 2.0
+warmupUpdates: 32
+ppoEpochs: 1
+updateMinibatches: 4
+ppoClipEps: 0.2
+targetKl: 0.02
+combatPolicyShare: 0.65
+combatLambda: 0.985
+betweenCausalBeta: 0.20
+combatEntropyWeight: 0.0025
+betweenCombatEntropyWeight: 0.006
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 64
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 256}

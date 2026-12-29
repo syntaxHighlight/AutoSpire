@@ -12,6 +12,7 @@ from typing import cast
 import torch
 
 from autospire.host_workers import host_workers
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import SlabFloat
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
@@ -27,6 +28,7 @@ from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
     CRITIC_STAT_WIDTH,
     CriticReportHost,
+    ForkRankPair,
     _compute_round_credit,
     _RoundCredit,
     unpack_critic_report_stats,
@@ -334,10 +336,53 @@ def _metrics_from_moments(
         clip_fraction=clipped_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         combat_exit_value_jump=credit.diagnostics.combat_exit_value_jump,
         between_control_variate_corr=credit.diagnostics.between_control_variate_corr,
+        fork_rate=credit.fork_count / group_count if credit.fork_count and group_count else None,
+        fork_divergence_rate=credit.fork_divergence_rate,
+        critic_fork_rank_accuracy=credit.fork_rank_accuracy,
         credit_diagnostics=credit.diagnostics.summary(),
         mean_abs_advantage=credit.mean_abs_advantage,
         nonzero_advantage_fraction=credit.nonzero_advantage_fraction,
     )
+
+
+_FORK_RANK_CHUNK_PAIRS = 8
+
+
+def _accumulate_fork_rank_loss(
+    model: RecipePolicy,
+    pairs: Sequence[ForkRankPair],
+    *,
+    weight: float,
+    device: torch.device,
+) -> bool:
+    """Apply bounded-memory pairwise counterfactual ranking BCE to post-fork sibling states (Critic-only)."""
+    if weight <= 0.0 or not pairs:
+        return False
+    total_pairs = len(pairs)
+    for start in range(0, total_pairs, _FORK_RANK_CHUNK_PAIRS):
+        chunk = pairs[start:start + _FORK_RANK_CHUNK_PAIRS]
+        steps: list[RecipeStep] = []
+        private: list[CriticInputs] = []
+        labels: list[float] = []
+        for pair in chunk:
+            steps.append(pair.parent_step)
+            steps.append(pair.child_step)
+            private.append(pair.parent_critic)
+            private.append(pair.child_critic)
+            labels.append(pair.parent_won)
+        requests = [(steps, tuple(range(len(steps))), (False,) * len(steps))]
+        losses = model.training_batch_losses(requests, critic_inputs=private, policy_grad=False)
+        assert losses.critic_logits is not None
+        logits = losses.critic_logits.float().view(-1, 2)
+        diff = logits[:, 0] - logits[:, 1]
+        target = torch.tensor(labels, dtype=torch.float32, device=device)
+        rank_loss = torch.nn.functional.binary_cross_entropy_with_logits(
+            diff, target, reduction="sum",
+        ) * (weight / total_pairs)
+        if not bool(torch.isfinite(rank_loss).item()):
+            raise RLOOError("Nonfinite Critic fork counterfactual ranking loss")
+        rank_loss.backward()
+    return True
 
 
 def prepare_round_work(
@@ -421,13 +466,20 @@ def train_rloo(
             for index, (mb_eps, plan) in enumerate(mb_plans):
                 lagged = off_policy or optimizer.actor_step_count != initial_actor_steps
                 try:
+                    mb_weight_sum = (
+                        sum(
+                            ep.critic.weight_sum if ep.critic is not None else sqrt(len(ep.steps))
+                            for ep in mb_eps if ep.steps
+                        )
+                        or 1.0
+                    )
                     (
                         row, critic, active, has_grads, error, multi, width, n_critic,
                     ) = _accumulate_batches(
                         model, plan.shared_batches, options=options, debug_validation=debug_validation,
                         audit_behavior=debug_validation and not lagged and policy_decisions > 0,
                         off_policy=lagged, advantages_by_episode=advantages, policy_scales=mb_scales[index],
-                        minibatch_critic_weight_sum=sum(sqrt(len(ep.steps)) for ep in mb_eps if ep.steps) or 1.0,
+                        minibatch_critic_weight_sum=mb_weight_sum,
                         device=device,
                         calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
                     )
@@ -440,6 +492,13 @@ def train_rloo(
                         stop_kl = row[8] / row[10]
                         stop_clip = row[9] / row[10]
                         break
+                    if credit.fork_rank_pairs and options.critic_fork_rank_weight > 0.0:
+                        mb_indices = {ep.index for ep in mb_eps}
+                        mb_pairs = [p for p in credit.fork_rank_pairs if p.parent_episode_index in mb_indices]
+                        if mb_pairs:
+                            has_grads = _accumulate_fork_rank_loss(
+                                model, mb_pairs, weight=options.critic_fork_rank_weight, device=device,
+                            ) or has_grads
                     if has_grads:
                         grad_stats = commit_gradient_step(
                             model, optimizer, max_grad_norm=options.max_grad_norm,

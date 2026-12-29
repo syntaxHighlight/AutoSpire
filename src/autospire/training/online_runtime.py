@@ -313,6 +313,7 @@ def _started_event(
         "rollout_characters": list(configuration.rollout_characters),
         "rollout_ascensions": dict(configuration.rollout_ascensions),
         "curriculum": configuration.curriculum.to_json() if configuration.curriculum is not None else None,
+        **({"forking": configuration.forking.to_json()} if configuration.forking is not None else {}),
         "model_configuration": model_configuration,
         "rollout_concurrency": configuration.rollout.concurrency,
         "training_memory_budget_mib": configuration.training_memory_budget_mib,
