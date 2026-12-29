@@ -130,6 +130,17 @@ def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
     return table.weight.index_select(0, rows) if rows.is_cuda else table(rows)
 
 
+def _scene_film_rows(table: torch.Tensor, kinds: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    if table.dtype == torch.bfloat16 and table.requires_grad:
+        # Thousands of actions share just four rows. Gather both halves together
+        # so backward accumulates once in FP32 before rounding the table gradient.
+        rows = select_rows(table.float(), kinds).to(table.dtype)
+        scale, shift = rows.chunk(2, dim=-1)
+        return scale, shift
+    scale, shift = table.chunk(2, dim=-1)
+    return select_rows(scale, kinds), select_rows(shift, kinds)
+
+
 def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count: int) -> torch.Tensor:
     maximum = torch.full((count,), -float("inf"), dtype=scores.dtype, device=scores.device)
     maximum.scatter_reduce_(0, owners, scores.detach(), reduce="amax", include_self=True)
@@ -307,7 +318,7 @@ def encode_action_routes(
 
 
 class ActionHead(nn.Module):
-    """Shared scene-conditioned interactive action scorer with 4 lightweight linear heads."""
+    """Independent category and conditional scores over the same public action encoding."""
 
     def __init__(
         self,
@@ -326,6 +337,9 @@ class ActionHead(nn.Module):
         self.scene_embed = nn.Embedding(num_scenes, width)
         self.scene_film = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
         self.cross_attn = CrossActionAttention(width, heads)
+        self.group_attn = CrossActionAttention(width, heads)
+        self.group_scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
+        self.group_scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
         self.scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
         self.scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
         self._scene_embed_buf = ComputeBuffer()
@@ -333,9 +347,9 @@ class ActionHead(nn.Module):
             nn.init.normal_(self.scene_embed.weight, std=width**-0.5)
             # Zero-init FiLM gives an exact identity modulation (scale=0, shift=0) at cold start.
             self.scene_film.weight.zero_()
-            nn.init.kaiming_uniform_(self.scorer_out_w, a=math.sqrt(5))
-            self.scorer_out_w.mul_(0.1)
-            self.scorer_out_b.zero_()
+            for weight in (self.scorer_out_w, self.group_scorer_out_w):
+                nn.init.kaiming_uniform_(weight, a=math.sqrt(5))
+                weight.mul_(0.1)
 
     def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
         return (ComputeBinding(self._scene_embed_buf, self.scene_embed.weight, cuda_only=True),)
@@ -364,26 +378,51 @@ class ActionHead(nn.Module):
         safe_kinds = action_scene_kinds.clamp_min(0).long()
         emb_in = self._scene_embed_buf.get(self.scene_embed.weight, proj_dtype)
         film_table = policy_linear(self.scene_film, emb_in)
-        scale_table, shift_table = film_table.chunk(2, dim=-1)
-        scale = select_rows(scale_table, safe_kinds)
-        shift = select_rows(shift_table, safe_kinds)
+        scale, shift = _scene_film_rows(film_table, safe_kinds)
         return hidden * (1.0 + scale) + shift, safe_kinds
 
-    def _score_from_hidden(self, hidden: torch.Tensor, safe_kinds: torch.Tensor) -> torch.Tensor:
-        w = select_rows(self.scorer_out_w, safe_kinds).float()
-        b = select_rows(self.scorer_out_b, safe_kinds).float()
-        raw_scores = (hidden.float() * w).sum(dim=-1) + b
-        return _apply_logit_softcap(raw_scores, self.logit_softcap)
+    def _logits(
+        self, hidden: torch.Tensor, kinds: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor,
+    ) -> torch.Tensor:
+        scores = (hidden.float() * select_rows(weight, kinds)).sum(dim=-1) + select_rows(bias, kinds)
+        return _apply_logit_softcap(scores, self.logit_softcap)
 
-    def score_raw(
+    @staticmethod
+    def _pool_groups(
+        hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor, count: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # Each group belongs to one decision and therefore has a single scene kind.
+        group_kinds = kinds.new_zeros(count).scatter_reduce_(0, groups, kinds, reduce="amax")
+        sizes = hidden.new_zeros(count).index_add_(0, groups, hidden.new_ones(len(hidden)))
+        sums = hidden.new_zeros((count, hidden.shape[-1])).index_add_(0, groups, hidden)
+        return sums / sizes.clamp_min_(1)[:, None], group_kinds
+
+    def _joint_log_probs(
+        self, hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor,
+        pooled: torch.Tensor, group_kinds: torch.Tensor, group_starts: torch.Tensor,
+    ) -> torch.Tensor:
+        leaf_logits = self._logits(hidden, kinds, self.scorer_out_w, self.scorer_out_b)
+        group_logits = self._logits(pooled, group_kinds, self.group_scorer_out_w, self.group_scorer_out_b)
+        # Static buckets have an unused tail. Give it its own segment so it
+        # cannot contribute mass or gradients to a real decision.
+        rows = torch.arange(len(pooled), dtype=group_starts.dtype, device=pooled.device)
+        owners = torch.searchsorted(group_starts[1:], rows, right=True)
+        group_logp = _root_segment_log_softmax(group_logits, owners, len(group_starts))
+        conditional_logp = _root_segment_log_softmax(leaf_logits, groups, len(pooled))
+        return select_rows(group_logp, groups) + conditional_logp
+
+    def score(
         self,
         action_vecs: torch.Tensor,
         summaries: torch.Tensor,
         action_scene_kinds: torch.Tensor,
         *,
         root_starts: Sequence[int] | NDArray[np.int64],
+        action_groups: torch.Tensor,
+        group_starts: Sequence[int],
         compute_dtype: torch.dtype,
         cu_seqlens: torch.Tensor | None = None,
+        cu_groups: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if action_vecs.shape[0] == 0:
             return action_vecs.new_empty((0,), dtype=torch.float32)
@@ -393,7 +432,14 @@ class ActionHead(nn.Module):
         hidden = self.cross_attn(
             hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
         )
-        return self._score_from_hidden(hidden, safe_kinds)
+        groups = action_groups.long()
+        pooled, group_kinds = self._pool_groups(hidden, safe_kinds, groups, int(group_starts[-1]))
+        if cu_groups is None:
+            cu_groups = to_device(group_starts, hidden.device, dtype=torch.int32)
+        pooled = self.group_attn(
+            pooled, root_starts=group_starts, compute_dtype=compute_dtype, cu_seqlens=cu_groups,
+        )
+        return self._joint_log_probs(hidden, safe_kinds, groups, pooled, group_kinds, cu_groups)
 
     def score_static(
         self,
@@ -401,6 +447,8 @@ class ActionHead(nn.Module):
         starts: torch.Tensor,
         action_scene_kinds: torch.Tensor,
         *,
+        action_groups: torch.Tensor,
+        group_starts: torch.Tensor,
         max_choices: int,
         compute_dtype: torch.dtype,
     ) -> torch.Tensor:
@@ -413,11 +461,22 @@ class ActionHead(nn.Module):
         hidden = self.cross_attn.forward_static(
             hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
         )
-        return self._score_from_hidden(hidden, safe_kinds)
+        # At most one group per action. If there are unused action slots,
+        # the last group slot is necessarily unused and can absorb them.
+        # Clear uninitialized varlen tail bytes before pooling and group attention.
+        unused = action_groups < 0
+        hidden = hidden.masked_fill(unused[:, None], 0.0)
+        groups = action_groups.masked_fill(unused, len(hidden) - 1).long()
+        pooled, group_kinds = self._pool_groups(hidden, safe_kinds, groups, len(hidden))
+        pooled = self.group_attn.forward_static(
+            pooled, group_starts, max_choices=max_choices, compute_dtype=compute_dtype,
+        )
+        logp = self._joint_log_probs(hidden, safe_kinds, groups, pooled, group_kinds, group_starts)
+        return logp.masked_fill(unused, 0.0)
 
 
 def _finalize_packed_scores(
-    scores: torch.Tensor,
+    packed_log_probs: torch.Tensor,
     owners: torch.Tensor,
     count: int,
     context_packed: torch.Tensor,
@@ -426,7 +485,6 @@ def _finalize_packed_scores(
     device: torch.device,
     compute_entropy: bool,
 ) -> PackedActionScores:
-    packed_log_probs = _root_segment_log_softmax(scores, owners, count)
     packed_entropies: torch.Tensor | None = None
     if compute_entropy:
         root_probs = torch.exp(packed_log_probs)
@@ -462,10 +520,14 @@ def score_packed_actions(
     if uploaded is not None:
         output_starts_t = uploaded[packed_actions.output_starts]
         owners = uploaded[packed_actions.root_owners]
+        groups = uploaded[packed_actions.action_groups]
+        cu_groups = uploaded[packed_actions.group_starts].to(torch.int32)
     else:
-        output_starts_t, owners = pack_indices_to_device(
-            (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
+        output_starts_t, owners, groups = pack_indices_to_device(
+            (packed_actions.output_starts, packed_actions.root_owners, packed_actions.action_groups),
+            device, dtype=torch.long,
         )
+        cu_groups = None
     width = context_packed.shape[-1]
     summaries = select_rows(context_packed, output_starts_t)
     action_vecs = encode_action_routes(
@@ -488,16 +550,19 @@ def score_packed_actions(
         expanded = np.repeat(np.asarray(scene_kinds, dtype=np.int32), counts)
         action_scene_kinds_t = to_device(expanded, device, dtype=torch.long)
 
-    scores = head.score_raw(
+    log_probs = head.score(
         action_vecs,
         action_summaries,
         action_scene_kinds_t,
         root_starts=packed_actions.root_starts,
+        action_groups=groups,
+        group_starts=packed_actions.group_starts,
+        cu_groups=cu_groups,
         compute_dtype=compute_dtype,
         cu_seqlens=cu_actions,
     )
     return _finalize_packed_scores(
-        scores, owners, count, context_packed, cu_actions,
+        log_probs, owners, count, context_packed, cu_actions,
         device=device, compute_entropy=compute_entropy,
     )
 
@@ -535,6 +600,8 @@ def score_decisions(
             packed_actions.root_starts,
             packed_actions.routes.packed,
             packed_actions.action_scene_kinds,
+            packed_actions.action_groups,
+            packed_actions.group_starts,
         ))
         if slab is not None:
             uploaded = slab.transfer.bind(device)
@@ -562,7 +629,6 @@ def sample_roots_arrays(
     states: Sequence[RecipePolicyDecision], keys: Sequence[int], *,
     device: torch.device, prepared: RootSampling | None = None, greedy: bool = False,
     uniform_fn: Callable[[int], float] = uniform_from_key,
-    inv_temps: Sequence[float] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Vectorized batch-width-invariant root sampling without host synchronization."""
     n_items = len(states)
@@ -580,19 +646,6 @@ def sample_roots_arrays(
     else:
         packed = torch.cat([state.root_log_probs for state in states], dim=0)
         starts = list(accumulate(counts[:-1], initial=0))
-    if not greedy and inv_temps is not None:
-        if len(inv_temps) != n_items:
-            raise ValueError("Expected one inverse temperature per decision state")
-        if any(t != 1.0 for t in inv_temps):
-            inv_np = np.ones(len(packed), dtype=np.float32)
-            owners_np = np.empty(len(packed), dtype=np.int64)
-            for i, (s, c, inv_t) in enumerate(zip(starts, counts, inv_temps, strict=True)):
-                if c > 0:
-                    inv_np[s:s + c] = float(inv_t)
-                    owners_np[s:s + c] = i
-            inv_t_dev = to_device(inv_np, device, dtype=torch.float32)
-            owners_dev = to_device(owners_np, device, dtype=torch.long)
-            packed = _root_segment_log_softmax(packed * inv_t_dev, owners_dev, n_items)
     if prepared is None:
         prepared = _root_sampling(counts, starts, len(packed), keys, uniform_fn=uniform_fn)
     if prepared.draws is not None and not greedy:

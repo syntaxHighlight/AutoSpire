@@ -245,7 +245,6 @@ def _train(
     restored: CheckpointMetadata | None = None,
     init_from: CheckpointMetadata | None = None,
     init_from_source: str | None = None,
-    init_curriculum_ascension: int | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
     run_id: str | None = None,
@@ -260,8 +259,6 @@ def _train(
         if init_from is not None:
             extra["init_from"] = init_from
             extra["init_from_source"] = init_from_source
-        if init_curriculum_ascension is not None:
-            extra["init_curriculum_ascension"] = init_curriculum_ascension
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,
             checkpoint_store=mirror, restored=restored,
@@ -398,7 +395,6 @@ def _experiment(args: argparse.Namespace) -> None:
 
         raw_note = getattr(args, "note", None)
         adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
-        raw_init_asc = getattr(args, "init_curriculum_ascension", None) if args.command == "train" else None
         with _experiment_session(
             run_ctx,
             mode=args.command,
@@ -413,7 +409,6 @@ def _experiment(args: argparse.Namespace) -> None:
                 model, training, run_ctx.directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata,
                 init_from=init_from_metadata, init_from_source=init_from_source,
-                init_curriculum_ascension=raw_init_asc,
                 checkpoint_every_rounds=checkpoint_every_rounds,
                 checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
                 run_id=run_ctx.run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
@@ -488,8 +483,7 @@ def _run_export_bootstrap(args: argparse.Namespace) -> int:
 
 
 def _bootstrap(args: argparse.Namespace) -> None:
-    from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
-    from autospire.training.bootstrap import BootstrapConfig, bootstrap_online, initial_curriculum_state
+    from autospire.training.bootstrap import BootstrapConfig, bootstrap_online
 
     run_ctx = _resolve_run_context(args, mode="bootstrap")
     config = BootstrapConfig(
@@ -499,11 +493,6 @@ def _bootstrap(args: argparse.Namespace) -> None:
         microbatch_decisions=args.microbatch_decisions,
         batch_decisions=args.batch_decisions,
         report_every_shards=args.report_every_shards,
-    )
-    curriculum_state = (
-        initial_curriculum_state({ch: args.init_curriculum_ascension for ch in DEFAULT_CHARACTER_EXPERT_CHARACTERS})
-        if args.init_curriculum_ascension is not None
-        else None
     )
     raw_note = getattr(args, "note", None)
     adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
@@ -533,7 +522,6 @@ def _bootstrap(args: argparse.Namespace) -> None:
                 emit=report,
                 s3_store=run_ctx.remote,
                 checkpoint_mirror=checkpoint_mirror,
-                curriculum_state=curriculum_state,
                 debug_validation=args.debug_validation,
             )
 
@@ -574,15 +562,11 @@ def register(subparsers: Any) -> None:
     train.add_argument("--training", type=Path, help="override the project training configuration")
     train.add_argument(
         "--init-from", type=str,
-        help="initialize model weights and curriculum from a local or S3 checkpoint (starts fresh RL at round 0)",
+        help="initialize model weights from a local or S3 checkpoint (starts fresh RL at round 0)",
     )
     train.add_argument(
         "--critic-warmup-rounds", type=int, default=None,
-        help="initial Critic-only calibration rounds with frozen Actor and detached trunk (default: 8 with --init-from, else 0)",
-    )
-    train.add_argument(
-        "--init-curriculum-ascension", type=int, choices=range(11), default=None,
-        help="override initial frontier ascension for all rollout characters while preserving A0..(N-1) retention",
+        help="override the number of initial Critic-only calibration rounds with frozen Actor",
     )
     resume.add_argument("--training", type=Path, help="override the saved training configuration when resuming")
     resume.add_argument(
@@ -591,10 +575,10 @@ def register(subparsers: Any) -> None:
     )
     evaluate.add_argument("--output", type=Path, help="new results directory, defaults to a fresh evaluation run")
     evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")
-    evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
+    evaluate.add_argument("--ascension", type=int, choices=range(11), help="override the fixed per-character evaluation difficulty (independent of curriculum progress)")
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
     evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
-    evaluate.add_argument("--greedy", action="store_true", help="choose the highest-probability action at each decision")
+    evaluate.add_argument("--greedy", action=argparse.BooleanOptionalAction, default=True, help="choose the highest-probability action at each decision")
 
     export_bs = subparsers.add_parser(
         "export-bootstrap",
@@ -612,7 +596,7 @@ def register(subparsers: Any) -> None:
     export_bs.add_argument("--concurrency", type=int, default=128, help="concurrent Rust episodes (default: 128)")
     export_bs.add_argument("--batch-width", type=int, default=64, help="teacher sampling batch width (default: 64)")
     export_bs.add_argument("--score-batch-size", type=int, default=2048, help="decisions per teacher scoring batch (default: 2048)")
-    export_bs.add_argument("--seed-prefix", default="bootstrap-v1", help="deterministic seed prefix (default: bootstrap-v1)")
+    export_bs.add_argument("--seed-prefix", default="bootstrap-v2", help="deterministic seed prefix (default: bootstrap-v2)")
     export_bs.add_argument("--greedy", action="store_true", help="sample teacher greedily instead of stochastically")
     export_bs.add_argument("--no-verify", action="store_true", help="skip deterministic replay check on shard 0")
     add_storage_option(export_bs)
@@ -621,7 +605,7 @@ def register(subparsers: Any) -> None:
 
     bootstrap = subparsers.add_parser(
         "bootstrap",
-        help="pretrain a V4 policy and 4-head critic from offline autospire-bootstrap-v1 datasets",
+        help="distill a V5 Actor from offline autospire-bootstrap-v2 datasets",
         allow_abbrev=False,
     )
     bootstrap.add_argument("experiment", help="experiment name or local directory")
@@ -630,8 +614,8 @@ def register(subparsers: Any) -> None:
         help="bootstrap dataset name (in S3 bootstrap/<name>) or local directory; repeat to merge multiple datasets",
     )
     bootstrap.add_argument(
-        "--model", type=Path, default=Path("configs/models/scene-l8-d256-v4.yaml"),
-        help="model configuration (default: configs/models/scene-l8-d256-v4.yaml)",
+        "--model", type=Path, default=Path("configs/models/scene-l12-d384-v5.yaml"),
+        help="model configuration (default: configs/models/scene-l12-d384-v5.yaml)",
     )
     bootstrap.add_argument("--epochs", type=int, default=2, help="training epochs over the dataset (default: 2)")
     bootstrap.add_argument("--lr", type=float, default=0.001, help="peak learning rate (default: 0.001)")
@@ -650,10 +634,6 @@ def register(subparsers: Any) -> None:
     bootstrap.add_argument(
         "--report-every-shards", type=int, default=5,
         help="emit intermediate dashboard/console progress every N shards (0 = epoch-end only, default: 5)",
-    )
-    bootstrap.add_argument(
-        "--init-curriculum-ascension", type=int, choices=range(11), default=None,
-        help="initial curriculum ascension (0-10) for all 6 characters, inherited by train --init-from",
     )
     bootstrap.add_argument(
         "--debug-validation", action="store_true",

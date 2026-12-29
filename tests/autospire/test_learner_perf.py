@@ -105,8 +105,8 @@ def _make_learner_group(
         ep_logps = tuple(all_logps[offset:offset + len(ep_actions)])
         offset += len(ep_actions)
         credit = tuple(
-            CriticCreditStep(0.1 * i, combat, battle=1 if combat else 0)
-            for i, combat in enumerate(in_combat[:len(ep_actions)])
+            CriticCreditStep(combat, battle=1 if combat else 0)
+            for combat in in_combat[:len(ep_actions)]
         )
         group.append(
             Rollout(
@@ -116,7 +116,6 @@ def _make_learner_group(
                 critic_inputs=(private,) * len(ep_actions),
                 critic_credit=credit,
                 character="ironclad",
-                boss_cleared=(True, False, False, False),
             )
         )
     return tuple(group)
@@ -212,11 +211,11 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
 def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches() -> None:
     model_cached = _learner_model(seed=43)
     opt_cached = make_optimizer(model_cached, OptimizerConfig(learning_rate=0.05))
-    group_cached = _make_learner_group(model_cached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
+    group_cached = _make_learner_group(model_cached, (1.0, 0.0), actions=((0, 1), (1, 0)), in_combat=(True, False))
 
     model_uncached = _learner_model(seed=43)
     opt_uncached = make_optimizer(model_uncached, OptimizerConfig(learning_rate=0.05))
-    group_uncached = _make_learner_group(model_uncached, (0.9, 0.1), actions=((0, 1), (1, 0)), in_combat=(True, False))
+    group_uncached = _make_learner_group(model_uncached, (1.0, 0.0), actions=((0, 1), (1, 0)), in_combat=(True, False))
 
     options = RLOOOptions(
         ppo_epochs=2, ppo_clip_eps=0.2, target_kl=None,
@@ -304,31 +303,17 @@ def test_ppo_multi_epoch_reuses_advantages_scales_reports_and_cleans_up_caches()
     assert counts["critic_to_device"] == 0
     # 1 initial zero_grad before epoch 0 + 1 finally zero_grad per epoch (not 2 per epoch).
     assert counts["zero_grads"] == 1 + options.ppo_epochs
-    # All device report caches on _RoundCredit are cleared in train_rloo's finally block.
-    assert len(captured_credits) == 2 and captured_credits[0] is captured_credits[1]
-    assert len(captured_credits[0].batch_report_cache) == 0
-    assert len(captured_credits[0].policy_report_cache) == 0
+    # Frozen probabilities and credit are computed once for the round.
+    assert len(captured_credits) == 1
 
-    # Uncached baseline: disable policy & critic report caches and re-run advantages/scales each epoch.
-    real_batch_report = rloo_update._batch_report
-    real_critic_report = rloo_credit._critic_value_report
+    # Disable prepared batch reuse and compare both gradients and final parameters.
+    accumulate = rloo._accumulate_batches
 
-    def uncached_batch_report(*a, **kw):
-        kw["batch_index"] = None
-        kw["prepared_policy_report"] = None
-        kw["uploaded"] = None
-        return real_batch_report(*a, **kw)
+    def uncached(*args, **kwargs):
+        kwargs["cached_prepared"] = None
+        return accumulate(*args, **kwargs)
 
-    def uncached_critic_report(*a, **kw):
-        kw["batch_index"] = None
-        kw["prepared_report"] = None
-        kw["uploaded"] = None
-        return real_critic_report(*a, **kw)
-
-    with (
-        patch.object(rloo_update, "_batch_report", side_effect=uncached_batch_report),
-        patch.object(rloo_credit, "_critic_value_report", side_effect=uncached_critic_report),
-    ):
+    with patch.object(rloo, "_accumulate_batches", side_effect=uncached):
         metrics_uncached = train_rloo(
             model_uncached, opt_uncached, (group_uncached,), options=options,
             training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
@@ -383,6 +368,8 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
             batch.actions.routes.packed,
             batch.root_indices,
             batch.actions.action_scene_kinds,
+            batch.actions.action_groups,
+            batch.actions.group_starts,
             batch.entities.indices,
             batch.entities.offsets,
         ),
@@ -446,9 +433,9 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
     prepared_dec = model.prepare_decision(frame, character="ironclad")
     step = _self_step(frame, 0, prepared=prepared_dec)
     private = (CriticInputs(frame.revision, _draw((2, 5), (0, 1)), _encounters(6), None, None, None),)
-    target = torch.tensor([[1.0, 0.5, 0.25, 0.0]])
+    target = torch.tensor([1.0])
 
-    def run_grads(include_policy: bool, include_critic: bool, scale: float) -> tuple[dict[str, torch.Tensor], int]:
+    def run_grads(include_policy: bool, include_critic: bool) -> tuple[dict[str, torch.Tensor], int]:
         model.zero_grad()
         final_norm_calls = 0
         real_action_norm = layers_mod.policy_norm
@@ -467,7 +454,7 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
         ):
             req = (((step,), (0,), (include_policy,)),)
             losses = model.training_batch_losses(
-                req, critic_inputs=private if include_critic else None, critic_trunk_grad_scale=scale,
+                req, critic_inputs=private if include_critic else None,
             )
             total = torch.tensor(0.0)
             if include_policy:
@@ -481,22 +468,17 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
             final_norm_calls,
         )
 
-    actor_only, actor_norm_calls = run_grads(True, False, 1.0)
-    critic_only, critic_norm_calls = run_grads(False, True, 1.0)
+    actor_only, actor_norm_calls = run_grads(True, False)
+    critic_only, critic_norm_calls = run_grads(False, True)
     assert actor_norm_calls == 1 and critic_norm_calls == 1
     assert actor_only["scene.final_norm.weight"].count_nonzero()
-    assert critic_only["scene.final_norm.weight"].count_nonzero()
+    assert critic_only and all(key.startswith("critic.") for key in critic_only)
 
-    for scale in (1.0, 0.5, 0.0):
-        joint, joint_norm_calls = run_grads(True, True, scale)
-        # Joint forward deduplicates scene.final_norm to a single call!
-        assert joint_norm_calls == 1
-        for key, c_ref in critic_only.items():
-            if key.startswith("critic."):
-                torch.testing.assert_close(joint[key], c_ref, rtol=1e-5, atol=1e-7, msg=key)
-            else:
-                a_ref = actor_only.get(key, torch.zeros_like(c_ref))
-                torch.testing.assert_close(joint[key], a_ref + c_ref * scale, rtol=1e-5, atol=1e-7, msg=key)
+    joint, joint_norm_calls = run_grads(True, True)
+    assert joint_norm_calls == 1
+    assert joint.keys() == actor_only.keys() | critic_only.keys()
+    for key, reference in (actor_only | critic_only).items():
+        torch.testing.assert_close(joint[key], reference, rtol=1e-5, atol=1e-7, msg=key)
 
 
 def test_critic_hidden_dtype_path_skips_redundant_cast() -> None:
@@ -1024,7 +1006,7 @@ def test_cuda_v4_8layer_transformer_stack_packed_fwd_and_bwd_parity(
         torch.testing.assert_close(p.grad, ref_p.grad, rtol=2e-2, atol=2e-2, msg=name)
 
 
-def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears_and_embedding_fp32_direct() -> None:
+def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears() -> None:
     from autospire.torch_model.frozen_weights import FrozenLinear
     from autospire.torch_model.layers import clear_training_weights
 
@@ -1044,7 +1026,7 @@ def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears_and_em
             layers="AB", expert_width=8, scenes=SCENE_KINDS,
         ),
     )
-    # 1) refresh_training_weights caches EVERY FrozenLinear (including peripheral encoders/heads) & StaticMoEBranch.
+    # Include peripheral projections as well as the backbone and routed experts.
     refresh_training_weights(model)
     frozen_linears = [m for m in model.modules() if isinstance(m, FrozenLinear)]
     moe_branches = [m for m in model.modules() if isinstance(m, StaticMoEBranch)]
@@ -1053,7 +1035,7 @@ def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears_and_em
     assert all(m.training_cached and m.frozen_w_in is not None and m.frozen_w_in.dtype == torch.bfloat16 for m in moe_branches)
     # Specifically verify peripheral modules: entities, scene_encoder, action_head, critic.
     assert model.entities.entity_ffn_in.training_cached
-    assert model.scene_encoder.cold_pool_kv.training_cached
+    assert model.scene_encoder.fold_projection.training_cached
     assert model.action_head.scorer_in.training_cached
     assert model.action_head.scene_film.training_cached
     assert model.critic.entity_projection.training_cached
@@ -1062,19 +1044,6 @@ def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears_and_em
     clear_training_weights(model, release=False)
     assert all(not m.training_cached for m in frozen_linears)
     assert all(not m.training_cached for m in moe_branches)
-
-    # 2) EntityRecipeEncoder._cuda_embedding_weight returns FP32 master directly during grad or non-frozen no_grad,
-    #    and only returns BF16 buffer when frozen cache is active under no_grad.
-    enc = model.entities
-    assert enc._cuda_embedding_weight() is enc.embedding.weight
-    with torch.no_grad():
-        assert enc._cuda_embedding_weight() is enc.embedding.weight
-    enc.publish_compute_weights()
-    assert enc._cuda_embedding_weight() is enc.embedding.weight  # grad enabled -> direct FP32!
-    with torch.no_grad():
-        buf = enc._cuda_embedding_weight()
-        assert buf is enc._embedding_buf.tensor and buf.dtype == enc.compute_dtype
-    enc.clear_compute_weights(release=True)
 
 
 def test_v4_cuda_training_fail_fast_guards(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -32,26 +32,17 @@ _HAS_BRIDGE_TESTS = shutil.which("dotnet") is not None and STS2_DLL.is_file() an
 
 
 def _visible_section_counts(frame: Any, sec_by_id: dict[int, str], depth: int = 0) -> dict[str, int]:
-    sc = frame.scene(depth)
-    actor = sc.actor
+    actor = frame.scene(depth).actor
     row_to_sec: list[str] = []
     for sec_id, count in frame.sections_raw():
         row_to_sec.extend([sec_by_id[sec_id]] * count)
-    outputs = actor.outputs.tolist() if actor.outputs is not None else list(range(frame.row_count))
+    inputs = actor.inputs.tolist() if actor.inputs is not None else range(frame.row_count)
+    outputs = actor.outputs.tolist() if actor.outputs is not None else range(len(inputs))
     counts: dict[str, int] = {}
     for row in outputs:
-        name = row_to_sec[row]
+        name = row_to_sec[inputs[row]]
         counts[name] = counts.get(name, 0) + 1
     return counts
-
-
-def _cold_pool_slots(frame: Any, depth: int = 0) -> tuple[int, list[int]]:
-    sc = frame.scene(depth)
-    cold = sc.actor.cold_columns()
-    if cold is None:
-        return 0, []
-    piles = cold[0].tolist()
-    return len(piles) * 4, piles
 
 
 def test_live_mod_manifest_schema() -> None:
@@ -62,7 +53,7 @@ def test_live_mod_manifest_schema() -> None:
     assert "assembly" not in manifest
 
 
-def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_decisions() -> None:
+def test_frozen_public_bridge_fixture_layout_card_groups_operands_and_adjacent_decisions() -> None:
     """Ordinary CI cross-language test on frozen real public JSON (no private/critic columns)."""
     bundle = json.loads(FROZEN_FIXTURE.read_text(encoding="utf-8"))
     map_state = bundle["map_decision"]
@@ -102,8 +93,6 @@ def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_dec
     assert map_visible["player"] == 1
     assert map_visible["deck"] == 3
     assert map_visible["map_nodes"] == len(map_nodes)
-    map_cold_slots, _ = _cold_pool_slots(map_frame)
-    assert map_cold_slots == 0
 
     for idx, cand in enumerate(map_state["candidates"]):
         op_id, operands = map_frame.action_record(idx)
@@ -113,7 +102,7 @@ def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_dec
         assert roles[1] == ("row", 1, cand["coord"][1])
         assert roles[2] == ("col", 1, cand["coord"][0])
 
-    # 2. Combat decision: combat section emitted, deck/map hidden, draw_pile in 4 cold pool slots,
+    # 2. Combat decision: deck/map hidden, five draw cards grouped as Strike, Defend and Bash,
     #    intent uses 'intent' + damage/hits/total_damage, effects folded, strict action operands.
     assert combat_state["phase"] == "combat"
     assert combat_state["in_combat"] is True
@@ -131,11 +120,8 @@ def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_dec
     combat_visible = _visible_section_counts(combat_frame, sec_by_id)
     assert "deck" not in combat_visible
     assert "map_nodes" not in combat_visible
-    assert combat_visible == {"player": 1, "combat": 1, "relics": 1, "enemies": 1, "hand": 5}
+    assert combat_visible == {"player": 1, "combat": 1, "relics": 1, "enemies": 1, "hand": 5, "draw_pile": 3}
     assert combat_frame.scene(0).actor.fold_count > 0
-    combat_cold_slots, combat_cold_piles = _cold_pool_slots(combat_frame)
-    assert combat_cold_slots == 4
-    assert combat_cold_piles == [0]
 
     for idx, cand in enumerate(combat_state["candidates"]):
         op_id, operands = combat_frame.action_record(idx)
@@ -150,15 +136,12 @@ def test_frozen_public_bridge_fixture_layout_cold_pool_operands_and_adjacent_dec
             else:
                 assert roles == ["source"]
 
-    # 3. Adjacent combat decision after playing Defend: hand drops 5 -> 4, discard_pile joins cold pool (8 slots).
+    # 3. Playing Defend moves one hand card to a new discard group, separate from the draw pile.
     next_frame = ext.encode_public_frame(vocab._raw, json.dumps(next_combat_state))
     assert next_frame.in_combat == 1
     assert next_frame.has_critic is False
     next_visible = _visible_section_counts(next_frame, sec_by_id)
-    assert next_visible == {"player": 1, "combat": 1, "relics": 1, "enemies": 1, "hand": 4}
-    next_cold_slots, next_cold_piles = _cold_pool_slots(next_frame)
-    assert next_cold_slots == 8
-    assert next_cold_piles == [0, 1]
+    assert next_visible == {**combat_visible, "hand": 4, "discard_pile": 1}
     assert next_frame.operation_count == combat_frame.operation_count - 1
 
     # End-to-end real SamplingPolicy scoring on all three frames.
@@ -407,8 +390,8 @@ def test_sts2_bridge_headless_move_to_node_and_encode_public_frame() -> None:
         assert "combat" in visible
         assert "deck" not in visible
         assert "map_nodes" not in visible
-        cold_slots, _ = _cold_pool_slots(f1)
-        assert cold_slots == 4
+        sections = {sec_by_id[s]: n for s, n in f1.sections_raw()}
+        assert visible["draw_pile"] == sections["draw_pile"] > 0
 
 
 @pytest.mark.skipif(not _HAS_BRIDGE_TESTS, reason="Requires local dotnet + built Sts2Bridge.Tests.dll")

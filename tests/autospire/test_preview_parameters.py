@@ -93,7 +93,7 @@ def test_parameter_breakdown_matches_character_expert_model_weights() -> None:
     assert sum(expected.values()) > sum(active.values())
 
 
-def test_architecture_digest_and_preview_critic_aux_outputs() -> None:
+def test_architecture_digest_and_preview_win_logit() -> None:
     import json
 
     from autospire.representation.preview import render_model_preview
@@ -107,10 +107,7 @@ def test_architecture_digest_and_preview_critic_aux_outputs() -> None:
 
     doc = json.loads(render_model_preview(config, "test", training=True))
     outputs = [port["name"] for port in doc["modules"][0]["outputs"]]
-    assert "act1_boss_logit" in outputs
-    assert "act2_boss_logit" in outputs
-    assert "act3_boss1_logit" in outputs
-    assert "act3_boss2_logit" in outputs
+    assert outputs == ["action_scores", "win_logit"]
 
 
 def test_static_bucket_specs_propagate_to_layout() -> None:

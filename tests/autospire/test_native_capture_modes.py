@@ -192,12 +192,9 @@ def test_summary_evidence_does_not_require_a_materializable_slot() -> None:
     empty = materialize()
     assert empty.summary is None and empty.row["failure"] == "empty_trajectory"
     slot.failure = "budget"
-    budget_defeat = materialize()
-    assert budget_defeat.row["failure"] == budget_defeat.row["stop"] == "budget"
-    assert budget_defeat.summary == native_steps.EvaluationRun(
-        "run", ArchiveOutcome("defeat", "budget"),
-        NativeMilestones(slot.floors, slot.bosses), 3,
-    )
+    budget = materialize()
+    assert budget.row["failure"] == budget.row["stop"] == "budget"
+    assert budget.summary is None
     slot.failure = "timeout"
     failed = materialize()
     assert failed.summary is None and failed.row["failure"] == "timeout" and failed.row["stop"] == "interrupted"

@@ -203,7 +203,6 @@ def require_finite_tensors(
 @dataclass(frozen=True, slots=True)
 class PackedBatchForward:
     log_probs: torch.Tensor
-    critic_logits: torch.Tensor
     root_owners: torch.Tensor | None
     root_starts: tuple[int, ...]
 
@@ -212,17 +211,15 @@ def forward_packed_batch(
     model: RecipePolicy,
     batch: PreparedTrainingBatch,
     *,
-    critic_trunk_grad_scale: float = 1.0,
     include_owners: bool = False,
 ) -> PackedBatchForward:
-    """Run one packed forward pass through entity/scene encoders, action head, and critic."""
+    """Score the full legal action distribution without building a Critic graph."""
     device = model.device
     assert (
         batch.scene is not None
         and batch.plan is not None
         and batch.entities is not None
         and batch.actions is not None
-        and batch.critic is not None
         and batch.policy_scene_kinds is not None
     )
     uploaded = (
@@ -240,9 +237,9 @@ def forward_packed_batch(
         if uploaded is None:
             raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
     entities = model.entities.encode_prepared(batch.entities, uploaded)
-    encoded_entities, cold_tokens, _ = model.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
+    encoded_entities, _ = model.scene_encoder.encode_prepared(batch.scene, entities, uploaded)
     pack = model._gather_scene(
-        batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention,
+        batch.plan, encoded_entities, uploaded, batch.attention,
         pad=False, scene_slices=batch.scene_slices,
     )
     packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
@@ -270,17 +267,8 @@ def forward_packed_batch(
         if include_owners
         else None
     )
-    critic_inputs = model._bind_critic_inputs(
-        batch.critic,
-        scores.context,
-        trunk_grad_scale=critic_trunk_grad_scale,
-        pre_normalized=True,
-        uploaded=uploaded if batch.critic.transfer is None else None,
-    )
-    critic_logits = model._critic_from_prepared(critic_inputs)
     return PackedBatchForward(
         log_probs=scores.log_probs,
-        critic_logits=critic_logits,
         root_owners=owners,
         root_starts=batch.actions.root_starts,
     )

@@ -7,7 +7,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from itertools import accumulate, pairwise
+from itertools import accumulate
 
 import numpy as np
 import torch
@@ -18,8 +18,6 @@ from torch import nn
 from autospire.engine.native import load_native_extension
 from autospire.recipes import RecipeError
 from autospire.representation.scene_layout import (
-    COLD_POOL_SECTIONS,
-    COLD_POOL_SLOTS,
     LEAF_FOLD_KINDS,
     OWNER_BIND_ORDER,
     SceneEncoding,
@@ -28,11 +26,6 @@ from autospire.representation.scene_layout import (
 from autospire.torch_model.static_buckets import StaticSceneBucketSpec, default_scene_bucket
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, to_device
-from kernels.torch_scene_attention import (
-    can_use_varlen_attention,
-    packed_scene_readout_attention,
-    varlen_cross_attention,
-)
 
 from .frozen_weights import FrozenLinear
 from .layers import policy_linear, policy_norm, select_rows
@@ -68,16 +61,6 @@ def _compile_scene_edges(layout: SceneEncoding) -> _CompiledSceneEdges:
         tag_pos = None
         max_tag = -1
 
-    if layout.cold_groups:
-        pile_ids = np.fromiter((pile_id for pile_id, _ in layout.cold_groups), dtype=np.int32, count=len(layout.cold_groups))
-        group_lens = np.fromiter((len(members) for _, members in layout.cold_groups), dtype=np.int32, count=len(layout.cold_groups))
-        cold_members = np.concatenate([
-            np.asarray(members, dtype=np.int32)
-            for _, members in layout.cold_groups
-        ])
-    else:
-        cold_members = pile_ids = group_lens = None
-
     compiled = _CompiledSceneEdges(
         fold=fold,
         tag_rows=tag_rows,
@@ -85,9 +68,6 @@ def _compile_scene_edges(layout: SceneEncoding) -> _CompiledSceneEdges:
         tag_slots=tag_slots,
         tag_pos=tag_pos,
         max_tag=max_tag,
-        cold_members=cold_members,
-        cold_pile_ids=pile_ids,
-        cold_group_lens=group_lens,
     )
     object.__setattr__(layout, "_compiled_edges", compiled)
     return compiled
@@ -119,8 +99,6 @@ class PreparedScene:
     sizes: list[int]
     fold: tuple[int, int, int, int, int] | None
     owner: tuple[int, int, int, int, int] | None
-    cold: tuple[int, int, int | None, int, int, int, int, int] | None = None
-    cold_kv_starts: tuple[int, ...] = ()
 
 
 @lru_cache(maxsize=16)
@@ -140,39 +118,14 @@ def _scene_bucket(rows_or_spec: int | StaticSceneBucketSpec) -> PreparedScene:
     fold = (i, i + 1, i + 2, f, f + 1)
     i, f = stage(spec.owner_cap, 3, 1)
     owner = (i, i + 1, i + 2, f, spec.owner_tags)
-    cold_mem_col = len(lengths)
-    lengths.extend((
-        spec.cold_member_cap,
-        spec.cold_group_cap,
-        spec.cold_group_cap + 1,
-        spec.cold_group_cap,
-        spec.rows,
-    ))
-    hot_w_col = len(sizes)
-    sizes.append(spec.rows)
-    cold = (
-        cold_mem_col,
-        cold_mem_col + 1,
-        cold_mem_col + 2,
-        spec.cold_group_cap,
-        cold_mem_col + 3,
-        cold_mem_col + 4,
-        hot_w_col,
-        spec.cold_group_cap + 1,
-    )
-    return PreparedScene((0, spec.rows), None, lengths, None, sizes, fold, owner, cold)
+    return PreparedScene((0, spec.rows), None, lengths, None, sizes, fold, owner)
 
 
 class SceneEncoder(nn.Module):
     owner_tag_perm: torch.Tensor
 
-    def __init__(self, width: int, *, heads: int = 1) -> None:
+    def __init__(self, width: int) -> None:
         super().__init__()
-        if heads <= 0 or width % heads:
-            raise ValueError("SceneEncoder heads must be positive and divide width")
-        self._width = width
-        self._heads = heads
-        self._head_width = width // heads
         scale = width**-0.5
         self.relation_position = nn.Parameter(torch.randn(width) * scale)
         self.owner_tag_embedding = nn.Embedding(_OWNER_TAGS, width)
@@ -193,28 +146,6 @@ class SceneEncoder(nn.Module):
             self.owner_rel_scale.weight.zero_()
             self.owner_rel_bias.weight.zero_()
         self.output_norm = nn.RMSNorm(width, eps=1e-5)
-        self.cold_pool_slots = COLD_POOL_SLOTS
-        self.cold_pile_count = max(1, len(COLD_POOL_SECTIONS))
-        self.cold_pool_queries = nn.Parameter(
-            torch.randn(self.cold_pile_count, self.cold_pool_slots, width) * scale,
-        )
-        self.cold_pool_ctx = FrozenLinear(width, width, bias=False, cuda_only=True)
-        with torch.no_grad():
-            nn.init.zeros_(self.cold_pool_ctx.weight)
-        self.cold_pool_q = FrozenLinear(width, width, bias=False, cuda_only=True)
-        self.cold_pool_kv = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
-        self.cold_pool_out = FrozenLinear(width, width, bias=False, cuda_only=True)
-        self.cold_pool_norm = nn.RMSNorm(width, eps=1e-5)
-
-    @property
-    def projections(self) -> tuple[FrozenLinear, ...]:
-        return (
-            self.fold_projection,
-            self.cold_pool_ctx,
-            self.cold_pool_q,
-            self.cold_pool_kv,
-            self.cold_pool_out,
-        )
 
     def precompile(self, layout: SceneEncoding) -> None:
         """Pre-pack a scene's edge arrays on CPU worker threads before GPU batching."""
@@ -264,8 +195,6 @@ class SceneEncoder(nn.Module):
             bucket.fold_cap,
             bucket.owner_cap,
             bucket.owner_tags,
-            bucket.cold_group_cap,
-            bucket.cold_member_cap,
             encodings,
             out[0],
             out[1],
@@ -282,32 +211,9 @@ class SceneEncoder(nn.Module):
                 ext = load_native_extension()
                 packed = ext.pack_dynamic_scene(encodings)
                 if packed is not None:
-                    starts_l, indices, lengths, weights, sizes, fold_spec, owner_spec, cold_raw, cold_kv = packed
-                    lengths_list = list(lengths)
-                    cold_kv_tuple = tuple(cold_kv)
-                    if cold_raw is None:
-                        cold_spec = None
-                    else:
-                        if cold_kv_tuple:
-                            kv_col = len(lengths_list)
-                            kv_arr = np.asarray(cold_kv_tuple, dtype=indices.dtype)
-                            indices = np.concatenate((indices, kv_arr)) if indices is not None else kv_arr
-                            lengths_list.append(int(kv_arr.size))
-                        else:
-                            kv_col = None
-                        cold_spec = (
-                            cold_raw[0],
-                            cold_raw[1],
-                            kv_col,
-                            cold_raw[2],
-                            cold_raw[3],
-                            cold_raw[4],
-                            cold_raw[5],
-                            cold_raw[6],
-                        )
+                    starts, indices, lengths, weights, sizes, fold_spec, owner_spec = packed
                     return PreparedScene(
-                        tuple(starts_l), indices, lengths_list, weights, list(sizes),
-                        fold_spec, owner_spec, cold_spec, cold_kv_tuple,
+                        tuple(starts), indices, list(lengths), weights, list(sizes), fold_spec, owner_spec,
                     )
         starts_list = [0]
         total_rows = 0
@@ -319,10 +225,6 @@ class SceneEncoder(nn.Module):
         owner_v: list[tuple[NDArray[np.int32], int]] = []
         owner_s: list[tuple[NDArray[np.int32], int]] = []
         owner_p: list[NDArray[np.float32]] = []
-        cold_m: list[tuple[NDArray[np.int32], int]] = []
-        cold_p: list[tuple[NDArray[np.int32], int]] = []
-        cold_decs: list[tuple[NDArray[np.int32], int, int]] = []
-        cold_kv_list = [0]
         max_tag = -1
 
         for layout in layouts:
@@ -344,16 +246,9 @@ class SceneEncoder(nn.Module):
                 owner_p.append(edges.tag_pos)
                 if edges.max_tag > max_tag:
                     max_tag = edges.max_tag
-            if edges.cold_members is not None:
-                assert edges.cold_pile_ids is not None and edges.cold_group_lens is not None
-                cold_m.append((edges.cold_members, base))
-                cold_p.append((edges.cold_pile_ids, 0))
-                cold_decs.append((layout.hot_rows, base, int(edges.cold_pile_ids.size)))
-                for gl in edges.cold_group_lens.tolist():
-                    cold_kv_list.append(cold_kv_list[-1] + gl)
 
         starts = tuple(starts_list)
-        if not fold_s and not owner_r and not cold_m:
+        if not fold_s and not owner_r:
             return PreparedScene(starts, None, [], None, [], None, None)
 
         int_groups: list[list[tuple[NDArray[np.int32], int]]] = []
@@ -374,38 +269,6 @@ class SceneEncoder(nn.Module):
             pos_col = len(weight_specs)
             weight_specs.append(owner_p)
             owner_spec = (row_col, row_col + 1, row_col + 2, pos_col, max_tag + 1)
-
-        cold_spec = None
-        if cold_m:
-            num_cold_decs = len(cold_decs)
-            dec_slots = num_cold_decs + 1
-            sink = num_cold_decs
-            cold_dec_arr = np.concatenate([
-                np.full(n_groups, c_dec, dtype=np.int32)
-                for c_dec, (_, _, n_groups) in enumerate(cold_decs)
-            ])
-            hot_dec_arr = np.full(total_rows, sink, dtype=np.int32)
-            hot_w_arr = np.zeros(total_rows, dtype=np.float32)
-            for c_dec, (hot_rows, base, _) in enumerate(cold_decs):
-                if hot_rows.size > 0:
-                    idx = hot_rows + base
-                    hot_dec_arr[idx] = c_dec
-                    hot_w_arr[idx] = 1.0 / float(hot_rows.size)
-            mem_col = len(int_groups)
-            cold_kv_arr = np.asarray(cold_kv_list, dtype=np.int32)
-            int_groups.extend((cold_m, cold_p, [(cold_kv_arr, 0)], [(cold_dec_arr, 0)], [(hot_dec_arr, 0)]))
-            hot_w_col = len(weight_specs)
-            weight_specs.append([hot_w_arr])
-            cold_spec = (
-                mem_col,
-                mem_col + 1,
-                mem_col + 2,
-                len(cold_kv_list) - 1,
-                mem_col + 3,
-                mem_col + 4,
-                hot_w_col,
-                dec_slots,
-            )
 
         col_arrays = [
             np.concatenate([arr.astype(np.int64) + base for arr, base in group])
@@ -429,79 +292,15 @@ class SceneEncoder(nn.Module):
                     parts.extend(spec)
                     sizes.append(sum(arr.size for arr in spec))
             packed_weights = np.concatenate(parts)
-        return PreparedScene(
-            starts, indices, lengths, packed_weights, sizes, fold_spec, owner_spec,
-            cold_spec, tuple(cold_kv_list) if cold_spec is not None else (),
-        )
+        return PreparedScene(starts, indices, lengths, packed_weights, sizes, fold_spec, owner_spec)
 
-    def _pool_cold_piles(
-        self,
-        encoded_entities: torch.Tensor,
-        cold_spec: tuple[int, int, int | None, int, int, int, int, int],
-        int_t: Sequence[torch.Tensor],
-        flt_t: Sequence[torch.Tensor],
-        kv_starts_tuple: tuple[int, ...],
-    ) -> torch.Tensor:
-        i_mem, i_pile, i_starts, group_count, i_cold_dec, i_hot_dec, f_hot_w, dec_slots = cold_spec
-        dtype = encoded_entities.dtype
-        device = encoded_entities.device
-        if group_count == 0:
-            return encoded_entities.new_empty((0, self._width))
-        proj_dtype = dtype if encoded_entities.is_cuda else torch.float32
-        members = select_rows(encoded_entities, int_t[i_mem]).to(proj_dtype)
-        pile_ids = int_t[i_pile]
-        base_q = select_rows(self.cold_pool_queries, pile_ids).to(proj_dtype)  # [G, S_cold, W]
-        if use_scene_kernels(device) and encoded_entities.dtype in (torch.float32, torch.bfloat16):
-            from kernels import _triton_actor
-
-            hot_summary = _triton_actor.weighted_scatter_add(
-                encoded_entities, int_t[i_hot_dec], flt_t[f_hot_w], dec_slots,
-            )
-        else:
-            hot_summary = torch.zeros((dec_slots, self._width), dtype=torch.float32, device=device)
-            hot_summary.index_add_(0, int_t[i_hot_dec], encoded_entities.float() * flt_t[f_hot_w][:, None])
-        ctx_delta = policy_linear(self.cold_pool_ctx, hot_summary.to(proj_dtype))
-        group_ctx = select_rows(ctx_delta, int_t[i_cold_dec])
-        q_in = base_q + group_ctx[:, None, :]
-        q_flat = q_in.reshape(-1, self._width)
-        q = policy_linear(self.cold_pool_q, q_flat).reshape(-1, self._heads, self._head_width)
-        k_flat, v_flat = policy_linear(self.cold_pool_kv, members).chunk(2, dim=-1)
-        k = k_flat.reshape(-1, self._heads, self._head_width)
-        v = v_flat.reshape(-1, self._heads, self._head_width)
-        if i_starts is not None and encoded_entities.is_cuda and can_use_varlen_attention(device, q.dtype, self._head_width):
-            kv_starts_t = int_t[i_starts]
-            cu_q = torch.arange(
-                0, (group_count + 1) * self.cold_pool_slots, self.cold_pool_slots,
-                dtype=torch.int32, device=device,
-            )
-            max_kv = (
-                max((b - a for a, b in pairwise(kv_starts_tuple)), default=k.shape[0])
-                if kv_starts_tuple else k.shape[0]
-            )
-            pooled = varlen_cross_attention(
-                q, k, v, cu_q, kv_starts_t.to(torch.int32), self.cold_pool_slots, max_kv,
-            )
-        else:
-            q_starts = tuple(range(0, (group_count + 1) * self.cold_pool_slots, self.cold_pool_slots))
-            starts_tuple = (
-                kv_starts_tuple
-                if kv_starts_tuple
-                else (tuple(int(x) for x in int_t[i_starts].tolist()) if i_starts is not None else ())
-            )
-            attend = packed_scene_readout_attention(starts_tuple, q_starts, device=device)
-            if not encoded_entities.is_cuda:
-                q, k, v = q.float(), k.float(), v.float()
-            pooled = attend(q, k, v)
-        projected = policy_linear(self.cold_pool_out, pooled.reshape(-1, self._width).to(proj_dtype))
-        return policy_norm(self.cold_pool_norm, q_in.reshape(-1, self._width) + projected, out_dtype=dtype)
-
-    def encode_scene_prepared(
+    def encode_prepared(
         self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
-        *, include_cold: bool = True, static_pad_sentinel: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, ...]]:
+        *, static_pad_sentinel: bool = False,
+    ) -> tuple[torch.Tensor, tuple[int, ...]]:
         starts = prepared.starts
         if len(starts) == 1:
-            return entities, entities.new_empty((0, entities.shape[-1])), starts
+            return entities, starts
         if starts[-1] != len(entities):
             raise ValueError("Packed entity rows must match the scene encoding row counts")
         total_rows, width = entities.shape
@@ -514,7 +313,7 @@ class SceneEncoder(nn.Module):
         if prepared.weights is not None:
             weights = columns[prepared.weights] if columns else to_device(prepared.weights, device, dtype=torch.float32)
             flt_t = weights.split(prepared.sizes)
-        fold_spec, owner_spec, cold_spec = prepared.fold, prepared.owner, prepared.cold
+        fold_spec, owner_spec = prepared.fold, prepared.owner
 
         dtype = entities.dtype
         projection_dtype = dtype if entities.is_cuda else torch.float32
@@ -582,15 +381,4 @@ class SceneEncoder(nn.Module):
                     owner_msg = owner_msg * (row_idx != total_rows - 1).to(owner_msg.dtype)[:, None]
                 cur = cur.index_add(0, row_idx, owner_msg)
 
-        encoded_entities = policy_norm(self.output_norm, cur, out_dtype=dtype)
-        if include_cold and cold_spec is not None:
-            cold_tokens = self._pool_cold_piles(encoded_entities, cold_spec, int_t, flt_t, prepared.cold_kv_starts)
-        else:
-            cold_tokens = encoded_entities.new_empty((0, width))
-        return encoded_entities, cold_tokens, starts
-
-    def encode_prepared(
-        self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
-    ) -> tuple[torch.Tensor, tuple[int, ...]]:
-        encoded_entities, _, starts = self.encode_scene_prepared(prepared, entities, columns, include_cold=False)
-        return encoded_entities, starts
+        return policy_norm(self.output_norm, cur, out_dtype=dtype), starts

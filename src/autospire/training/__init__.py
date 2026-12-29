@@ -8,6 +8,8 @@ DASHBOARD_EVENT_TYPES = (
     "rloo_round_committed",
     "rloo_evaluation",
     "rloo_evaluation_restored",
+    "rloo_evaluation_summary",
+    "rloo_curriculum",
     "rloo_checkpoint_synced",
     "rloo_completed",
     "bootstrap_started",

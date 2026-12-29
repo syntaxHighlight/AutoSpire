@@ -115,21 +115,11 @@ def test_triton_actor_helpers_cpu_contracts(
 
         return _Stub()
 
-    monkeypatch.setattr(actor, "_weighted_scatter_add_fwd", _make_stub("wsa"))
     monkeypatch.setattr(actor, "_owner_scatter_add_inplace", _make_stub("owner"))
     monkeypatch.setattr(actor, "_root_pairs", _make_stub("root_pairs"))
 
     with torch.no_grad():
         # 0-row fast paths skip kernel launches
-        out_empty = actor.weighted_scatter_add(
-            torch.empty((0, 32), dtype=torch.bfloat16),
-            torch.empty((0,), dtype=torch.int32),
-            torch.empty((0,), dtype=torch.float32),
-            5,
-        )
-        assert out_empty.shape == (5, 32) and out_empty.dtype == torch.float32
-        assert not launches
-
         out = torch.zeros((4, 32), dtype=torch.float32)
         actor.owner_scatter_add_inplace(
             out,
@@ -181,30 +171,6 @@ def test_triton_actor_helpers_cpu_contracts(
         assert launches[-1][0] == "root_pairs"
 
 
-@_CUDA
-def test_cuda_weighted_scatter_add_autograd_and_zero_skip() -> None:
-    from kernels._triton_actor import weighted_scatter_add
-
-    torch.manual_seed(202)
-    src = torch.randn((40, 67), device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    dst = torch.randint(0, 6, (40,), device="cuda", dtype=torch.int32)
-    weights = torch.rand((40,), device="cuda", dtype=torch.float32)
-    weights[::2] = 0.0
-    dst[::2] = 5  # sink row
-    weights = weights.detach().requires_grad_(True)
-
-    actual = weighted_scatter_add(src, dst, weights, 6)
-    ref = torch.zeros((6, 67), device="cuda", dtype=torch.float32)
-    ref = ref.index_add(0, dst.long(), src.float() * weights[:, None])
-    torch.testing.assert_close(actual, ref, atol=1e-4, rtol=1e-4)
-
-    grad = torch.randn_like(actual)
-    dsrc_a, dw_a = torch.autograd.grad(actual, (src, weights), grad)
-    dsrc_r, dw_r = torch.autograd.grad(ref, (src, weights), grad)
-    torch.testing.assert_close(dsrc_a, dsrc_r, atol=1e-2, rtol=1e-2)
-    torch.testing.assert_close(dw_a, dw_r, atol=1e-4, rtol=1e-4)
-
-
 # ---------------------------------------------------------------------------
 # 3. Shared Conditioned ActionHead: FiLM identity, frozen refresh, static parity
 # ---------------------------------------------------------------------------
@@ -237,6 +203,10 @@ def test_shared_action_head_frozen_refresh_and_cold_start_identity() -> None:
         head.cross_attn.out,
         head.cross_attn.ffn_in,
         head.cross_attn.ffn_out,
+        head.group_attn.qkv,
+        head.group_attn.out,
+        head.group_attn.ffn_in,
+        head.group_attn.ffn_out,
     )
     assert all(layer.frozen and layer.frozen_weight is not None for layer in layers)
     ptrs_before = tuple(layer.frozen_weight.data_ptr() for layer in layers if layer.frozen_weight is not None)
@@ -271,6 +241,8 @@ def test_shared_action_head_static_matches_dynamic_and_handles_negative_tail_sen
         head.scene_film.weight.normal_(0.0, 0.1)
         head.cross_attn.out.weight.normal_(0.0, 0.1)
         head.cross_attn.ffn_out.weight.normal_(0.0, 0.1)
+        head.group_attn.out.weight.normal_(0.0, 0.1)
+        head.group_scorer_out_w.normal_(0.0, 0.2)
         head.action_norm.weight.uniform_(0.5, 1.5)
         head.cross_attn.norm.weight.uniform_(0.5, 1.5)
         head.cross_attn.ffn_norm.weight.uniform_(0.5, 1.5)
@@ -288,20 +260,23 @@ def test_shared_action_head_static_matches_dynamic_and_handles_negative_tail_sen
     assert list(kinds_np[15:]) == [-1, -1, -1]
 
     starts = torch.from_numpy(starts_np)
+    groups = torch.tensor([0, 1, 0, 2, 2, 3, 3, 4, 5, 5, 6, 7, 8, 9, 10, -1, -1, -1], dtype=torch.int32)
+    group_starts = torch.tensor([0, 2, 5, 6, 11, 11], dtype=torch.int32)
     action_scene_kinds = torch.from_numpy(kinds_np)
     inputs = torch.randn((18, 2 * width), dtype=torch.float32)
 
     with torch.no_grad():
         actual = head.score_static(
             inputs, starts, action_scene_kinds, max_choices=8, compute_dtype=torch.float32,
+            action_groups=groups, group_starts=group_starts,
         )
         # Dynamic reference on active prefix only.
         active_starts = starts[:5]
         active_kinds = action_scene_kinds[:15]
-        ref = head.score_raw(
+        ref = head.score(
             inputs[:15, :width],
             inputs[:15, width:],
-            root_starts=active_starts,
+            root_starts=active_starts.tolist(), action_groups=groups[:15], group_starts=group_starts[:5].tolist(),
             action_scene_kinds=active_kinds,
             compute_dtype=torch.float32,
         )
@@ -319,6 +294,8 @@ def test_cuda_shared_action_head_static_matches_dynamic(softcap: float | None) -
     head.scene_film.weight.normal_(0.0, 0.1)
     head.cross_attn.out.weight.normal_(0.0, 0.1)
     head.cross_attn.ffn_out.weight.normal_(0.0, 0.1)
+    head.group_attn.out.weight.normal_(0.0, 0.1)
+    head.group_scorer_out_w.normal_(0.0, 0.2)
     head.action_norm.weight.uniform_(0.5, 1.5)
     head.cross_attn.norm.weight.uniform_(0.5, 1.5)
     head.cross_attn.ffn_norm.weight.uniform_(0.5, 1.5)
@@ -333,16 +310,22 @@ def test_cuda_shared_action_head_static_matches_dynamic(softcap: float | None) -
     fill_static_action_scene_kinds(starts_np, scene_per_dec, kinds_np)
 
     starts = torch.from_numpy(starts_np).cuda()
+    groups = torch.tensor([
+        *(2 * i + j % 2 for i, n in enumerate(np.diff(starts_np[:6])) for j in range(n)), -1, -1, -1, -1,
+    ], dtype=torch.int32, device="cuda")
+    group_starts = torch.tensor([0, 2, 4, 6, 8, 10, 10], dtype=torch.int32, device="cuda")
     kinds = torch.from_numpy(kinds_np).cuda()
     inputs = torch.randn((56, 2 * width), device="cuda", dtype=torch.bfloat16)
 
     actual = head.score_static(
         inputs, starts, kinds, max_choices=16, compute_dtype=torch.bfloat16,
+        action_groups=groups, group_starts=group_starts,
     )
-    ref = head.score_raw(
+    ref = head.score(
         inputs[:52, :width],
         inputs[:52, width:],
-        root_starts=starts[:6],
+        root_starts=starts_np[:6].tolist(), action_groups=groups[:52], group_starts=(0, 2, 4, 6, 8, 10),
+        cu_seqlens=starts[:6], cu_groups=group_starts[:6],
         action_scene_kinds=kinds[:52],
         compute_dtype=torch.bfloat16,
     )
@@ -362,7 +345,7 @@ def test_cuda_shared_action_head_static_matches_dynamic(softcap: float | None) -
 def test_scene_encoder_static_pad_sentinel_and_nograd_immutability(device: torch.device) -> None:
     torch.manual_seed(505)
     width = 32
-    encoder = SceneEncoder(width, heads=2).to(device)
+    encoder = SceneEncoder(width).to(device)
     with torch.no_grad():
         encoder.fold_kind_scale.weight.normal_(0.0, 0.2)
         encoder.fold_kind_bias.weight.normal_(0.0, 0.2)
@@ -398,14 +381,14 @@ def test_scene_encoder_static_pad_sentinel_and_nograd_immutability(device: torch
     prep_padded = encoder.prepare([padded_layout])
 
     # 1. With grad enabled on real layout (reference)
-    ref_out, _, _ = encoder.encode_scene_prepared(prep_real, real_entities)
+    ref_out, _ = encoder.encode_prepared(prep_real, real_entities)
 
     # 2. Under no_grad with static_pad_sentinel=True:
     #    - Real rows 0..4 MUST match ref_out!
     #    - Sentinel row 5 MUST stay untouched (zero -> RMSNorm(0) = 0)!
     #    - Caller's FP32 padded_entities MUST NOT be mutated!
     with torch.no_grad():
-        sent_out, _, _ = encoder.encode_scene_prepared(
+        sent_out, _ = encoder.encode_prepared(
             prep_padded, padded_entities, static_pad_sentinel=True,
         )
     torch.testing.assert_close(sent_out[:5], ref_out, atol=1e-5, rtol=1e-5)
@@ -413,7 +396,7 @@ def test_scene_encoder_static_pad_sentinel_and_nograd_immutability(device: torch
     assert torch.equal(padded_entities, padded_snapshot)
 
     # 3. Under static_pad_sentinel=False (dynamic Learner path), row 5 IS a real row and MUST be updated!
-    dyn_out, _, _ = encoder.encode_scene_prepared(
+    dyn_out, _ = encoder.encode_prepared(
         prep_padded, padded_entities, static_pad_sentinel=False,
     )
     torch.testing.assert_close(dyn_out[:5], ref_out, atol=1e-5, rtol=1e-5)
@@ -479,6 +462,7 @@ def test_prepare_native_batch_span_precheck_and_rust_scene_index_handoff(monkeyp
         total_terms = 10
         total_rows = 10
         scene_span = first_bucket.backbone_cap - 1
+        max_scene_len = 32
         characters = ["silent", "ironclad", "ironclad", "silent"]
         scene_kinds = [2, 3, 0, 0]
 
@@ -486,7 +470,7 @@ def test_prepare_native_batch_span_precheck_and_rust_scene_index_handoff(monkeyp
             self,
             batch: int,
             _entity_offset: int,
-            _scene_shape: Any,
+            scene_shape: tuple[int, int, int, int],
             _action_caps: Any,
             char_index: Any,
             _greedy: bool,
@@ -497,10 +481,18 @@ def test_prepare_native_batch_span_precheck_and_rust_scene_index_handoff(monkeyp
             attempted_buckets.append(batch)
             received_char_index.append(char_index)
             received_scene_index.append(scene_index)
-            # Fill action starts (views[backbone_end + 2]) for 4 active items (10 total actions)
+            rows, folds, owners, _ = scene_shape
+            assert rows == second_bucket.scene_rows
+            assert views[3].size == 3 * folds + 3 * owners
+            assert views[4].size == 2 * folds + owners
+            # Fill action starts (views[backbone_end + 2]) and scene kinds (views[backbone_end + 4]).
             act_starts = views[backbone_end + 2]
             act_starts[:5] = [0, 2, 5, 7, 10]
             act_starts[5:] = 10
+            act_kinds = views[backbone_end + 4]
+            act_kinds.fill(-1)
+            for idx, kind in enumerate(self.scene_kinds):
+                act_kinds[int(act_starts[idx]):int(act_starts[idx + 1])] = kind
             return True
 
     plan = graphs.prepare_native_batch(_FakeBatchObj())
@@ -511,11 +503,18 @@ def test_prepare_native_batch_span_precheck_and_rust_scene_index_handoff(monkeyp
     # V4 passes fixed-list/dict char_index and 4-element scene_index directly to Rust (zero Python re-sort!).
     assert received_scene_index == [[0, 1, 2, 3]]
     assert received_char_index[0] is not None
-    # Verify fill_static_action_scene_kinds populated active actions and filled inactive tail with -1.
+    # Verify Rust pack_static_into populated active action scene kinds and filled inactive tail with -1.
     action_scene_kinds = plan.host.views[plan.backbone_end + 4]
     assert list(action_scene_kinds[:10]) == [2, 2, 3, 3, 3, 0, 0, 0, 0, 0]
     assert np.all(action_scene_kinds[10:] == -1)
     graphs.release(plan)
+
+    # Scenes longer than 256 tokens must bail before allocating larger bucket slabs.
+    oversized = _FakeBatchObj()
+    oversized.max_scene_len = 257
+    allocated_before = set(graphs._hosts)
+    assert graphs.prepare_native_batch(oversized) is None
+    assert set(graphs._hosts) == allocated_before
 
 
 # ---------------------------------------------------------------------------

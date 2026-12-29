@@ -39,22 +39,31 @@ def _model_lines(event: JSONObject) -> tuple[Text, ...]:
     model = json_object(event["model_configuration"], "Model configuration")
     parameters = cast(int, event["parameter_count"])
     active = cast(int | None, event.get("active_parameter_count"))
-    layers = json_object(model["critic"], "Critic configuration")["layers"]
     param_summary = f"{parameters:,} 参数" if active is None else f"{parameters:,} 参数（激活 {active:,}）"
     scene_line = f"场景编码 · 宽度 {model['width']} · {model['heads']} 个头 · {model['sceneLayers']}"
-    if (raw_experts := model.get("characterExperts")) is not None:
-        experts = json_object(raw_experts, "Character experts configuration")
-        chars = experts["characters"]
-        char_count = len(chars) if isinstance(chars, list) else 0
-        scene_line += (
-            f" · 角色专家 {experts['layers']} ({experts['sharedWidth']}+{experts['expertWidth']}×{char_count})"
-        )
-    return (
+    routes = []
+    if (raw_characters := model.get("characterExperts")) is not None:
+        chars = json_object(raw_characters, "Character experts configuration")
+        count = len(cast(list[JSONValue], chars["characters"]))
+        routes.append(f"角色专家 {chars['layers']} ({chars['sharedWidth']}+{chars['expertWidth']}×{count})")
+    if (raw_scenes := model.get("sceneExperts")) is not None:
+        scenes = json_object(raw_scenes, "Scene experts configuration")
+        count = len(cast(list[JSONValue], scenes["scenes"]))
+        shared = f"{scenes['sharedWidth']}+" if "sharedWidth" in scenes else ""
+        routes.append(f"场景专家 {scenes['layers']} ({shared}{scenes['expertWidth']}×{count})")
+    head_line = "分层动作头 · 类别概率 × 类内条件概率"
+    if event["type"] == "rloo_started":
+        layers = json_object(model["critic"], "Critic configuration")["layers"]
+        head_line += f" · 胜率 Critic · {layers} 层"
+    lines = [
         _line(f"模型 · {param_summary} · {model['precision']}", "bold"),
         _line(scene_line),
-        _line(f"Critic · {layers} 层"),
-        _line(f"实验目录 {event['experiment_dir']}", "dim"),
-    )
+        _line(head_line),
+    ]
+    if routes:
+        lines.append(_line(" · ".join(routes)))
+    lines.append(_line(f"实验目录 {event['experiment_dir']}", "dim"))
+    return tuple(lines)
 
 
 def _opening(character: str | None, ascension: JSONValue, *, short: bool = False) -> str:
@@ -63,6 +72,16 @@ def _opening(character: str | None, ascension: JSONValue, *, short: bool = False
     name = character_label(character)
     level = _metric(ascension, "d")
     return f"{name} A{level}" if short else f"{name} · 进阶 {level}"
+
+
+def _promotion_status(row: JSONObject) -> str:
+    if row["promoted"]:
+        return f"升至 A{row['next_ascension']}"
+    if row["passed"]:
+        return f"连续达标 {row['consecutive_passes']} 次"
+    if "max_ascension" in cast(list[str], row["reasons"]):
+        return "已达上限"
+    return "未达标"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,24 +93,33 @@ class _Outcome:
     wins: str
     boss: str
     valid: str
+    curriculum: JSONObject | None = None
 
     @classmethod
     def from_metrics(
         cls, metrics: JSONObject, opening: str, *, valid_key: str = "valid_runs", total_key: str = "planned_runs",
+        curriculum: bool = False,
     ) -> Self:
         valid = cast(int | None, metrics.get(valid_key))
         wins = cast(int | None, metrics.get("wins"))
+        rate = wins / valid if wins is not None and valid else None
         return cls(
             opening,
             _metric(metrics.get("mean_floors_reached"), ".1f"),
             _metric(metrics.get("max_floors_reached"), "d"),
-            _metric(wins / valid if wins is not None and valid else None, ".1%"),
+            _metric(metrics["win_rate"] if curriculum else rate, ".1%"),
             f"{_metric(wins, 'd')}/{_metric(valid, 'd')}",
             _metric(metrics.get("act1_boss_wins"), "d"),
             f"{_metric(valid, 'd')}/{_metric(metrics.get(total_key), 'd')}",
+            metrics if curriculum else None,
         )
 
     def compact(self) -> Group:
+        if self.curriculum is not None:
+            return Group(
+                _line(f"{self.opening} · {_promotion_status(self.curriculum)}"),
+                _line(f"胜率 {self.win_rate} {self.wins} 有效 {self.valid}"),
+            )
         floors = (
             f"平均 {self.mean} 最高 {self.maximum} 首幕首领 {self.boss}"
             if self.opening == "整体" else f"{self.opening} 均 {self.mean} 高 {self.maximum} 首领 {self.boss}"
@@ -105,6 +133,17 @@ class _Outcome:
 def _outcomes_table(rows: tuple[_Outcome, ...]) -> Table:
     table = Table(box=None, expand=True, padding=(0, 1), pad_edge=False, header_style="dim")
     table.add_column("角色 / 进阶", ratio=1, no_wrap=True)
+    if rows[0].curriculum is not None:
+        for label in ("胜率", "有效/计划", "训练 EV", "训练 BSS", "升阶"):
+            table.add_column(label, justify="right", no_wrap=True)
+        for row in rows:
+            gate = row.curriculum
+            assert gate is not None
+            table.add_row(
+                _line(row.opening), row.win_rate, row.valid, _metric(gate["critic_ev"]),
+                _metric(gate["critic_bss"]), _promotion_status(gate),
+            )
+        return table
     for label in ("平均楼层", "最高楼层", "胜率", "胜局/有效", "首幕首领", "有效/计划"):
         table.add_column(label, justify="right", no_wrap=True)
     for row in rows:
@@ -124,8 +163,8 @@ class _Dashboard:
     training_title: Text
     training: tuple[_Outcome, ...]
     evaluation_title: Text
+    evaluation_score: str
     evaluations: tuple[_Outcome, ...]
-    promotions: tuple[Text, ...]
     details: Table | None
     title: str = "整局训练 · 战斗 GAE · 局外 RLOO"
 
@@ -144,27 +183,30 @@ class _Dashboard:
             if len(self.evaluations) > limit:
                 title = _line(f"{title.plain} · 最近 {limit} 组", "bold cyan")
             panels.append(title)
+            if self.evaluation_score and room > 2 * len(self.evaluations):
+                panels.append(_line(self.evaluation_score, "bold cyan"))
+                room -= 1
             for evaluation in self.evaluations[-limit:]:
                 panels.append(evaluation.compact())
                 room -= 2
-            context = [*self.promotions[-1:], self.model[0]]
-            panels.extend(context[:max(0, room)])
+            if room > 0:
+                panels.append(self.model[0])
         else:
-            # Evaluation rows take priority when the curriculum mixes several ascensions per role.
             evaluation_height = 2 + len(self.evaluations) if self.evaluations else 1
-            promotions = self.promotions[:max(0, room - evaluation_height - 3)]
-            training_limit = room - evaluation_height - len(promotions) - 2
+            training_limit = room - evaluation_height - 2
             if len(self.training) > training_limit:
                 training_limit = max(1, training_limit - 1)
             visible = self.training[:training_limit]
             panels = [self.training_title]
             if visible:
                 panels.append(_outcomes_table(visible))
-            panels.append(self.evaluation_title)
+            title = self.evaluation_title
+            if self.evaluation_score:
+                title = _line(f"{title.plain} · {self.evaluation_score}", "bold cyan")
+            panels.append(title)
             if self.evaluations:
                 panels.append(_outcomes_table(self.evaluations))
-            panels.extend(promotions)
-            room -= (2 + len(visible) if visible else 1) + evaluation_height + len(promotions)
+            room -= (2 + len(visible) if visible else 1) + evaluation_height
             if len(visible) < len(self.training) and room > 0:
                 panels.append(_line(f"另有 {len(self.training) - len(visible)} 个训练分组", "dim"))
                 room -= 1
@@ -228,8 +270,9 @@ class TrainingConsole:
         self._training: tuple[_Outcome, ...] = ()
         self._round_details: Table | None = None
         self._evaluation_round: int | None = None
+        self._curriculum_panel = False
         self._evaluations: dict[str | None, _Outcome] = {}
-        self._promotions: dict[str, Text] = {}
+        self._evaluation_score = ""
 
     def __enter__(self) -> Self:
         return self
@@ -265,20 +308,28 @@ class TrainingConsole:
     def _dashboard(self) -> _Dashboard:
         assert self._model and self._progress is not None
         progress = (self._progress, *dict.fromkeys(phase for phase, _ in self._phases.values()))
+        panel_name = "课程评估" if self._curriculum_panel else "评估成绩"
         evaluation_title = (
-            _line("评估成绩 · 暂无结果", "dim") if self._evaluation_round is None
-            else _line(f"评估成绩 · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
+            _line(f"{panel_name} · 暂无结果", "dim") if self._evaluation_round is None
+            else _line(f"{panel_name} · 第 {self._evaluation_round}/{self._rounds} 轮", "bold cyan")
         )
         title = (
-            "离线软标签预热 · 策略 KL 散度 · 四头 Critic 软交叉熵"
+            "离线软标签预热 · 策略 KL 散度"
             if self._mode == "bootstrap"
             else "整局训练 · 战斗 GAE · 局外 RLOO"
         )
         return _Dashboard(
             progress, len(self._phases) + 1, self._model, self._plan, self._status,
-            self._training_title, self._training, evaluation_title, tuple(self._evaluations.values()),
-            tuple(self._promotions.values()), self._round_details, title=title,
+            self._training_title, self._training, evaluation_title, self._evaluation_score, tuple(self._evaluations.values()),
+            self._round_details, title=title,
         )
+
+    def _select_evaluation_round(self, round_index: int, curriculum: bool) -> None:
+        if round_index != self._evaluation_round or curriculum != self._curriculum_panel:
+            self._curriculum_panel = curriculum
+            self._evaluation_round = round_index
+            self._evaluations.clear()
+            self._evaluation_score = ""
 
     def _round_label(self, event: JSONObject) -> str:
         return f"第 {event['round']}/{self._rounds} 轮"
@@ -309,11 +360,17 @@ class TrainingConsole:
                 "优势 RMS", f"战斗 {_metric(phases['combat']['advantage_rms'])}",
                 f"局外 {_metric(phases['between_combat']['advantage_rms'])}",
             )
-        critic = summary.get("critic_value_loss")
         details.add_row(
             "损失", f"策略 {_metric(summary.get('policy_loss'))}",
-            f"Critic {_metric(critic)}" if critic is not None else "",
+            f"胜率 BCE {_metric(summary.get('critic_value_loss'))}",
+            f"Brier {_metric(summary.get('critic_brier_score'))}",
         )
+        if "actor_steps_performed" in summary:
+            details.add_row(
+                "更新步", f"Actor {_metric(summary['actor_steps_performed'], 'd')}",
+                f"优化器 {_metric(summary['optimizer_steps_performed'], 'd')}",
+                "KL 早停" if summary["kl_early_stop"] else "",
+            )
         c_ent = summary.get("combat_entropy")
         b_ent = summary.get("between_combat_entropy")
         if c_ent is not None or b_ent is not None:
@@ -372,19 +429,12 @@ class TrainingConsole:
             f"战斗 {_metric(_val('bootstrap_combat_policy_kl'), '.4f')}",
             f"局外 {_metric(_val('bootstrap_between_combat_policy_kl'), '.4f')}",
         )
-        details.add_row(
-            "Critic",
-            f"软交叉熵 {_metric(_val('bootstrap_critic_bce'), '.4f')}",
-            f"更新步 {_metric(event.get('optimizer_updates'), 'd')}",
-            "",
-        )
-        for label, key in (("Actor", "actor"), ("Critic", "critic")):
-            if summary.get(f"{key}_gradient_norm") is not None:
-                details.add_row(
-                    label, f"范数 {_metric(summary.get(f'{key}_gradient_norm'))}",
-                    f"裁剪系数 {_metric(summary.get(f'{key}_gradient_clip_scale'))}",
-                    "",
-                )
+        details.add_row("更新步", _metric(event.get("optimizer_updates"), "d"))
+        if summary.get("actor_gradient_norm") is not None:
+            details.add_row(
+                "Actor", f"范数 {_metric(summary.get('actor_gradient_norm'))}",
+                f"裁剪系数 {_metric(summary.get('actor_gradient_clip_scale'))}",
+            )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
             "性能",
@@ -410,6 +460,7 @@ class TrainingConsole:
             case "rloo_started":
                 self._rounds = cast(int, event["rounds"])
                 self._mode = cast(str | None, event.get("mode"))
+                self._curriculum_panel = event.get("curriculum") is not None
                 self._model = _model_lines(event)
                 self._plan = _line(f"每轮 {event['groups_per_round']} 组 × {event['group_size']} 局"
                                    f" · 并发 {event['rollout_concurrency']}", "dim")
@@ -457,17 +508,15 @@ class TrainingConsole:
                 progress.update(self._overall, completed=cast(int, event["round"]))
                 self._round_result(event)
             case "rloo_evaluation_started":
-                label = f"评估 · {self._round_label(event)}"
+                kind = "课程评估" if event.get("panel") == "curriculum" else "评估"
+                label = f"{kind} · {self._round_label(event)}"
                 if (character := event.get("character")) is not None:
                     opening = _opening(cast(str, character), event.get("target_ascension"), short=True)
-                    label = f"评估 {opening} · {event['round']}/{self._rounds}"
+                    label = f"{kind} {opening} · {event['round']}/{self._rounds}"
                 self._start_phase(evaluation, label, total=cast(int, event["attempts"]))
             case "rloo_evaluation" | "rloo_evaluation_restored":
                 self._end_phase(evaluation)
-                if round_index != self._evaluation_round:
-                    self._evaluation_round = round_index
-                    self._evaluations.clear()
-                    self._promotions.clear()
+                self._select_evaluation_round(round_index, event.get("panel") == "curriculum")
                 evaluation_character = cast(str | None, event.get("character"))
                 ascension = event.get("ascension")
                 if ascension is None:
@@ -476,11 +525,20 @@ class TrainingConsole:
                     event, _opening(evaluation_character, ascension, short=True), valid_key="verified_terminal_runs",
                     total_key="attempts",
                 )
-            case "rloo_curriculum_promoted":
-                promoted = cast(str, event["character"])
-                self._promotions[promoted] = _line(
-                    f"晋级 · {_opening(promoted, event['ascension'])}", "bold green",
-                )
+            case "rloo_evaluation_summary":
+                self._select_evaluation_round(round_index, event.get("panel") == "curriculum")
+                method = "贪心" if event["greedy"] else "采样"
+                name = f"课程{method}胜率（角色等权）" if self._curriculum_panel else f"角色等权{method}胜率"
+                self._evaluation_score = f"{name} {_metric(event['mean_win_rate'], '.1%')}"
+            case "rloo_curriculum":
+                self._select_evaluation_round(round_index, True)
+                self._evaluations.clear()
+                for row in cast(list[JSONObject], event["characters"]):
+                    character = cast(str, row["character"])
+                    self._evaluations[character] = _Outcome.from_metrics(
+                        row, _opening(character, row["ascension"], short=True),
+                        valid_key="verified_terminal_runs", total_key="attempts", curriculum=True,
+                    )
             case "rloo_stopping":
                 self._clear_phases()
                 self._status = _line("正在停止 · 等待清理", "yellow")

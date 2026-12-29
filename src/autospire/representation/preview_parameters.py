@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 
 from autospire.config import ModelConfig
+
+if TYPE_CHECKING:
+    from autospire.torch_model.sampling_policy import SamplingPolicy
 
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding", ("entities.",)),
@@ -58,17 +62,6 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "scene_encoder.owner_pos_weight",
         ),
     ),
-    (
-        "scene_encoding.cold_pool",
-        (
-            "scene_encoder.cold_pool_queries",
-            "scene_encoder.cold_pool_ctx.",
-            "scene_encoder.cold_pool_q.",
-            "scene_encoder.cold_pool_kv.",
-            "scene_encoder.cold_pool_out.",
-            "scene_encoder.cold_pool_norm.",
-        ),
-    ),
     ("scene_encoding.output_norm", ("scene_encoder.output_norm.",)),
 )
 
@@ -95,12 +88,20 @@ class PreviewModelSummary:
     subcounts: dict[str, int]
     active_counts: dict[str, int]
     actor_block_ffn_widths: dict[str, int]
+    actor_dense_layers: str
     critic_ffn_width: int
-    critic_shared_ffn_width: int
-    critic_has_character_experts: bool
-    critic_has_scene_experts: bool
-    critic_per_character_readout: bool
     critic_readout_out_features: int
+
+
+def actor_layer_layout(config: ModelConfig, model: SamplingPolicy) -> tuple[dict[str, int], str]:
+    """Read active widths and shared-layer placement from the configured actor."""
+    distinct_actor_symbols = tuple(dict.fromkeys(config.actor_scene_layers))
+    actor_blocks = dict(zip(distinct_actor_symbols, model.scene.blocks, strict=True))
+    actor_dense_layers = "".join(
+        symbol for symbol in config.actor_scene_layers
+        if not actor_blocks[symbol].has_character_experts and not actor_blocks[symbol].has_scene_experts
+    )
+    return {symbol: block.active_feed_forward_width for symbol, block in actor_blocks.items()}, actor_dense_layers
 
 
 def inspect_preview_model(
@@ -108,6 +109,7 @@ def inspect_preview_model(
 ) -> PreviewModelSummary:
     """Instantiate RecipePolicy once on torch.device('meta') to extract exact counts and widths."""
     from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.sampling_policy import active_parameter_numel
 
     with torch.device("meta"):
         model = recipe_policy(
@@ -120,15 +122,10 @@ def inspect_preview_model(
     counts = {group: 0 for group, _ in _GROUPS}
     active_counts = {group: 0 for group, _ in _GROUPS}
     subcounts = {subgroup: 0 for subgroup, _ in _SUBGROUPS}
-    seen_ids: set[int] = set()
 
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        pid = id(param)
-        if pid in seen_ids:
-            continue
-        seen_ids.add(pid)
         group = _group_for_name(name)
         if not training and group == "critic":
             continue
@@ -138,39 +135,18 @@ def inspect_preview_model(
         if subgroup is not None:
             subcounts[subgroup] += numel
 
-        if name.startswith("critic.readout_between."):
-            continue
-        if (
-            ".character_experts." in name
-            or ".scene_experts." in name
-            or name in (
-                "action_head.scene_embed.weight",
-                "action_head.scorer_out_w",
-                "action_head.scorer_out_b",
-            )
-        ):
-            active_counts[group] += numel // max(1, int(param.shape[0]))
-        else:
-            active_counts[group] += numel
+        active_counts[group] += active_parameter_numel(name, param)
 
-    distinct_actor_symbols = tuple(dict.fromkeys(config.actor_scene_layers))
-    actor_block_ffn_widths = {
-        symbol: block.active_feed_forward_width
-        for symbol, block in zip(distinct_actor_symbols, model.scene.blocks, strict=True)
-    }
+    actor_widths, actor_dense_layers = actor_layer_layout(config, model)
     critic_block = model.critic.transformer.blocks[0]
-    readout_linear = model.critic.readout_combat
     return PreviewModelSummary(
         counts=counts,
         subcounts=subcounts,
         active_counts=active_counts,
-        actor_block_ffn_widths=actor_block_ffn_widths,
+        actor_block_ffn_widths=actor_widths,
+        actor_dense_layers=actor_dense_layers,
         critic_ffn_width=critic_block.active_feed_forward_width,
-        critic_shared_ffn_width=int(critic_block.feed_forward_out.weight.shape[1]),
-        critic_has_character_experts=critic_block.has_character_experts,
-        critic_has_scene_experts=model.critic.has_scene_experts,
-        critic_per_character_readout=model.critic._per_character_readout,
-        critic_readout_out_features=int(readout_linear.out_features),
+        critic_readout_out_features=int(model.critic.readout.out_features),
     )
 
 

@@ -34,8 +34,6 @@ pub(crate) struct DynamicScene {
     pub(crate) sizes: Vec<usize>,
     pub(crate) fold_spec: Option<(usize, usize, usize, usize, usize)>,
     pub(crate) owner_spec: Option<(usize, usize, usize, usize, usize)>,
-    pub(crate) cold_spec: Option<(usize, usize, usize, usize, usize, usize, usize)>,
-    pub(crate) cold_kv_starts: Vec<usize>,
 }
 
 pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<DynamicScene> {
@@ -44,7 +42,6 @@ pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<D
     let mut total_rows = 0usize;
     let mut folds = Vec::new();
     let mut owners = Vec::new();
-    let mut colds = Vec::new();
     let mut max_tag: i32 = -1;
 
     for &(size, g) in graphs {
@@ -71,15 +68,6 @@ pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<D
             if g.max_tag > max_tag {
                 max_tag = g.max_tag;
             }
-        }
-        if !g.cold_piles.is_empty() {
-            colds.push((
-                g.cold_piles.as_slice(),
-                g.cold_lens.as_slice(),
-                g.cold_members.as_slice(),
-                g.hot_rows.as_slice(),
-                base,
-            ));
         }
     }
 
@@ -173,73 +161,6 @@ pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<D
         None
     };
 
-    // 3. Cold-pile pooling groups
-    let mut cold_kv_starts = Vec::new();
-    let cold_spec = if !colds.is_empty() {
-        let num_cold_decs = colds.len();
-        let dec_slots = num_cold_decs + 1;
-        let sink = num_cold_decs as i64;
-        let g_cnt: usize = colds.iter().map(|p| p.0.len()).sum();
-        let m_cnt: usize = colds.iter().map(|p| p.2.len()).sum();
-        indices.reserve(m_cnt + 2 * g_cnt + total_rows);
-        weights.reserve(total_rows);
-        let members_col = lengths.len();
-        for &(_, _, members, _, b) in &colds {
-            for &v in members {
-                indices.push(i64::from(v) + b);
-            }
-        }
-        lengths.push(m_cnt);
-        let piles_col = lengths.len();
-        cold_kv_starts.reserve(g_cnt + 1);
-        cold_kv_starts.push(0usize);
-        let mut running = 0usize;
-        for &(piles, glens, _, _, _) in &colds {
-            for (&p, &gl) in piles.iter().zip(glens) {
-                indices.push(i64::from(p));
-                running += gl as usize;
-                cold_kv_starts.push(running);
-            }
-        }
-        lengths.push(g_cnt);
-        let cold_dec_col = lengths.len();
-        for (c_dec, &(piles, _, _, _, _)) in colds.iter().enumerate() {
-            for _ in 0..piles.len() {
-                indices.push(c_dec as i64);
-            }
-        }
-        lengths.push(g_cnt);
-        let hot_dec_col = lengths.len();
-        let hot_dec_start = indices.len();
-        indices.resize(hot_dec_start + total_rows, sink);
-        let hot_w_col = sizes.len();
-        let hot_w_start = weights.len();
-        weights.resize(hot_w_start + total_rows, 0.0f32);
-        for (c_dec, &(_, _, _, hot_rows, b)) in colds.iter().enumerate() {
-            if !hot_rows.is_empty() {
-                let w = 1.0f32 / (hot_rows.len() as f32);
-                for &r in hot_rows {
-                    let idx = (b as usize) + (r as usize);
-                    indices[hot_dec_start + idx] = c_dec as i64;
-                    weights[hot_w_start + idx] = w;
-                }
-            }
-        }
-        lengths.push(total_rows);
-        sizes.push(total_rows);
-        Some((
-            members_col,
-            piles_col,
-            g_cnt,
-            cold_dec_col,
-            hot_dec_col,
-            hot_w_col,
-            dec_slots,
-        ))
-    } else {
-        None
-    };
-
     Some(DynamicScene {
         starts,
         indices,
@@ -248,19 +169,18 @@ pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<D
         sizes,
         fold_spec,
         owner_spec,
-        cold_spec,
-        cold_kv_starts,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) fn static_scene_sizes(f_cap: usize, o_cap: usize) -> (usize, usize) {
+    (3 * f_cap + 3 * o_cap, 2 * f_cap + o_cap)
+}
+
 pub(crate) fn pack_static_scene_into(
     rows: usize,
     f_cap: usize,
     o_cap: usize,
     owner_tags: i32,
-    cold_group_cap: usize,
-    cold_member_cap: usize,
     graphs: &[(usize, &CompiledGraph)],
     out_edges: &mut [i32],
     out_weights: &mut [f32],
@@ -268,7 +188,6 @@ pub(crate) fn pack_static_scene_into(
     let mut total_rows = 0usize;
     let mut folds = Vec::new();
     let mut owners = Vec::new();
-    let mut colds = Vec::new();
     let mut max_tag: i32 = -1;
 
     for &(size, g) in graphs {
@@ -295,15 +214,6 @@ pub(crate) fn pack_static_scene_into(
                 max_tag = g.max_tag;
             }
         }
-        if !g.cold_piles.is_empty() {
-            colds.push((
-                g.cold_piles.as_slice(),
-                g.cold_lens.as_slice(),
-                g.cold_members.as_slice(),
-                g.hot_rows.as_slice(),
-                base,
-            ));
-        }
     }
     if total_rows >= rows || max_tag >= owner_tags {
         return Some(false);
@@ -317,20 +227,8 @@ pub(crate) fn pack_static_scene_into(
     if o_cnt > o_cap {
         return Some(false);
     }
-    let cg_cnt: usize = colds.iter().map(|p| p.0.len()).sum();
-    let cm_cnt: usize = colds.iter().map(|p| p.2.len()).sum();
-    if cg_cnt > cold_group_cap || cm_cnt > cold_member_cap {
-        return Some(false);
-    }
 
-    let need_i = 3 * f_cap
-        + 3 * o_cap
-        + cold_member_cap
-        + cold_group_cap
-        + (cold_group_cap + 1)
-        + cold_group_cap
-        + rows;
-    let need_f = 2 * f_cap + o_cap + rows;
+    let (need_i, need_f) = static_scene_sizes(f_cap, o_cap);
     if out_edges.len() < need_i || out_weights.len() < need_f {
         return Some(false);
     }
@@ -392,51 +290,12 @@ pub(crate) fn pack_static_scene_into(
             }
         }
     }
-    // 3. Cold-pile pooling groups (5 int cols + 1 float col:
-    //    members[cold_member_cap], pile_ids[cold_group_cap], kv_starts[cold_group_cap + 1],
-    //    cold_dec_ids[cold_group_cap], hot_dec_ids[rows], hot_weights[rows])
-    i_off += 3 * o_cap;
-    f_off += o_cap;
-    let c_mem_off = i_off;
-    let c_pile_off = c_mem_off + cold_member_cap;
-    let c_start_off = c_pile_off + cold_group_cap;
-    let c_dec_off = c_start_off + (cold_group_cap + 1);
-    let c_hot_dec_off = c_dec_off + cold_group_cap;
-    let c_hot_w_off = f_off;
-    let sink = cold_group_cap as i32;
-    out_edges[c_dec_off..c_dec_off + cold_group_cap].fill(sink);
-    out_edges[c_hot_dec_off..c_hot_dec_off + rows].fill(sink);
-    let mut mem_cur = 0usize;
-    let mut grp_cur = 0usize;
-    out_edges[c_start_off] = 0;
-    for (c_dec, &(piles, glens, members, hot_rows, b)) in colds.iter().enumerate() {
-        for &m in members {
-            out_edges[c_mem_off + mem_cur] = m + b;
-            mem_cur += 1;
-        }
-        for (&p, &gl) in piles.iter().zip(glens) {
-            out_edges[c_pile_off + grp_cur] = p;
-            out_edges[c_dec_off + grp_cur] = c_dec as i32;
-            let prev = out_edges[c_start_off + grp_cur];
-            out_edges[c_start_off + grp_cur + 1] = prev + gl;
-            grp_cur += 1;
-        }
-        if !hot_rows.is_empty() {
-            let w = 1.0f32 / (hot_rows.len() as f32);
-            for &r in hot_rows {
-                let idx = (b + r) as usize;
-                out_edges[c_hot_dec_off + idx] = c_dec as i32;
-                out_weights[c_hot_w_off + idx] = w;
-            }
-        }
-    }
-    let final_mem = mem_cur as i32;
-    out_edges[c_start_off + grp_cur + 1..c_start_off + cold_group_cap + 1].fill(final_mem);
     Some(true)
 }
 
 pub(crate) struct DirectActionItem<'a> {
     pub operations: &'a [i32],
+    pub group_ids: &'a [i32],
     pub kinds: super::routes::ActionKinds<'a>,
     pub key_start: i64,
     pub key_stop: i64,
@@ -456,6 +315,8 @@ pub(crate) fn pack_static_actions_direct_into(
     out_arguments: &mut [i32],
     out_starts: &mut [i32],
     out_draws: &mut [f32],
+    out_action_groups: &mut [i32],
+    out_group_starts: &mut [i32],
 ) -> Result<bool, &'static str> {
     let count = items.len();
     if count > batch
@@ -464,6 +325,8 @@ pub(crate) fn pack_static_actions_direct_into(
         || out_arguments.len() < operand_cap * 3
         || out_starts.len() < batch + 1
         || out_draws.len() < batch
+        || out_action_groups.len() < action_cap
+        || out_group_starts.len() < batch + 1
     {
         return Ok(false);
     }
@@ -519,8 +382,10 @@ pub(crate) fn pack_static_actions_direct_into(
     out_pairs[..action_cap * 4].fill(0);
     out_arguments[..operand_cap * 3].fill(0);
     out_draws[..batch].fill(0.0);
+    out_action_groups[..action_cap].fill(-1);
 
     out_starts[0] = 0;
+    out_group_starts[0] = 0;
     let mut action_base = 0usize;
     let mut op_cursor = 0usize;
     let mut local_cursor = Vec::new();
@@ -528,11 +393,17 @@ pub(crate) fn pack_static_actions_direct_into(
     for (i, item) in items.iter().enumerate() {
         let n_ops = item.operations.len();
         out_draws[i] = uniforms[i];
+        let group_base = out_group_starts[i];
+        let mut group_stop = group_base;
         for (a, &op) in item.operations.iter().enumerate() {
+            let group = group_base + item.group_ids[a];
+            out_action_groups[action_base + a] = group;
+            group_stop = group_stop.max(group + 1);
             let base = (action_base + a) * 4;
             out_pairs[base] = op;
             out_pairs[base + 1] = item.out_start as i32;
         }
+        out_group_starts[i + 1] = group_stop;
         for &(owners, _, _) in &item.kinds {
             for &o in owners {
                 out_pairs[(action_base + o as usize) * 4 + 3] += 1;
@@ -568,8 +439,10 @@ pub(crate) fn pack_static_actions_direct_into(
         out_starts[i + 1] = action_base as i32;
     }
 
-    for (j, dst) in out_starts[count + 1..batch + 1].iter_mut().enumerate() {
-        *dst = (total_actions + 1 + j) as i32;
+    for i in count..batch {
+        out_action_groups[out_starts[i] as usize] = out_group_starts[i];
+        out_starts[i + 1] = out_starts[i] + 1;
+        out_group_starts[i + 1] = out_group_starts[i] + 1;
     }
     Ok(true)
 }
@@ -579,8 +452,6 @@ pub(crate) fn pack_static_entities_and_gathers_into(
     parts: &[(&[u32], &[u32], Option<&[f32]>)],
     plan_gather: &[i32],
     output_spans: &[(i32, i32)],
-    total_entity_rows: i32,
-    static_rows: i32,
     out_indices: &mut [i32],
     out_offsets: &mut [i32],
     out_weights: &mut [f32],
@@ -592,27 +463,25 @@ pub(crate) fn pack_static_entities_and_gathers_into(
     }
 
     // Gathers
-    out_gather.fill(0);
-    let threshold_cold = 1 + total_entity_rows;
-    let shift_cold = static_rows - total_entity_rows;
-    for (dst, &src) in out_gather[..plan_gather.len()].iter_mut().zip(plan_gather) {
-        *dst = if src >= threshold_cold {
-            src + shift_cold
-        } else {
-            src
-        };
-    }
+    out_gather[..plan_gather.len()].copy_from_slice(plan_gather);
+    out_gather[plan_gather.len()..].fill(0);
     out_visible.fill(0);
     let mut cursor = 0usize;
     for &(start, stop) in output_spans {
+        if start < 0 || stop < start {
+            return false;
+        }
         let length = (stop - start) as usize;
-        if cursor + length > out_visible.len() {
+        let Some(end) = cursor.checked_add(length) else {
+            return false;
+        };
+        if end > out_visible.len() {
             return false;
         }
         for k in 0..length {
             out_visible[cursor + k] = start + (k as i32);
         }
-        cursor += length;
+        cursor = end;
     }
 
     // Entity CSR
@@ -624,18 +493,18 @@ pub(crate) fn pack_static_entities_and_gathers_into(
 }
 
 pub(crate) fn scene_gather_vec(
-    spans: &[(usize, usize, usize, Option<&[i32]>, usize, usize)],
+    spans: &[(usize, usize, usize, Option<&[i32]>)],
     slots: usize,
     length: usize,
 ) -> Result<Vec<i32>, usize> {
     let mut output = vec![0i32; length];
     let mut rest = output.as_mut_slice();
-    for (index, &(readout, start, stop, rows, cold_start, cold_count)) in spans.iter().enumerate() {
+    for (index, &(readout, start, stop, rows)) in spans.iter().enumerate() {
         let count = match rows {
             Some(r) => r.len(),
             None => stop.saturating_sub(start),
         };
-        let Some((part, tail)) = rest.split_at_mut_checked(1 + slots + count + cold_count) else {
+        let Some((part, tail)) = rest.split_at_mut_checked(1 + slots + count) else {
             return Err(index + 1);
         };
         rest = tail;
@@ -662,9 +531,6 @@ pub(crate) fn scene_gather_vec(
                     part[1 + slots + i] = (start + local) as i32;
                 }
             }
-        }
-        for i in 0..cold_count {
-            part[1 + slots + count + i] = (cold_start + i) as i32;
         }
     }
     if rest.is_empty() {
@@ -1207,10 +1073,50 @@ mod tests {
     }
 
     #[test]
+    fn scene_columns_only_need_space_for_folds_and_owners() {
+        let empty = CompiledGraph::default();
+        assert_eq!(
+            pack_static_scene_into(4, 0, 0, 0, &[(2, &empty)], &mut [], &mut []),
+            Some(true)
+        );
+        let graph = CompiledGraph {
+            fold_src: vec![0],
+            fold_dst: vec![1],
+            fold_type: vec![2],
+            fold_mod: vec![0.5],
+            tag_rows: vec![0],
+            tag_values: vec![3],
+            tag_slots: vec![4],
+            tag_mod: vec![0.25],
+            max_tag: 3,
+            ..Default::default()
+        };
+        let graphs = [(2, &empty), (2, &graph)];
+        let mut edges = [-1; 6];
+        let mut weights = [-1.0; 3];
+        assert_eq!(
+            pack_static_scene_into(5, 1, 1, 4, &graphs, &mut edges, &mut weights),
+            Some(true)
+        );
+        assert_eq!(edges, [2, 3, 2, 2, 3, 4]);
+        assert_eq!(weights, [0.5, 1.0, 0.25]);
+
+        let packed = pack_dynamic_scene(&graphs).unwrap();
+        assert_eq!(packed.starts, [0, 2, 4]);
+        assert_eq!(packed.indices, edges.map(i64::from));
+        assert_eq!(packed.weights, weights);
+        assert_eq!(packed.lengths, [1; 6]);
+        assert_eq!(packed.sizes, [1; 3]);
+    }
+
+    #[test]
     fn scene_gather_vec_basic() {
         let custom = [2i32, 0];
-        let out = scene_gather_vec(&[(1, 5, 8, None, 11, 0), (3, 8, 11, Some(&custom), 11, 2)], 2, 13).unwrap();
-        assert_eq!(out, vec![0, 1, 2, 5, 6, 7, 0, 3, 4, 10, 8, 11, 12]);
+        let spans = [(1, 5, 8, None), (3, 8, 11, Some(custom.as_slice()))];
+        let out = scene_gather_vec(&spans, 2, 11).unwrap();
+        assert_eq!(out, vec![0, 1, 2, 5, 6, 7, 0, 3, 4, 10, 8]);
+        assert_eq!(scene_gather_vec(&spans, 2, 10), Err(2));
+        assert_eq!(scene_gather_vec(&spans, 2, 12), Err(3));
     }
 
     #[test]
@@ -1231,7 +1137,6 @@ mod tests {
             actions: Vec::new(),
             graph: Default::default(),
             fold_ids: Vec::new(),
-            cold_pool_slots: 0,
         };
         let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
         assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 1);
@@ -1305,7 +1210,6 @@ mod tests {
             actions: Vec::new(),
             graph: Default::default(),
             fold_ids: Vec::new(),
-            cold_pool_slots: 0,
         };
         let hm0 = compute_hidden_map_locals(&f0, &l0, 3);
         assert_eq!(hm0, vec![2]);
@@ -1332,7 +1236,6 @@ mod tests {
             actions: Vec::new(),
             graph: Default::default(),
             fold_ids: Vec::new(),
-            cold_pool_slots: 0,
         };
         let hm1 = compute_hidden_map_locals(&f1, &l1, 3);
         assert_eq!(hm1, vec![2]);

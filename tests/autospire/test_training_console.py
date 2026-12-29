@@ -17,16 +17,16 @@ _START: JSONObject = {
     },
 }
 _SUMMARY: JSONObject = {
-    "planned_runs": 8, "valid_runs": 7, "wins": 2, "act1_boss_wins": 3, "mean_progress": 0.6,
+    "planned_runs": 8, "valid_runs": 7, "wins": 2, "act1_boss_wins": 3, "mean_native_progress": 0.6,
     "mean_floors_reached": 14.5, "max_floors_reached": 32,
     "mean_within_group_score_sd": 0.2, "mean_abs_advantage": 0.19,
-    "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "difference_loss": 0.015,
+    "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "critic_brier_score": 0.015,
     "capture_seconds": 20.1, "update_seconds": 6.2, "critic_value_loss": 0.023,
     "combat_entropy": 0.654, "between_combat_entropy": 0.432,
     "credit_diagnostics": {"combat": {"advantage_rms": 0.018}, "between_combat": {"advantage_rms": 0.125}},
     "actor_gradient_norm": 2.5, "actor_gradient_clip_scale": 1.0,
     "critic_gradient_norm": 6.0, "critic_gradient_clip_scale": 0.25,
-    "critic_trunk_grad_cos": -0.125, "critic_trunk_grad_ratio": 1.45,
+    "actor_steps_performed": 2, "optimizer_steps_performed": 2, "kl_early_stop": True,
     "learning_rate": 0.005, "adamw_learning_rate": 0,
 }
 
@@ -55,7 +55,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
         console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 8})
         print('{"type":"rloo_round_started"}', flush=True)
         console.handle({"type": "rloo_rollout_progress", "round": 2, "completed_runs": 8, "planned_runs": 8})
-        console.handle({"type": "rloo_update_started", "round": 2, "valid_runs": 7, "mean_progress": 0.6})
+        console.handle({"type": "rloo_update_started", "round": 2, "valid_runs": 7, "mean_native_progress": 0.6})
         update_frame = _last_frame(stderr)
         assert "更新模型 · 第 2/3 轮" in update_frame
         assert "采集对局" not in update_frame
@@ -77,7 +77,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
         console.handle({"type": "rloo_round_started", "round": 3, "planned_runs": 8})
         console.handle({
             "type": "rloo_round_committed", "round": 3, "committed_policy_decisions_per_second": 214.0,
-            "summary": {**_SUMMARY, "valid_runs": 8, "mean_progress": 0.7,
+            "summary": {**_SUMMARY, "valid_runs": 8, "mean_native_progress": 0.7,
                         "mean_floors_reached": 21.5, "max_floors_reached": 40},
         })
         assert sys.stderr is not stderr
@@ -100,7 +100,8 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     final_frame = _last_frame(stderr)
     assert "20,580,243 参数 · bfloat16" in final_frame
     assert "场景编码 · 宽度 384 · 8 个头 · ABCABC DE | FG" in final_frame
-    assert "Critic · 1 层" in final_frame
+    assert "分层动作头" in final_frame
+    assert "胜率 Critic · 1 层" in final_frame
     assert "训练成绩 · 第 3/3 轮" in final_frame
     assert "评估成绩 · 第 2/3 轮" in final_frame
     assert "7/8" not in final_frame
@@ -109,14 +110,82 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert "非零比例 75.0%" in output
     assert "学习率 0.005" in " ".join(output.split())
     assert "AdamW 0" in output
-    assert "Critic 0.023" in output
+    assert "胜率 BCE 0.023" in output
+    assert "Brier 0.015" in output
+    assert "KL 早停" in output
     assert "战斗 0.654" in output
     assert "非战斗 0.432" in output
     assert "196.5 决策/秒" in output
     assert stdout.getvalue() == '{"type":"rloo_round_started"}\n'
 
 
-def test_training_console_keeps_all_latest_evaluations_and_promotions(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_console_shows_shared_width_for_separate_scene_expert_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = _Terminal()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("LINES", "24")
+    model: JSONObject = {
+        "width": 384, "heads": 6, "sceneLayers": "ABCDEFGHIJKL", "precision": "bfloat16", "critic": {"layers": 4},
+        "characterExperts": {"layers": "ABCD", "sharedWidth": 640, "expertWidth": 512, "characters": ["Silent", "Defect"]},
+        "sceneExperts": {"layers": "IJKL", "sharedWidth": 896, "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
+    }
+    with TrainingConsole() as console:
+        console.handle({**_START, "model_configuration": model})
+    frame = _last_frame(stderr)
+    assert "角色专家 ABCD (640+512×2)" in frame
+    assert "场景专家 IJKL (896+256×4)" in frame
+
+
+def test_console_labels_curriculum_and_shows_new_ascension(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = _Terminal()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("LINES", "24")
+    panel: JSONObject = {"round": 2, "panel": "curriculum", "character": "Silent", "target_ascension": 3, "attempts": 4}
+    with TrainingConsole() as console:
+        console.handle({**_START, "curriculum": {"promotionWinRate": 0.55}})
+        assert "课程评估 · 暂无结果" in _last_frame(stderr)
+        console.handle({**panel, "type": "rloo_evaluation_started"})
+        assert "课程评估 静默猎手 A3" in _last_frame(stderr)
+        console.handle({**panel, "type": "rloo_evaluation", "wins": 3, "verified_terminal_runs": 4})
+        console.handle({**panel, "type": "rloo_evaluation_summary", "greedy": True, "mean_win_rate": 0.75})
+        console.handle({"type": "rloo_curriculum", "round": 2, "characters": [{
+            "character": "Silent", "ascension": 3, "next_ascension": 4, "promoted": True, "passed": True,
+            "critic_ev": 0.26, "critic_bss": 0.1, "verified_terminal_runs": 4, "attempts": 4, "wins": 3,
+            "win_rate": 0.75, "consecutive_passes": 2, "reasons": [],
+        }]})
+        frame = " ".join(_last_frame(stderr).split())
+        assert "课程评估" in frame and "课程贪心胜率（角色等权） 75.0%" in frame
+        assert "静默猎手 A3" in frame and "升至 A4" in frame
+        assert "0.260" in frame and "0.100" in frame
+        console.handle({"type": "rloo_evaluation_summary", "round": 3, "greedy": True, "mean_win_rate": 0.5})
+        frame = _last_frame(stderr)
+        assert "角色等权贪心胜率 50.0%" in frame
+        assert "课程评估" not in frame and "升至 A4" not in frame
+
+
+def test_bootstrap_only_reports_action_distillation(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = _Terminal()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("LINES", "24")
+    with TrainingConsole() as console:
+        console.handle({**_START, "type": "bootstrap_started", "epochs": 1, "rounds": 1})
+        console.handle({
+            "type": "bootstrap_epoch_committed", "epoch": 1, "epochs": 1, "optimizer_updates": 8,
+            "summary": {"bootstrap_policy_kl": 0.015, "actor_gradient_norm": 1.25},
+        })
+    frame = " ".join(_last_frame(stderr).split())
+    assert "策略 KL 总计 0.0150" in frame
+    assert "更新步 8" in frame
+    assert "Actor 范数 1.250" in frame
+    assert "Critic" not in frame
+
+
+def test_training_console_keeps_all_latest_evaluations_and_equal_weight_win_rate(monkeypatch: pytest.MonkeyPatch) -> None:
     roles = (
         ("CHARACTER.IRONCLAD", "铁甲战士"), ("CHARACTER.SILENT", "静默猎手"),
         ("CHARACTER.DEFECT", "故障机器人"), ("CHARACTER.REGENT", "储君"),
@@ -142,14 +211,14 @@ def test_training_console_keeps_all_latest_evaluations_and_promotions(monkeypatc
         }
         for level, (role, _) in enumerate(roles)
     ]
-    promotion: JSONObject = {"type": "rloo_curriculum_promoted", "round": 2, "character": roles[0][0], "ascension": 1}
+    summary: JSONObject = {"type": "rloo_evaluation_summary", "round": 2, "greedy": True, "mean_win_rate": 0.0}
 
     def feed_round_2(console: TrainingConsole) -> None:
         console.handle(_START)
         console.handle(committed_round_2)
         for event in eval_round_2:
             console.handle(event)
-        console.handle(promotion)
+        console.handle(summary)
 
     stderr = _Terminal()
     monkeypatch.setattr(sys, "stderr", stderr)
@@ -164,7 +233,7 @@ def test_training_console_keeps_all_latest_evaluations_and_promotions(monkeypatc
             assert f"{name} A{level} 11.5 19 50.0% 1/2 1 2/4" in " ".join(training.split())
             assert f"{name} A{level} 20.0 21 0.0% 0/3 2 3/4" in " ".join(evaluation.split())
         assert "铁甲战士 A1" in training
-        assert "晋级 · 铁甲战士 · 进阶 1" in evaluation
+        assert "角色等权贪心胜率 0.0%" in evaluation
         assert frame.splitlines()[-1].endswith("╯")
 
         console.handle({
@@ -174,7 +243,7 @@ def test_training_console_keeps_all_latest_evaluations_and_promotions(monkeypatc
         frame = _last_frame(stderr)
         _, evaluation = frame.split("评估成绩 · 第 3/3 轮")
         assert "愚者 A6 — — 100.0% 3/3 3 3/3" in " ".join(evaluation.split())
-        assert "晋级" not in evaluation
+        assert "角色等权贪心胜率" not in evaluation
         assert "铁甲战士" not in evaluation
 
     active_evaluation: JSONObject = {

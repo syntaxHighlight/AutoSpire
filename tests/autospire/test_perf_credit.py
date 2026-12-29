@@ -46,8 +46,8 @@ def test_compute_round_credit_consumes_sampled_critic_values_with_zero_gpu_forwa
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
     )
-    credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.1, False, 1))
-    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.3, 0.7))
+    credit = (CriticCreditStep(True, 1), CriticCreditStep(False, 1))
+    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.0, 1.0))
     options = rloo.RLOOOptions()
     episodes, *_ = rloo._prepare((group,), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
@@ -79,48 +79,40 @@ def test_compute_round_credit_rejects_missing_sampled_critic_key() -> None:
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
     )
-    credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.1, False, 1))
-    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.3, 0.7))
+    credit = (CriticCreditStep(True, 1), CriticCreditStep(False, 1))
+    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.0, 1.0))
     options = rloo.RLOOOptions()
     episodes, *_ = rloo._prepare((group,), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
     )
-    incomplete = {201: np.array([0.5, 0.5, 0.5, 0.5], dtype=np.float32)}
+    incomplete = {201: 0.5}
     with pytest.raises(rloo.RLOOError, match="Missing sampled critic value for visible_key=202"):
         rloo._compute_round_credit(model, plan, options, sampled_critic_values=incomplete)
 
 
 def test_production_publish_skips_full_state_finite_sync_and_debug_rolls_back() -> None:
-    from autospire.training.optimizing import MoonlightOptimizer
+    from autospire.config import OptimizerConfig
+    from autospire.training.optimizing import make_optimizer
 
-    class _Linear(torch.nn.Linear):
-        def clear_compute_weights(self, scope: str = "all", *, release: bool = False) -> None:
-            pass
-
-        def refresh_training_weights(self) -> None:
-            pass
-
-    model = _Linear(1, 1, bias=False)
-    optimizer = MoonlightOptimizer(
-        model, muon_names=frozenset(), base_lr=2.0, ratio=None,
-        momentum=0.95, weight_decay=0.0, nesterov=True, ns_steps=5, betas=(0.9, 0.999), eps=1e-8,
-    )
+    model = _model()
+    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.001))
+    weight = model.scene_summary
     with (
         patch.object(rloo_update, "_snapshot", side_effect=AssertionError("Production snapshot")),
         patch.object(rloo_update, "_all_finite", side_effect=AssertionError("Production _all_finite sync")),
         patch.object(model, "refresh_training_weights") as refresh,
     ):
-        model.weight.grad = torch.ones_like(model.weight)
+        weight.grad = torch.ones_like(weight)
         rloo_update._publish_update(model, optimizer, debug_validation=False)
         refresh.assert_called_once_with()
 
     # debug_validation=True still validates all state tensors and rolls back on overflow.
-    saved_weight = model.weight.detach().clone()
-    model.weight.grad = torch.full_like(model.weight, torch.finfo(torch.float32).max)
+    saved_weight = weight.detach().clone()
+    weight.grad = torch.full_like(weight, torch.finfo(torch.float32).max)
     with pytest.raises(rloo.RLOOError, match="Nonfinite RLOO optimizer update"):
         rloo_update._publish_update(model, optimizer, debug_validation=True)
-    torch.testing.assert_close(model.weight, saved_weight)
+    torch.testing.assert_close(weight, saved_weight)
 
 
 def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
@@ -130,19 +122,17 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
     )
-    credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.1, False, 1))
-    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.3, 0.7))
+    credit = (CriticCreditStep(True, 1), CriticCreditStep(False, 1))
+    group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.0, 1.0))
     options = rloo.RLOOOptions()
-    episodes, tied_groups, policy_decisions = rloo._prepare((group,), options, debug_validation=False)
+    episodes, *_ = rloo._prepare((group,), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
     )
     b0 = plan.shared_batches[0]
     split_plan = replace(plan, shared_batches=(b0, b0))
-    sampled = {
-        301: np.array([0.4, 0.5, 0.6, 0.7], dtype=np.float32),
-        302: np.array([0.4, 0.5, 0.6, 0.7], dtype=np.float32),
-    }
+    sampled = {301: 0.4, 302: 0.7}
+    credit = rloo._compute_round_credit(model, plan, options, sampled_critic_values=sampled)
 
     cancel_calls = 0
 
@@ -169,19 +159,35 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
             patch.object(rloo, "_differentiate_device_batch", side_effect=RuntimeError("boom in joint batch")),
             pytest.raises(RuntimeError, match="boom in joint batch"),
         ):
-            rloo._compute_update(
-                model, episodes, groups=(group,), tied_groups=tied_groups,
-                policy_decisions=policy_decisions, options=options, debug_validation=False,
-                memory_plan=split_plan, device=model.device,
-                sampled_critic_values=sampled,
-                host_executor=pool,
+            rloo._accumulate_batches(
+                model, split_plan.shared_batches, options=options, debug_validation=False,
+                audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
+                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_steps=4,
+                device=model.device, calibrator=None, cached_prepared=None, host_executor=pool,
             )
 
     assert cancel_calls >= 1
 
 
-def test_round_credit_rejects_nonfinite_q_probs_via_numpy_path() -> None:
-    credit = rloo._RoundCredit()
-    bad = torch.tensor([[0.5, float("nan"), 0.2, 0.1], [float("inf"), 0.1, 0.3, 0.2]], dtype=torch.float32)
-    with pytest.raises(rloo.RLOOError, match="2 non-finite probability values out of 8"):
-        credit.add((), bad, rloo.RLOOOptions())
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.1, 1.01, 1 + 1e-12])
+def test_invalid_sampled_probability_rejected_before_training(bad: float) -> None:
+    from autospire.config import OptimizerConfig
+    from autospire.training.optimizing import make_optimizer
+
+    model = _model()
+    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.001))
+    step = _step(model, combat=True, visible_key=901)
+    private = CriticInputs("decision", None, None, None, None, None)
+    group = tuple(
+        rloo.Rollout((step,), outcome, (0.0,), (private,), (CriticCreditStep(True, 1),))
+        for outcome in (0.0, 1.0)
+    )
+    with (
+        patch.object(model, "training_batch_losses", side_effect=AssertionError("Unexpected forward")),
+        pytest.raises(rloo.RLOOError, match="win probabilities must be finite"),
+    ):
+        rloo.train_rloo(
+            model, optimizer, (group,), options=rloo.RLOOOptions(),
+            sampled_critic_values={901: bad}, training_memory_budget_bytes=128 << 20,
+        )
+    assert optimizer.step_count == 0

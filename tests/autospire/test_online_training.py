@@ -1,4 +1,4 @@
-"""Exercise online RLOO training lifecycles, curriculum progression, metrics, and store sync."""
+"""Exercise online RLOO training lifecycles, fixed character panels, metrics, and store sync."""
 
 from __future__ import annotations
 
@@ -56,7 +56,6 @@ from autospire.training.checkpoint import (
 )
 from autospire.training.checkpoint_store import restore_checkpoint
 from autospire.training.critic_credit import CriticCreditStep
-from autospire.training.curriculum import CurriculumObservation, CurriculumState
 
 
 def _empty_catalog() -> InstalledVocabulary:
@@ -161,6 +160,8 @@ def _install_stub_collector(
     no_update_rounds: Collection[int] = frozenset(),
     before_group: Callable[[int, int, GroupPlan], Awaitable[None]] | None = None,
     logp_bias: Callable[[int, int, int], float] | None = None,
+    frozen_value: Callable[[int], float] = lambda _: 0.25,
+    alternate_wins: bool = False,
     eval_attempt: Callable[[str, str, str, RunTarget | None], Awaitable[_Attempt]] | None = None,
     qualified_ids: list[str] | None = None,
 ) -> AsyncMock:
@@ -231,6 +232,7 @@ def _install_stub_collector(
                     )
                     ordinal, logp, prepared = await _sample_actor_one(actor, before, slot.seed(0))
                     step = native_step(before, after, ordinal, prepared=prepared)  # type: ignore[arg-type]
+                    step = replace(step, visible_key=completed)
                     progress_rank = 1 if no_update else slot.group_slot + 1
                     progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
                     if has_scores:
@@ -238,15 +240,16 @@ def _install_stub_collector(
                             qualified_ids.append(slot.run_id)
                         if logp_bias is not None:
                             logp += logp_bias(round_index, index, slot.group_slot)
+                    outcome = _VICTORY if alternate_wins and slot.group_slot % 2 else _DEFEAT
                     episode = RecipeEpisode(
                         slot.run_id, () if no_update else (step,), () if no_update else (logp,),
-                        _DEFEAT, progress, plan.start.ascension, policy_id,
+                        outcome, progress, plan.start.ascension, policy_id,
                         critic_inputs=() if no_update else (CriticInputs(before.revision, None, None, None, None, None),),
-                        critic_credit=() if no_update else (CriticCreditStep(0.0, True, 1),),
+                        critic_credit=() if no_update else (CriticCreditStep(True, 1),),
                     )
                     episodes.append(episode)
                     reports.append(SlotReport(
-                        slot, "terminal", 1, 1, _DEFEAT, native_score(progress, plan.start.ascension),
+                        slot, "terminal", 1, 1, outcome, native_score(outcome),
                         None if has_scores else "unknown_score",
                     ))
                     completed += 1
@@ -256,6 +259,11 @@ def _install_stub_collector(
                 group = RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
                 results.append(group)
             write_summary(output / "groups.json", {"groups": evidence})
+            # The synthetic collector does not drive a native Actor batch. Supply a
+            # probability so the tests can detect any Learner-side revaluation.
+            value = frozen_value(round_index)
+            predictions = {i: 1 - value if alternate_wins and i % 2 else value for i in range(completed)}
+            monkeypatch.setattr(actor, "flush_critic_values", lambda: predictions)
             return RecipeRoundResult(tuple(results), {"jobs": completed})
 
     monkeypatch.setattr(recipe_collection, "RecipeCollector", StubCollector)
@@ -275,7 +283,7 @@ def _collection(
         episode = RecipeEpisode(slot.run_id, (), (), outcome, progress, ascension, plan.policy_id)
         episodes.append(episode)
         reports.append(SlotReport(
-            slot, "terminal", 1, 1, outcome, native_score(progress, ascension), failure_code,
+            slot, "terminal", 1, 1, outcome, native_score(outcome), failure_code,
         ))
     return plan, RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
 
@@ -345,7 +353,7 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     async def eval_attempt(seed: str, run_id: str, policy_id: str, _target: RunTarget | None) -> _Attempt:
         if seed == "EVAL01":
             return _Attempt({"seed": seed, "failure": "failed"})
-        episode = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((1, 0, 0), (0, 0, 0)), 0, policy_id)
+        episode = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((1, 0, 0), (0, 0, 0)), 9, policy_id)
         return _Attempt({"seed": seed}, episode)
 
     _install_stub_collector(monkeypatch, checkpoints=checkpoints, eval_attempt=eval_attempt)
@@ -372,15 +380,17 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert progress == [
         {
             "type": "rloo_evaluation_progress", "round": 1, "completed_runs": count,
-            "attempts": 2, "character": "Ironclad", "target_ascension": 0,
+            "attempts": 2, "character": "Ironclad", "target_ascension": 9,
         }
         for count in (1, 2)
     ]
     eval_event, = _events_of_type(journal, "rloo_evaluation")
     assert eval_event["verified_terminal_runs"] == 1
     assert eval_event["character"] == "Ironclad"
-    assert eval_event["target_ascension"] == 0
-    assert eval_event["ascension"] == 0
+    assert eval_event["target_ascension"] == 9
+    assert eval_event["ascension"] == 9
+    summary_event, = _events_of_type(journal, "rloo_evaluation_summary")
+    assert summary_event["mean_win_rate"] is None
 
     report, = experiment.glob("rollouts/attempt-*/metrics.json")
     data = read_config(report)
@@ -516,7 +526,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     async def snapshot_initial(_round_index: int, group_index: int, _plan: GroupPlan) -> None:
         nonlocal initial_weights
         if group_index == 0:
-            initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout_between.weight"]
+            initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout.weight"]
 
     _install_stub_collector(
         monkeypatch, checkpoints=checkpoints, critic_move_id=lambda: move_id, before_group=snapshot_initial,
@@ -535,7 +545,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert updated.metadata.vocabulary["criticMoveCount"] == 2
     assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
     assert initial_weights is not None
-    assert not torch.equal(initial_weights, updated.weights["critic.readout_between.weight"])
+    assert not torch.equal(initial_weights, updated.weights["critic.readout.weight"])
     assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, scene_feed_forward_width(16))
 
     summary = json_object(published["summary"], "RLOO round summary")
@@ -833,7 +843,7 @@ def test_periodic_mirror_sync_runs_asynchronously_and_protects_local_checkpoint(
     assert [e["round"] for e in _events_of_type(events, "rloo_checkpoint_synced")] == [1, 2, 3]
 
 
-def test_online_training_evaluation_round_advances_curriculum_and_skips_reevaluation_on_resume(
+def test_online_training_evaluates_fixed_difficulty_equally_and_skips_completed_panel_on_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.training.online import train_configured_online
@@ -841,7 +851,6 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
     fields = _base_fields(
         rounds=1,
         rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
         evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
     )
     model_config = _default_model_config()
@@ -852,7 +861,7 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
 
     async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
         assert target is not None
-        # Curriculum evaluation defers publishing round-1 until evaluation advances curriculum state.
+        # Final publication includes the evaluation receipt.
         assert not (checkpoints / "round-1").exists()
         ascension = target.ascension or 0
         eval_calls.append((target.character, ascension, seed))
@@ -868,10 +877,11 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
     journal = _assert_journal_matches(experiment, events)
     committed, = _events_of_type(journal, "rloo_round_committed")
     assert committed["checkpoint"] is None
-    promoted = _events_of_type(journal, "rloo_curriculum_promoted")
-    assert len(promoted) == 1
-    assert promoted[0]["character"] == "Ironclad"
-    assert promoted[0]["previous_ascension"] == 0 and promoted[0]["ascension"] == 1
+    summary, = _events_of_type(journal, "rloo_evaluation_summary")
+    assert summary["mean_win_rate"] == 0.5
+    assert summary["greedy"] is True
+    assert summary["rollout_ascensions"] == {"Ironclad": 9, "Silent": 9}
+    assert {call[1] for call in eval_calls} == {9}
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [
         (0, "initial"), (1, "final"),
     ]
@@ -879,10 +889,7 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
 
     saved = load_checkpoint(checkpoints, 1).metadata
     assert saved.evaluated_round == 1
-    assert saved.curriculum_state is not None
-    progress = json_object(saved.curriculum_state["progress"], "curriculum progress")
-    assert json_object(progress["Ironclad"], "Ironclad")["ascension"] == 1
-    assert json_object(progress["Silent"], "Silent")["ascension"] == 0
+    assert saved.evaluated_openings == (("Ironclad", 9), ("Silent", 9))
 
     # Remove disk evaluation receipts to prove resume skips evaluation via checkpoint evaluated_round.
     shutil.rmtree(experiment / "evaluation")
@@ -892,9 +899,78 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
     assert len(eval_calls) == 4
     assert not _events_of_type(resume_events, "rloo_evaluation")
     assert not _events_of_type(resume_events, "rloo_evaluation_restored")
-    assert not _events_of_type(resume_events, "rloo_curriculum_promoted")
     resumed = load_checkpoint(checkpoints, 1).metadata
     assert resumed == saved
+
+
+def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.online import train_configured_online
+
+    experiment = tmp_path / "experiment"
+    checkpoints = experiment / "checkpoints"
+    model = _default_model_config()
+    events: list[JSONValue] = []
+    captures: list[int] = []
+    evaluations: list[int] = []
+
+    async def record_target(_round: int, _group: int, plan: GroupPlan) -> None:
+        captures.append(plan.start.ascension)
+
+    async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
+        assert target is not None and target.ascension is not None
+        evaluations.append(target.ascension)
+        episode = RecipeEpisode(run_id, (), (), _VICTORY, None, target.ascension, policy_id)
+        return _Attempt({"seed": seed, "stop": "terminal"}, episode)
+
+    _install_stub_collector(
+        monkeypatch, checkpoints=checkpoints, before_group=record_target, eval_attempt=eval_attempt,
+        qualified_groups={0}, alternate_wins=True, frozen_value=lambda r: 0.5 if r == 1 else 0.25,
+    )
+
+    def train_until(rounds: int) -> None:
+        config = TrainingConfig.from_json(_base_fields(
+            rounds=rounds, groupsPerRound=1, rolloutCharacters=["Ironclad"],
+            curriculum={"initialAscension": 8, "frontierMinFraction": 1, "retentionFraction": 0},
+            evaluation={"everyRounds": 1, "seeds": ["EV1", "EV2"]},
+        ))
+        asyncio.run(train_configured_online(model, config, experiment, emit=events.append))
+
+    train_until(2)
+    train_until(3)
+    saved = load_checkpoint(checkpoints, 3).metadata
+    assert saved.evaluated_openings == (("Ironclad", 8),)
+    assert saved.curriculum_state is not None
+    shutil.rmtree(experiment / "evaluation")
+    train_until(4)
+    assert captures == [8, 8, 8, 9]
+    assert evaluations == [8] * 6 + [9] * 2
+    summaries = _events_of_type(events, "rloo_evaluation_summary")
+    assert len(summaries) == 4 and all(event["panel"] == "curriculum" for event in summaries)
+    gates = []
+    for event in _events_of_type(events, "rloo_curriculum"):
+        rows = event["characters"]
+        assert isinstance(rows, list) and len(rows) == 1
+        gates.append(json_object(rows[0], "promotion decision"))
+    assert [g["promoted"] for g in gates] == [False, False, True, False]
+    assert [g["critic_ev"] for g in gates] == pytest.approx([0, 0.75, 0.75, 0.75])
+    assert [g["critic_runs"] for g in gates] == [2] * 4
+
+
+def test_curriculum_resume_never_silently_resets_missing_progress(tmp_path: Path) -> None:
+    from autospire.training._support import PolicyVersion
+    from autospire.training.online_runtime import _initial_training_state
+
+    config = TrainingConfig.from_json(_base_fields(
+        curriculum={"initialAscension": 8}, evaluation={"everyRounds": 64, "seeds": ["EV1"]},
+    ))
+    version = PolicyVersion(64, 256, "session:256")
+    metadata = CheckpointMetadata(
+        tmp_path, 64, {}, {}, {}, 256, training_configuration=config.fields,
+    )
+    with pytest.raises(CheckpointError, match="curriculum"):
+        _initial_training_state(version, metadata, None, config)
 
 
 def test_failed_final_evaluation_keeps_committed_policy_for_retry(
@@ -916,7 +992,7 @@ def test_failed_final_evaluation_keeps_committed_policy_for_retry(
     assert before.evaluated_round == 0 and before.optimizer_updates == 1
     assert before.online_policy_id == _events_of_type(events, "rloo_round_committed")[0]["policy_id"]
     evaluate.side_effect = None
-    evaluate.return_value = []
+    evaluate.return_value = [{"wins": 1, "verified_terminal_runs": 1, "attempts": 1}]
     events.clear()
     asyncio.run(online.train_configured_online(_default_model_config(), configuration, run, emit=events.append))
     assert evaluate.await_count == 2
@@ -939,7 +1015,7 @@ def test_interrupt_during_final_evaluation_sync_keeps_the_confirmed_round(
     events: list[JSONValue] = []
 
     async def evaluate(seed: str, run_id: str, policy_id: str, _target: RunTarget | None) -> _Attempt:
-        episode = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((1, 0, 0), (0, 0, 0)), 0, policy_id)
+        episode = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((1, 0, 0), (0, 0, 0)), 9, policy_id)
         return _Attempt({"seed": seed}, episode)
 
     _install_stub_collector(monkeypatch, checkpoints=run / "checkpoints", eval_attempt=evaluate)
@@ -983,7 +1059,6 @@ def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoin
     fields = _base_fields(
         rounds=1,
         rolloutCharacters=["Ironclad"],
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
         evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
     )
     model_config = _default_model_config()
@@ -1023,9 +1098,7 @@ def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoin
     before_resume = load_checkpoint(checkpoints, 1).metadata
     assert before_resume.completed_rounds == 1
     assert before_resume.evaluated_round == 0
-    assert before_resume.curriculum_state is not None
-    before_progress = json_object(before_resume.curriculum_state["progress"], "curriculum progress")
-    assert json_object(before_progress["Ironclad"], "Ironclad")["ascension"] == 0
+    assert before_resume.evaluated_openings is None
     assert not completed_evals
 
     should_cancel = False
@@ -1033,9 +1106,8 @@ def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoin
     asyncio.run(train_configured_online(model_config, configuration, experiment, emit=resume_events.append))
 
     assert completed_evals == ["EVAL01", "EVAL02"]
-    promoted = _events_of_type(resume_events, "rloo_curriculum_promoted")
-    assert len(promoted) == 1
-    assert promoted[0]["character"] == "Ironclad" and promoted[0]["ascension"] == 1
+    summary, = _events_of_type(resume_events, "rloo_evaluation_summary")
+    assert summary["mean_win_rate"] == 1.0
     assert [(e["round"], e["reason"]) for e in _events_of_type(resume_events, "rloo_checkpoint_saved")] == [
         (1, "final"),
     ]
@@ -1043,9 +1115,7 @@ def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoin
     assert after_resume.completed_rounds == 1
     assert after_resume.evaluated_round == 1
     assert after_resume.online_policy_id == before_resume.online_policy_id
-    assert after_resume.curriculum_state is not None
-    after_progress = json_object(after_resume.curriculum_state["progress"], "curriculum progress")
-    assert json_object(after_progress["Ironclad"], "Ironclad")["ascension"] == 1
+    assert after_resume.evaluated_openings == (("Ironclad", 9),)
 
 
 def test_online_training_syncs_checkpoints_to_store_including_same_round_overwrite(
@@ -1056,7 +1126,6 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
     fields = _base_fields(
         rounds=1,
         rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
         evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
     )
     model_config = _default_model_config()
@@ -1135,49 +1204,29 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
     restored_after = restore_checkpoint(store_dir, tmp_path / "recovered-after")
     assert restored_after.completed_rounds == 1
     assert restored_after.evaluated_round == 1
-    assert restored_after.curriculum_state is not None
+    assert restored_after.evaluated_openings == (("Ironclad", 9), ("Silent", 9))
     assert restored_after.evaluation_receipts is None
-    progress = json_object(restored_after.curriculum_state["progress"], "curriculum progress")
-    assert json_object(progress["Ironclad"], "Ironclad")["ascension"] == 1
-    assert json_object(progress["Silent"], "Silent")["ascension"] == 1
     assert restored_after == replace(load_checkpoint(recovered / "checkpoints", 1).metadata,
                                      directory=restored_after.directory)
     assert load_checkpoint(experiment / "checkpoints", 1).metadata.evaluated_round == 0
 
 
-@pytest.mark.parametrize("adaptive_roles", [False, True])
-def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Path, adaptive_roles: bool) -> None:
-    from autospire.training import online_outcomes
+def test_fixed_openings_balance_96_groups_and_rotate_partial_rounds_across_resume() -> None:
+    from collections import Counter
 
-    configuration = TrainingConfig.from_json({
-        **read_config(_FIXTURE_RLOO),
-        "rolloutCharacters": ["Ironclad", "Silent"],
-        "curriculum": {"promotionWinRate": 0.5, "consecutivePasses": 1,
-                       "roleExplorationFraction": 0.25 if adaptive_roles else None},
-        "evaluation": {"everyRounds": 2, "seeds": ["EVAL01"]},
-    })
-    observed = CurriculumState.initial(configuration).observe([
-        CurriculumObservation(RunTarget("CHARACTER.IRONCLAD", 0), 2, 8, 16.0),
-        CurriculumObservation(RunTarget("CHARACTER.SILENT", 0), 0, 8, 7.0),
-    ])
-    advanced = observed.advance({"Ironclad": (1, 1, 1), "Silent": (0, 1, 1)})
-    saved = CheckpointMetadata(
-        directory=tmp_path / "checkpoints" / "round-2", completed_rounds=2,
-        model_configuration={}, vocabulary={},
-        optimizer_configuration={}, optimizer_updates=2, curriculum_state=advanced.to_json(),
-        online_policy_id="session:2",
-    )
-    resumed = online_outcomes._resume_curriculum(saved, configuration)
-    assert resumed == advanced
-    assert resumed.evaluation_targets() == (RunTarget("Ironclad", 1), RunTarget("Silent", 0))
+    from autospire.training.evaluate import fixed_targets
+    from autospire.training.online import _round_targets
 
-    missing = CheckpointMetadata(
-        directory=tmp_path / "checkpoints" / "round-2", completed_rounds=2,
-        model_configuration={}, vocabulary={},
-        optimizer_configuration={}, optimizer_updates=2, curriculum_state=None,
+    characters = ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"]
+    config = TrainingConfig.from_json(_base_fields(rolloutCharacters=characters, groupsPerRound=96))
+    expected = (
+        RunTarget("Ironclad", 9), RunTarget("Silent", 9), RunTarget("Defect", 10),
+        RunTarget("Regent", 10), RunTarget("Necrobinder", 9), RunTarget("Fool", 9),
     )
-    with pytest.raises(ValueError, match="missing curriculum sampling state"):
-        online_outcomes._resume_curriculum(missing, configuration)
+    targets = fixed_targets(config)
+    assert targets == expected
+    assert Counter(_round_targets(targets, 47, 96)) == dict.fromkeys(expected, 16)
+    assert _round_targets(targets, 2, 4) == expected[4:] + expected[:2]
 
 
 @pytest.mark.parametrize("audit", [False, True])
@@ -1405,17 +1454,39 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
     assert (actor.batch_width, actor.greedy) == (8, False)
 
 
-def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_path: Path) -> None:
+def test_rloo_terminal_rewards_ignore_intermediate_bosses_and_floor_progress(tmp_path: Path) -> None:
+    from autospire.training.online_outcomes import _round_objectives
+
+    plan, result = _collection("ONE", "Defect", 10, [
+        ("defeat", NativeMilestones((16, 16, 13), (1, 1, 1)), None),
+        ("defeat", NativeMilestones((1, 0, 0), (0, 0, 0)), None),
+        ("victory", NativeMilestones((16, 16, 14), (1, 1, 2)), None),
+    ])
+    groups, _, summary = _round_objectives(
+        [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None,
+    )
+    assert [episode.reward for episode in groups[0]] == [0.0, 0.0, 1.0]
+    assert summary["mean_return"] == pytest.approx(1 / 3)
+    assert summary["act1_boss_wins"] == summary["act2_boss_wins"] == 2
+
+
+@pytest.mark.parametrize("has_prefix", [False, True])
+def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_path: Path, has_prefix: bool) -> None:
     from autospire.training.online_outcomes import _round_objectives
 
     zero = NativeMilestones((0, 0, 0), (0, 0, 0))
     plan, result = _collection("ONE", "Ironclad", 1, [
-        ("death", zero, None), ("death", zero, None), ("death", None, "collection_failure"),
+        ("defeat", zero, None), ("defeat", zero, None), ("defeat", None, "collection_failure"),
     ])
-    exhausted = SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
-    result = replace(result, reports=(*result.reports[:2], exhausted), episodes=(*result.episodes[:2], None))
-    groups, _, summary, _ = _round_objectives(
-        [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None, track_curriculum=False,
+    exhausted = (
+        replace(result.reports[-1], stop="budget", failure_code=None)
+        if has_prefix else SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
+    )
+    reports = (*result.reports[:2], exhausted)
+    episodes = result.episodes if has_prefix else (*result.episodes[:2], None)
+    result = replace(result, reports=reports, episodes=episodes, scores=qualified_scores(plan, reports))
+    groups, _, summary = _round_objectives(
+        [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None,
     )
     assert [len(group) for group in groups] == [2]
     assert summary["planned_runs"] == 3
@@ -1429,24 +1500,18 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     zero = NativeMilestones((0, 0, 0), (0, 0, 0))
     deep = NativeMilestones((16, 16, 14), (1, 1, 1))
     inputs = [
-        _collection("ONE", "Ironclad", 1, [("death", zero, None), ("victory", deep, None)]),
-        _collection("TWO", "Ironclad", 2, [("death", zero, None), ("victory", deep, "rejected")]),
+        _collection("ONE", "Ironclad", 1, [("defeat", zero, None), ("victory", deep, None)]),
+        _collection("TWO", "Ironclad", 2, [("defeat", zero, None), ("victory", deep, "rejected")]),
         _collection("THREE", "Ironclad", 1, [
-            ("death", NativeMilestones((7, 0, 0), (0, 0, 0)), None), ("death", None, "unknown_score"),
+            ("defeat", NativeMilestones((7, 0, 0), (0, 0, 0)), None), ("defeat", None, "unknown_score"),
         ]),
-        _collection("FOUR", "Silent", 1, [("death", None, "unknown_score"), ("death", None, "unknown_score")]),
+        _collection("FOUR", "Silent", 1, [("defeat", None, "unknown_score"), ("defeat", None, "unknown_score")]),
     ]
     events: list[JSONValue] = []
-    _, _, summary, observations = _round_objectives(
+    _, _, summary = _round_objectives(
         [collection for _, collection in inputs], [plan for plan, _ in inputs], evidence=tmp_path / "groups.json",
-        round_index=1, emit=events.append, track_curriculum=True,
+        round_index=1, emit=events.append,
     )
-    assert observations == [
-        CurriculumObservation(RunTarget("Ironclad", 1), 1, 2, 0.0),
-        CurriculumObservation(RunTarget("Ironclad", 2), 0, 1, 0.0),
-        CurriculumObservation(RunTarget("Ironclad", 1), 0, 1, 0.0),
-        CurriculumObservation(RunTarget("Silent", 1), 0, 0, None),
-    ]
     assert [event["mean_floors_reached"] for event in events if isinstance(event, dict)] == [23.0, 0.0, 7.0, None]
     assert summary["mean_floors_reached"] == 13.25
     assert summary["max_floors_reached"] == 46
@@ -1478,7 +1543,7 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     evaluation = RecipeEvaluation(
         {"lanes": [{"episodes": [{"seed": "EVAL01"}, {"seed": "EVAL02"}, {"seed": "EVAL03"}]}]},
         (
-            EvaluationRun("known", ArchiveOutcome("death", "native"), progress, 1),
+            EvaluationRun("known", ArchiveOutcome("defeat", "native"), progress, 1),
             EvaluationRun("unknown", _VICTORY, None, 1),
             None,
         ),
@@ -1538,7 +1603,7 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
     version = PolicyVersion(2, 2, "policy")
     progress = NativeMilestones((10, 0, 0), (1, 0, 0))
     episodes = tuple(
-        EvaluationRun(f"run-{index}", _VICTORY if index == 0 else _DEFEAT, progress, 0)
+        EvaluationRun(f"run-{index}", _VICTORY if index == 0 else _DEFEAT, progress, 9)
         for index in range(len(seeds))
     )
     multi_lane = RecipeEvaluation(
@@ -1567,6 +1632,23 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
     ))
     assert report["verified_terminal_runs"] == 4
     assert report["wins"] == 1
+
+    # The native result can have the right seed and a different difficulty.
+    wrong_difficulty = replace(multi_lane, runs=(*episodes[:-1], replace(episodes[-1], ascension=10)))
+
+    async def collect_wrong_level(panels, _seeds, *, on_panel_finished, **_options) -> None:
+        panels[0][0].mkdir()
+        on_panel_finished(0, wrong_difficulty)
+
+    collector.collect_recipes.side_effect = collect_wrong_level
+    mismatch = tmp_path / "wrong-level"
+    mismatch.mkdir()
+    with pytest.raises(ValueError, match="ascension"):
+        asyncio.run(evaluate_recipes(
+            mismatch, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
+            configuration, events.append, collector=collector,
+        ))
+    assert not list(mismatch.rglob("metrics.json"))
 
     bad_evaluations = (
         RecipeEvaluation(
@@ -1725,11 +1807,16 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     started, = _events_of_type(journal, "rloo_started")
     assert started["max_grad_norm"] == 1.2
     assert started["critic_max_grad_norm"] == 1.5
-    assert started["critic_lambda"] == 0.985
+    assert started["combat_lambda"] == 0.985
+    assert started["between_causal_beta"] == 0.25
+    assert started["combat_entropy_weight"] == 0.0025
+    assert started["between_combat_entropy_weight"] == 0.006
+    assert started["ppo_clip_eps"] == 0.2
     assert "critic_visible" not in summary
     assert "selection_action_counts" not in summary
     assert summary["max_behavior_log_probability_error"] is None
-    assert summary["credit_diagnostics"]["combat"]["advantage_rms"] > 0
+    # One-step combat defeats have advantage Y - V = 0 - 0.25.
+    assert summary["credit_diagnostics"]["combat"]["advantage_rms"] == pytest.approx(0.25)
     assert summary["credit_diagnostics"]["combat"]["critic_count"] == summary["critic_combat_decisions"] == 2
     assert summary["credit_diagnostics"]["between_combat"]["critic_count"] == 0
     assert "metrics" not in data
@@ -1747,10 +1834,10 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
+    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
     fields.update(
-        trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
-        rolloutCharacters=["Ironclad", "Silent"], curriculum=None,
+        criticWarmupRounds=0, trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
+        rolloutCharacters=["Ironclad", "Silent"], rolloutAscensions={"Ironclad": 9, "Silent": 9},
         evaluation={"everyRounds": 2, "seeds": ["TESTPANEL"], "greedy": True},
     )
     experiment = tmp_path / "full-runs"
@@ -1773,7 +1860,6 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     assert [group["game_seed"] for group in groups] == [f"GRP-{4771:X}-{i}-1" for i in range(1, 4)]
     checkpoint = load_checkpoint(experiment / "checkpoints", 3)
     assert checkpoint.metadata.optimizer_updates == 3
-    assert checkpoint.metadata.curriculum_state is None
     selections = 0
     for update in commits:
         metrics_path = Path(str(update["metrics"]))
@@ -1785,7 +1871,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
         assert update["eligible_groups"] == 1
         summary = report["summary"]
         assert summary["terminal_runs"] == summary["valid_runs"] == 2
-        assert summary["credit_diagnostics"]["by_progress"]
+        assert 0.0 <= summary["critic_brier_score"] <= 1.0
         assert "critic_visible" not in summary
         assert report["onlineRecipeBatching"]["sampling_critic_steps"] > 0
         assert summary["max_behavior_log_probability_error"] <= config.rloo_options.behavior_log_probability_tolerance
@@ -1808,11 +1894,10 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
+    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
-        rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
-        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleExplorationFraction": None},
+        rounds=2, criticWarmupRounds=1, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
         evaluation={"everyRounds": 2, "seeds": ["TEST6PANEL"], "greedy": True},
     )
     config = TrainingConfig.from_json(fields)
@@ -1836,11 +1921,50 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     assert {panel["character"] for panel in panels if panel["verified_terminal_runs"] == 1} == set(config.rollout_characters)
     checkpoint = load_checkpoint(experiment / "checkpoints", 2)
     assert checkpoint.metadata.optimizer_updates == 2 * config.rloo_options.update_minibatches
+    gates, = _events_of_type(events, "rloo_curriculum")
+    rows = gates["characters"]
+    assert isinstance(rows, list) and len(rows) == 6
+    for item in rows:
+        row = json_object(item, "promotion decision")
+        assert row["ascension"] == 8 and row["critic_runs"] == 4
     fool_idx = model.character_experts.characters.index("Fool")
     assert checkpoint.weights["scene.blocks.0.character_experts.w_out"][fool_idx].count_nonzero().item() > 0
     series = RunStore(experiment).get_series(["six"])["six"]
     assert "愚者" in series["train_chars"]["floors"]
     assert series["eval_chars"]["愚者"]["steps"] == [2]
+
+
+def test_lagged_first_minibatch_kl_stop_keeps_policy_and_next_round_uses_new_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.online import train_configured_online
+
+    experiment = tmp_path / "lagged-stop"
+    _install_stub_collector(
+        monkeypatch, checkpoints=experiment / "checkpoints",
+        logp_bias=lambda round_index, *_: -2.0 if round_index == 2 else 0.0,
+        frozen_value=lambda round_index: round_index / 4,
+    )
+    events: list[JSONValue] = []
+    asyncio.run(train_configured_online(
+        _default_model_config(), TrainingConfig.from_json(_base_fields(rounds=3)), experiment, emit=events.append,
+        debug_validation=False,
+    ))
+    first, stopped, resumed = _events_of_type(events, "rloo_round_committed")
+    assert [event["optimizer_updates"] for event in (first, stopped, resumed)] == [1, 1, 2]
+    assert [event["behavior_optimizer_updates"] for event in (first, stopped, resumed)] == [0, 0, 1]
+    assert stopped["policy_id"] == first["policy_id"] == resumed["behavior_policy_id"]
+    assert resumed["policy_id"] != first["policy_id"]
+    stopped_summary = json_object(stopped["summary"], "stopped")
+    assert stopped_summary["kl_early_stop"] is True and stopped_summary["did_update"] is False
+    assert stopped["committed_policy_decisions"] == 0
+    resumed_summary = json_object(resumed["summary"], "resumed")
+    assert resumed_summary["did_update"] is True
+    assert resumed_summary["credit_diagnostics"]["combat"]["advantage_rms"] == pytest.approx(0.75)
+    checkpoint = load_checkpoint(experiment / "checkpoints", 3)
+    assert checkpoint.metadata.optimizer_updates == 2
+    assert checkpoint.optimizer_state["optimizer.actor_step"].item() == 2
+    assert checkpoint.optimizer_state["optimizer.critic_step"].item() == 2
 
 
 def test_online_training_lag1_policy_alignment_and_eval_drain(
@@ -1853,15 +1977,15 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-64x4-g4-v4.yaml")
+    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
     fields.update(
         rounds=3,
+        criticWarmupRounds=0,
         trainingSeed=20261220,
         groupsPerRound=2,
         groupSize=2,
         rolloutConcurrency=2,
         rolloutBatchSize=2,
-        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleExplorationFraction": None},
         evaluation={"everyRounds": 2, "seeds": ["LAG1EVAL"], "greedy": True},
     )
     config = TrainingConfig.from_json(fields)
@@ -1926,7 +2050,7 @@ def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resu
     real_install = online.install_actor_weights
 
     def record_install(actor_model, learner_model, *, owner_tag_perm=None):
-        # V4 training actor carries RecipePolicy (with Critic) for sampling-time async Critic valuation.
+        # The training actor carries RecipePolicy (with Critic) for sampling-time async Critic valuation.
         assert isinstance(actor_model, RecipePolicy)
         assert hasattr(actor_model, "critic")
         assert not hasattr(actor_model, "successor_head")
@@ -1961,24 +2085,26 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     from autospire.training.evaluate import evaluate_recipes
     from autospire.training.online import train_configured_online
 
-    # 1. Direct evaluate_recipes with default target=(None,) resolves engine (character, ascension).
+    # 1. Standalone panel identity follows the configured role difficulty.
     base_fields = _base_fields(
         rounds=2,
         evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
     )
-    cfg_iron_a0 = TrainingConfig.from_json(base_fields)
+    cfg_iron_a0 = TrainingConfig.from_json({**base_fields, "rolloutAscensions": {"Ironclad": 0}})
     engine_fields = json_object(base_fields["engine"], "engine")
     cfg_iron_default_asc = TrainingConfig.from_json({
         **base_fields,
+        "rolloutAscensions": {"Ironclad": 0},
         "engine": {key: value for key, value in engine_fields.items() if key != "ascension"},
     })
     cfg_iron_a6 = TrainingConfig.from_json({
         **base_fields,
-        "engine": {**engine_fields, "ascension": 6},
+        "rolloutAscensions": {"Ironclad": 6},
     })
     cfg_silent_a0 = TrainingConfig.from_json({
         **base_fields,
         "engine": {**engine_fields, "character": "Silent", "ascension": 0},
+        "rolloutAscensions": {"Silent": 0},
     })
     version = PolicyVersion(2, 2, "session:2")
     collected_targets: list[RunTarget | None] = []
@@ -2012,7 +2138,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     assert first["character"] == "Ironclad" and first["target_ascension"] == 0 and first["ascension"] == 0
     assert list(receipts) == ["round-2-Ironclad"]
 
-    # Same opening (via disk and via receipt, including omitted ascension -> 0) reuses with 0 new runs.
+    # Same opening (via disk and via receipt, including omitted engine ascension) reuses with 0 new runs.
     for cfg_same, passed_receipts in (
         (cfg_iron_a0, None),
         (cfg_iron_a0, dict(receipts)),
@@ -2059,7 +2185,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     assert list(silent_receipts) == ["round-2-Silent"]
     assert not _events_of_type(silent_events, "rloo_evaluation_restored")
 
-    # 2. End-to-end online resume: single-character without curriculum re-evaluates when character or ascension changes,
+    # 2. End-to-end online resume: single-character training re-evaluates when character or ascension changes,
     #    both after normal completion (evaluated_round=1 + evaluated_openings) and after mid-evaluation interruption.
     for resume_mode in ("completed", "interrupted"):
         for variant, override_engine in (
@@ -2070,6 +2196,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
             exp = tmp_path / f"online-{resume_mode}-{variant}"
             checkpoints = exp / "checkpoints"
             initial_fields = _base_fields(rounds=1, evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]})
+            initial_fields["rolloutAscensions"] = {"Ironclad": 0}
             initial_cfg = TrainingConfig.from_json(initial_fields)
             eval_calls: list[tuple[str, int | None, str]] = []
 
@@ -2108,6 +2235,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
                 **initial_fields,
                 "rounds": 2,
                 "engine": {**json_object(initial_fields["engine"], "engine"), **override_engine},
+                "rolloutAscensions": {str(override_engine["character"]): override_engine["ascension"]},
             })
             eval_calls.clear()
             resume_events: list[JSONValue] = []
@@ -2130,37 +2258,6 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
                 assert (expected_char, expected_asc, "EVAL01") in eval_calls[:2]
                 assert (expected_char, expected_asc, "EVAL02") in eval_calls[:2]
 
-    # 3. Curriculum promotion already completed at round 1 must NOT re-evaluate or double-promote on resume.
-    cur_exp = tmp_path / "online-curriculum-promoted"
-    cur_fields = _base_fields(
-        rounds=1,
-        curriculum={"maxAscension": 5, "promotionWinRate": 0.5, "consecutivePasses": 1},
-        evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
-    )
-    cur_cfg = TrainingConfig.from_json(cur_fields)
-    cur_eval_calls: list[tuple[str, int | None, str]] = []
-
-    async def cur_eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
-        assert target is not None
-        cur_eval_calls.append((target.character, target.ascension, seed))
-        ep = RecipeEpisode(
-            run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), target.ascension or 0, policy_id,
-        )
-        return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-
-    _install_stub_collector(monkeypatch, checkpoints=cur_exp / "checkpoints", eval_attempt=cur_eval_attempt)
-    asyncio.run(train_configured_online(_default_model_config(), cur_cfg, cur_exp, emit=lambda _: None))
-    assert cur_eval_calls == [("Ironclad", 0, "EVAL01"), ("Ironclad", 0, "EVAL02")]
-    cur_eval_calls.clear()
-    cur_resume_events: list[JSONValue] = []
-    asyncio.run(train_configured_online(_default_model_config(), cur_cfg, cur_exp, emit=cur_resume_events.append))
-    assert cur_eval_calls == []
-    assert not _events_of_type(cur_resume_events, "rloo_curriculum_promoted")
-    assert load_checkpoint(cur_exp / "checkpoints", 1).metadata.curriculum_state is not None
-    restored_cur = CurriculumState.from_json(cur_cfg, load_checkpoint(cur_exp / "checkpoints", 1).metadata.curriculum_state or {})
-    assert restored_cur.evaluation_targets() == (RunTarget("Ironclad", 1),)
-
-
 @pytest.mark.parametrize("bad_counts", [
     {"wins": 3, "verified_terminal_runs": 2, "attempts": 2},
     {"wins": 1, "verified_terminal_runs": 3, "attempts": 2},
@@ -2169,12 +2266,11 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     {"wins": True, "verified_terminal_runs": 2, "attempts": 2},
     {"wins": 1, "verified_terminal_runs": 1, "attempts": 1},
 ])
-def test_evaluation_rejects_impossible_count_summaries_and_blocks_promotion(
+def test_evaluation_rejects_impossible_count_summaries_before_reporting_win_rate(
     tmp_path: Path, bad_counts: JSONObject,
 ) -> None:
     from hashlib import sha256
 
-    from autospire.training import online_outcomes
     from autospire.training._support import PolicyVersion
     from autospire.training.checkpoint import (
         read_checkpoint_metadata,
@@ -2183,12 +2279,10 @@ def test_evaluation_rejects_impossible_count_summaries_and_blocks_promotion(
         validate_evaluation_counts,
     )
     from autospire.training.evaluate import evaluate_recipes
-    from autospire.training.publication import TrainingState
 
     fields = _base_fields(
         rounds=2,
         rolloutCharacters=["Ironclad"],
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
         evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
     )
     configuration = TrainingConfig.from_json(fields)
@@ -2227,7 +2321,6 @@ def test_evaluation_rejects_impossible_count_summaries_and_blocks_promotion(
                 ckpt_dir, 2,
                 online_policy_id=version.policy_id,
                 optimizer_updates=2,
-                curriculum_state=None,
                 evaluated_round=0,
                 evaluation_receipts={"round-2-Ironclad": bad_report},
             )
@@ -2266,28 +2359,22 @@ def test_evaluation_rejects_impossible_count_summaries_and_blocks_promotion(
         ))
     collector.collect_recipes.assert_not_called()
 
-    # 4. _evaluated_state rejects the bad summary and cannot promote the curriculum.
-    state = TrainingState(version, CurriculumState.initial(configuration), ready=None, evaluated_round=0)
-    events: list[JSONValue] = []
+    from autospire.training.evaluate import evaluation_summary
+
     with pytest.raises(CheckpointError):
-        online_outcomes._evaluated_state(state, [bad_report], events.append, curriculum_enabled=True)
-    assert not _events_of_type(events, "rloo_curriculum_promoted")
-    assert state.curriculum.evaluation_targets() == (RunTarget("Ironclad", 0),)
+        evaluation_summary(version, (RunTarget("Ironclad", 0),), [bad_report], greedy=True, expected_attempts=2)
 
 
-def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_blocks_promotion(
+def test_partial_evaluation_resumes_missing_character_and_withholds_incomplete_win_rate(
     tmp_path: Path,
 ) -> None:
-    from autospire.training import online_outcomes
     from autospire.training._support import PolicyVersion
     from autospire.training.checkpoint import read_checkpoint_metadata, save_checkpoint, update_checkpoint_progress
     from autospire.training.evaluate import evaluate_recipes
-    from autospire.training.publication import TrainingState
 
     fields = _base_fields(
         rounds=2,
         rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
         evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
     )
     configuration = TrainingConfig.from_json(fields)
@@ -2341,7 +2428,6 @@ def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_bloc
         ckpt_dir, 2,
         online_policy_id=version.policy_id,
         optimizer_updates=2,
-        curriculum_state=CurriculumState.initial(configuration).to_json(),
         evaluated_round=0,
         evaluation_receipts=receipts,
     )
@@ -2358,121 +2444,13 @@ def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_bloc
     assert collected_chars == ["Ironclad", "Silent", "Silent"]
     assert [e["character"] for e in _events_of_type(resume_events, "rloo_evaluation_restored")] == ["Ironclad"]
 
-    # Partial report (1/1 verified out of 2 attempts) is recorded but blocked from curriculum promotion,
-    # whereas fully verified Silent (2/2) promotes cleanly.
-    state = TrainingState(version, CurriculumState.initial(configuration), ready=None, evaluated_round=0)
-    eval_events: list[JSONValue] = []
-    updated, promoted = online_outcomes._evaluated_state(state, reports, eval_events.append, curriculum_enabled=True)
-    assert promoted is True
-    assert updated.curriculum.evaluation_targets() == (RunTarget("Ironclad", 0), RunTarget("Silent", 1))
-    blocked = _events_of_type(eval_events, "rloo_curriculum_promotion_blocked")
-    assert len(blocked) == 1 and blocked[0]["character"] == "Ironclad"
-    assert blocked[0]["wins"] == 1 and blocked[0]["verified"] == 1 and blocked[0]["attempts"] == 2
-    promoted_events = _events_of_type(eval_events, "rloo_curriculum_promoted")
-    assert len(promoted_events) == 1 and promoted_events[0]["character"] == "Silent"
+    from autospire.training.evaluate import evaluation_summary
+
+    summary = evaluation_summary(version, targets, reports, greedy=True, expected_attempts=2)
+    assert summary["mean_win_rate"] is None
 
 
-def test_online_training_adaptive_lr_entropy_cooldown_and_resume(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.training.checkpoint import read_checkpoint_metadata
-    from autospire.training.online import train_online
-
-    experiment = tmp_path / "exp-adaptive-lr"
-    eval_calls = 0
-
-    async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
-        nonlocal eval_calls
-        del policy_id
-        eval_calls += 1
-        # Round 1 (calls 1..2): 1 win, 1 defeat -> wr=0.5 (sets best_eval_score=0.5)
-        # Round 2 (calls 3..4): 0 wins -> wr=0.0 (hits plateauPatience=1 -> cooldown!)
-        # Round 3 (calls 5..6): 2 wins -> wr=1.0 (promotes curriculum -> resets best_eval_score/plateauEvals)
-        is_win = eval_calls in (1, 5, 6)
-        outcome = _VICTORY if is_win else _DEFEAT
-        progress = NativeMilestones((16, 16, 14), (1, 1, 1)) if is_win else NativeMilestones((5, 0, 0), (0, 0, 0))
-        asc = 0 if target is None or target.ascension is None else target.ascension
-        episode = RecipeEpisode(run_id, (), (), outcome, progress, asc, "eval")
-        row: JSONObject = {
-            "run_id": run_id, "seed": seed, "stop": "terminal", "failure": None,
-            "counts": {"substantive": 1, "trusted_successors": 0},
-        }
-        return _Attempt(row, episode)
-
-    _install_stub_collector(
-        monkeypatch,
-        checkpoints=experiment / "checkpoints",
-        eval_attempt=eval_attempt,
-    )
-    fields = _base_fields(
-        rounds=2,
-        groupsPerRound=2,
-        groupSize=2,
-        ppoEpochs=2,
-        checkpointEveryRounds=1,
-        checkpointArchiveEveryRounds=0,
-        adaptiveLr={
-            "enabled": True,
-            "desiredKl": 0.004,
-            "plateauPatience": 1,
-            "plateauMinDelta": 0.01,
-            "plateauLrDecay": 0.5,
-            "plateauKlDecay": 0.75,
-            "minLrRatio": 0.2,
-        },
-        adaptiveEntropy={
-            "combatTarget": [0.40, 0.20],
-            "betweenCombatTarget": [0.35, 0.15],
-        },
-        criticLambda=None,
-        combatLambda=None,
-        pureVictory=False,
-        curriculum={"promotionWinRate": 0.9, "consecutivePasses": 1},
-        evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
-    )
-    model_path, training_path, _ = _write_configs(tmp_path, fields)
-    events: list[JSONValue] = []
-    asyncio.run(train_online(model_path, training_path, experiment, emit=events.append))
-
-    started, = _events_of_type(events, "rloo_started")
-    assert isinstance(started["adaptive_lr"], dict)
-    assert started["pure_victory"] is False
-
-    r2_meta = read_checkpoint_metadata(experiment / "checkpoints", 2)
-    assert r2_meta.adaptive_lr_state is not None
-    assert r2_meta.adaptive_lr_state["lrCap"] == pytest.approx(0.5)
-    assert r2_meta.adaptive_lr_state["cooldownCount"] == 1
-    assert r2_meta.adaptive_lr_state["desiredKl"] == pytest.approx(0.004 * 0.75)
-
-    # Resume with rounds=5 so round 3 has round_progress (0.6) < cooldown_progress (0.625),
-    # verifying cooled-down lr_cap and dynamically lowered entropy targets, and round 5 reaches floor!
-    fields_r3 = {**fields, "rounds": 5, "checkpointArchiveEveryRounds": 1}
-    training_path.write_text(json.dumps(fields_r3))
-    resume_events: list[JSONValue] = []
-    asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append, restored=r2_meta))
-
-    r3_commits = _events_of_type(resume_events, "rloo_round_committed")
-    r3_commit = r3_commits[0]
-    r3_summary = json_object(r3_commit["summary"], "r3 summary")
-    assert r3_summary["lr_cap"] == pytest.approx(0.5)
-    assert float(r3_summary["lr_scale"]) <= 0.5 + 1e-9  # type: ignore[arg-type]
-    assert r3_summary["desired_kl"] == pytest.approx(0.004 * 0.75)
-    # cooldown_progress = (1.0 - 0.5) / (1.0 - 0.2) = 0.625 > round_progress = 0.6 -> combat target = 0.275
-    assert r3_summary["combat_entropy_target"] == pytest.approx(0.275)
-    assert r3_summary["between_combat_entropy_target"] == pytest.approx(0.225)
-    # By round 5, round_progress reaches 1.0 so entropy target anneals cleanly to the floor.
-    r5_summary = json_object(r3_commits[-1]["summary"], "r5 summary")
-    assert r5_summary["combat_entropy_target"] == pytest.approx(0.20)
-    assert r5_summary["between_combat_entropy_target"] == pytest.approx(0.15)
-
-    # Round 3 eval achieved 2/2 wins -> promoted curriculum -> adaptive LR plateau tracking reset!
-    r3_meta = read_checkpoint_metadata(experiment / "checkpoints", 3)
-    assert r3_meta.adaptive_lr_state is not None
-    assert r3_meta.adaptive_lr_state["bestEvalScore"] is None
-    assert r3_meta.adaptive_lr_state["plateauEvals"] == 0
-
-
-def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_state(
+def test_online_training_init_from_relays_weights_with_fresh_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.torch_model.recipe_runtime import recipe_policy
@@ -2487,17 +2465,10 @@ def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_stat
         groupSize=2,
         checkpointEveryRounds=1,
         checkpointArchiveEveryRounds=0,
-        adaptiveLr=True,
-        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 2},
         evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
     )
     cfg = TrainingConfig.from_json(fields)
     src_ckpts = tmp_path / "source-exp" / "checkpoints"
-    src_curriculum: JSONObject = {
-        "progress": {"Ironclad": {"ascension": 3, "evalHistory": []}},
-        "observations": {"Ironclad": {}},
-        "roleSampling": {"Ironclad": {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}},
-    }
     src_meta = save_checkpoint(
         src_ckpts,
         5,
@@ -2512,16 +2483,6 @@ def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_stat
         weights=src_model.state_dict(),
         optimizer_state={},
         optimizer_updates=5,
-        curriculum_state=src_curriculum,
-        adaptive_lr_state={
-            "lrScale": 0.4,
-            "lrCap": 0.5,
-            "desiredKl": 0.002,
-            "klEma": 0.005,
-            "bestEvalScore": 0.7,
-            "plateauEvals": 3,
-            "cooldownCount": 2,
-        },
         online_policy_id="src:5",
     )
     # Remove optimizer.pt to confirm --init-from never touches source optimizer state.
@@ -2543,13 +2504,9 @@ def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_stat
 
     r1_meta = read_checkpoint_metadata(experiment / "checkpoints", 1)
     assert r1_meta.completed_rounds == 1
-    assert r1_meta.curriculum_state is not None
-    restored_cur = CurriculumState.from_json(cfg, r1_meta.curriculum_state)
-    assert restored_cur.evaluation_targets() == (RunTarget("Ironclad", 3),)
-    # Adaptive LR started fresh (cooldownCount=0, lrCap=1.0), NOT copied from source (cooldownCount=2, lrCap=0.5).
-    assert r1_meta.adaptive_lr_state is not None
-    assert r1_meta.adaptive_lr_state["lrCap"] == pytest.approx(1.0)
-    assert r1_meta.adaptive_lr_state["cooldownCount"] == 0
+    assert r1_meta.optimizer_updates == 1
+    assert r1_meta.evaluated_round == 0
+    assert r1_meta.online_policy_id != src_meta.online_policy_id
 
     # Combining restored + init_from is rejected, and init_from on an existing experiment is rejected.
     with pytest.raises(ValueError, match="Cannot combine"):
@@ -2562,277 +2519,6 @@ def test_online_training_init_from_relays_weights_and_curriculum_with_fresh_stat
             model_path, training_path, experiment, emit=lambda _: None,
             init_from=src_meta,
         ))
-
-
-def test_online_training_causal_commit_lambdas_match_across_orders_and_explicit_lambda_applies_immediately(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.training import online
-    from autospire.training.online import train_configured_online
-
-    # Deterministic stub collector producing episodes with 10 combat steps (battle=1) and 15 act-0 macro steps
-    # (boss1 cleared) so round 1 updates actMacroStepsEma=15.0 and battleStepsEma=10.0.
-    def make_stub_credit() -> tuple[CriticCreditStep, ...]:
-        return (
-            *(CriticCreditStep(0.05, False, battle=0, act=0) for _ in range(15)),
-            *(CriticCreditStep(0.10, True, battle=1, act=0) for _ in range(10)),
-        )
-
-    def install_step_collector(exp_dir: Path) -> None:
-        credit = make_stub_credit()
-
-        async def collect_round(
-            self, attempt, plans, *, vocabulary, write_summary, decision_budget, policy_id, actor, **kwargs,
-        ):
-            del self, attempt, vocabulary, write_summary, decision_budget, kwargs
-            from tests.autospire.conftest import native_step
-
-            groups = []
-            for plan in plans:
-                eps = []
-                reports = []
-                for idx, slot in enumerate(plan.slots):
-                    dec = _decision("TEST-VOCAB", 8, f"rev:{slot.run_id}", 1)
-                    ordinal, logp, prepared = await _sample_actor_one(actor, dec, slot.seed(0))
-                    step = native_step(dec, dec, ordinal, prepared=prepared)  # type: ignore[arg-type]
-                    steps = (step,) * len(credit)
-                    private = CriticInputs(dec.revision, None, None, None, None, None)
-                    is_win = idx == 0
-                    outcome = _VICTORY if is_win else _DEFEAT
-                    prog = NativeMilestones((16, 16, 14), (1, 1, 1)) if is_win else NativeMilestones((16, 4, 0), (1, 0, 0))
-                    ep = RecipeEpisode(
-                        slot.run_id, steps, (logp,) * len(steps), outcome, prog,
-                        plan.start.ascension, policy_id,
-                        critic_inputs=(private,) * len(steps),
-                        critic_credit=credit,
-                    )
-                    eps.append(ep)
-                    reports.append(SlotReport(slot, "terminal", len(steps), len(steps), outcome, 1.0 if is_win else 0.2))
-                groups.append(RecipeGroupResult(manifest={}, reports=tuple(reports), episodes=tuple(eps), scores=(1.0, 0.2)))
-            return RecipeRoundResult(tuple(groups), {})
-
-        async def eval_stub(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
-            asc = 0 if target is None or target.ascension is None else target.ascension
-            ep = RecipeEpisode(run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), asc, policy_id)
-            return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-
-        _install_stub_collector(monkeypatch, checkpoints=exp_dir / "checkpoints", eval_attempt=eval_stub)
-        monkeypatch.setattr(recipe_collection.RecipeCollector, "collect_recipe_round", collect_round)
-
-    # Run 3 orders with identical history: continuous 2 rounds, eval-drained between R1 & R2, and resume at R2.
-    observed: dict[str, list[tuple[float | None, float | None]]] = {}
-    for mode in ("continuous", "eval_drain", "resume"):
-        exp = tmp_path / f"lambda-{mode}"
-        install_step_collector(exp)
-        base = _base_fields(
-            rounds=2 if mode != "resume" else 1,
-            groupsPerRound=1,
-            groupSize=2,
-            checkpointEveryRounds=1,
-            checkpointArchiveEveryRounds=0,
-            criticLambda=None,
-            combatLambda=None,
-            evaluation=(
-                {"everyRounds": 1, "seeds": ["E1"]} if mode == "eval_drain" else None
-            ),
-        )
-        model_cfg = _default_model_config(schedule="AB")
-        ev1: list[JSONValue] = []
-        asyncio.run(train_configured_online(model_cfg, TrainingConfig.from_json(base), exp, emit=ev1.append))
-        commits = _events_of_type(ev1, "rloo_round_committed")
-        if mode == "resume":
-            ev2: list[JSONValue] = []
-            asyncio.run(train_configured_online(
-                model_cfg, TrainingConfig.from_json({**base, "rounds": 2}), exp, emit=ev2.append,
-            ))
-            commits.extend(_events_of_type(ev2, "rloo_round_committed"))
-        assert len(commits) == 2
-        observed[mode] = [
-            (
-                json_object(c["summary"], "s")["effective_critic_lambda"],  # type: ignore[misc]
-                json_object(c["summary"], "s")["effective_combat_lambda"],  # type: ignore[misc]
-            )
-            for c in commits
-        ]
-
-    # Round 1 uses initial cold-start horizons (H=45, 2*30=60); Round 2 MUST use R1's committed EMAs (15, 2*10=20)!
-    expected_r1_critic = 0.5 ** (1.0 / 45.0)
-    expected_r1_combat = 0.5 ** (1.0 / 60.0)
-    expected_r2_critic = 0.5 ** (1.0 / 15.0)
-    expected_r2_combat = 0.5 ** (1.0 / 20.0)
-    for mode, series in observed.items():
-        assert series[0][0] == pytest.approx(expected_r1_critic, rel=1e-6), mode
-        assert series[0][1] == pytest.approx(expected_r1_combat, rel=1e-6), mode
-        assert series[1][0] == pytest.approx(expected_r2_critic, rel=1e-6), mode
-        assert series[1][1] == pytest.approx(expected_r2_combat, rel=1e-6), mode
-
-    # Explicit criticLambda=0.8 and combatLambda=0.75 must take effect as-is on round 1 (no EV ramp to 1.0).
-    exp_explicit = tmp_path / "lambda-explicit"
-    install_step_collector(exp_explicit)
-    explicit_cfg = TrainingConfig.from_json(_base_fields(
-        rounds=1, groupsPerRound=1, groupSize=2,
-        criticLambda=0.8, combatLambda=0.75,
-    ))
-    ev_exp: list[JSONValue] = []
-    model_cfg = _default_model_config(schedule="AB")
-    asyncio.run(train_configured_online(model_cfg, explicit_cfg, exp_explicit, emit=ev_exp.append))
-    r1_summary = json_object(_events_of_type(ev_exp, "rloo_round_committed")[0]["summary"], "summary")
-    assert r1_summary["effective_critic_lambda"] == pytest.approx(0.8)
-    assert r1_summary["effective_combat_lambda"] == pytest.approx(0.75)
-
-    # Also verify _mean_eval_win_rate returns None on partial evaluations (#15).
-    partial_reports: list[JSONObject] = [
-        {"wins": 1, "verified_terminal_runs": 1, "attempts": 256},
-        {"wins": 0, "verified_terminal_runs": 256, "attempts": 256},
-    ]
-    assert online._mean_eval_win_rate(partial_reports, expected_attempts=256) is None
-    complete_reports: list[JSONObject] = [
-        {"wins": 128, "verified_terminal_runs": 256, "attempts": 256},
-        {"wins": 64, "verified_terminal_runs": 256, "attempts": 256},
-    ]
-    assert online._mean_eval_win_rate(complete_reports, expected_attempts=256) == pytest.approx(0.375)
-
-
-def test_online_training_adaptive_lr_summary_records_actual_applied_scale_across_high_kl_rounds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.training import online
-    from autospire.training.online import train_configured_online
-
-    exp = tmp_path / "lr-scale-timing"
-    _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints", qualified_groups={0})
-
-    real_train = online.train_rloo
-    observed_optimizer_lrs: list[float] = []
-
-    def spy_train_rloo(model, optimizer, groups, *, options, **kwargs):
-        observed_optimizer_lrs.append(optimizer.learning_rate)
-        metrics = real_train(model, optimizer, groups, options=options, **kwargs)
-        # Inject high approx_kl so AdaptiveLrState scales lr_scale down by 0.90 after each round.
-        return replace(metrics, approx_kl=0.05)
-
-    monkeypatch.setattr(online, "train_rloo", spy_train_rloo)
-    base_lr = 0.0006
-    cfg = TrainingConfig.from_json(_base_fields(
-        rounds=2,
-        groupsPerRound=1,
-        groupSize=2,
-        learningRate=base_lr,
-        adaptiveLr={
-            "enabled": True,
-            "desiredKl": 0.004,
-            "klHighRatio": 2.0,
-            "scaleDown": 0.90,
-            "minLrRatio": 0.15,
-        },
-        evaluation=None,
-    ))
-    events: list[JSONValue] = []
-    asyncio.run(train_configured_online(_default_model_config(), cfg, exp, emit=events.append))
-    commits = _events_of_type(events, "rloo_round_committed")
-    assert len(commits) == 2 and len(observed_optimizer_lrs) == 2
-
-    s1 = json_object(commits[0]["summary"], "r1")
-    s2 = json_object(commits[1]["summary"], "r2")
-    # Round 1 ran with lr_scale=1.0 -> summary MUST report lr_scale=1.0 and learning_rate=0.0006.
-    assert observed_optimizer_lrs[0] == pytest.approx(base_lr * 1.0)
-    assert s1["lr_scale"] == pytest.approx(1.0)
-    assert s1["learning_rate"] == pytest.approx(base_lr * 1.0)
-    # Round 2 ran with lr_scale=0.90 -> summary MUST report lr_scale=0.90 and learning_rate=0.00054.
-    assert observed_optimizer_lrs[1] == pytest.approx(base_lr * 0.90)
-    assert s2["lr_scale"] == pytest.approx(0.90)
-    assert s2["learning_rate"] == pytest.approx(base_lr * 0.90)
-    # Persisted state after Round 2 holds the scaled-down 0.81 ready for Round 3.
-    r2_meta = load_checkpoint(exp / "checkpoints", 2).metadata
-    assert r2_meta.adaptive_lr_state is not None
-    assert r2_meta.adaptive_lr_state["lrScale"] == pytest.approx(0.81)
-
-
-def test_online_training_partial_evaluation_does_not_drive_lr_plateau_but_preserves_promotion_reset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.training.online import train_configured_online
-
-    # Scenario A: 2 characters, attempts=2 each; Ironclad has 1 win / 1 verified / 2 attempts (incomplete),
-    # Silent has 0 wins / 2 verified / 2 attempts -> incomplete eval must NOT set best_eval_score or plateau.
-    exp_a = tmp_path / "partial-no-promote"
-    eval_round = 0
-
-    async def eval_a(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
-        assert target is not None
-        if target.character == "Ironclad":
-            if seed == "EVAL01":
-                ep = RecipeEpisode(run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0, policy_id)
-                return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-            # Second seed fails to reach terminal -> verified=1 != attempts=2
-            return _Attempt({"seed": seed, "stop": "budget", "failure": "budget"}, None)
-        ep = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((5, 0, 0), (0, 0, 0)), 0, policy_id)
-        return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-
-    _install_stub_collector(monkeypatch, checkpoints=exp_a / "checkpoints", eval_attempt=eval_a)
-    cfg_a = TrainingConfig.from_json(_base_fields(
-        rounds=1,
-        rolloutCharacters=["Ironclad", "Silent"],
-        checkpointEveryRounds=1,
-        checkpointArchiveEveryRounds=0,
-        adaptiveLr={"enabled": True, "plateauPatience": 1, "plateauMinDelta": 0.01},
-        curriculum={"maxAscension": 3, "promotionWinRate": 0.9, "consecutivePasses": 1},
-        evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
-    ))
-    asyncio.run(train_configured_online(_default_model_config(), cfg_a, exp_a, emit=lambda _: None))
-    meta_a = load_checkpoint(exp_a / "checkpoints", 1).metadata
-    assert meta_a.evaluated_round == 1
-    assert meta_a.adaptive_lr_state is not None
-    assert meta_a.adaptive_lr_state["bestEvalScore"] is None
-    assert meta_a.adaptive_lr_state["plateauEvals"] == 0
-    assert meta_a.adaptive_lr_state["cooldownCount"] == 0
-
-    # Scenario B: R1 complete eval sets best_eval_score=0.25; R2 partial Ironclad + complete winning Silent
-    # promotes Silent -> promotion reset MUST still clear best_eval_score and plateauEvals despite partial Ironclad.
-    exp_b = tmp_path / "partial-with-promote"
-
-    async def eval_b(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
-        nonlocal eval_round
-        assert target is not None
-        eval_round += 1
-        # First 4 calls are Round 1 (Ironclad: 1/2, Silent: 0/2 -> complete mean WR = 0.25, no promotion).
-        if eval_round <= 4:
-            win = target.character == "Ironclad" and seed == "EVAL01"
-            ep = RecipeEpisode(
-                run_id, (), (), _VICTORY if win else _DEFEAT,
-                NativeMilestones((16, 16, 14), (1, 1, 1)) if win else NativeMilestones((5, 0, 0), (0, 0, 0)),
-                0, policy_id,
-            )
-            return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-        # Round 2 (calls 5..8): Ironclad partial (1/1 of 2), Silent complete 2/2 -> Silent promotes!
-        if target.character == "Ironclad":
-            if seed == "EVAL01":
-                ep = RecipeEpisode(run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0, policy_id)
-                return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-            return _Attempt({"seed": seed, "stop": "budget", "failure": "budget"}, None)
-        ep = RecipeEpisode(run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0, policy_id)
-        return _Attempt({"seed": seed, "stop": "terminal"}, ep)
-
-    _install_stub_collector(monkeypatch, checkpoints=exp_b / "checkpoints", eval_attempt=eval_b)
-    cfg_b = TrainingConfig.from_json(_base_fields(
-        rounds=2,
-        rolloutCharacters=["Ironclad", "Silent"],
-        checkpointEveryRounds=1,
-        checkpointArchiveEveryRounds=0,
-        adaptiveLr={"enabled": True, "plateauPatience": 3, "plateauMinDelta": 0.01},
-        curriculum={"maxAscension": 3, "promotionWinRate": 0.9, "consecutivePasses": 1},
-        evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]},
-    ))
-    events_b: list[JSONValue] = []
-    asyncio.run(train_configured_online(_default_model_config(), cfg_b, exp_b, emit=events_b.append))
-    assert any(
-        isinstance(e, dict) and e.get("type") == "rloo_curriculum_promoted" and e.get("character") == "Silent"
-        for e in events_b
-    )
-    meta_b = load_checkpoint(exp_b / "checkpoints", 2).metadata
-    assert meta_b.adaptive_lr_state is not None
-    assert meta_b.adaptive_lr_state["bestEvalScore"] is None
-    assert meta_b.adaptive_lr_state["plateauEvals"] == 0
 
 
 def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_cleanly(
@@ -2849,6 +2535,7 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     base = _base_fields(
         rounds=1,
         criticWarmupRounds=1,
+        warmupUpdates=32,
         checkpointEveryRounds=1,
         checkpointArchiveEveryRounds=0,
     )
@@ -2874,6 +2561,9 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     assert started["critic_warmup_rounds"] == 1
     r1_commit = _events_of_type(ev1, "rloo_round_committed")[0]
     assert r1_commit["committed_policy_decisions"] == 0
+    optimizer1 = load_checkpoint(exp / "checkpoints", 1).optimizer_state
+    assert optimizer1["optimizer.actor_step"].item() == 0
+    assert optimizer1["optimizer.critic_step"].item() == 1
 
     # Resume into Round 2 (post-warmup): checkpoint loads cleanly and Actor unfreezes and updates.
     restored = load_checkpoint(exp / "checkpoints", 1).metadata
@@ -2886,20 +2576,7 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     assert any(not torch.equal(w1[k], w2[k]) for k in actor_keys)
     r2_commit = _events_of_type(ev2, "rloo_round_committed")[0]
     assert int(r2_commit["committed_policy_decisions"]) > 0  # type: ignore[arg-type]
-
-
-def test_init_curriculum_ascension_sets_frontier_while_keeping_lower_retention() -> None:
-    from autospire.training.online_runtime import _initial_training_state
-    from autospire.training.publication import PolicyVersion
-
-    cfg = TrainingConfig.from_json({
-        **_base_fields(),
-        "rolloutCharacters": ["Ironclad", "Silent"],
-        "curriculum": {"maxAscension": 10, "promotionWinRate": 0.6, "consecutivePasses": 2, "retentionFraction": 0.25},
-        "evaluation": {"everyRounds": 128, "greedy": True, "seeds": {"prefix": "ev", "count": 4}},
-    })
-    state = _initial_training_state(PolicyVersion(0, 0, "p0"), None, cfg, None, init_curriculum_ascension=8)
-    assert state.curriculum is not None
-    assert [t.ascension for t in state.curriculum.evaluation_targets()] == [8, 8]
-    sampled = {t.ascension for t in state.curriculum.targets(1, 32)}
-    assert 8 in sampled and any(a is not None and a < 8 for a in sampled)
+    optimizer2 = load_checkpoint(exp / "checkpoints", 2).optimizer_state
+    assert optimizer2["optimizer.actor_step"].item() == 1
+    assert optimizer2["optimizer.critic_step"].item() == 2
+    assert json_object(r2_commit["summary"], "summary")["learning_rate"] == pytest.approx(real(base, "learningRate") / 32)

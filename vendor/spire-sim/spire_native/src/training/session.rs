@@ -74,6 +74,7 @@ impl Published {
             + bytes(&f.sections)
             + bytes(&f.edges)
             + bytes(&f.operations)
+            + bytes(&f.action_subtypes)
             + bytes(&f.operands)
             + bytes(&f.critic)
     }

@@ -90,11 +90,9 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
 
     torch.manual_seed(53)
     model = RecipePolicy(4100, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1))
-    # Give critic readout non-trivial weights so the four output columns are clearly distinct.
     with torch.no_grad():
-        for head in (model.critic.readout_between, model.critic.readout_combat):
-            head.weight.normal_(0.0, 0.5)
-            head.bias.copy_(torch.tensor([0.2, -0.35, 0.7, -0.15]))
+        model.critic.readout.weight.normal_(0.0, 0.5)
+        model.critic.readout.bias.fill_(0.2)
 
     actions_a = (
         RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 2))),
@@ -160,7 +158,9 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     ref_grad, = torch.autograd.grad(ref_log_probs.sum(), model.entities.embedding.weight)
 
     def _independent_critic(state_tokens: torch.Tensor, priv: CriticInputs, scene_kind: int) -> torch.Tensor:
-        layout = model.critic.plan_batch((0, state_tokens.shape[0]), (priv,), scene_kinds=(scene_kind,))
+        layout = model.critic.plan_batch(
+            (0, state_tokens.shape[0]), (priv,), characters=(None,), scene_kinds=(scene_kind,), ascensions=(0,), acts=(0,),
+        )
         batch = layout.bind(model.device, None)
         return model.critic.forward_prepared(batch, state_tokens, None, None, model.entities.embedding)[0]
 
@@ -170,10 +170,8 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
             _independent_critic(ref_state_b.context_tokens, private_b, item_b.scene_kind),
         ))
 
-    # Sanity-check input asymmetry and distinct critic columns so swaps/shifts cannot mask errors.
+    assert ref_critic_values.shape == (2,)
     assert not torch.allclose(ref_critic_values[0], ref_critic_values[1], atol=1e-4)
-    assert not torch.allclose(ref_critic_values[:, 0], ref_critic_values[:, 1], atol=1e-4)
-    assert not torch.allclose(ref_critic_values[:, 1], ref_critic_values[:, 2], atol=1e-4)
     assert torch.any(ref_grad[2] != 0).item()
 
     torch.testing.assert_close(states[0].root_log_probs, ref_state_a.root_log_probs)

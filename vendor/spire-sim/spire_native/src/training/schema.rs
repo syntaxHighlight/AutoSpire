@@ -198,7 +198,6 @@ pub(crate) const NATIVE_VERBS: &[(&str, Operation)] = &[
 // ============================================================================
 
 pub(crate) const SCHEMA_VERSION: u32 = 1;
-pub(crate) const COLD_POOL_SLOTS: usize = 4;
 pub(crate) const COMBAT_SECTION: Section = Section::Combat;
 pub(crate) const MAP_NODES_SECTION: Section = Section::MapNodes;
 pub(crate) const COMBAT_HIDDEN_SECTIONS: &[Section] = &[
@@ -232,12 +231,6 @@ pub(crate) const OWNER_BIND_KINDS: &[Relation] = &[
 ];
 pub(crate) const PREVIEW_SOURCE_EDGES: &[Relation] = &[Relation::PreviewTarget];
 pub(crate) const PREVIEW_TARGET_EDGES: &[Relation] = &[];
-pub(crate) const COMBAT_COLD_SECTIONS: &[Section] = &[
-    Section::DrawPile,
-    Section::DiscardPile,
-    Section::ExhaustPile,
-];
-pub(crate) const NONCOMBAT_COLD_SECTIONS: &[Section] = &[Section::RunMemory];
 pub(crate) const COUNT_FOLD_SECTIONS: &[Section] = &[
     Section::Deck,
     Section::DrawPile,
@@ -248,6 +241,44 @@ pub(crate) const COUNT_FOLD_SECTIONS: &[Section] = &[
 // ============================================================================
 // Vocabulary Entity Kinds, Flags, Enums, and Numeric Policy
 // ============================================================================
+
+// Canonical row kind, public fact type, and unique numeric field within run memory.
+// Keep fields of each row contiguous. Missing facts do not create rows.
+pub(super) const MEMORY_FIELDS: &[(&str, &str, &str)] = &[
+    ("memory.potion_drop", "potion_drop", "Monster"),
+    ("memory.potion_drop", "potion_drop", "Elite"),
+    ("memory.potion_drop", "potion_drop", "Boss"),
+    ("memory.potion_drop", "potion_drop", "Event"),
+    ("memory.shop_allowed", "question_room", "shop_allowed:Monster"),
+    ("memory.shop_allowed", "question_room", "shop_allowed:Elite"),
+    ("memory.shop_allowed", "question_room", "shop_allowed:Treasure"),
+    ("memory.shop_allowed", "question_room", "shop_allowed:Shop"),
+    ("memory.shop_allowed", "question_room", "shop_allowed:Event"),
+    ("memory.shop_blocked", "question_room", "shop_blocked:Monster"),
+    ("memory.shop_blocked", "question_room", "shop_blocked:Elite"),
+    ("memory.shop_blocked", "question_room", "shop_blocked:Treasure"),
+    ("memory.shop_blocked", "question_room", "shop_blocked:Shop"),
+    ("memory.shop_blocked", "question_room", "shop_blocked:Event"),
+    ("memory.run_state", "history_rule", "question_previous_shop"),
+    ("memory.run_state", "card_rarity_odds", "pity_offset"),
+    ("memory.run_state", "act1_variant", "Overgrowth"),
+    ("memory.run_state", "act1_variant", "Underdocks"),
+    ("memory.run_state", "run_counter", "card_shop_removals_used"),
+    ("memory.run_state", "run_counter", "monster_combats_this_act"),
+    ("memory.run_state", "run_counter", "elite_combats_this_act"),
+    ("memory.run_state", "run_counter", "pael_level"),
+    ("memory.run_state", "run_counter", "pael_sacrificed_count"),
+    ("memory.run_state", "run_counter", "pael_fed_count"),
+    ("memory.run_state", "run_counter", "wuppy_max_hp"),
+    ("memory.run_state", "run_counter", "fur_coat_act_index"),
+    ("memory.run_state", "run_counter", "winged_boots_off_path_used"),
+    ("memory.run_state", "run_counter", "has_double_boss"),
+    ("memory.run_state", "run_counter", "visited_event_count"),
+    ("memory.run_state", "run_counter", "paels_tooth_stored_count"),
+    ("memory.run_state", "run_counter", "rest_site_taken_count"),
+    ("memory.run_state", "run_counter", "wax_relic_count"),
+    ("memory.run_state", "run_counter", "melted_relic_count"),
+];
 
 pub(crate) const ENTITY_KINDS: &[&str] = &[
     "player",
@@ -862,9 +893,6 @@ fn canonical_scene_schema_mapping() -> Value {
         "map_origin_relation": MAP_ORIGIN_RELATION.as_str(),
         "map_child_relation": MAP_CHILD_RELATION.as_str(),
         "target_preview_role": TARGET_PREVIEW_ROLE.as_str(),
-        "cold_pool_slots": COLD_POOL_SLOTS,
-        "combat_cold_sections": COMBAT_COLD_SECTIONS.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-        "noncombat_cold_sections": NONCOMBAT_COLD_SECTIONS.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         "count_fold_sections": COUNT_FOLD_SECTIONS.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
     })
 }
@@ -893,13 +921,6 @@ pub(crate) fn schema_metadata_json() -> &'static str {
 }
 
 pub(crate) fn default_scene_policy_json() -> ScenePolicyJson {
-    let mut cold_pool_sections = Vec::new();
-    for s in COMBAT_COLD_SECTIONS.iter().chain(NONCOMBAT_COLD_SECTIONS.iter()) {
-        let id = s.as_u32();
-        if !cold_pool_sections.contains(&id) {
-            cold_pool_sections.push(id);
-        }
-    }
     ScenePolicyJson {
         version: SCHEMA_VERSION,
         combat_section: COMBAT_SECTION.as_u32(),
@@ -913,10 +934,6 @@ pub(crate) fn default_scene_policy_json() -> ScenePolicyJson {
         owner_bind_kinds: OWNER_BIND_KINDS.iter().map(|r| r.as_i32()).collect(),
         preview_source_edges: PREVIEW_SOURCE_EDGES.iter().map(|r| r.as_i32()).collect(),
         preview_target_edges: PREVIEW_TARGET_EDGES.iter().map(|r| r.as_i32()).collect(),
-        cold_pool_slots: COLD_POOL_SLOTS,
-        cold_pool_sections,
-        combat_cold_sections: COMBAT_COLD_SECTIONS.iter().map(|s| s.as_u32()).collect(),
-        noncombat_cold_sections: NONCOMBAT_COLD_SECTIONS.iter().map(|s| s.as_u32()).collect(),
         count_fold_sections: COUNT_FOLD_SECTIONS.iter().map(|s| s.as_u32()).collect(),
         travel_operation: Operation::Travel.as_u32(),
         row_role: Role::Row.as_i32(),
@@ -942,8 +959,6 @@ pub(crate) struct VocabularySummary {
 struct ScenePolicyOverrides {
     combat_hidden_sections: Option<Vec<String>>,
     noncombat_hidden_sections: Option<Vec<String>>,
-    combat_cold_sections: Option<Vec<String>>,
-    noncombat_cold_sections: Option<Vec<String>>,
     count_fold_sections: Option<Vec<String>>,
 }
 
@@ -1421,6 +1436,10 @@ pub(crate) fn build_default_vocabulary(
             .unwrap_or(DEFAULT_TRANSFORM);
         numeric.insert(field.to_string(), transform.to_string());
     }
+    for &(_, content, scope) in MEMORY_FIELDS {
+        let transform = if content == "run_counter" { DEFAULT_TRANSFORM } else { "linear" };
+        numeric.insert(format!("memory.{scope}"), transform.to_string());
+    }
     for name in &stat_names {
         let field = format!("stats.{name}");
         let transform = default_rules
@@ -1488,6 +1507,9 @@ pub(crate) fn build_default_vocabulary(
         .iter()
         .map(|k| format!("kind:{k}"))
         .collect();
+    for &(kind, _, _) in MEMORY_FIELDS {
+        features.insert(format!("kind:{kind}"));
+    }
     for (key, vals) in &categories {
         features.insert(format!("cat:{key}:?"));
         for v in vals {
@@ -1497,10 +1519,10 @@ pub(crate) fn build_default_vocabulary(
     for (field, transform) in &numeric {
         features.insert(format!("num:{field}"));
         features.insert(format!("state:{field}:zero"));
-        if na_set.contains(field.as_str()) {
+        if na_set.contains(field.as_str()) || field.starts_with("memory.") {
             features.insert(format!("state:{field}:na"));
         }
-        if unknown_set.contains(field.as_str()) {
+        if unknown_set.contains(field.as_str()) || field.starts_with("memory.") {
             features.insert(format!("state:{field}:unknown"));
         }
         if let Some(profile) = transform.strip_prefix("two_hot:") {
@@ -1550,36 +1572,10 @@ pub(crate) fn build_default_vocabulary(
             scene_policy.noncombat_hidden_sections =
                 resolve_section_names(&secs, "noncombat_hidden_sections")?;
         }
-        if let Some(secs) = sp.combat_cold_sections {
-            scene_policy.combat_cold_sections =
-                resolve_section_names(&secs, "combat_cold_sections")?;
-        }
-        if let Some(secs) = sp.noncombat_cold_sections {
-            scene_policy.noncombat_cold_sections =
-                resolve_section_names(&secs, "noncombat_cold_sections")?;
-        }
         if let Some(secs) = sp.count_fold_sections {
             scene_policy.count_fold_sections =
                 resolve_section_names(&secs, "count_fold_sections")?;
         }
-        let mut cold_pool_sections = Vec::new();
-        for &id in scene_policy
-            .combat_cold_sections
-            .iter()
-            .chain(scene_policy.noncombat_cold_sections.iter())
-        {
-            if !cold_pool_sections.contains(&id) {
-                cold_pool_sections.push(id);
-            }
-        }
-        if cold_pool_sections.len() > COLD_POOL_SLOTS {
-            return Err(format!(
-                "scene_policy cold_pool_sections count ({}) exceeds COLD_POOL_SLOTS ({})",
-                cold_pool_sections.len(),
-                COLD_POOL_SLOTS
-            ));
-        }
-        scene_policy.cold_pool_sections = cold_pool_sections;
     }
     let compiled_policy = ScenePolicy::try_from_json(&scene_policy)?;
 
@@ -1653,10 +1649,6 @@ pub(crate) fn build_default_vocabulary(
         "owner_bind_kinds": scene_policy.owner_bind_kinds,
         "preview_source_edges": scene_policy.preview_source_edges,
         "preview_target_edges": scene_policy.preview_target_edges,
-        "cold_pool_slots": scene_policy.cold_pool_slots,
-        "cold_pool_sections": scene_policy.cold_pool_sections,
-        "combat_cold_sections": scene_policy.combat_cold_sections,
-        "noncombat_cold_sections": scene_policy.noncombat_cold_sections,
         "count_fold_sections": scene_policy.count_fold_sections,
         "travel_operation": scene_policy.travel_operation,
         "row_role": scene_policy.row_role,
@@ -1734,7 +1726,6 @@ mod tests {
         let raw = schema_metadata_json();
         let val: Value = serde_json::from_str(raw).expect("valid json");
         assert_eq!(val["version"], 1);
-        assert_eq!(val["cold_pool_slots"], 4);
         assert_eq!(val["sections"].as_array().unwrap().len(), 31);
         assert_eq!(val["roles"].as_array().unwrap().len(), 19);
         assert_eq!(val["scene_kinds"].as_array().unwrap().len(), 4);

@@ -60,34 +60,42 @@ def stub_tensor_io(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _publish_without_tensors(
-    directory: Path, completed_rounds: int, *, optimizer_updates: int = 0, curriculum_state: JSONObject | None = None,
+    directory: Path, completed_rounds: int, *, optimizer_updates: int = 0,
 ) -> CheckpointMetadata:
     return save_checkpoint(
         directory, completed_rounds, model_configuration=MODEL, vocabulary=VOCABULARY,
         optimizer_configuration=OPTIMIZER, weights={}, optimizer_state={},
-        optimizer_updates=optimizer_updates, curriculum_state=curriculum_state,
+        optimizer_updates=optimizer_updates,
         online_policy_id=f"session:{optimizer_updates}",
     )
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_checkpoint_persists_optimizer_updates_and_optional_curriculum_state(tmp_path: Path) -> None:
-    state: JSONObject = {"sample_counts": {"seed-1": 2}, "promotions": [1]}
-    saved = _publish_without_tensors(tmp_path, 4, optimizer_updates=2, curriculum_state=state)
+def test_checkpoint_without_curriculum_persists_optimizer_updates(tmp_path: Path) -> None:
+    saved = _publish_without_tensors(tmp_path, 4, optimizer_updates=2)
     loaded = read_checkpoint_metadata(tmp_path, 4)
     assert loaded == saved
     assert loaded.optimizer_updates == 2
-    assert loaded.curriculum_state == state
     assert loaded.online_policy_id == "session:2"
+    manifest = json.loads((saved.directory / "checkpoint.json").read_bytes())
+    assert manifest["format"] == "autospire-checkpoint-v7"
+    assert not any(key.startswith(("adaptive", "curriculum")) for key in manifest)
 
-    without_state = _publish_without_tensors(tmp_path, 1)
-    assert read_checkpoint_metadata(tmp_path, 1).curriculum_state is None
-    assert "curriculum_state" not in json.loads((without_state.directory / "checkpoint.json").read_bytes())
 
-    path = saved.directory / "checkpoint.json"
-    manifest = json.loads(path.read_bytes())
-    manifest["curriculum_state"] = []
-    path.write_text(json.dumps(manifest))
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_evaluation_only_update_preserves_curriculum(tmp_path: Path) -> None:
+    progress: JSONObject = {"progress": {"Ironclad": {"ascension": 9}}}
+    saved = save_checkpoint(
+        tmp_path, 4, model_configuration=MODEL, vocabulary=VOCABULARY,
+        optimizer_configuration=OPTIMIZER, weights={}, optimizer_state={},
+        optimizer_updates=2, online_policy_id="session:2", curriculum_state=progress,
+    )
+    manifest = saved.directory / "checkpoint.json"
+    assert read_checkpoint_metadata(tmp_path, 4).curriculum_state == progress
+    update_checkpoint_progress(tmp_path, 4, online_policy_id="session:2", optimizer_updates=2, evaluated_round=4)
+    assert json.loads(manifest.read_bytes())["curriculum_state"] == progress
+
+    manifest.write_text(json.dumps({**json.loads(manifest.read_bytes()), "curriculum_state": []}))
     with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
         read_checkpoint_metadata(tmp_path, 4)
 
@@ -168,11 +176,10 @@ def test_checkpoint_progress_keeps_round_loadable_during_and_after_failed_replac
     )
     tensors = {file: file.stat() for file in original.directory.glob("*.pt")}
     manifest = original.directory / "checkpoint.json"
-    state: JSONObject = {"progress": {"Ironclad": 1}}
 
     def update() -> CheckpointMetadata:
         return update_checkpoint_progress(
-            tmp_path, 1, online_policy_id="session:1", optimizer_updates=1, curriculum_state=state, evaluated_round=1,
+            tmp_path, 1, online_policy_id="session:1", optimizer_updates=1, evaluated_round=1,
         )
 
     def verify_latest(expected: CheckpointMetadata) -> None:
@@ -198,7 +205,7 @@ def test_checkpoint_progress_keeps_round_loadable_during_and_after_failed_replac
     assert set(original.directory.iterdir()) == {manifest, *tensors}
     verify_latest(original)
     updated = update()
-    assert updated == replace(original, curriculum_state=state, evaluated_round=1)
+    assert updated == replace(original, evaluated_round=1)
     verify_latest(updated)
 
 
@@ -213,7 +220,7 @@ def test_checkpoint_rejects_receipts_outside_pending_evaluation(
     receipts: JSONObject = {"round-2-Ironclad": {"policy_id": policy, "round": completed, "status": "completed"}}
     with pytest.raises(CheckpointError, match="receipt"):
         update_checkpoint_progress(
-            tmp_path, 2, online_policy_id="session:1", optimizer_updates=1, curriculum_state=None,
+            tmp_path, 2, online_policy_id="session:1", optimizer_updates=1,
             evaluated_round=evaluated, evaluation_receipts=receipts,
         )
     assert read_checkpoint_metadata(tmp_path, 2) == saved
@@ -235,12 +242,12 @@ def test_checkpoint_progress_rejects_changed_identity_or_invalid_evaluation(
 ) -> None:
     _publish_without_tensors(tmp_path, 2, optimizer_updates=1)
     previous = update_checkpoint_progress(
-        tmp_path, 2, online_policy_id="session:1", optimizer_updates=1, curriculum_state=None, evaluated_round=1,
+        tmp_path, 2, online_policy_id="session:1", optimizer_updates=1, evaluated_round=1,
     )
     with pytest.raises(CheckpointError):
         update_checkpoint_progress(
             tmp_path, 2, online_policy_id=policy_id, optimizer_updates=updates,
-            curriculum_state=None, evaluated_round=evaluated,
+            evaluated_round=evaluated,
         )
     assert read_checkpoint_metadata(tmp_path, 2) == previous
 
@@ -276,7 +283,7 @@ def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path
     assert resumed.metadata == saved
 
     evaluated = update_checkpoint_progress(
-        tmp_path, 2, online_policy_id="policy:2", optimizer_updates=2, curriculum_state=None, evaluated_round=2,
+        tmp_path, 2, online_policy_id="policy:2", optimizer_updates=2, evaluated_round=2,
     )
     assert evaluated == replace(saved, evaluated_round=2)
     assert read_checkpoint_metadata(tmp_path, 2) == evaluated
@@ -526,8 +533,8 @@ def test_training_checkpoint_resumes_expert_updates_exactly(tmp_path: Path, upda
     if updates:
         update(policy, optimizer, "Silent")
     state = _training_optimizer_state(policy, optimizer)
-    assert state["optimizer.active_experts"].tolist() == [False, bool(updates), False, bool(updates)]
-    assert state["optimizer.expert_steps"].tolist() == [0, updates, 0, updates]
+    assert state["optimizer.active_experts"].tolist() == [False, bool(updates)]
+    assert state["optimizer.expert_steps"].tolist() == [0, updates]
     save_checkpoint(
         tmp_path, updates, model_configuration=config.to_json(), vocabulary={"tableSize": 8},
         optimizer_configuration=settings, weights=policy.state_dict(), optimizer_state=state, optimizer_updates=updates,
@@ -546,157 +553,56 @@ def test_training_checkpoint_resumes_expert_updates_exactly(tmp_path: Path, upda
     )
 
 
-def test_task033_checkpoint_resumes_after_asymmetric_character_update(tmp_path: Path) -> None:
+@pytest.mark.parametrize("joint_updates", [0, 1])
+def test_checkpoint_after_calibration_restores_actor_and_critic_warmup_separately(
+    tmp_path: Path, joint_updates: int,
+) -> None:
     import torch
 
     from autospire.config import CharacterExpertsConfig
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training._support import _optimizer, _training_optimizer_state
-    from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter, make_optimizer
+    from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 
     config = ModelConfig(
-        16, 2, "AB",
-        critic=CriticConfig(layers=1),
-        character_experts=CharacterExpertsConfig("AB", 8, 8, ("Ironclad", "Silent")),
+        16, 2, "AB", critic=CriticConfig(layers=1),
+        character_experts=CharacterExpertsConfig("A", 8, 8, ("Ironclad", "Silent")),
     )
-    settings = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
+    settings = TrainingConfig.from_json(_base_training_fields(warmupUpdates=32)).optimizer_configuration()
 
-    def apply_step(
-        model: RecipePolicy,
-        optimizer: MoonlightOptimizer,
-        active_experts: set[tuple[str, str, str]],
-        grad_scale: float,
-    ) -> None:
-        from autospire.torch_model.layers import StaticMoEBranch
-
-        optimizer.zero_grad()
-        moe_meta: dict[int, tuple[str, str, StaticMoEBranch]] = {}
-        for path, mod in model.named_modules():
-            if isinstance(mod, StaticMoEBranch):
-                branch = "critic" if path.startswith("critic.") else "actor"
-                group = path.rsplit(".", 1)[-1]
-                moe_meta[id(mod.w_in)] = (branch, group, mod)
-                moe_meta[id(mod.w_out)] = (branch, group, mod)
+    def update(model: RecipePolicy, opt: MoonlightOptimizer, *, critic_only: bool = False) -> None:
+        opt.zero_grad()
         for name, parameter in model.named_parameters():
-            if id(parameter) in moe_meta:
-                branch, group, mod = moe_meta[id(parameter)]
-                grad = torch.zeros_like(parameter)
-                any_set = False
-                for idx, expert_name in enumerate(mod.names):
-                    if (branch, group, expert_name) in active_experts:
-                        grad[idx].fill_(grad_scale)
-                        any_set = True
-                if any_set:
-                    parameter.grad = grad
-                continue
-            key = expert_key_for_parameter(name)
-            if key is None or key in active_experts:
-                parameter.grad = torch.full_like(parameter, grad_scale)
-        optimizer.step()
+            if not critic_only or name.startswith("critic."):
+                parameter.grad = torch.full_like(parameter, 0.25)
+        opt.step()
 
     torch.manual_seed(17)
-    policy = recipe_policy(8, config, critic_move_count=2, device="cpu")
-    optimizer = make_optimizer(policy, settings)
-
-    # Round 1: Ironclad receives qualified actor+critic update; Silent receives actor-only update.
-    round1_active = {
-        ("actor", "character_experts", "Ironclad"),
-        ("critic", "character_experts", "Ironclad"),
-        ("actor", "character_experts", "Silent"),
-    }
-    apply_step(policy, optimizer, round1_active, grad_scale=0.5)
-    state = _training_optimizer_state(policy, optimizer)
-    assert state["optimizer.active_experts"].tolist() == [True, True, True, False]
-    assert state["optimizer.expert_steps"].tolist() == [1, 1, 1, 0]
-
+    model = recipe_policy(8, config, critic_move_count=2, device="cpu")
+    optimizer = make_optimizer(model, settings)
+    update(model, optimizer, critic_only=True)
+    for _ in range(joint_updates):
+        update(model, optimizer)
+    state = _training_optimizer_state(model, optimizer)
+    assert state["optimizer.actor_step"].item() == joint_updates
+    assert state["optimizer.critic_step"].item() == joint_updates + 1
     save_checkpoint(
-        tmp_path, 1,
-        model_configuration=config.to_json(),
-        vocabulary=VOCABULARY,
-        optimizer_configuration=settings,
-        weights=policy.state_dict(),
-        optimizer_state=state,
-        optimizer_updates=1,
-        online_policy_id="session:1",
+        tmp_path, 1, model_configuration=config.to_json(), vocabulary=VOCABULARY,
+        optimizer_configuration=settings, weights=model.state_dict(), optimizer_state=state,
+        optimizer_updates=1 + joint_updates, online_policy_id="session:1",
     )
-
-    loaded = load_latest_checkpoint(tmp_path, model_configuration=config.to_json(), vocabulary=VOCABULARY)
-    assert loaded is not None
+    loaded = load_checkpoint(tmp_path, 1, model_configuration=config.to_json(), vocabulary=VOCABULARY)
     resumed = recipe_policy(8, config, critic_move_count=2, device="cpu")
-    restored_optimizer = _optimizer(
-        resumed, settings, loaded.optimizer_state, expected_updates=loaded.metadata.optimizer_updates,
-    )
     resumed.load_weights(loaded.weights)
-    torch.testing.assert_close(_training_optimizer_state(resumed, restored_optimizer), state, rtol=0, atol=0)
-
-    # Round 2: First joint qualified update for both Ironclad and Silent across actor + critic.
-    both_active = {
-        ("actor", "character_experts", "Ironclad"),
-        ("critic", "character_experts", "Ironclad"),
-        ("actor", "character_experts", "Silent"),
-        ("critic", "character_experts", "Silent"),
-    }
-    apply_step(policy, optimizer, both_active, grad_scale=0.25)
-    apply_step(resumed, restored_optimizer, both_active, grad_scale=0.25)
-
-    torch.testing.assert_close(resumed.state_dict(), policy.state_dict(), rtol=0, atol=0)
+    restored = _optimizer(resumed, settings, loaded.optimizer_state, expected_updates=1 + joint_updates)
+    torch.testing.assert_close(_training_optimizer_state(resumed, restored), state, rtol=0, atol=0)
+    update(model, optimizer)
+    update(resumed, restored)
+    torch.testing.assert_close(resumed.state_dict(), model.state_dict(), rtol=0, atol=0)
     torch.testing.assert_close(
-        _training_optimizer_state(resumed, restored_optimizer),
-        _training_optimizer_state(policy, optimizer),
-        rtol=0, atol=0,
+        _training_optimizer_state(resumed, restored), _training_optimizer_state(model, optimizer), rtol=0, atol=0,
     )
-    assert restored_optimizer.expert_steps == {
-        ("actor", "character_experts", "Ironclad"): 2,
-        ("actor", "character_experts", "Silent"): 2,
-        ("critic", "character_experts", "Ironclad"): 2,
-        ("critic", "character_experts", "Silent"): 1,
-    }
-
-
-@pytest.mark.usefixtures("stub_tensor_io")
-def test_checkpoint_persists_optional_adaptive_lr_state_and_reads_legacy_v2_manifest(tmp_path: Path) -> None:
-    from autospire.config import AdaptiveLrConfig
-    from autospire.training.adaptive_lr import AdaptiveLrState
-
-    cfg = AdaptiveLrConfig(plateau_patience=2)
-    lr_state = AdaptiveLrState.initial(cfg).observe_round(0.01).observe_evaluation(0.35)
-    saved = save_checkpoint(
-        tmp_path, 4,
-        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
-        weights={}, optimizer_state={}, optimizer_updates=4, online_policy_id="session:4",
-        adaptive_lr_state=lr_state.to_json(),
-    )
-    loaded = read_checkpoint_metadata(tmp_path, 4)
-    assert loaded == saved
-    assert loaded.adaptive_lr_state == lr_state.to_json()
-    assert AdaptiveLrState.from_json(cfg, loaded.adaptive_lr_state) == lr_state
-
-    # Progress update preserves adaptive_lr_state when omitted and updates it when provided.
-    preserved = update_checkpoint_progress(
-        tmp_path, 4, online_policy_id="session:4", optimizer_updates=4, curriculum_state=None, evaluated_round=4,
-    )
-    assert preserved.adaptive_lr_state == lr_state.to_json()
-
-    cooled = lr_state.observe_evaluation(0.35).observe_evaluation(0.35)
-    updated = update_checkpoint_progress(
-        tmp_path, 4, online_policy_id="session:4", optimizer_updates=4, curriculum_state=None, evaluated_round=4,
-        adaptive_lr_state=cooled.to_json(),
-    )
-    assert updated.adaptive_lr_state == cooled.to_json()
-    assert read_checkpoint_metadata(tmp_path, 4).adaptive_lr_state == cooled.to_json()
-
-    # Legacy V2 manifest without adaptiveLrState loads cleanly as None.
-    legacy = _publish_without_tensors(tmp_path, 1, optimizer_updates=1)
-    raw = json.loads((legacy.directory / "checkpoint.json").read_bytes())
-    assert "adaptiveLrState" not in raw
-    assert read_checkpoint_metadata(tmp_path, 1).adaptive_lr_state is None
-
-    # Malformed adaptiveLrState is rejected.
-    raw["adaptiveLrState"] = []
-    (legacy.directory / "checkpoint.json").write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(CheckpointError, match="Invalid checkpoint metadata"):
-        read_checkpoint_metadata(tmp_path, 1)
 
 
 def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:
@@ -810,7 +716,6 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training import publication
     from autospire.training._support import PolicyVersion
-    from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import make_optimizer
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
@@ -860,7 +765,6 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
             )
             state = TrainingState(
                 version=PolicyVersion(completed_rounds=1, optimizer_updates=1, policy_id="policy:1"),
-                curriculum=CurriculumState.initial(config),
                 ready=None,
                 evaluated_round=0,
             )
@@ -905,13 +809,13 @@ def test_checkpoint_archived_flag_persists_backward_compat_and_cannot_be_revoked
     # Same-round progress update preserves archived=True and rejects revoking it.
     updated = update_checkpoint_progress(
         tmp_path, 512, online_policy_id="session:512", optimizer_updates=512,
-        curriculum_state=None, evaluated_round=512,
+        evaluated_round=512,
     )
     assert updated.archived is True
     with pytest.raises(CheckpointError, match="archive status cannot be revoked"):
         update_checkpoint_progress(
             tmp_path, 512, online_policy_id="session:512", optimizer_updates=512,
-            curriculum_state=None, evaluated_round=512, archived=False,
+            evaluated_round=512, archived=False,
         )
 
     # Unarchived manifests explicitly record "archived": false.
@@ -945,7 +849,7 @@ def test_checkpoint_persists_immutable_training_configuration(tmp_path: Path) ->
     # Progress updates preserve trainingConfiguration and reject mutating it.
     updated = update_checkpoint_progress(
         tmp_path, 4, online_policy_id="session:4", optimizer_updates=4,
-        curriculum_state=None, evaluated_round=4,
+        evaluated_round=4,
     )
     assert updated.training_configuration == training_cfg
     with pytest.raises(CheckpointError, match="training configuration mismatch"):
@@ -1104,12 +1008,12 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
         evaluated_round=2,
         evaluated_openings=(("Ironclad", 0), ("Silent", 3)),
     )
-    assert saved.format == "autospire-checkpoint-v6"
+    assert saved.format == "autospire-checkpoint-v7"
     assert saved.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     reread = read_checkpoint_metadata(tmp_path, 2)
     assert reread.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     raw = json.loads((saved.directory / "checkpoint.json").read_text(encoding="utf-8"))
-    assert raw["format"] == "autospire-checkpoint-v6"
+    assert raw["format"] == "autospire-checkpoint-v7"
     assert "actClearRates" not in raw
     assert raw["evaluated_openings"] == [
         {"character": "Ironclad", "ascension": 0},
@@ -1122,7 +1026,6 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
         2,
         online_policy_id="sess:2",
         optimizer_updates=2,
-        curriculum_state=None,
         evaluated_round=2,
         evaluated_openings=(("Ironclad", 6),),
     )

@@ -1,4 +1,4 @@
-"""Round outcome aggregation, curriculum updates, and adaptive objective schedules."""
+"""Aggregate verified terminal outcomes and track committed policy versions."""
 
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -13,22 +13,8 @@ from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
-from autospire.rollouts.trajectory import act_floor_fractions, native_progress_score
+from autospire.rollouts.trajectory import native_progress_score
 from autospire.training._support import Emit, FloorStats, PolicyVersion
-from autospire.training.adaptive_entropy import AdaptiveEntropyState
-from autospire.training.adaptive_lr import AdaptiveLrState
-from autospire.training.adaptive_schedules import (
-    AdaptiveScheduleState,
-    EpisodeStepScaleObservation,
-    observe_episode_step_scales,
-)
-from autospire.training.checkpoint import CheckpointMetadata, validate_evaluation_counts
-from autospire.training.critic_credit import (
-    PROGRESS_BUCKET_LABELS,
-    milestone_value_weights,
-    terminal_return,
-)
-from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.publication import TrainingState
 from autospire.training.rloo import RLOOMetrics, RLOOOptions, Rollout
 
@@ -68,7 +54,7 @@ class _OpeningOutcomes:
 
 @dataclass(slots=True)
 class _GroupOutcome:
-    """Per-group results for reporting and curriculum updates."""
+    """Per-group results for reporting."""
 
     start: EffectiveStart
     planned_runs: int
@@ -78,189 +64,82 @@ class _GroupOutcome:
     wins: int
     act1_boss_wins: int
     floors: FloorStats
-    mean_decisions: float | None = None
     act2_boss_wins: int = 0
 
 
-def _extract_progress_betas(
-    credit_diagnostics: JSONObject,
-) -> tuple[float | None, float | None, float | None, float | None] | None:
-    by_progress = credit_diagnostics.get("by_progress")
-    if not isinstance(by_progress, dict):
-        return None
-    vals: list[float | None] = []
-    for label in PROGRESS_BUCKET_LABELS:
-        bucket = by_progress.get(label)
-        beta = bucket.get("optimal_beta") if isinstance(bucket, dict) else None
-        vals.append(float(beta) if isinstance(beta, (int, float)) and not isinstance(beta, bool) else None)
-    return (vals[0], vals[1], vals[2], vals[3])
-
-
-def _round_options(
-    round_index: int,
-    options: RLOOOptions,
-    adaptive_entropy: AdaptiveEntropyState | None,
-    adaptive_schedules: AdaptiveScheduleState | None = None,
-) -> RLOOOptions:
-    in_critic_warmup = round_index <= options.critic_warmup_rounds
-    schedules = adaptive_schedules if adaptive_schedules is not None else AdaptiveScheduleState.initial()
-    progress_betas = schedules.progress_betas()
-    combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
-    between_ent = (
-        adaptive_entropy.between_combat_alpha
-        if adaptive_entropy is not None
-        else options.between_combat_entropy_weight
-    )
-    policy_enabled = False if in_critic_warmup else options.policy_update_enabled
-    trunk_scale = 0.0 if in_critic_warmup else options.critic_trunk_grad_scale
-    between_mix = (
-        0.0
-        if in_critic_warmup
-        else schedules.effective_between_critic_mix(max_mix=options.between_critic_mix_max)
-    )
-    if (
-        progress_betas == options.progress_betas
-        and combat_ent == options.combat_entropy_weight
-        and between_ent == options.between_combat_entropy_weight
-        and policy_enabled == options.policy_update_enabled
-        and trunk_scale == options.critic_trunk_grad_scale
-        and between_mix == options.between_critic_mix
-    ):
-        return options
-    return replace(
-        options,
-        progress_betas=progress_betas,
-        combat_entropy_weight=combat_ent,
-        between_combat_entropy_weight=between_ent,
-        policy_update_enabled=policy_enabled,
-        critic_trunk_grad_scale=trunk_scale,
-        between_critic_mix=between_mix,
-    )
+def _round_options(round_index: int, options: RLOOOptions) -> RLOOOptions:
+    if round_index <= options.critic_warmup_rounds:
+        return replace(options, policy_update_enabled=False)
+    return options
 
 
 def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[GroupPlan], *, evidence: Path,
-    round_index: int, emit: Emit, track_curriculum: bool,
-    decision_budget: int = 1500,
-    efficiency_penalty: float = 0.0,
-    pure_victory: bool = False,
-) -> tuple[
-    list[list[Rollout[RecipeStep]]],
-    list[str],
-    JSONObject,
-    list[CurriculumObservation],
-]:
+    round_index: int, emit: Emit,
+) -> tuple[list[list[Rollout[RecipeStep]]], list[str], JSONObject]:
     groups: list[list[Rollout[RecipeStep]]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
     for plan, collection in zip(plans, collections, strict=True):
-        group = _group_objectives(
-            plan, collection, outcomes, sources,
-            decision_budget=decision_budget,
-            efficiency_penalty=efficiency_penalty,
-            pure_victory=pure_victory,
-        )
+        group = _group_objectives(plan, collection, outcomes, sources)
         if collection.scores is not None:
             groups.append(group)
-    summary, observations = _round_summary(
-        outcomes, evidence=evidence, round_index=round_index, emit=emit, track_curriculum=track_curriculum,
+    summary = _round_summary(
+        outcomes, evidence=evidence, round_index=round_index, emit=emit,
     )
     summary.update({
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
-    return groups, sources, summary, observations
+    return groups, sources, summary
 
 
 def _group_objectives(
     plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
-    sources: list[str] | None = None,
-    *,
-    decision_budget: int = 1500,
-    efficiency_penalty: float = 0.0,
-    pure_victory: bool = False,
+    sources: list[str],
 ) -> list[Rollout[RecipeStep]]:
     scores: list[float] = []
     native_progress_scores: list[float] = []
     group_floors = FloorStats()
-    group_wins = group_act1_boss_wins = group_act2_boss_wins = group_decisions = 0
+    group_wins = group_act1_boss_wins = group_act2_boss_wins = 0
     group: list[Rollout[RecipeStep]] = []
     eligible = collection.scores is not None
     ascension = plan.start.ascension
-    dual_boss = ascension >= 10
-    value_weights = milestone_value_weights(pure_victory=pure_victory, dual_boss=dual_boss)
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
-        if report.failure_code is not None or report.score is None:
+        if not report.qualified:
             continue
-        assert episode is not None and episode.progress is not None
-        victory = bool(episode.outcome.victory_score)
-        cleared_act3_first_boss = episode.outcome.cleared_act3_first_boss
-        boss_cleared = (
-            episode.progress.bosses_by_act[0] > 0,
-            episode.progress.bosses_by_act[1] > 0,
-            cleared_act3_first_boss,
-            victory,
-        )
-        final_floors = act_floor_fractions(episode.progress, victory=victory)
-        reward = terminal_return(
-            boss_cleared, final_floors, len(episode.steps), decision_budget, value_weights,
-            efficiency_penalty=efficiency_penalty,
-        )
-        native_progress = native_progress_score(episode.progress, ascension)
+        assert episode is not None
+        victory = episode.outcome.victory_score
+        reward = float(victory)
         scores.append(reward)
-        native_progress_scores.append(native_progress)
-        group_wins += int(victory)
-        group_act1_boss_wins += int(boss_cleared[0])
-        group_act2_boss_wins += int(boss_cleared[1])
-        group_floors.add(sum(episode.progress.floors_by_act))
-        group_decisions += len(episode.steps)
+        group_wins += victory
+        if episode.progress is not None:
+            native_progress_scores.append(native_progress_score(episode.progress, ascension))
+            group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
+            group_act2_boss_wins += int(episode.progress.bosses_by_act[1] > 0)
+            group_floors.add(sum(episode.progress.floors_by_act))
         if eligible:
             group.append(Rollout(
                 episode.steps, reward, episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
-                boss_cleared=boss_cleared,
-                value_weights=value_weights,
                 character=plan.start.character,
                 ascension=ascension,
             ))
-            if sources is not None:
-                sources.append(episode.run_id)
-    mean_dec = group_decisions / len(scores) if scores else None
+            sources.append(episode.run_id)
     outcomes.append(_GroupOutcome(
         plan.start, len(collection.reports), eligible, scores, native_progress_scores,
-        group_wins, group_act1_boss_wins, group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
+        group_wins, group_act1_boss_wins, group_floors, act2_boss_wins=group_act2_boss_wins,
     ))
     return group
 
 
-def extract_round_step_scales(
-    groups: Sequence[Sequence[Rollout[RecipeStep]]],
-) -> list[EpisodeStepScaleObservation]:
-    """Extract causal per-episode macro and battle step scales from committed rollouts."""
-    observations: list[EpisodeStepScaleObservation] = []
-    for group in groups:
-        for run in group:
-            if run.character is None or run.ascension is None or not run.critic_credit:
-                continue
-            observations.append(
-                observe_episode_step_scales(
-                    run.character,
-                    run.ascension,
-                    run.critic_credit,
-                    boss_cleared=run.boss_cleared,
-                )
-            )
-    return observations
-
-
 def _round_summary(
-    outcomes: Sequence[_GroupOutcome], *, evidence: Path, round_index: int, emit: Emit, track_curriculum: bool,
-) -> tuple[JSONObject, list[CurriculumObservation]]:
+    outcomes: Sequence[_GroupOutcome], *, evidence: Path, round_index: int, emit: Emit,
+) -> JSONObject:
     eligible_sizes: list[int] = []
     all_scores: list[float] = []
     all_native_progress: list[float] = []
     eligible_sds: list[float] = []
-    observations: list[CurriculumObservation] = []
     floors = FloorStats()
     by_opening: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
     planned_runs = wins = act1_boss_wins = act2_boss_wins = 0
@@ -301,10 +180,6 @@ def _round_summary(
             assert group_sd is not None
             eligible_sizes.append(len(scores))
             eligible_sds.append(group_sd)
-        if track_curriculum:
-            observations.append(CurriculumObservation(
-                RunTarget(start.character, start.ascension), group_wins, len(scores), result.mean_decisions,
-            ))
     round_mean_return = sum(all_scores) / len(all_scores) if all_scores else None
     round_mean_native_progress = (
         sum(all_native_progress) / len(all_native_progress) if all_native_progress else None
@@ -325,16 +200,7 @@ def _round_summary(
         "eligible_groups": len(eligible_sizes), "min_valid_group_size": min(eligible_sizes, default=None),
         "mean_within_group_score_sd": sum(eligible_sds) / len(eligible_sds) if eligible_sds else None,
     }
-    return summary, observations
-
-
-def _resume_curriculum(metadata: CheckpointMetadata, configuration: TrainingConfig) -> CurriculumState:
-    state = metadata.curriculum_state
-    if configuration.curriculum is None and state is None:
-        return CurriculumState.initial(configuration)
-    if state is None:
-        raise ValueError(f"Checkpoint is missing curriculum sampling state: {metadata.directory}")
-    return CurriculumState.from_json(configuration, state)
+    return summary
 
 
 def _evaluation_due(configuration: TrainingConfig, completed_rounds: int) -> bool:
@@ -350,117 +216,40 @@ def _normalized_openings(openings: Sequence[tuple[str, int]]) -> tuple[tuple[str
     return tuple((normalize_character_name(character), ascension) for character, ascension in openings)
 
 
-def _evaluation_already_completed(state: TrainingState, *, curriculum_enabled: bool) -> bool:
-    if state.version.completed_rounds != state.evaluated_round:
-        return False
-    if curriculum_enabled or state.evaluated_openings is None:
-        return True
-    expected = _normalized_openings(_canonical_openings(state.curriculum.evaluation_targets()))
-    return _normalized_openings(state.evaluated_openings) == expected
+def _evaluation_already_completed(state: TrainingState, targets: Sequence[RunTarget]) -> bool:
+    return (
+        state.version.completed_rounds == state.evaluated_round
+        and state.evaluated_openings is not None
+        # Promotion changes the next targets. Its completed panel belongs to the previous levels.
+        and (state.curriculum is not None or (
+            _normalized_openings(state.evaluated_openings) == _normalized_openings(_canonical_openings(targets))
+        ))
+    )
 
 
-def _evaluated_state(
-    state: TrainingState, reports: Sequence[JSONObject], emit: Emit, curriculum_enabled: bool,
-) -> tuple[TrainingState, bool]:
-    completed = state.version.completed_rounds
-    targets = state.curriculum.evaluation_targets()
-    evaluated_openings = _canonical_openings(targets)
-    if not curriculum_enabled:
-        for report in reports:
-            validate_evaluation_counts(report)
-        return replace(
-            state,
-            evaluated_round=completed,
-            evaluation_receipts=None,
-            evaluated_openings=evaluated_openings,
-        ), False
-
-    results = {
-        target.character: validate_evaluation_counts(
-            report, expected_attempts=state.curriculum._evaluation_size,
-        )
-        for target, report in zip(targets, reports, strict=True)
-    }
-    curriculum, blocked = state.curriculum.advance_with_report(results)
-    for item in blocked:
-        emit({
-            "type": "rloo_curriculum_promotion_blocked",
-            "round": completed,
-            "character": item.character,
-            "policy_id": state.version.policy_id,
-            "ascension": item.ascension,
-            "wins": item.wins,
-            "verified": item.verified,
-            "attempts": item.attempts,
-        })
-    promoted = False
-    for before, after in zip(targets, curriculum.evaluation_targets(), strict=True):
-        if before.ascension != after.ascension:
-            promoted = True
-            wins, _, attempts = results[before.character]
-            emit({
-                "type": "rloo_curriculum_promoted", "round": completed, "character": before.character,
-                "policy_id": state.version.policy_id,
-                "previous_ascension": before.ascension, "ascension": after.ascension,
-                "wins": wins, "attempts": attempts,
-            })
+def _evaluated_state(state: TrainingState, targets: Sequence[RunTarget]) -> TrainingState:
     return replace(
         state,
-        curriculum=curriculum,
-        evaluated_round=completed,
+        evaluated_round=state.version.completed_rounds,
         evaluation_receipts=None,
-        evaluated_openings=evaluated_openings,
-    ), promoted
+        evaluated_openings=_canonical_openings(targets),
+    )
 
 
 def _committed_state(
     state: TrainingState,
     *,
     round_index: int,
-    rounds: int = 1,
     metrics: RLOOMetrics,
-    options: RLOOOptions,
-    curriculum_observations: Sequence[CurriculumObservation],
     policy_id: Callable[[int], str],
     ready: torch.cuda.Event | None,
-    step_scale_observations: Sequence[EpisodeStepScaleObservation] | None = None,
-    next_adaptive_lr: AdaptiveLrState | None = None,
 ) -> TrainingState:
     current = state.version
-    step_delta = metrics.optimizer_steps_performed if metrics.optimizer_steps_performed else int(metrics.did_update)
-    updates = current.optimizer_updates + step_delta
-    resolved_lr = state.adaptive_lr if next_adaptive_lr is None else next_adaptive_lr
-    cooldown_progress = resolved_lr.cooldown_progress if resolved_lr is not None else 0.0
-    round_progress = min(max(round_index / max(1, rounds), 0.0), 1.0)
-    entropy_progress = max(cooldown_progress, round_progress)
-    in_critic_warmup = round_index <= options.critic_warmup_rounds
-    next_adaptive_entropy = (
-        state.adaptive_entropy
-        if in_critic_warmup
-        else (
-            state.adaptive_entropy.update(
-                combat_normalized_entropy=metrics.combat_normalized_entropy,
-                between_combat_normalized_entropy=metrics.between_combat_normalized_entropy,
-                cooldown_progress=entropy_progress,
-            )
-            if state.adaptive_entropy is not None
-            else None
-        )
-    )
-    next_adaptive_schedules = state.adaptive_schedules.update(
-        round_index,
-        critic_ev=metrics.critic_explained_variance,
-        between_critic_ev=metrics.critic_between_combat_explained_variance,
-        progress_betas=_extract_progress_betas(metrics.credit_diagnostics),
-        step_scale_observations=step_scale_observations,
-    )
+    updates = current.optimizer_updates + metrics.optimizer_steps_performed
     return replace(
         state,
         version=PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-        curriculum=state.curriculum.observe(curriculum_observations),
+        curriculum=state.curriculum.observe(metrics.curriculum_observations) if state.curriculum is not None else None,
         ready=ready,
         evaluation_receipts=None,
-        adaptive_lr=resolved_lr,
-        adaptive_entropy=next_adaptive_entropy,
-        adaptive_schedules=next_adaptive_schedules,
     )

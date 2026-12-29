@@ -1,0 +1,20 @@
+# V5 的前四层按角色路由，中间四层全共享，后四层按场景路由。每层激活的 FFN 宽度均为 1152。
+width: 384
+heads: 6
+sceneLayers: "[A-L]"
+precision: bfloat16
+characterExperts:
+  layers: "[A-D]"
+  sharedWidth: 640
+  expertWidth: 512
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+sceneExperts:
+  layers: "[I-L]"
+  sharedWidth: 896
+  expertWidth: 256
+  scenes: [combat, card_select, map, meta]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+critic:
+  layers: 4
+  readoutLayers: 1

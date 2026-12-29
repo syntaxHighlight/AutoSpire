@@ -18,7 +18,7 @@ from torch import nn
 from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, normalize_character_name
 from autospire.engine.native import load_native_extension
 from autospire.representation.scene_schema import SCENE_KINDS
-from kernels.actor import cuda_triton_enabled
+from kernels.actor import cuda_triton_enabled, use_actor_kernels
 from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture, to_device
 from kernels.torch_scene_attention import varlen_self_attention
 
@@ -31,8 +31,6 @@ from .layers import (
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene, _scene_bucket
 from .static_actions import (
-    fill_static_action_inv_temps,
-    fill_static_action_scene_kinds,
     prepare_actions_direct,
     sample_actions,
     static_actions_layout,
@@ -266,6 +264,11 @@ def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[tor
     if model.has_scene_experts:
         scene_meta = _GraphExperts(columns[cursor], columns[cursor + 1])
     max_seqlen = min(len(tokens), 256)
+    tiled = None
+    if use_actor_kernels(tokens.device) and tokens.dtype == torch.bfloat16 and model._head_width == 64:
+        from kernels._triton_attention import _bind_static_self_attention
+
+        tiled = _bind_static_self_attention(cu_seq, len(tokens))
 
     def attention(
         qkv: torch.Tensor,
@@ -276,6 +279,8 @@ def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[tor
     ) -> torch.Tensor:
         if q_norm is not None and k_norm is not None:
             qkv = apply_qk_norm(qkv, q_norm, k_norm, inplace=inplace)
+        if tiled is not None:
+            return tiled(qkv)
         return varlen_self_attention(qkv, cu_seq, max_seqlen)
 
     return model.scene.packed(
@@ -438,10 +443,10 @@ class StaticRoot:
         indices, offsets, coefficients, edges, weights, gather, visible = columns[:7]
         entities = model.entities.encode_static(indices, offsets, coefficients)
         uploaded = DeviceColumns((self.scene.indices, self.scene.weights), (edges, weights))
-        keys, cold, _ = model.scene_encoder.encode_scene_prepared(
+        keys, _ = model.scene_encoder.encode_prepared(
             self.scene, entities, uploaded, static_pad_sentinel=True,
         )
-        source = torch.cat((model._summary_token(keys.dtype), keys, cold))
+        source = torch.cat((model._summary_token(keys.dtype), keys))
         tokens = source.index_select(0, gather)
         context = run_backbone(model, tokens, columns[7:self.backbone_end])
         draws = sample_actions(model, context, keys, columns[self.backbone_end:])
@@ -570,7 +575,7 @@ class ActorGraphs:
             host.busy = False
 
     def prepare_native_batch(
-        self, batch_obj: Any, *, greedy: bool = False, inv_temps: Sequence[float] | None = None,
+        self, batch_obj: Any, *, greedy: bool = False,
     ) -> StaticRoot | None:
         """Pack a Rust PyActorBatch directly into a free pinned _Host slab."""
         model = self.model
@@ -593,12 +598,16 @@ class ActorGraphs:
         size = int(batch_obj.total_terms)
         total_rows = int(batch_obj.total_rows)
         span = int(batch_obj.scene_span) + n_items
+        max_scene_len = int(batch_obj.max_scene_len)
+        if max_scene_len > 256:
+            return None
         replay_only = model.scene.graph_replay_only
         cache = model.scene._cuda_graphs
         skipped_uncaptured = False
         for bucket in ACTOR_GRAPH_BUCKETS:
             if (n_items > bucket.batch or size > bucket.terms
-                    or total_rows >= bucket.scene_rows or span > bucket.backbone_cap):
+                    or total_rows >= bucket.scene_rows or span > bucket.backbone_cap
+                    or max_scene_len > bucket.backbone_cap):
                 continue
             if replay_only and self._graph_key(bucket) not in cache:
                 skipped_uncaptured = True
@@ -622,8 +631,6 @@ class ActorGraphs:
                         scene_spec.fold_cap,
                         scene_spec.owner_cap,
                         scene_spec.owner_tags,
-                        scene_spec.cold_group_cap,
-                        scene_spec.cold_member_cap,
                     ),
                     (act_spec.action_cap, act_spec.operand_cap),
                     char_index,
@@ -632,16 +639,6 @@ class ActorGraphs:
                     backbone_end,
                     scene_index,
                 )
-                if ok:
-                    fill_static_action_scene_kinds(
-                        host.views[backbone_end + 2], batch_obj.scene_kinds, host.views[backbone_end + 4],
-                    )
-                    fill_static_action_inv_temps(
-                        host.views[backbone_end + 2],
-                        batch_obj.scene_kinds,
-                        None if greedy else inv_temps,
-                        host.views[backbone_end + 5],
-                    )
             except BaseException:
                 self._release_host(host)
                 raise
@@ -706,7 +703,6 @@ class ActorGraphs:
             part_args = [(p.offsets, p.indices, p.coefficients) for p in parts]
             if not ext.pack_static_entities_and_gathers_into(
                 part_args, root.plan.gather, root.plan.output_spans,
-                root.scene.starts[-1], rows,
                 views[0], views[1], views[2], views[5], views[6],
             ):
                 self._release_host(host)

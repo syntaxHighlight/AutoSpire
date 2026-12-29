@@ -39,7 +39,7 @@ __all__ = [
     "verify_checkpoint_progress_update", "verify_checkpoint_tensors",
 ]
 
-_FORMAT = "autospire-checkpoint-v6"
+_FORMAT = "autospire-checkpoint-v7"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
@@ -110,14 +110,11 @@ class CheckpointMetadata:
     vocabulary: JSONObject
     optimizer_configuration: JSONObject
     optimizer_updates: int
-    curriculum_state: JSONObject | None = None
     online_policy_id: str | None = None
     evaluated_round: int = 0
     evaluation_receipts: JSONObject | None = None
     evaluated_openings: tuple[tuple[str, int], ...] | None = None
-    adaptive_entropy_state: JSONObject | None = None
-    adaptive_schedule_state: JSONObject | None = None
-    adaptive_lr_state: JSONObject | None = None
+    curriculum_state: JSONObject | None = None
     experiment_kind: str | None = None
     archived: bool = False
     training_configuration: JSONObject | None = None
@@ -296,11 +293,6 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
         or type(optimizer_updates) is not int or optimizer_updates < 0 or (completed_rounds == 0 and optimizer_updates > 0)
     ):
         raise malformed()
-    curriculum_state = None
-    if "curriculum_state" in manifest:
-        curriculum_state = manifest["curriculum_state"]
-        if not isinstance(curriculum_state, dict):
-            raise malformed()
     online_policy_id = manifest.get("online_policy_id")
     if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
         raise malformed()
@@ -314,15 +306,11 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     if receipts is not None and not isinstance(receipts, dict):
         raise malformed()
     _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id, evaluated_openings)
-    adaptive_entropy_state = manifest.get("adaptiveEntropyState")
-    if adaptive_entropy_state is not None and not isinstance(adaptive_entropy_state, dict):
-        raise malformed()
-    adaptive_schedule_state = manifest.get("adaptiveScheduleState")
-    if adaptive_schedule_state is not None and not isinstance(adaptive_schedule_state, dict):
-        raise malformed()
-    adaptive_lr_state = manifest.get("adaptiveLrState")
-    if adaptive_lr_state is not None and not isinstance(adaptive_lr_state, dict):
-        raise malformed()
+    curriculum_state = None
+    if "curriculum_state" in manifest:
+        curriculum_state = manifest["curriculum_state"]
+        if not isinstance(curriculum_state, dict):
+            raise malformed()
     experiment_kind = manifest.get("experimentKind")
     if experiment_kind is not None and (not isinstance(experiment_kind, str) or not experiment_kind):
         raise malformed()
@@ -334,9 +322,8 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
         raise malformed()
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
-        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
-        evaluated_openings=evaluated_openings, adaptive_entropy_state=adaptive_entropy_state,
-        adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
+        optimizer_configuration, optimizer_updates, online_policy_id, evaluated_round, receipts,
+        evaluated_openings=evaluated_openings, curriculum_state=curriculum_state,
         experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration, format=fmt,
     )
 
@@ -353,8 +340,6 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         },
         "archived": metadata.archived,
     }
-    if metadata.curriculum_state is not None:
-        manifest["curriculum_state"] = metadata.curriculum_state
     if metadata.online_policy_id is not None:
         manifest["online_policy_id"] = metadata.online_policy_id
     if metadata.evaluated_round > 0:
@@ -366,12 +351,8 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         ]
     if metadata.evaluation_receipts is not None:
         manifest["evaluation_receipts"] = metadata.evaluation_receipts
-    if metadata.adaptive_entropy_state is not None:
-        manifest["adaptiveEntropyState"] = metadata.adaptive_entropy_state
-    if metadata.adaptive_schedule_state is not None:
-        manifest["adaptiveScheduleState"] = metadata.adaptive_schedule_state
-    if metadata.adaptive_lr_state is not None:
-        manifest["adaptiveLrState"] = metadata.adaptive_lr_state
+    if metadata.curriculum_state is not None:
+        manifest["curriculum_state"] = metadata.curriculum_state
     if metadata.experiment_kind is not None:
         manifest["experimentKind"] = metadata.experiment_kind
     if metadata.training_configuration is not None:
@@ -460,7 +441,7 @@ def _validate_receipts(
         validate_evaluation_counts(report)
 
 
-def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | None, evaluated_round: int) -> None:
+def _validate_progress(completed_rounds: int, evaluated_round: int, curriculum_state: JSONObject | None) -> None:
     if curriculum_state is not None and not isinstance(curriculum_state, dict):
         raise CheckpointError("Checkpoint curriculum state must be an object")
     if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
@@ -468,7 +449,7 @@ def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | Non
 
 
 def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
-    """Only evaluation and curriculum may change for a published policy and round."""
+    """Evaluation and curriculum progress may change for a published policy and round."""
     if (
         previous.completed_rounds != updated.completed_rounds
         or previous.online_policy_id is None or previous.online_policy_id != updated.online_policy_id
@@ -484,7 +465,7 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
         raise CheckpointError(f"Checkpoint optimizer configuration mismatch: {previous.directory}")
     if previous.training_configuration != updated.training_configuration:
         raise CheckpointError(f"Checkpoint training configuration mismatch: {previous.directory}")
-    _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)
+    _validate_progress(updated.completed_rounds, updated.evaluated_round, updated.curriculum_state)
     _validate_evaluated_openings(updated.evaluated_openings, updated.evaluated_round)
     _validate_receipts(
         updated.evaluation_receipts, updated.completed_rounds, updated.evaluated_round,
@@ -505,31 +486,21 @@ def publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata) 
 
 def update_checkpoint_progress(
     checkpoints_directory: Path, completed_rounds: int, *,
-    online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
+    online_policy_id: str, optimizer_updates: int, evaluated_round: int,
     evaluation_receipts: JSONObject | None = None,
     evaluated_openings: tuple[tuple[str, int], ...] | None = None,
-    adaptive_entropy_state: JSONObject | None = None,
-    adaptive_schedule_state: JSONObject | None = None,
-    adaptive_lr_state: JSONObject | None = None,
+    curriculum_state: JSONObject | None = None,
     archived: bool | None = None,
 ) -> CheckpointMetadata:
-    """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
+    """Commit evaluation and curriculum progress without rewriting tensors."""
     if archived is not None and type(archived) is not bool:
         raise CheckpointError("Checkpoint archived flag must be a boolean")
     previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
     updated = replace(
         previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
-        curriculum_state=curriculum_state, evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
+        evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
         evaluated_openings=evaluated_openings if evaluated_openings is not None else previous.evaluated_openings,
-        adaptive_entropy_state=(
-            adaptive_entropy_state if adaptive_entropy_state is not None else previous.adaptive_entropy_state
-        ),
-        adaptive_schedule_state=(
-            adaptive_schedule_state if adaptive_schedule_state is not None else previous.adaptive_schedule_state
-        ),
-        adaptive_lr_state=(
-            adaptive_lr_state if adaptive_lr_state is not None else previous.adaptive_lr_state
-        ),
+        curriculum_state=curriculum_state if curriculum_state is not None else previous.curriculum_state,
         archived=previous.archived if archived is None else archived,
     )
     publish_progress(previous, updated)
@@ -559,14 +530,11 @@ def save_checkpoint(
     weights: Mapping[str, Tensor],
     optimizer_state: Mapping[str, Tensor],
     optimizer_updates: int = 0,
-    curriculum_state: JSONObject | None = None,
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
     evaluation_receipts: JSONObject | None = None,
     evaluated_openings: tuple[tuple[str, int], ...] | None = None,
-    adaptive_entropy_state: JSONObject | None = None,
-    adaptive_schedule_state: JSONObject | None = None,
-    adaptive_lr_state: JSONObject | None = None,
+    curriculum_state: JSONObject | None = None,
     experiment_kind: str | None = None,
     archived: bool = False,
     training_configuration: JSONObject | None = None,
@@ -587,14 +555,13 @@ def save_checkpoint(
         raise CheckpointError("Invalid checkpoint experiment kind")
     if type(archived) is not bool:
         raise CheckpointError("Checkpoint archived flag must be a boolean")
-    _validate_progress(completed_rounds, curriculum_state, evaluated_round)
+    _validate_progress(completed_rounds, evaluated_round, curriculum_state)
     _validate_evaluated_openings(evaluated_openings, evaluated_round)
     _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id, evaluated_openings)
     metadata = CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
-        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
-        evaluated_openings=evaluated_openings, adaptive_entropy_state=adaptive_entropy_state,
-        adaptive_schedule_state=adaptive_schedule_state, adaptive_lr_state=adaptive_lr_state,
+        optimizer_configuration, optimizer_updates, online_policy_id, evaluated_round, evaluation_receipts,
+        evaluated_openings=evaluated_openings, curriculum_state=curriculum_state,
         experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)

@@ -31,7 +31,11 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
         compute_dtype=torch.bfloat16,
         critic=CriticConfig(layers=2, readout_layers=2),
     ).to(device)
-    actions = (RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)))
+    actions = (
+        RecipeAction("end_turn", 0, ()),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("play_card", 2, (RecipeOperand("source", "row", 0),)),
+    )
 
     frames: list[DecisionRecipes] = []
     for i in range(4):
@@ -39,7 +43,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
             str(i), [[0], [i + 1], [7]],
             sections=(("hand", 3),),
             relations=(RecipeRelation(1, 2, "parameter", 1),),
-            actions=actions,
+            actions=actions, in_combat=1,
         ))
     steps = tuple(
         native_step(before, after, 1)
@@ -55,8 +59,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
             decision, = model.decisions((model.prepare_decision(current),))
             recorded.append(decision.root_log_probs[1])
 
-    # Inspect actual matmul inputs. All linear calls except the two final logit
-    # projections should use BF16 on CUDA.
+    # All linear calls except the final win logit projection use BF16 on CUDA.
     calls = []
     linear = F.linear
 
@@ -68,7 +71,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     outputs = model.training_batch_losses(
         ((steps, (0, 1, 2), (True, True, True)),), critic_inputs=private,
     )
-    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3, 4)
+    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3,)
     assert all(
         column.dtype == torch.float32
         for column in (outputs.log_probs, outputs.entropies, outputs.critic_logits)
@@ -77,12 +80,12 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     assert (outputs.log_probs - torch.stack(recorded)).abs().max() < 0.005
     if device == "cuda":
         for rows, weight_dtype, input_dtype, _ in calls:
-            expected = torch.float32 if rows in (1, 4) else torch.bfloat16
+            expected = torch.float32 if rows == 1 else torch.bfloat16
             assert weight_dtype == input_dtype == expected
 
     value_loss = F.binary_cross_entropy_with_logits(
         outputs.critic_logits,
-        torch.tensor([[1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]], device=device),
+        torch.tensor([0.0, 0.0, 1.0], device=device),
     )
     assert value_loss.dtype == torch.float32
     (value_loss.sum() - outputs.log_probs.sum()).backward()
@@ -92,8 +95,8 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
         "entities.embedding.weight", "entities.entity_ffn_out.weight",
         "scene_encoder.output_norm.weight", "scene_encoder.fold_projection.weight",
         "critic.entity_projection.weight",
-        "critic.readout_blocks.1.weight", "critic.readout_between.weight",
-        "action_head.scorer_in.weight", "action_head.scorer_out_w",
+        "critic.readout_blocks.1.weight", "critic.readout.weight",
+        "action_head.scorer_in.weight", "action_head.scorer_out_w", "action_head.group_scorer_out_w",
     ):
         grad = weights[name].grad
         assert grad is not None and grad.dtype == torch.float32 and torch.isfinite(grad).all() and grad.any(), name
@@ -112,10 +115,7 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     ).to(device)
     actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
-    layout = SceneEncoding(
-        4, None, None, (RecipeRelation(0, 3, "intent", 1),),
-        _cold_groups=((0, (1, 2)),),
-    )
+    layout = SceneEncoding(4, None, None, (RecipeRelation(0, 3, "intent", 1),))
     plan = actor.scene_encoder.prepare([layout])
     columns = ColumnTransfer((plan.indices,), (plan.weights,)).bind(actor.device) if device == "cuda" else None
     inputs = torch.randn(4, 32, device=device, dtype=torch.bfloat16)
@@ -123,9 +123,10 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     def snapshot_pointers() -> list[int]:
         copies = []
         for layer in (
-            *actor.scene_encoder.projections,
+            actor.scene_encoder.fold_projection,
             actor.action_head.scorer_in,
             actor.action_head.scene_film,
+            actor.action_head.group_attn.qkv,
         ):
             assert layer.weight.dtype == torch.float32
             if device == "cuda":
@@ -146,8 +147,7 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
         with cuda_graph_capture(), torch.cuda.graph(graph, stream=stream):
             actual = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
 
-    for layer in learner.scene_encoder.projections:
-        layer.weight.neg_()
+    learner.scene_encoder.fold_projection.weight.neg_()
     learner.refresh_training_weights()
     install_actor_weights(actor, learner)
     assert snapshot_pointers() == pointers
@@ -160,9 +160,8 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     torch.testing.assert_close(actual, expected)
 
     with torch.enable_grad():
-        encoded, cold, _ = actor.scene_encoder.encode_scene_prepared(plan, inputs, columns)
-        loss = (encoded * torch.randn_like(encoded)).sum() + (cold * torch.randn_like(cold)).sum()
+        encoded, _ = actor.scene_encoder.encode_prepared(plan, inputs, columns)
+        loss = (encoded * torch.randn_like(encoded)).sum()
         loss.backward()
-    for layer in actor.scene_encoder.projections:
-        grad = layer.weight.grad
-        assert grad is not None and grad.dtype == torch.float32 and grad.any()
+    grad = actor.scene_encoder.fold_projection.weight.grad
+    assert grad is not None and grad.dtype == torch.float32 and grad.any()

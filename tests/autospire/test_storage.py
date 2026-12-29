@@ -297,9 +297,9 @@ def test_s3_same_round_only_replaces_manifest_and_rejects_another_policy(
     fake.uploads.clear()
 
     updated = update_checkpoint_progress(
-        directory, 5, online_policy_id="sess:5", optimizer_updates=5, curriculum_state={"step": 2}, evaluated_round=5,
+        directory, 5, online_policy_id="sess:5", optimizer_updates=5, evaluated_round=5,
     )
-    assert store.sync(updated, reason="curriculum")
+    assert store.sync(updated, reason="evaluation")
     assert fake.uploads == [f"sub/experiments/R1/checkpoints/round-5/{_MANIFEST}"]
     persisted = fake.objects.copy()
     for invalid in (replace(updated, online_policy_id="another:5"), replace(updated, optimizer_updates=4), initial):
@@ -322,7 +322,7 @@ def test_s3_failed_progress_upload_preserves_the_restored_checkpoint(
     store = S3CheckpointStore(backend, "R1", {"rounds": 10}, restored=restored.metadata)
     updated = update_checkpoint_progress(
         restored.metadata.directory.parent, 5, online_policy_id="sess:5", optimizer_updates=5,
-        curriculum_state={"step": 2}, evaluated_round=5,
+        evaluated_round=5,
     )
     fake.uploads.clear()
 
@@ -333,7 +333,7 @@ def test_s3_failed_progress_upload_preserves_the_restored_checkpoint(
     with monkeypatch.context() as patch:
         patch.setattr(backend, "upload_file", interrupt)
         with pytest.raises(StorageError, match="interrupted"):
-            store.sync(updated, reason="curriculum")
+            store.sync(updated, reason="evaluation")
     recovered = restore_remote_checkpoint(backend, "R1", tmp_path / "recovered").metadata
     assert recovered == replace(initial, directory=recovered.directory)
     assert store.sync(updated, reason="final")
@@ -797,7 +797,7 @@ def _put_complete_ckpt(
             ).read_bytes()
         return
     manifest: dict[str, Any] = {
-        "format": "autospire-checkpoint-v6",
+        "format": "autospire-checkpoint-v7",
         "completed_rounds": round_number,
         "model": {"width": 16},
         "vocabulary": {"recipeVocabularyID": "vocab-1", "tableSize": 100},

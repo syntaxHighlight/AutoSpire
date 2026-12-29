@@ -25,6 +25,7 @@ from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     LiveArchiveError,
     NativeMilestones,
+    native_progress_score,
 )
 from tests.autospire.conftest import native_decision, native_step
 
@@ -105,18 +106,42 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
     assert (tmp_path / "diag" / "summary.json").is_file()
 
 
+@pytest.mark.parametrize(("ascension", "final_floors", "bosses", "expected"), [
+    (9, 15, 0, 95 / 115), (9, 15, 1, 1.0),
+    (10, 16, 1, 117 / 137), (10, 16, 2, 1.0),
+])
+def test_diagnostic_progress_uses_ascension_boss_count(
+    ascension: int, final_floors: int, bosses: int, expected: float,
+) -> None:
+    progress = NativeMilestones((16, 16, final_floors), (1, 1, bosses))
+    assert native_progress_score(progress, ascension) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("ascension", "bosses"), [(9, 2), (10, 3)])
+def test_duplicate_final_boss_progress_is_rejected(ascension: int, bosses: int) -> None:
+    progress = NativeMilestones((16, 16, 16), (1, 1, bosses))
+    with pytest.raises(LiveArchiveError, match="boss victories"):
+        native_progress_score(progress, ascension)
+
+
 def test_recipe_qualification_retains_partial_scores_in_original_slot_order() -> None:
-    start = EffectiveStart("TEST", "CHARACTER.IRONCLAD", 0)
+    start = EffectiveStart("TEST", "CHARACTER.IRONCLAD", 10)
     plan = GroupPlan.create(start, policy_id="frozen", group_size=3, policy_seed=17)
     outcome = ArchiveOutcome("defeat", "run_ended_defeat")
-    progress = (NativeMilestones((2, 0, 0), (0, 0, 0)), None, NativeMilestones((1, 0, 0), (0, 0, 0)))
     attempts = [
-        _Attempt({"stop": "terminal"}, RecipeEpisode(slot.run_id, (), (), outcome, value, 0, plan.policy_id))
-        for slot, value in zip(plan.slots, progress, strict=True)
+        _Attempt({"stop": "terminal"}, RecipeEpisode(
+            plan.slots[0].run_id, (), (), ArchiveOutcome("victory", "native"), None, 10, plan.policy_id,
+        )),
+        _Attempt({"stop": "budget", "failure": "budget"}),
+        _Attempt({"stop": "terminal"}, RecipeEpisode(
+            plan.slots[2].run_id, (), (), outcome, NativeMilestones((16, 16, 15), (1, 1, 1)), 10, plan.policy_id,
+        )),
     ]
     reports = tuple(_report(slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
-    assert qualified_scores(plan, reports) == (2 / 115, 1 / 115)
-    assert reports[1].failure_code == "unknown_score" and reports[1].outcome == outcome
+    assert qualified_scores(plan, reports) == (1.0, 0.0)
+    assert reports[1].failure_code == "collection_failure" and reports[1].outcome is None
+    # Even a stale score left on a truncated slot cannot qualify a second rollout.
+    assert qualified_scores(plan, (replace(reports[0], stop="budget"), *reports[1:])) is None
     unavailable = replace(reports[0], score=None, failure_code="unknown_score")
     assert qualified_scores(plan, (unavailable, *reports[1:])) is None
     with pytest.raises(LiveArchiveError, match="original group slot in order"):
@@ -140,10 +165,12 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
         for slot in reversed(plan.slots):
             failed = plan is plans[1] and slot.group_slot > 0
             row = {"run_id": slot.run_id, "stop": "budget" if failed else "terminal"}
-            run = None if failed else RecipeEpisode(
+            run = RecipeEpisode(
                 slot.run_id, (), (), ArchiveOutcome("defeat", "run_ended_defeat"),
                 NativeMilestones((slot.group_slot, 0, 0), (0, 0, 0)), 0, plan.policy_id,
             )
+            if failed and slot.group_slot == 2:
+                row.update(stop="terminal", failure="failed_verification")
             results[slot.run_id] = _Attempt(row, run), "budget" if failed else None
     capture = AsyncMock(return_value=(results, {"jobs": 12}))
     monkeypatch.setattr(native_round, "capture", capture)
@@ -162,7 +189,7 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
         assert capture.await_args.args[0] == plans and capture.await_args.kwargs["capacity"] == 3
         assert collection.native_stats == {"jobs": 12}
         first, second = collection.groups
-        assert first.scores == (0.0, 1 / 115, 2 / 115) and second.scores is None
+        assert first.scores == (0.0, 0.0, 0.0) and second.scores is None
         assert list(output.iterdir()) == [output / "groups.json"]
         summaries = json.loads((output / "groups.json").read_bytes())["groups"]
         for plan, group, summary in zip(plans, collection.groups, summaries, strict=True):
@@ -170,6 +197,7 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
             assert "wall_ms" not in summary and "batching" not in summary
             assert [lane["run_id"] for lane in summary["lanes"]] == [slot.run_id for slot in plan.slots]
             assert [row["run_id"] for row in summary["group"]["slots"]] == [slot.run_id for slot in plan.slots]
+            assert summary["group"]["defeats"] == (3 if group is first else 1)
             assert summary["group"]["retry_reasons"] == ({} if group is first else {"budget": 2})
             assert summary["group"]["failures"] == ({} if group is first else {"collection_failure": 2})
 

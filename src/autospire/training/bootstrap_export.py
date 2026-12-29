@@ -1,4 +1,4 @@
-"""Export architecture-agnostic offline soft-label bootstrap datasets (autospire-bootstrap-v1)."""
+"""Export architecture-agnostic offline soft-label bootstrap datasets (autospire-bootstrap-v2)."""
 
 from __future__ import annotations
 
@@ -32,11 +32,11 @@ from autospire.engine import EffectiveStart, EngineOptions, critic_move_vocabula
 from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.host_workers import host_workers
 from autospire.recipes import RecipeVocabulary
-from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts import native_round, recipe_collection
 from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupSlot, SinglePlan
+from autospire.rollouts.trajectory import native_score
 from autospire.storage import S3Backend
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
@@ -120,14 +120,6 @@ def _load_teacher_policy(
 
 
 @torch.no_grad()
-def _score_prepared_batch(
-    model: RecipePolicy,
-    batch: PreparedTrainingBatch,
-) -> tuple[torch.Tensor, tuple[int, ...], torch.Tensor]:
-    forwarded = forward_packed_batch(model, batch)
-    return forwarded.log_probs, forwarded.root_starts, torch.sigmoid(forwarded.critic_logits.float())
-
-
 def _score_episodes_to_shard(
     model: RecipePolicy,
     episodes: Sequence[tuple[SinglePlan, RecipeEpisode]],
@@ -143,22 +135,10 @@ def _score_episodes_to_shard(
     cleared_boss3: list[bool] = []
     step_starts: list[int] = [0]
     chosen_list: list[int] = []
-    in_combat_list: list[bool] = []
-    acts_list: list[int] = []
     all_steps: list[RecipeStep] = []
-    all_critic: list[CriticInputs] = []
     victories = 0
 
     for plan, ep in episodes:
-        if ep.outcome.result not in ("victory", "defeat") or not ep.steps:
-            continue
-        if ep.critic_inputs is None or len(ep.critic_inputs) != len(ep.steps):
-            raise BootstrapError(f"Episode {ep.run_id} is missing privileged critic_inputs")
-        if ep.critic_credit is None or len(ep.critic_credit) != len(ep.steps):
-            raise BootstrapError(f"Episode {ep.run_id} is missing critic_credit step metadata")
-        if any(ci is None for ci in ep.critic_inputs):
-            raise BootstrapError(f"Episode {ep.run_id} contains None critic_inputs")
-
         seeds.append(plan.start.seed)
         characters.append(normalize_character_name(plan.start.character))
         ascensions.append(int(plan.start.ascension))
@@ -166,13 +146,8 @@ def _score_episodes_to_shard(
         if ep.outcome.result == "victory":
             victories += 1
         cleared_boss3.append(bool(ep.outcome.cleared_act3_first_boss))
-        for step, ci, credit in zip(ep.steps, ep.critic_inputs, ep.critic_credit, strict=True):
-            assert ci is not None
-            all_steps.append(step)
-            all_critic.append(ci)
-            chosen_list.append(int(step.command_ordinal))
-            in_combat_list.append(bool(credit.in_combat))
-            acts_list.append(int(credit.act))
+        all_steps.extend(ep.steps)
+        chosen_list.extend(step.command_ordinal for step in ep.steps)
         step_starts.append(len(all_steps))
 
     n_steps = len(all_steps)
@@ -180,14 +155,13 @@ def _score_episodes_to_shard(
         raise BootstrapError("No valid terminal episodes collected for bootstrap shard")
 
     action_counts = np.empty(n_steps, dtype=np.uint16)
-    q_probs_f16 = np.full((n_steps, 4), np.nan, dtype=np.float16)
     logp_chunks: list[np.ndarray] = []
 
     def _prepare_slice(s0: int, s1: int) -> PreparedTrainingBatch:
         sub_steps = all_steps[s0:s1]
         count = s1 - s0
         request = (sub_steps, tuple(range(count)), (True,) * count)
-        return model.prepare_training_batch((request,), critic_inputs=all_critic[s0:s1])
+        return model.prepare_training_batch((request,))
 
     ranges = [(s, min(n_steps, s + score_batch_size)) for s in range(0, n_steps, score_batch_size)]
     prefetch_depth = 2
@@ -198,7 +172,6 @@ def _score_episodes_to_shard(
         pending.append((s0, s1, executor.submit(_prepare_slice, s0, s1)))
         next_idx += 1
 
-    teacher_heads = model.critic.act_boss_heads
     while pending:
         s0, s1, fut = pending.pop(0)
         if next_idx < len(ranges):
@@ -206,28 +179,19 @@ def _score_episodes_to_shard(
             pending.append((n0, n1, executor.submit(_prepare_slice, n0, n1)))
             next_idx += 1
         prepared = fut.result()
-        lp, root_starts, q_t = _score_prepared_batch(model, prepared)
-        if q_t.shape != (s1 - s0, teacher_heads):
-            raise BootstrapError(f"Unexpected teacher q_probs shape {tuple(q_t.shape)}")
-        counts = np.diff(np.asarray(root_starts, dtype=np.int64))
+        forwarded = forward_packed_batch(model, prepared)
+        counts = np.diff(np.asarray(forwarded.root_starts, dtype=np.int64))
         if counts.shape != (s1 - s0,) or bool(np.any(counts <= 0)) or bool(np.any(counts > 65535)):
             raise BootstrapError("Invalid action_counts returned by frozen model")
         action_counts[s0:s1] = counts.astype(np.uint16)
-        lp_np = lp.detach().to(torch.float32).cpu().numpy()
+        lp_np = forwarded.log_probs.to(torch.float32).cpu().numpy()
         if not bool(np.isfinite(lp_np).all()):
             raise BootstrapError("Non-finite teacher log_probs encountered during bootstrap export")
         # Clamp extreme negative tail to representable float16 finite range before casting.
         lp_f16 = np.clip(lp_np, -65000.0, 0.0).astype(np.float16)
         logp_chunks.append(lp_f16)
-        q_np = q_t.detach().to(torch.float32).cpu().numpy()
-        if not bool(np.isfinite(q_np).all()):
-            raise BootstrapError("Non-finite teacher q_probs encountered during bootstrap export")
-        q_probs_f16[s0:s1, :teacher_heads] = np.clip(q_np, 0.0, 1.0).astype(np.float16)
 
-    logp_starts = np.empty(n_steps + 1, dtype=np.int64)
-    logp_starts[0] = 0
-    np.cumsum(action_counts.astype(np.int64), out=logp_starts[1:])
-    log_probs = np.concatenate(logp_chunks, axis=0) if logp_chunks else np.empty(0, dtype=np.float16)
+    log_probs = np.concatenate(logp_chunks)
 
     shard = BootstrapShard(
         seeds=tuple(seeds),
@@ -238,11 +202,7 @@ def _score_episodes_to_shard(
         step_starts=np.asarray(step_starts, dtype=np.int64),
         chosen_ordinal=np.asarray(chosen_list, dtype=np.uint16),
         action_counts=action_counts,
-        logp_starts=logp_starts,
         log_probs=log_probs,
-        q_probs=q_probs_f16,
-        in_combat=np.asarray(in_combat_list, dtype=np.bool_),
-        acts=np.asarray(acts_list, dtype=np.uint8),
     )
     return shard, victories
 
@@ -260,7 +220,7 @@ async def export_bootstrap_dataset(
     concurrency: int = 128,
     batch_width: int = 64,
     score_batch_size: int = 2048,
-    seed_prefix: str = "bootstrap-v1",
+    seed_prefix: str = "bootstrap-v2",
     greedy: bool = False,
     decision_budget: int = 1500,
     timeout_seconds: float = 120.0,
@@ -304,7 +264,6 @@ async def export_bootstrap_dataset(
     async with recipe_collection.RecipeCollector(engine_options, concurrency=min(concurrency, len(all_plans))) as collector:
         vocabulary = recipe_collection.recipe_vocabulary(await collector.load_catalog())
         model = _load_teacher_policy(teacher_metadata, vocabulary=vocabulary, device=device)
-        teacher_heads = model.critic.act_boss_heads
         num_shards = math.ceil(len(all_plans) / shard_size)
         with ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-bsexp") as pool:
             async with RecipeActor(
@@ -325,7 +284,7 @@ async def export_bootstrap_dataset(
                         capacity=min(concurrency, len(chunk_plans)),
                         timeout=timeout_seconds,
                         budget=decision_budget,
-                        privileged=True,
+                        privileged=False,
                         audit=False,
                         executor=pool,
                         on_finished=None,
@@ -333,16 +292,14 @@ async def export_bootstrap_dataset(
                         diagnostic=False,
                         summary_only=False,
                     )
-                    plan_by_run_id = {p.slots[0].run_id: p for p in chunk_plans}
-                    collected: list[tuple[SinglePlan, RecipeEpisode]] = []
-                    for run_id, (attempt, err) in completed.items():
-                        if err is None and attempt.run is not None and attempt.run.outcome.result in ("victory", "defeat"):
-                            collected.append((plan_by_run_id[run_id], attempt.run))
+                    ordered: list[tuple[SinglePlan, RecipeEpisode]] = []
+                    for plan in chunk_plans:
+                        attempt, _retry_reason = completed[plan.slots[0].run_id]
+                        episode = attempt.run
+                        if episode is not None and episode.steps and native_score(episode.outcome) is not None:
+                            ordered.append((plan, episode))
                         else:
                             skipped_episodes += 1
-                    # Keep deterministic order matching chunk_plans.
-                    collected_map = {p.slots[0].run_id: (p, ep) for p, ep in collected}
-                    ordered = [collected_map[p.slots[0].run_id] for p in chunk_plans if p.slots[0].run_id in collected_map]
 
                     shard, shard_victories = await actor.run(
                         lambda ordered=ordered: _score_episodes_to_shard(
@@ -354,7 +311,6 @@ async def export_bootstrap_dataset(
                             shard,
                             vocabulary,
                             scene_depth=model.noncombat_map_depth,
-                            privileged=False,
                             record_steps=False,
                             timeout_seconds=timeout_seconds,
                             max_steps=decision_budget,
@@ -384,7 +340,7 @@ async def export_bootstrap_dataset(
         sim_version=BOOTSTRAP_SIM_VERSION,
         rng_mode=BOOTSTRAP_RNG_MODE,
         teacher_source=teacher_source,
-        teacher_critic_heads=teacher_heads,
+        teacher_round=teacher_metadata.completed_rounds,
         greedy=greedy,
         characters=resolved_chars,
         ascensions=resolved_ascs,

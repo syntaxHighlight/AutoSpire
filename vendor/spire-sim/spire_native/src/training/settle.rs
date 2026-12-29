@@ -42,8 +42,7 @@ pub(crate) unsafe fn settle_native_step(
     let tokens = before_layout
         .retained
         .as_ref()
-        .map_or(before_layout.positions.len(), Vec::len)
-        + before_layout.graph.cold_groups.len() * before_layout.cold_pool_slots;
+        .map_or(before_layout.positions.len(), Vec::len);
     Ok(SettledNative {
         after_layout,
         planning: PlanningCounts {

@@ -383,6 +383,17 @@ impl<T> StaticRows<T> {
     }
 }
 
+/// Public distinctions within Travel and BuyItem. Never use Critic room previews.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActionSubtype {
+    Other,
+    Room(Option<u32>),
+    Card,
+    Relic,
+    Potion,
+    Removal,
+}
+
 #[derive(Default)]
 pub struct Frame {
     deck: Option<Arc<StaticRows<StaticDeck>>>,
@@ -392,6 +403,7 @@ pub struct Frame {
     pub sections: Vec<[u32; 2]>,
     pub edges: Vec<[i32; 4]>,
     pub operations: Vec<u32>,
+    pub(crate) action_subtypes: Vec<ActionSubtype>,
     pub operands: Vec<[i32; 4]>,
     pub(super) map_span: Option<MapSpan>,
     pub critic: Vec<[u32; 4]>,
@@ -399,6 +411,7 @@ pub struct Frame {
     pub scene_kind: u8,
     pub cleared_act3_first_boss: bool,
     pub act: u32,
+    pub ascension: u32,
     pub floor: u32,
     pub outcome: u32,
     pub player_hp_fraction: f32,
@@ -495,6 +508,27 @@ impl Frame {
         self.rows.push_kind(v, "combat")?;
         records.push(Record::Typed(&COMBAT));
         self.section(v, "combat", marker)
+    }
+
+    fn run_memory<'a>(
+        &mut self,
+        v: &Vocabulary,
+        items: impl IntoIterator<Item = Record<'a>>,
+        records: &mut Vec<Record<'a>>,
+    ) -> Result<(), String> {
+        let start = self.count();
+        let mut memory = super::rows::RunMemory::new(v);
+        for item in items {
+            match item {
+                Record::Json(e, _) => memory.json(e)?,
+                Record::Typed(e) => memory.typed(e)?,
+                _ => return Err("Unexpected run memory record".into()),
+            }
+        }
+        memory.emit(&mut self.rows)?;
+        // Keep row addresses aligned for subsequent relations, previews and action operands.
+        records.extend((start..self.count()).map(|_| Record::RunMemory));
+        self.section(v, "run_memory", start)
     }
 
     fn count(&self) -> u32 {
@@ -639,7 +673,7 @@ impl Frame {
                 }
                 Record::CombatCard(c, None) => self.rows.combat_card_effects(v, c)?,
                 Record::Typed(e) => self.rows.encode_typed_entity_effects(v, e)?,
-                Record::PileSummary(_, _, _) => 0,
+                Record::PileSummary(..) | Record::RunMemory => 0,
             };
             for pos in 0..n {
                 self.edge(v, refs.row(src), first + pos as u32, "effect", pos as i32)?;
@@ -683,6 +717,10 @@ impl Frame {
             }
             if verb == "MOVE_TO_NODE" {
                 let e = refs.entity_ref(entities, row as usize).ok_or("Missing map node entity")?;
+                let room = e.get("content_id").and_then(Value::as_str).unwrap_or("Unknown");
+                self.set_action_subtype(ActionSubtype::Room(
+                    v.projection().category_id(v, "room_type", room),
+                ));
                 self.operand(v, "map_node", false, row as i32)?;
                 for (role, field) in [("row", "floor"), ("col", "col")] {
                     let n = e
@@ -693,6 +731,18 @@ impl Frame {
                     self.operand(v, role, true, n)?;
                 }
             } else {
+                if verb == "BUY_ITEM" {
+                    let item = refs.entity_ref(entities, row as usize)
+                        .and_then(|e| e.get("content_id"))
+                        .and_then(Value::as_str);
+                    self.set_action_subtype(match item {
+                        Some("MerchantCardRemovalEntry") => ActionSubtype::Removal,
+                        Some(id) if id.starts_with("CARD.") => ActionSubtype::Card,
+                        Some(id) if id.starts_with("RELIC.") => ActionSubtype::Relic,
+                        Some(id) if id.starts_with("POTION.") => ActionSubtype::Potion,
+                        _ => ActionSubtype::Other,
+                    });
+                }
                 self.operand(v, "source", false, row as i32)?;
             }
             Some(row)
@@ -758,6 +808,12 @@ impl Frame {
             }
         }
         Ok(())
+    }
+
+    fn set_action_subtype(&mut self, kind: ActionSubtype) {
+        // Combat and other operation-only frames need no extra allocation.
+        self.action_subtypes.resize(self.operations.len() - 1, ActionSubtype::Other);
+        self.action_subtypes.push(kind);
     }
 }
 
@@ -839,6 +895,7 @@ enum Record<'a> {
     CombatCard(&'a TypedCombatCard, Option<(usize, usize)>),
     Typed(&'a TypedEntity),
     PileSummary(&'static str, usize, bool),
+    RunMemory,
 }
 
 impl<'a> Record<'a> {
@@ -853,7 +910,7 @@ impl<'a> Record<'a> {
         match *self {
             Record::Json(e, _) => e.get("target_type").and_then(Value::as_str),
             Record::CombatCard(c, _) => Some(c.target_type),
-            Record::Typed(_) | Record::PileSummary(_, _, _) => None,
+            Record::Typed(_) | Record::PileSummary(..) | Record::RunMemory => None,
         }
     }
 
@@ -861,7 +918,7 @@ impl<'a> Record<'a> {
         match *self {
             Record::Json(e, _) => e.get("public_previews").and_then(Value::as_array).map(Vec::as_slice),
             Record::CombatCard(c, _) => c.previews.as_ref().and_then(Value::as_array).map(Vec::as_slice),
-            Record::Typed(_) | Record::PileSummary(_, _, _) => None,
+            Record::Typed(_) | Record::PileSummary(..) | Record::RunMemory => None,
         }
     }
 
@@ -870,7 +927,8 @@ impl<'a> Record<'a> {
             Record::Json(e, _) => section(e),
             Record::CombatCard(c, _) => Ok(c.zone),
             Record::Typed(e) => Ok(e.section_name()),
-            Record::PileSummary(_, _, _) => Ok("piles"),
+            Record::PileSummary(..) => Ok("piles"),
+            Record::RunMemory => Ok("run_memory"),
         }
     }
 
@@ -879,7 +937,7 @@ impl<'a> Record<'a> {
             Record::Json(e, _) => e.get("ref").and_then(Value::as_str),
             Record::CombatCard(c, _) => Some(c.reference.as_str()),
             Record::Typed(e) => e.reference(),
-            Record::PileSummary(_, _, _) => None,
+            Record::PileSummary(..) | Record::RunMemory => None,
         }
     }
 }
@@ -1197,6 +1255,10 @@ pub(super) fn encode_after(
     };
     let mut scratch = Rows::default();
     for (name, items) in grouped_records(split, deck.as_deref())? {
+        if name == "run_memory" {
+            out.run_memory(v, items, &mut records)?;
+            continue;
+        }
         let start = out.count();
         if name == "map_nodes" {
             let cache = map.as_ref().ok_or("Missing static map")?;
@@ -1274,7 +1336,7 @@ pub(super) fn encode_after(
                         let h = rows_span_hash(&scratch, s, end);
                         (CardSpan::Scratch(s, end), h, true)
                     }
-                    Record::PileSummary(..) => unreachable!(),
+                    Record::PileSummary(..) | Record::RunMemory => unreachable!(),
                 };
                 let (cur_rows, cur_s, cur_end) = match span {
                     CardSpan::Cached(r, s, e) => (r, s, e),
@@ -1358,6 +1420,7 @@ pub(super) fn encode_after(
                                 out.rows.encode_typed_entity(v, e)?;
                                 out.rows.append_count_to_last(v, 1)?;
                             }
+                            Record::RunMemory => unreachable!(),
                             Record::PileSummary(zone, count, ordered) => {
                                 out.rows.pile_summary(v, zone, count, ordered)?;
                             }
@@ -1440,6 +1503,7 @@ pub(super) fn encode_after(
                         }
                         out.rows.encode_typed_entity(v, e)?;
                     }
+                    Record::RunMemory => unreachable!(),
                     Record::PileSummary(zone, count, ordered) => {
                         out.rows.pile_summary(v, zone, count, ordered)?;
                     }
@@ -1452,6 +1516,7 @@ pub(super) fn encode_after(
             match first {
                 Record::Typed(TypedEntity::Player(pl)) => {
                     out.act = u32::from(pl.act);
+                    out.ascension = u32::from(pl.ascension);
                     out.floor = pl.floor as u32;
                     out.player_hp_fraction = if pl.max_hp > 0 {
                         (f64::from(pl.hp) / f64::from(pl.max_hp)).clamp(0.0, 1.0) as f32
@@ -1461,6 +1526,7 @@ pub(super) fn encode_after(
                 }
                 Record::Json(player, _) => {
                     out.act = number(player, "act")?;
+                    out.ascension = number(player, "ascension").unwrap_or(0);
                     out.floor = number(player, "floor")?;
                     out.player_hp_fraction = match (
                         player.get("hp").and_then(Value::as_f64),
@@ -1835,7 +1901,9 @@ fn validate_public_candidate(
             }
         }
         "TAKE_REWARD" | "CHOOSE_REWARD_ALTERNATIVE" => {
-            if src_type != "reward" {
+            if src_type != "reward"
+                && !(verb == "CHOOSE_REWARD_ALTERNATIVE" && src_type == "reward_alternative")
+            {
                 return Err(format!(
                     "Candidate {i}: {verb} source {src_ref} must have entity_type 'reward', got '{src_type}'"
                 ));
@@ -2170,6 +2238,10 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
     let mut saw_player = false;
 
     for (name, items) in groups {
+        if name == "run_memory" {
+            out.run_memory(v, items.into_iter().map(|e| Record::Json(e, None)), &mut records)?;
+            continue;
+        }
         let start = out.count();
         let fold_section = !policy.count_fold_sections.is_empty()
             && v.sections
@@ -2298,6 +2370,7 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
         if name == "player" {
             saw_player = true;
             let player = items[0];
+            out.ascension = number(player, "ascension").unwrap_or(0);
             out.act = number(player, "act")
                 .or_else(|_| {
                     progress
@@ -2478,7 +2551,6 @@ pub(super) mod tests {
             moves: table(&["STUNNED"]),
             scene_policy: crate::training::scene::ScenePolicyJson {
                 version: 1,
-                cold_pool_slots: 1,
                 ..Default::default()
             },
             ..Default::default()
@@ -2842,7 +2914,6 @@ pub(super) mod tests {
             vec![[("operation".into(), "damage".into())].into()],
         );
         v.scene_policy.version = 1;
-        v.scene_policy.cold_pool_slots = 4;
         v.scene_policy.count_fold_sections = vec![20];
 
         let mut s = split(
@@ -3070,7 +3141,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn cold_pile_folding_distinguishes_dynamic_generic_var_cards() {
+    fn pile_folding_distinguishes_dynamic_generic_var_cards() {
         use crate::sim::campaign::cards_public::{CardInstance, LiveCard};
         use crate::sim::public_cards::TypedCombatCard;
 
@@ -3145,7 +3216,6 @@ pub(super) mod tests {
             .into()],
         );
         v.scene_policy.version = 1;
-        v.scene_policy.cold_pool_slots = 4;
         v.scene_policy.count_fold_sections = vec![20];
 
         let mk = |uid: u64, reference: &str, id: &str, generic: i32| TypedCombatCard {
@@ -3228,9 +3298,6 @@ pub(super) mod tests {
         v.scene_policy.combat_section = 20;
         v.scene_policy.map_nodes_section = *v.sections.get("map_nodes").unwrap();
         v.scene_policy.combat_hidden_sections = vec![*v.sections.get("map_nodes").unwrap(), 22];
-        v.scene_policy.combat_cold_sections = vec![21];
-        v.scene_policy.cold_pool_sections = vec![21];
-        v.scene_policy.cold_pool_slots = 4;
         v.scene_policy.count_fold_sections = vec![21, 22];
         v.scene_policy.leaf_fold_kinds = vec![20];
 
@@ -3267,10 +3334,17 @@ pub(super) mod tests {
         // Two identical draw_pile cards folded into 1 row
         assert!(frame.sections.iter().any(|&[sec, n]| sec == 21 && n == 1));
 
-        // Layout hides deck + map_nodes and routes draw_pile into 4 cold pool slots
+        // The grouped draw pile has its own position, while deck and map are hidden.
         let layout = crate::training::scene::Layout::new(&frame, &v.scene_policy(), 0);
-        assert_eq!(layout.graph.cold_groups.len(), 1);
-        assert_eq!(layout.graph.cold_groups.len() * layout.cold_pool_slots, 4);
+        let mut first = 0;
+        for &[section, count] in &frame.sections {
+            if section == 21 {
+                assert!(layout.positions[first] >= 0);
+            } else if section == 22 || section == v.sections["map_nodes"] {
+                assert_eq!(layout.positions[first], -1);
+            }
+            first += count as usize;
+        }
 
         // Missing target for AnyEnemy PLAY_CARD must error
         let mut missing_target = payload.clone();

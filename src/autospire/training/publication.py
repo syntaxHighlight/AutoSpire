@@ -21,7 +21,6 @@ from autospire.training._support import (
     _training_optimizer_state,
     require_finite_tensors,
 )
-from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.checkpoint import (
     CheckpointError,
     CheckpointMetadata,
@@ -38,8 +37,6 @@ if TYPE_CHECKING:
 
     from autospire.config import TrainingConfig
     from autospire.json_types import JSONObject, JSONValue
-    from autospire.training.adaptive_entropy import AdaptiveEntropyState
-    from autospire.training.adaptive_lr import AdaptiveLrState
     from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import MoonlightOptimizer
 
@@ -57,14 +54,11 @@ class CheckpointMirror(Protocol):
 @dataclass(frozen=True, slots=True)
 class TrainingState:
     version: PolicyVersion
-    curriculum: CurriculumState
     ready: torch.cuda.Event | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None = None
     evaluated_openings: tuple[tuple[str, int], ...] | None = None
-    adaptive_entropy: AdaptiveEntropyState | None = None
-    adaptive_schedules: AdaptiveScheduleState = field(default_factory=AdaptiveScheduleState.initial)
-    adaptive_lr: AdaptiveLrState | None = None
+    curriculum: CurriculumState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,13 +66,10 @@ class _CheckpointSnapshot:
     completed_rounds: int
     online_policy_id: str
     optimizer_updates: int
-    curriculum_state: JSONObject | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None
     evaluated_openings: tuple[tuple[str, int], ...] | None
-    adaptive_entropy_state: JSONObject | None
-    adaptive_schedule_state: JSONObject | None
-    adaptive_lr_state: JSONObject | None
+    curriculum_state: JSONObject | None
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
@@ -211,7 +202,6 @@ class CheckpointPublisher:
         """Clone model and optimizer tensors onto CPU on their owning learner thread and verify finiteness."""
         version = state.version
         completed = version.completed_rounds
-        progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
         archived = self._is_archive_round(completed) or (
             self.local is not None and self.local.completed_rounds == completed and self.local.archived
         )
@@ -226,13 +216,10 @@ class CheckpointPublisher:
             completed_rounds=completed,
             online_policy_id=version.policy_id,
             optimizer_updates=version.optimizer_updates,
-            curriculum_state=progress,
             evaluated_round=state.evaluated_round,
             evaluation_receipts=state.evaluation_receipts,
             evaluated_openings=state.evaluated_openings,
-            adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
-            adaptive_schedule_state=state.adaptive_schedules.to_json(),
-            adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
+            curriculum_state=state.curriculum.to_json() if state.curriculum is not None else None,
             weights=weights,
             optimizer_state=optimizer_state,
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
@@ -245,13 +232,11 @@ class CheckpointPublisher:
             self.directory, snapshot.completed_rounds, model_configuration=self.model_configuration,
             vocabulary=self.vocabulary, optimizer_configuration=self.optimizer_configuration,
             weights=snapshot.weights, optimizer_state=snapshot.optimizer_state,
-            optimizer_updates=snapshot.optimizer_updates, curriculum_state=snapshot.curriculum_state,
+            optimizer_updates=snapshot.optimizer_updates,
             online_policy_id=snapshot.online_policy_id, evaluated_round=snapshot.evaluated_round,
             evaluation_receipts=snapshot.evaluation_receipts,
             evaluated_openings=snapshot.evaluated_openings,
-            adaptive_entropy_state=snapshot.adaptive_entropy_state,
-            adaptive_schedule_state=snapshot.adaptive_schedule_state,
-            adaptive_lr_state=snapshot.adaptive_lr_state,
+            curriculum_state=snapshot.curriculum_state,
             experiment_kind=self.experiment_kind,
             archived=snapshot.archived,
             training_configuration=snapshot.training_configuration,
@@ -276,17 +261,14 @@ class CheckpointPublisher:
         """Read model and optimizer only on their owning thread, and only for a new round."""
         version = state.version
         completed = version.completed_rounds
-        progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
         if self.local is not None and self.local.completed_rounds == completed:
             archived = self.local.archived or self._is_archive_round(completed)
             updated = update_checkpoint_progress(
                 self.directory, completed, online_policy_id=version.policy_id,
-                optimizer_updates=version.optimizer_updates, curriculum_state=progress,
+                optimizer_updates=version.optimizer_updates,
                 evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
                 evaluated_openings=state.evaluated_openings,
-                adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
-                adaptive_schedule_state=state.adaptive_schedules.to_json(),
-                adaptive_lr_state=state.adaptive_lr.to_json() if state.adaptive_lr is not None else None,
+                curriculum_state=state.curriculum.to_json() if state.curriculum is not None else None,
                 archived=archived,
             )
             if self.mirror is None and not self._config_synced:
@@ -530,14 +512,13 @@ class CheckpointPublisher:
         should_archive = self._is_archive_round(state.version.completed_rounds)
         if self.mirror is not None and (should_archive or reason == "milestone"):
             self._protected_archives.add(state.version.completed_rounds)
-        current_lr_json = state.adaptive_lr.to_json() if state.adaptive_lr is not None else None
         needs_save = (
             local is None
             or local.completed_rounds != state.version.completed_rounds
             or local.evaluated_round != state.evaluated_round
             or local.evaluation_receipts != state.evaluation_receipts
             or local.evaluated_openings != state.evaluated_openings
-            or local.adaptive_lr_state != current_lr_json
+            or (state.curriculum is not None and local.curriculum_state != state.curriculum.to_json())
             or (should_archive and not local.archived)
         )
         if needs_save and reason == "periodic" and not should_archive and (

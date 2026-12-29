@@ -29,15 +29,13 @@ class StaticSceneBucketSpec:
     fold_cap: int
     owner_cap: int
     owner_tags: int
-    cold_group_cap: int
-    cold_member_cap: int
 
 
 @dataclass(frozen=True, slots=True)
 class StaticActorBucketSpec:
     """Fixed-capacity Actor CUDA Graph bucket specification.
 
-    Decouples post-folding/cold-pooling backbone token capacity from raw entity
+    Decouples post-folding backbone token capacity from raw entity
     rows so dense late-game scenes stay on compact Transformer graphs.
     """
 
@@ -70,15 +68,16 @@ def default_scene_bucket(rows: int) -> StaticSceneBucketSpec:
         fold_cap=max(16, rows * 5 // 8),
         owner_cap=max(24, rows * 3 // 8),
         owner_tags=DEFAULT_OWNER_TAGS,
-        cold_group_cap=max(8, rows // 24),
-        cold_member_cap=max(32, rows // 3),
     )
 
 
 def default_actor_bucket(batch: int) -> StaticActorBucketSpec:
+    # Match the compact 64@2048 graph for smaller batches. Only the packed
+    # backbone shrinks. Longer spans promote without dropping entities.
+    rows_per_root = 32 if batch < 64 else BACKBONE_ROWS_PER_ROOT
     return StaticActorBucketSpec(
         batch=batch,
-        backbone_cap=batch * BACKBONE_ROWS_PER_ROOT,
+        backbone_cap=batch * rows_per_root,
         scene_rows=batch * SCENE_ROWS_PER_ROOT,
         terms=batch * TERMS_PER_ROOT,
     )

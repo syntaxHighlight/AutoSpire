@@ -33,7 +33,7 @@ class _ObservedFrame:
     map_summary_retained: bool
     deck_count: int | None
     token_count: int
-    cold_group_count: int
+    visible_run_memory: int
 
 
 def _collect_opening_observations(
@@ -68,24 +68,20 @@ def _collect_opening_observations(
                         for item in batch.to_eager_inputs():
                             decision = BorrowedFrame(item[7]).decision(f"obs:{item[0]}:{item[5]}")
                             layout = scene_layout(decision)
-                            sec_map = {name: count for name, count in decision.sections}
-                            map_summary_count = sec_map.get("map_summary", 0)
-                            map_summary_retained = False
-                            if map_summary_count > 0:
-                                start = sum(
-                                    count
-                                    for name, count in decision.sections[
-                                        : [n for n, _ in decision.sections].index("map_summary")
-                                    ]
-                                )
-                                map_summary_retained = layout.row_position(start) >= 0
+                            sec_map = dict(decision.sections)
+                            visible: dict[str, int] = {}
+                            start = 0
+                            for name, count in decision.sections:
+                                if name in ("map_summary", "run_memory"):
+                                    visible[name] = sum(layout.row_position(row) >= 0 for row in range(start, start + count))
+                                start += count
                             frames.append(_ObservedFrame(
                                 has_combat="combat" in sec_map,
-                                map_summary_count=map_summary_count,
-                                map_summary_retained=map_summary_retained,
+                                map_summary_count=sec_map.get("map_summary", 0),
+                                map_summary_retained=visible.get("map_summary", 0) == 1,
                                 deck_count=sec_map.get("deck"),
                                 token_count=layout.token_count,
-                                cold_group_count=len(layout.cold_groups),
+                                visible_run_memory=visible.get("run_memory", 0),
                             ))
                         slots = batch.slots
                         engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
@@ -122,7 +118,7 @@ def test_default_scene_schema_exported_from_rust_ssot() -> None:
     assert NATIVE_OPERATIONS["MOVE_TO_NODE"] == "travel"
     assert set(mapping.keys()) >= {
         "version", "sections", "roles", "relations", "leaf_fold_kinds", "owner_bind_kinds",
-        "combat_section", "map_nodes_section", "cold_pool_slots", "count_fold_sections",
+        "combat_section", "map_nodes_section", "combat_hidden_sections", "count_fold_sections",
     }
 
     compiled = schema.compile_policy()
@@ -146,7 +142,7 @@ def test_rust_training_install_rejects_unknown_and_missing_scene_policy_fields()
         )
 
     bad_missing = copy.deepcopy(plan)
-    del bad_missing["scene_policy"]["cold_pool_slots"]
+    del bad_missing["scene_policy"]["count_fold_sections"]
     payload_missing = json.dumps(bad_missing, sort_keys=True).encode()
     with pytest.raises(ValueError, match="missing field"):
         InstalledVocabulary(
@@ -164,19 +160,13 @@ def test_rust_scene_layout_retains_map_summary_on_real_frames(
         assert frame.map_summary_retained
 
 
-def test_scene_schema_cold_pool_policy_and_relics_hot() -> None:
+def test_scene_schema_groups_card_piles_and_hides_only_combat_exclusions() -> None:
     schema = default_scene_schema()
-    assert schema.cold_pool_slots == 4
-    assert schema.combat_cold_sections == ("draw_pile", "discard_pile", "exhaust_pile")
-    assert schema.noncombat_cold_sections == ("run_memory",)
-    assert schema.cold_pool_sections == ("draw_pile", "discard_pile", "exhaust_pile", "run_memory")
     assert schema.count_fold_sections == ("deck", "draw_pile", "discard_pile", "exhaust_pile")
-    assert "relics" not in schema.cold_pool_sections
-    assert "deck" not in schema.cold_pool_sections
+    assert set(schema.combat_hidden_sections) == {"deck", "map_nodes", "run_memory"}
+    assert schema.noncombat_hidden_sections == ()
     policy = schema.compile_policy()
-    assert policy["cold_pool_slots"] == 4
-    assert len(policy["cold_pool_sections"]) == 4
-    assert len(policy["count_fold_sections"]) == 4
+    assert [SECTIONS[idx] for idx in policy["count_fold_sections"]] == list(schema.count_fold_sections)
 
 
 def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(
@@ -195,24 +185,14 @@ def test_scene_visibility_override_flows_into_rust_scene_policy(
     default_opening_observations: tuple[_ObservedFrame, ...],
 ) -> None:
     first_default = next(frame for frame in default_opening_observations if not frame.has_combat)
-    default_tokens, default_cold = first_default.token_count, first_default.cold_group_count
-    # Default folds non-combat run_memory into cold_groups.
-    assert default_cold >= 1
+    assert first_default.visible_run_memory == 4
+    assert all(frame.visible_run_memory == 0 for frame in default_opening_observations if frame.has_combat)
 
-    def _first_noncombat(name: str, overrides: dict[str, object]) -> tuple[int, int]:
-        frames = _collect_opening_observations(tmp_path / name, decision_budget=5, overrides=overrides)
-        first = next(frame for frame in frames if not frame.has_combat)
-        return first.token_count, first.cold_group_count
-
-    # Overriding noncombat_cold_sections=[] unfolds run_memory back into hot tokens.
-    hot_tokens, hot_cold = _first_noncombat("hot", {"scene_policy": {"noncombat_cold_sections": []}})
-    assert hot_cold == 0
-    assert hot_tokens > default_tokens
-
-    # Overriding noncombat_hidden_sections=["run_memory"] hides run_memory completely (0 cold, fewer tokens).
-    hidden_tokens, hidden_cold = _first_noncombat(
-        "hidden",
-        {"scene_policy": {"noncombat_hidden_sections": ["run_memory"], "noncombat_cold_sections": []}},
+    hidden = _collect_opening_observations(
+        tmp_path / "hidden",
+        decision_budget=5,
+        overrides={"scene_policy": {"noncombat_hidden_sections": ["run_memory"]}},
     )
-    assert hidden_cold == 0
-    assert hidden_tokens < hot_tokens
+    first_hidden = next(frame for frame in hidden if not frame.has_combat)
+    assert first_hidden.visible_run_memory == 0
+    assert first_default.token_count - first_hidden.token_count == 4

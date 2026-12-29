@@ -160,6 +160,14 @@ class BorrowedFrame:
         return int(self._raw.scene_kind)
 
     @property
+    def act(self) -> int:
+        return int(self._raw.act)
+
+    @property
+    def ascension(self) -> int:
+        return int(self._raw.ascension)
+
+    @property
     def cleared_act3_first_boss(self) -> bool:
         return bool(self._raw.cleared_act3_first_boss)
 

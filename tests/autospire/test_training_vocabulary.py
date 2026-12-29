@@ -183,10 +183,14 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
         assert f"num:{field}" in ids
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 5
-    assert {k for k in ids if k.startswith("state:") and k.endswith(":na")} == {"state:cost:na"}
+    memory = {k.removeprefix("num:") for k in ids if k.startswith("num:memory.")}
+    assert len(memory) == 33
+    assert {k for k in ids if k.startswith("state:") and k.endswith(":na")} == {
+        "state:cost:na", *(f"state:{field}:na" for field in memory),
+    }
     assert {k for k in ids if k.startswith("state:") and k.endswith(":unknown")} == {
         "state:cost:unknown", "state:hp:unknown", "state:max_hp:unknown",
-        "state:counter:unknown", "state:effect.amount:unknown",
+        "state:counter:unknown", "state:effect.amount:unknown", *(f"state:{field}:unknown" for field in memory),
     }
     assert "cat:available:true" not in ids and "cat:playable:true" not in ids and "cat:zone:offer" not in ids
     assert not any(k.startswith("effect:object:") or k.startswith("effect:parameter:") for k in ids)
@@ -332,7 +336,7 @@ def test_rust_schema_metadata_and_default_vocabulary_transforms() -> None:
     ext = load_native_extension(FORK)
     meta = json.loads(ext.schema_metadata())
     assert meta["version"] == 1
-    assert meta["cold_pool_slots"] == 4
+    assert meta["count_fold_sections"] == ["deck", "draw_pile", "discard_pile", "exhaust_pile"]
     assert len(meta["digest"]) == 64
 
     vocab = InstalledVocabulary.load(ext, ROOT, FORK)
@@ -373,3 +377,57 @@ def test_pyvocabulary_overrides_ablation_and_validation() -> None:
         InstalledVocabulary.load(ext, ROOT, FORK, overrides={"anchors": {"small_cost": [0.0, 2.0, 2.0]}})
     with pytest.raises(ValueError, match="Unknown numeric fields"):
         InstalledVocabulary.load(ext, ROOT, FORK, overrides={"transforms": {"not_a_field": "linear"}})
+
+
+def test_run_memory_binds_each_value_to_its_scope(installed: InstalledVocabulary) -> None:
+    ext = load_native_extension(FORK)
+    names = {v: k for k, v in json.loads(installed.plan.payload)["ids"].items()}
+    sections = json.loads(ext.schema_metadata())["sections"]
+
+    def fact(content: str, scope: str, value: object) -> dict[str, object]:
+        return dict(entity_type="history_probability", content_id=content, scope=scope, probability=value)
+
+    def encode(facts: list[dict[str, object]]) -> list[dict[str, float]]:
+        payload = {
+            "entities": [dict(ref="player", entity_type="player", act=1, floor=2), *facts],
+            "candidates": [dict(index=0, kind="CANCEL")],
+        }
+        frame = ext.encode_public_frame(installed._raw, json.dumps(payload))
+        offsets, ids, weights = (frame.column(i) for i in range(3))
+        start = 0
+        for section, count in frame.sections_raw():
+            if sections[section] == "run_memory":
+                return [
+                    {names[int(ids[k])]: float(weights[k]) for k in range(offsets[i], offsets[i + 1])}
+                    for i in range(start, start + count)
+                ]
+            start += count
+        raise AssertionError("missing run memory")
+
+    facts = [
+        fact("potion_drop", "Monster", 0.25), fact("potion_drop", "Elite", 0.75),
+        fact("question_room", "shop_allowed:Shop", 0.125),
+        fact("question_room", "shop_blocked:Shop", 0),
+        fact("run_counter", "monster_combats_this_act", 7),
+        fact("card_rarity_odds", "pity_offset", -0.125),
+        fact("act1_variant", "Overgrowth", 1),
+        dict(entity_type="history_rule", content_id="question_previous_shop", enabled={"value": False}),
+    ]
+    rows = encode(facts)
+    assert len(rows) == 4
+    assert rows == encode(facts[::-1])
+    assert rows[0]["num:memory.Monster"] == 0.25
+    assert rows[1]["num:memory.shop_allowed:Shop"] == 0.125
+    assert "state:memory.shop_blocked:Shop:zero" in rows[2]
+    assert rows[3]["num:memory.monster_combats_this_act"] > 0
+    assert rows[3]["num:memory.pity_offset"] == -0.125
+    assert rows[3]["num:memory.Overgrowth"] == 1
+    assert "state:memory.question_previous_shop:zero" in rows[3]
+    facts[0]["probability"], facts[1]["probability"] = 0.75, 0.25
+    swapped = encode(facts)
+    assert swapped[0] != rows[0] and swapped[1:] == rows[1:]
+    facts[0]["probability"] = {"known": False, "value": 0.5}
+    facts[1]["probability"] = {"applicable": False, "value": 0.5}
+    masked = encode(facts)[0]
+    assert "state:memory.Monster:unknown" in masked and "num:memory.Monster" not in masked
+    assert "state:memory.Elite:na" in masked and "num:memory.Elite" not in masked

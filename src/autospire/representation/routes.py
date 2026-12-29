@@ -27,6 +27,7 @@ _EMPTY_OPERANDS = OperandRoutes((), (), ())
 @dataclass(frozen=True, slots=True)
 class ActionRoutes:
     operations: IndexColumn
+    group_ids: IndexColumn
     row: OperandRoutes
     scalar: OperandRoutes
     position: OperandRoutes = OperandRoutes((), (), ())
@@ -42,7 +43,7 @@ def route_columns(raw_routes: Any) -> ActionRoutes:
         owners, roles, values = raw_routes.group(i)
         groups.append(OperandRoutes(owners, roles, values) if owners.size else _EMPTY_OPERANDS)
     row, preview, scalar, position = groups
-    return ActionRoutes(operations, row, scalar, position, preview, _native=raw_routes)
+    return ActionRoutes(operations, raw_routes.group_ids, row, scalar, position, preview, _native=raw_routes)
 
 
 def _to_i32_list(col: Any) -> list[int] | None:
@@ -57,7 +58,8 @@ def compact_actions(routes: ActionRoutes) -> Any | None:
     if routes._native is not None:
         return routes._native
     ops = _to_i32_list(routes.operations)
-    if ops is None:
+    group_ids = _to_i32_list(routes.group_ids)
+    if ops is None or group_ids is None:
         return None
     group_args: list[tuple[list[int], list[int], list[int]]] = []
     for group in (routes.row, routes.preview, routes.scalar, routes.position):
@@ -69,4 +71,4 @@ def compact_actions(routes: ActionRoutes) -> Any | None:
         if len(roles) != len(owners) or len(values) != len(owners):
             raise RecipeError("Mismatched action operand column lengths")
         group_args.append((owners, roles, values))
-    return load_native_extension().PyActionRoutes(ops, *group_args)
+    return load_native_extension().PyActionRoutes(ops, group_ids, *group_args)

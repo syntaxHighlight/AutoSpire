@@ -87,6 +87,10 @@ class SlotReport:
     failure_code: str | None = None
     detail: str | None = None
 
+    @property
+    def qualified(self) -> bool:
+        return self.stop == "terminal" and self.failure_code is None and self.score is not None
+
     def to_json(self) -> JSONObject:
         return {
             "group_slot": self.slot.group_slot, "run_id": self.slot.run_id, "stop": self.stop,
@@ -102,5 +106,5 @@ def qualified_scores(plan: GroupPlan, reports: Sequence[SlotReport]) -> tuple[fl
         report.slot != slot for slot, report in zip(plan.slots, reports, strict=True)
     ):
         raise LiveArchiveError("qualification requires one report for every original group slot in order")
-    scores = tuple(report.score for report in reports if report.score is not None and report.failure_code is None)
+    scores = tuple(report.score for report in reports if report.qualified and report.score is not None)
     return scores if len(scores) >= 2 else None

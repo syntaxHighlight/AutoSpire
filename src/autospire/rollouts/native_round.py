@@ -218,29 +218,14 @@ async def capture(
             else:
                 _materialize_one(item)
 
-    raw_temps = getattr(actor, "between_combat_temperatures", ())
-    use_temps = (
-        bool(raw_temps)
-        and not (summary_only or diagnostic)
-        and not getattr(actor, "greedy", False)
-        and any(t != 1.0 for t in raw_temps)
-    )
-    slot_inv_temps = (
-        [1.0 / float(raw_temps[lane.slot.group_slot % len(raw_temps)]) for lane in lanes]
-        if use_temps
-        else None
-    )
-
     def drive_loop() -> None:
         try:
-            extra_kwargs: dict[str, Any] = {"slot_inv_temps": slot_inv_temps} if slot_inv_temps is not None else {}
             actor.drive_native_rollout(
                 engine,
                 on_ended=on_ended,
                 max_width=min(actor.batch_width, capacity),
                 scene_depth=scene_depth,
                 read_logps=record_steps,
-                **extra_kwargs,
             )
         except BaseException as exc:  # noqa: BLE001 - Propagate drive thread error to capture().
             if not stop_requested.is_set():

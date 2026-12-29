@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,12 +15,8 @@ import torch
 from rich.text import Text
 
 from autospire.bootstrap_data import (
-    BOOTSTRAP_FORMAT,
-    BOOTSTRAP_RNG_MODE,
     BootstrapError,
-    BootstrapManifest,
     BootstrapReplayError,
-    BootstrapShard,
     read_bootstrap_manifest,
     read_bootstrap_shard,
     write_bootstrap_manifest,
@@ -28,18 +25,16 @@ from autospire.bootstrap_data import (
 from autospire.config import CriticConfig, EngineConfig, ModelConfig, OptimizerConfig
 from autospire.engine import EngineOptions, critic_move_vocabulary
 from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
-from autospire.json_types import JSONValue
+from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts import recipe_collection
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.training.bootstrap import (
     BootstrapConfig,
     bootstrap_online,
-    initial_curriculum_state,
 )
 from autospire.training.bootstrap_export import export_bootstrap_dataset
 from autospire.training.checkpoint import (
     load_checkpoint,
-    load_checkpoint_weights,
     save_checkpoint,
     verify_checkpoint_compatibility,
     verify_checkpoint_tensors,
@@ -83,7 +78,7 @@ def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tup
         heads=2,
         scene_schedule="A",
         precision="float32",
-        critic=CriticConfig(layers=1, readout_layers=1),
+        critic=CriticConfig(layers=1),
     )
 
     async def _run() -> Path:
@@ -104,8 +99,6 @@ def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tup
             for name, param in teacher.named_parameters():
                 if "scorer_out" in name and param.ndim >= 2:
                     param.mul_(4.0)
-                elif name.startswith("critic.readout") and param.ndim >= 2:
-                    param.mul_(3.0)
 
         opt_cfg = OptimizerConfig(learning_rate=1e-3, weight_decay=0.0)
         opt = make_optimizer(teacher, opt_cfg)
@@ -151,57 +144,14 @@ def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tup
     return asyncio.run(_run()), model_cfg
 
 
-def _make_three_head_nan_copy(src_dir: Path, dst_dir: Path) -> Path:
-    """Rewrite a bootstrap dataset so column 3 of q_probs is NaN (simulating a 3-head A0-A9 teacher)."""
-    manifest = read_bootstrap_manifest(src_dir)
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    new_metas = []
-    for meta in manifest.shards:
-        shard = read_bootstrap_shard(src_dir / meta.file, expected_sha256=meta.sha256)
-        q_nan = shard.q_probs.copy()
-        q_nan[:, 3] = np.nan
-        rewritten = BootstrapShard(
-            seeds=shard.seeds,
-            characters=shard.characters,
-            ascensions=shard.ascensions,
-            outcomes=shard.outcomes,
-            cleared_act3_first_boss=shard.cleared_act3_first_boss,
-            step_starts=shard.step_starts,
-            chosen_ordinal=shard.chosen_ordinal,
-            action_counts=shard.action_counts,
-            logp_starts=shard.logp_starts,
-            log_probs=shard.log_probs,
-            q_probs=q_nan,
-            in_combat=shard.in_combat,
-            acts=shard.acts,
-        )
-        new_metas.append(write_bootstrap_shard(dst_dir / meta.file, rewritten))
-    new_manifest = BootstrapManifest(
-        format=BOOTSTRAP_FORMAT,
-        sim_version=manifest.sim_version,
-        rng_mode=BOOTSTRAP_RNG_MODE,
-        teacher_source=manifest.teacher_source,
-        teacher_critic_heads=3,
-        greedy=manifest.greedy,
-        characters=manifest.characters,
-        ascensions=manifest.ascensions,
-        episodes=manifest.episodes,
-        decisions=manifest.decisions,
-        shards=tuple(new_metas),
-    )
-    write_bootstrap_manifest(dst_dir, new_manifest)
-    return dst_dir
-
-
-def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpoint(
+def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ds_local, model_cfg = _export_mini_corpus(tmp_path, seed_prefix="BS-PRE1", subdir="ds-local")
-    ds_3head = _make_three_head_nan_copy(ds_local, tmp_path / "ds-3head")
 
-    # Merge two datasets: one local path + one remote name via FakeS3Backend.
-    fake_s3 = _FakeS3Backend({"v2-r8192-a0a9-mini": ds_3head})
-    events: list[dict[str, object]] = []
+    # Resolve the same tiny corpus by both local path and remote name.
+    fake_s3 = _FakeS3Backend({"mini": ds_local})
+    events: list[JSONObject] = []
 
     class _Terminal(io.StringIO):
         def isatty(self) -> bool:
@@ -214,11 +164,10 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
     monkeypatch.setenv("LINES", "24")
 
     exp_dir = tmp_path / "exp-bootstrap"
-    curriculum = initial_curriculum_state({"Ironclad": 2, "Silent": 1})
     cfg = BootstrapConfig(
         epochs=2,
         learning_rate=5e-3,
-        weight_decay=0.0,
+        weight_decay=0.01,
         learning_rate_schedule="cosine",
         warmup_ratio=0.1,
         min_learning_rate_ratio=0.2,
@@ -238,12 +187,11 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
 
         result = bootstrap_online(
             model_cfg,
-            [ds_local, "v2-r8192-a0a9-mini"],
+            [ds_local, "mini"],
             exp_dir,
             config=cfg,
             emit=_collect,
             s3_store=fake_s3,  # ty: ignore[invalid-argument-type]
-            curriculum_state=curriculum,
             debug_validation=True,
             device=torch.device("cpu"),
         )
@@ -255,9 +203,7 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
 
     ep1, ep2 = result.epochs[0], result.epochs[1]
     assert np.isfinite(ep1.policy_kl) and np.isfinite(ep2.policy_kl)
-    assert np.isfinite(ep1.critic_bce) and np.isfinite(ep2.critic_bce)
     assert ep2.policy_kl < ep1.policy_kl, f"Expected KL drop: ep1={ep1.policy_kl:.4f}, ep2={ep2.policy_kl:.4f}"
-    assert ep2.critic_bce < ep1.critic_bce, f"Expected BCE drop: ep1={ep1.critic_bce:.4f}, ep2={ep2.critic_bce:.4f}"
 
     # Verify structured JSON events emitted and written to events.jsonl.
     event_types = [ev["type"] for ev in events]
@@ -271,14 +217,14 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
         assert "bootstrap_policy_kl" in epoch_ev
         assert "bootstrap_combat_policy_kl" in epoch_ev
         assert "bootstrap_between_combat_policy_kl" in epoch_ev
-        assert "bootstrap_critic_bce" in epoch_ev
+        assert "bootstrap_critic_bce" not in epoch_ev
         assert "learning_rate" in epoch_ev
 
     # Verify TrainingConsole rendered bootstrap telemetry cleanly.
     rendered = Text.from_ansi(stderr.getvalue()).plain
     assert "离线软标签预热" in rendered
     assert "策略 KL" in rendered
-    assert "软交叉熵" in rendered
+    assert "软交叉熵" not in rendered
 
     # Verify RunCache ingests the emitted events.jsonl cleanly.
     cache = RunCache(run_id="exp-bootstrap", path=exp_dir / "events.jsonl")
@@ -287,23 +233,31 @@ def test_bootstrap_online_end_to_end_reduces_kl_and_bce_and_publishes_v6_checkpo
     assert summary["completed"] is True
     assert summary["latest_round"] == 2
     assert summary["kpi"]["bootstrap_policy_kl"] == pytest.approx(ep2.policy_kl)
-    assert summary["kpi"]["bootstrap_critic_bce"] == pytest.approx(ep2.critic_bce)
+    assert "bootstrap_critic_bce" not in summary["kpi"]
 
-    # Verify standard autospire-checkpoint-v6 metadata & reloadability.
+    # Verify standard autospire-checkpoint-v7 metadata & reloadability.
     ckpt_meta = result.checkpoint
-    assert ckpt_meta.format == "autospire-checkpoint-v6"
+    assert ckpt_meta.format == "autospire-checkpoint-v7"
     assert ckpt_meta.experiment_kind == "bootstrap"
     assert ckpt_meta.completed_rounds == 2
     assert ckpt_meta.archived is True
-    assert ckpt_meta.curriculum_state == curriculum
     assert (exp_dir / "checkpoints" / "model.json").is_file()
 
     loaded = load_checkpoint(exp_dir / "checkpoints", 2, model_configuration=model_cfg.to_json())
     verify_checkpoint_compatibility(loaded.metadata, model_configuration=model_cfg.to_json())
-    weights = load_checkpoint_weights(loaded.metadata)
+    assert loaded.optimizer_state["optimizer.actor_step"].item() == result.optimizer_updates
+    assert loaded.optimizer_state["optimizer.critic_step"].item() == 0
+    weights = loaded.weights
     table_size = int(loaded.metadata.vocabulary["tableSize"])  # ty: ignore[invalid-argument-type]
     move_count = int(loaded.metadata.vocabulary["criticMoveCount"])  # ty: ignore[invalid-argument-type]
+    torch.manual_seed(cfg.training_seed)
     fresh = recipe_policy(table_size, model_cfg, critic_move_count=move_count, device=torch.device("cpu"))
+    assert any(
+        not torch.equal(weights[name], parameter)
+        for name, parameter in fresh.named_parameters() if name.startswith("action_head.")
+    )
+    for name, parameter in fresh.critic.named_parameters():
+        assert torch.equal(weights[f"critic.{name}"], parameter), name
     verify_checkpoint_tensors(weights, fresh.state_dict())
     fresh.load_weights(weights)
 
@@ -331,43 +285,10 @@ def test_bootstrap_online_fail_fast_on_sim_version_and_action_count_mismatch(tmp
     shard = read_bootstrap_shard(ds_dir / manifest.shards[0].file)
     bad_counts = shard.action_counts.copy()
     bad_counts[0] = np.uint16(int(bad_counts[0]) + 1)
-    bad_logp_starts = np.empty(shard.decision_count + 1, dtype=np.int64)
-    bad_logp_starts[0] = 0
-    np.cumsum(bad_counts.astype(np.int64), out=bad_logp_starts[1:])
-    bad_logps = np.concatenate([shard.log_probs, np.asarray([-1.0], dtype=np.float16)])
-    bad_shard = BootstrapShard(
-        seeds=shard.seeds,
-        characters=shard.characters,
-        ascensions=shard.ascensions,
-        outcomes=shard.outcomes,
-        cleared_act3_first_boss=shard.cleared_act3_first_boss,
-        step_starts=shard.step_starts,
-        chosen_ordinal=shard.chosen_ordinal,
-        action_counts=bad_counts,
-        logp_starts=bad_logp_starts,
-        log_probs=bad_logps,
-        q_probs=shard.q_probs,
-        in_combat=shard.in_combat,
-        acts=shard.acts,
-    )
+    bad_shard = replace(shard, action_counts=bad_counts, log_probs=np.append(shard.log_probs, np.float16(-1.0)))
     bad_action_dir = tmp_path / "ds-bad-action"
     bad_meta = write_bootstrap_shard(bad_action_dir / "shard-0000.npz", bad_shard)
-    write_bootstrap_manifest(
-        bad_action_dir,
-        BootstrapManifest(
-            format=manifest.format,
-            sim_version=manifest.sim_version,
-            rng_mode=manifest.rng_mode,
-            teacher_source=manifest.teacher_source,
-            teacher_critic_heads=manifest.teacher_critic_heads,
-            greedy=manifest.greedy,
-            characters=manifest.characters,
-            ascensions=manifest.ascensions,
-            episodes=bad_meta.episodes,
-            decisions=bad_meta.decisions,
-            shards=(bad_meta,),
-        ),
-    )
+    write_bootstrap_manifest(bad_action_dir, replace(manifest, shards=(bad_meta,)))
     with pytest.raises(BootstrapReplayError, match="legal action count mismatch"):
         bootstrap_online(
             model_cfg,
@@ -382,7 +303,7 @@ def test_bootstrap_online_reports_intermediate_shard_progress(tmp_path: Path) ->
     ds1, model_cfg = _export_mini_corpus(tmp_path, seed_prefix="BS-PROG-1", subdir="ds-p1")
     ds2, _ = _export_mini_corpus(tmp_path, seed_prefix="BS-PROG-2", subdir="ds-p2")
     exp_dir = tmp_path / "exp-shard-report"
-    events: list[dict[str, object]] = []
+    events: list[JSONObject] = []
 
     bootstrap_online(
         model_cfg,

@@ -150,27 +150,6 @@ def test_batched_scene_encoder_matches_separate_calls() -> None:
         np.testing.assert_allclose(got.detach().cpu().numpy(), expected.detach().cpu().numpy(), atol=1e-6)
 
 
-def test_cold_pile_pooling_produces_fixed_slots_and_gradients() -> None:
-    torch.manual_seed(606)
-    encoder = SceneEncoder(width=16, heads=2)
-    layout = SceneEncoding(
-        row_count=7,
-        input_rows=None,
-        output_rows=(0, 1),
-        _folds=(),
-        _cold_groups=((0, (2, 3, 4)), (1, (5, 6))),
-    )
-    entities = torch.randn(7, 16, requires_grad=True)
-    prepared = encoder.prepare([layout])
-    keys, cold, _ = encoder.encode_scene_prepared(prepared, entities)
-    assert keys.shape == (7, 16)
-    assert cold.shape == (2 * encoder.cold_pool_slots, 16)
-    loss = cold.pow(2).sum()
-    loss.backward()
-    assert entities.grad is not None and entities.grad[2:].abs().sum().item() > 0
-    assert encoder.cold_pool_queries.grad is not None and encoder.cold_pool_queries.grad.abs().sum().item() > 0
-
-
 def test_default_noncombat_map_depth_is_five() -> None:
     from pathlib import Path
 
@@ -178,66 +157,18 @@ def test_default_noncombat_map_depth_is_five() -> None:
 
     assert DEFAULT_NONCOMBAT_MAP_DEPTH == 5
     models_dir = Path(__file__).resolve().parents[2] / "configs" / "models"
-    cfg = ModelConfig.from_json(read_config(models_dir / "scene-l8-d256-v4.yaml"))
+    cfg = ModelConfig.from_json(read_config(models_dir / "scene-l12-d384-v5.yaml"))
     assert cfg.noncombat_map_depth == 5
 
 
-def test_cold_pool_ctx_zero_init_parity_and_gradient() -> None:
-    torch.manual_seed(607)
-    encoder = SceneEncoder(width=16, heads=2)
-    assert torch.all(encoder.cold_pool_ctx.weight == 0).item()
-    assert encoder.cold_pool_ctx in encoder.projections
-
-    layout = SceneEncoding(
-        row_count=7,
-        input_rows=None,
-        output_rows=(0, 1),
-        _folds=(),
-        _cold_groups=((0, (2, 3, 4)), (1, (5, 6))),
-    )
-    prepared = encoder.prepare([layout])
-
-    # At initialization (cold_pool_ctx.weight == 0), changing hot rows must be bit-exact invariant.
-    entities_a = torch.randn(7, 16)
-    entities_b = entities_a.clone()
-    entities_b[0:2] = torch.randn(2, 16)
-    _, cold_a, _ = encoder.encode_scene_prepared(prepared, entities_a)
-    _, cold_b, _ = encoder.encode_scene_prepared(prepared, entities_b)
-    assert torch.equal(cold_a, cold_b)
-
-    # Gradient to cold_pool_ctx.weight is non-zero even at zero init.
-    encoder.zero_grad()
-    _, cold_grad_check, _ = encoder.encode_scene_prepared(prepared, entities_a)
-    cold_grad_check.pow(2).sum().backward()
-    assert encoder.cold_pool_ctx.weight.grad is not None
-    assert encoder.cold_pool_ctx.weight.grad.abs().sum().item() > 0
-
-    # With non-zero cold_pool_ctx.weight, changing hot rows changes cold-pool output
-    # and propagates non-zero gradients to both cold_pool_ctx.weight and hot rows.
-    with torch.no_grad():
-        encoder.cold_pool_ctx.weight.normal_(0.0, 0.2)
-    _, cold_a2, _ = encoder.encode_scene_prepared(prepared, entities_a)
-    _, cold_b2, _ = encoder.encode_scene_prepared(prepared, entities_b)
-    assert not torch.allclose(cold_a2, cold_b2, atol=1e-4)
-
-    encoder.zero_grad()
-    entities_req = entities_a.clone().requires_grad_(True)
-    _, cold_out, _ = encoder.encode_scene_prepared(prepared, entities_req)
-    cold_out.pow(2).sum().backward()
-    assert encoder.cold_pool_ctx.weight.grad is not None
-    assert encoder.cold_pool_ctx.weight.grad.abs().sum().item() > 0
-    assert entities_req.grad is not None
-    assert entities_req.grad[:2].abs().sum().item() > 0
-
-
-def test_cold_pool_ctx_three_path_equivalence() -> None:
+def test_real_scene_encoding_matches_python_dynamic_and_static_packing() -> None:
     from pathlib import Path
 
     from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
     from autospire.engine.native import default_extension_path, load_native_extension
     from autospire.engine.rollout import NativeRollout
     from autospire.engine.training_vocabulary import InstalledVocabulary
-    from autospire.representation.scene_layout import scene_layout, unpack_native_eager_batch
+    from autospire.representation.scene_layout import unpack_native_eager_batch
     from autospire.torch_model.scene_encoder import _scene_bucket
     from autospire.torch_model.static_buckets import default_scene_bucket
 
@@ -246,20 +177,13 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
     if not default_extension_path(fork).is_file():
         pytest.skip("compiled libspire_native not present")
 
-    from autospire.representation.scene_schema import default_scene_schema
-
-    schema = default_scene_schema()
-    combat_pile_ids = {
-        schema.cold_pool_sections.index(sec) for sec in schema.combat_cold_sections
-    }
-
     vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
     run = NativeRollout.new_batched(
         vocab, [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, False, False)],
         workers=1, capacity=1, privileged=False, max_steps=30, timeout_ms=5000, retries=0,
     )
     native_encs: list[SceneEncoding] = []
-    combat_cold_frames = 0
+    combat_pile_rows = 0
     noncombat_frames = 0
     try:
         for _ in range(25):
@@ -267,18 +191,21 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
             for finished in ended:
                 assert finished.failure is None, f"Unexpected rollout failure: {finished.failure!r}"
             if batch is None:
-                assert done, "rollout.take_batch returned an empty batch before reaching combat cold piles"
+                assert done, "rollout.take_batch returned an empty batch before reaching combat"
                 break
             (eager,) = unpack_native_eager_batch(batch, scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH)
-            current = eager.decision
-            sec_map = dict(current.sections)
-            enc = scene_layout(current).actor_encoding()
-            native_encs.append(enc)
-            in_combat = "combat" in sec_map
-            if in_combat:
-                cold_pile_ids = {pile_id for pile_id, members in enc.cold_groups if len(members) > 0}
-                if cold_pile_ids & combat_pile_ids:
-                    combat_cold_frames += 1
+            sections = eager.decision.sections
+            layout = eager.layout
+            native_encs.append(layout.actor_encoding())
+            if "combat" in dict(sections):
+                offset = 0
+                for section, size in sections:
+                    if section in ("draw_pile", "discard_pile", "exhaust_pile"):
+                        for row in range(offset, offset + size):
+                            assert layout.row_position(row) >= 0
+                        combat_pile_rows += size
+                    offset += size
+                if combat_pile_rows:
                     break
             else:
                 noncombat_frames += 1
@@ -287,7 +214,7 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
         run.close()
 
     assert noncombat_frames >= 1, "expected at least one non-combat opening frame"
-    assert combat_cold_frames >= 1, "expected at least one real combat frame with cold draw/discard/exhaust piles"
+    assert combat_pile_rows > 0, "expected combat with at least one public pile group"
 
     # Build Python-fallback copies (without _native) of the same encodings.
     py_encs = [
@@ -297,26 +224,22 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
             output_rows=enc.output_rows,
             _folds=enc.folds,
             _owner_tags=enc.owner_tags,
-            _cold_groups=enc.cold_groups,
         )
         for enc in native_encs
     ]
 
     torch.manual_seed(608)
-    encoder = SceneEncoder(width=16, heads=2)
-    with torch.no_grad():
-        encoder.cold_pool_ctx.weight.normal_(0.0, 0.2)
-
+    encoder = SceneEncoder(width=16)
     total_rows = sum(enc.row_count for enc in native_encs)
     entities = torch.randn(total_rows, 16)
 
     # 1. Python fallback prepare
     prep_py = encoder.prepare(py_encs)
-    keys_py, cold_py, _ = encoder.encode_scene_prepared(prep_py, entities)
+    keys_py, starts_py = encoder.encode_prepared(prep_py, entities)
 
     # 2. Rust pack_dynamic_scene
     prep_dyn = encoder.prepare(native_encs)
-    keys_dyn, cold_dyn, _ = encoder.encode_scene_prepared(prep_dyn, entities)
+    keys_dyn, starts_dyn = encoder.encode_prepared(prep_dyn, entities)
 
     # 3. Rust pack_static_scene_into
     bucket = default_scene_bucket(total_rows + 1)
@@ -327,12 +250,10 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
     assert prep_static is not None
     padded_entities = torch.zeros(bucket.rows, 16)
     padded_entities[:total_rows] = entities
-    keys_stat, cold_stat, _ = encoder.encode_scene_prepared(prep_static, padded_entities)
+    keys_stat, _ = encoder.encode_prepared(prep_static, padded_entities, static_pad_sentinel=True)
 
-    n_cold_tokens = sum(enc.cold_slot_count for enc in native_encs)
-    assert cold_py.shape == (n_cold_tokens, 16)
-    assert cold_dyn.shape == (n_cold_tokens, 16)
-    np.testing.assert_allclose(keys_dyn.detach().numpy(), keys_py.detach().numpy(), atol=1e-6)
-    np.testing.assert_allclose(cold_dyn.detach().numpy(), cold_py.detach().numpy(), atol=1e-6)
-    np.testing.assert_allclose(keys_stat[:total_rows].detach().numpy(), keys_py.detach().numpy(), atol=1e-6)
-    np.testing.assert_allclose(cold_stat[:n_cold_tokens].detach().numpy(), cold_py.detach().numpy(), atol=1e-5)
+    assert starts_dyn == starts_py
+    assert keys_py.shape == (total_rows, 16)
+    torch.testing.assert_close(keys_dyn, keys_py, atol=1e-6, rtol=1e-7)
+    torch.testing.assert_close(keys_stat[:total_rows], keys_py, atol=1e-6, rtol=1e-7)
+    assert torch.count_nonzero(keys_stat[total_rows:]) == 0

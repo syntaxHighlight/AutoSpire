@@ -215,7 +215,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     from autospire.torch_model.actor_graph import _BUCKET_OVERFLOW, ActorGraphs
     from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS, default_actor_bucket
 
-    assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS[:4]) == ("4", "8", "16", "24")
+    assert tuple(b.batch for b in ACTOR_GRAPH_BUCKETS[:4]) == (4, 8, 16, 24)
     model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
     model.entities.compute_dtype = torch.bfloat16
     model._frozen_cache_valid = True
@@ -252,26 +252,32 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
         r.sampling.uniforms = np.zeros(count, dtype=np.float32)
         return r
 
-    # Small normal batch picks bucket 4 instead of 16.
-    assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    # Dense 3-slot batch exceeding bucket 4 span (4*64=256) promotes cleanly to bucket 8.
-    assert graphs.prepare(fake_root_n(size=500, span=300, row_count=64, count=3)) is sentinel
+    # The last row fits, including summaries. One extra row promotes the entire batch.
+    assert graphs.prepare(fake_root_n(size=500, span=128, row_count=128, count=3)) is sentinel
+    assert graphs.prepare(fake_root_n(size=500, span=129, row_count=129, count=3)) is sentinel
     # Dense 5-slot batch exceeding bucket 8 terms (8*1536=12288) promotes to bucket 16.
     assert graphs.prepare(fake_root_n(size=13_000, span=100, row_count=64, count=5)) is sentinel
     # Folded entities exceeding bucket 4 rows (4*144=576) with tiny span promote to bucket 8.
     assert graphs.prepare(fake_root_n(size=500, span=16, row_count=600, count=4)) is sentinel
     # Late-game 64-slot batch with dense raw rows (8500) and compact span (2600) hits 64@3072, not 128.
     assert graphs.prepare(fake_root_n(size=75_000, span=2600, row_count=8500, count=64)) is sentinel
+    assert seen_buckets == ["4@128", "8@256", "16@512", "8@256", "64@3072"]
+    # Large raw scenes can stay in the compact batch. A longer backbone promotes by actual span.
+    seen_buckets.clear()
+    for span in (1536, 1537, 2049, 3073, 4097):
+        assert graphs.prepare(fake_root_n(size=40_000, span=span, row_count=5100, count=48)) is sentinel
+    assert seen_buckets == ["48@1536", "64@2048", "64@3072", "64", "128"]
+    seen_buckets.clear()
     # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
     tried: list[str] = []
 
     def fail_bucket_4(root, parts, bucket):
         tried.append(bucket.label)
-        return _BUCKET_OVERFLOW if bucket.label == "4" else sentinel
+        return _BUCKET_OVERFLOW if bucket.batch == 4 else sentinel
 
     monkeypatch.setattr(graphs, "_prepare_bucket", fail_bucket_4)
     assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    assert tried == ["4", "8"]
+    assert tried == ["4@128", "8@256"]
 
     # Dense batch exceeding bucket 64@3072 span (3184) tries 64 before falling back to 128.
     tried.clear()
@@ -292,7 +298,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     model.scene._cuda_graphs.put(graphs._graph_key(default_actor_bucket(16)), object())
     model.scene.seal_cuda_graphs()
     assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    assert seen_buckets == ["4", "8", "16", "8", "64@3072", "16"]
+    assert seen_buckets == ["16@512"]
 
 
 def test_owned_graph_cleanup_follows_cancelled_executor_work(monkeypatch: pytest.MonkeyPatch) -> None:

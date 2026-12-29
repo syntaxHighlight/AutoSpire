@@ -1,0 +1,53 @@
+# V5 每角色 16 组，每组 4 局。蒸馏后各角色从 A8 独立晋级，历史组从 A0 轮转。
+rounds: 2048
+groupsPerRound: 96
+groupSize: 4
+trainingSeed: 20261205
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 1024
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+curriculum:
+  initialAscension: 8
+  maxAscension: 10
+  frontierMinFraction: 0.70
+  retentionFraction: 0.10
+  frontierPreviewFraction: 0.10  # 从当前进阶的组内划出
+  promotionWinRate: 0.55
+  minCriticEv: 0.15
+  consecutivePasses: 2
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Ironclad: 9
+  Silent: 9
+  Defect: 10
+  Regent: 10
+  Necrobinder: 9
+  Fool: 9
+rolloutConcurrency: 256
+rolloutBatchSize: 64
+rolloutBatchWorkLimit: 131072
+
+# 前八轮冻结 Actor 校准 Critic。两侧均从各自第一次更新开始预热。
+criticWarmupRounds: 8
+learningRate: 0.00009
+warmupUpdates: 32
+ppoEpochs: 1
+updateMinibatches: 4
+ppoClipEps: 0.2
+targetKl: 0.02
+combatPolicyShare: 0.65
+combatLambda: 0.985
+betweenCausalBeta: 0.25
+combatEntropyWeight: 0.0025
+betweenCombatEntropyWeight: 0.006
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 64
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 256}

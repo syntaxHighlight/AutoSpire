@@ -7,7 +7,7 @@ from typing import Any
 from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
-from .preview_parameters import inspect_preview_model
+from .preview_parameters import actor_layer_layout, inspect_preview_model
 from .scene_schema import SCENE_KINDS, default_scene_schema
 
 
@@ -54,11 +54,70 @@ def _readout(widths: tuple[int, ...]) -> str:
     return f"SwiGLU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
 
 
+def _actor_attributes(config: ModelConfig, widths: dict[str, int], dense_layers: str) -> JSONObject:
+    width = config.width
+    attributes: JSONObject = {
+        "width": width, "schedule": config.actor_scene_layers, "layers": config.scene_layers,
+        "distinct_blocks": len(set(config.actor_scene_layers)),
+        "heads": config.heads, "head_width": width // config.heads,
+        "feed_forward_width": scene_feed_forward_width(width),
+        "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
+    }
+    if (experts := config.character_experts) is not None:
+        attributes.update(
+            character_expert_layers=experts.layers,
+            character_expert_shared_width=experts.shared_width,
+            character_expert_width=experts.expert_width,
+            character_expert_active_width=experts.shared_width + experts.expert_width,
+            character_experts=list(experts.characters),
+        )
+    if (scene_ex := config.scene_experts) is not None:
+        attributes.update(
+            scene_expert_layers=scene_ex.layers,
+            scene_expert_width=scene_ex.expert_width,
+            scene_experts=list(scene_ex.scenes),
+        )
+        if scene_ex.shared_width is not None:
+            attributes["scene_expert_shared_width"] = scene_ex.shared_width
+    if experts is not None or config.scene_experts is not None:
+        attributes["dense_layers"] = dense_layers
+        layer_widths: JSONObject = dict(widths)
+        unique_widths = sorted(set(widths.values()))
+        attributes["layer_active_feed_forward_widths"] = layer_widths
+        attributes["active_feed_forward_width"] = (
+            unique_widths[0] if len(unique_widths) == 1 else layer_widths
+        )
+    return attributes
+
+
+def _policy_attributes(config: ModelConfig) -> JSONObject:
+    return {
+        "readout": "Candidate self-attention, group mean pooling and group self-attention with independent linear scores",
+        "joint_log_probability": "log P(group | state) + log P(action | group, state)",
+        "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
+        "scalar_projection": "per-role",
+        "scene_conditioning": "Scene Embedding + FiLM (scale/shift)",
+        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
+        "scene_output_heads": list(SCENE_KINDS),
+        **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
+    }
+
+
+def _critic_attributes(config: ModelConfig, ffn_width: int, out_features: int) -> JSONObject:
+    return {
+        "width": config.width, "heads": config.heads, "layers": config.critic.layers,
+        "query": "Value token + character, scene, ascension and act embeddings",
+        "readout_out_features": out_features, "draw_next_turn_embedding": True,
+        "heads_output": "Final win logit", "readout": _readout((ffn_width,) * config.critic.readout_layers),
+        "feed_forward_width": ffn_width, "compute_precision": config.precision, "readout_layer_precision": "float32",
+        "activation": "SwiGLU", "normalization": "Pre-RMSNorm",
+    }
+
+
 def render_model_preview(
     config: ModelConfig, title: str, *, training: bool, vocabulary_sizes: tuple[int, int] | None = None,
 ) -> str:
     width = config.width
-    scene_hidden = scene_feed_forward_width(width)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
     summary = inspect_preview_model(
         config, training=training, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
@@ -87,48 +146,9 @@ def render_model_preview(
         metadata.append({"name": "Entity vocabulary rows", "value": f"{vocabulary_size:,}"})
         if training:
             metadata.append({"name": "Enemy move vocabulary rows", "value": f"{critic_move_count:,}"})
-    scene_attributes: JSONObject = {
-        "width": width,
-        "heads": config.heads, "head_width": width // config.heads,
-        "feed_forward_width": scene_hidden,
-        "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
-    }
     inputs = ["public_entity_recipes", "legal_action_routes"]
     outputs = ["action_scores"]
-    policy_attributes: JSONObject = {
-        "readout": (
-            "SwiGLU projection + Scene FiLM conditioning + 1-layer shared Action Transformer "
-            "(QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + 4-way lightweight linear readout"
-        ),
-        "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
-        "scalar_projection": "per-role",
-        "scene_conditioning": "Scene Embedding + FiLM (scale/shift)",
-        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
-        "scene_output_heads": list(SCENE_KINDS),
-        **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
-    }
-    actor_scene_attributes: JSONObject = dict(scene_attributes)
-    if (experts := config.character_experts) is not None:
-        actor_scene_attributes.update(
-            character_expert_layers=experts.layers,
-            character_expert_shared_width=experts.shared_width,
-            character_expert_width=experts.expert_width,
-            character_expert_active_width=experts.shared_width + experts.expert_width,
-            character_experts=list(experts.characters),
-        )
-    if (scene_ex := config.scene_experts) is not None:
-        actor_scene_attributes.update(
-            scene_expert_layers=scene_ex.layers,
-            scene_expert_width=scene_ex.expert_width,
-            scene_experts=list(scene_ex.scenes),
-        )
-    if experts is not None or config.scene_experts is not None:
-        layer_widths: JSONObject = dict(summary.actor_block_ffn_widths)
-        unique_widths = sorted(set(summary.actor_block_ffn_widths.values()))
-        actor_scene_attributes["layer_active_feed_forward_widths"] = layer_widths
-        actor_scene_attributes["active_feed_forward_width"] = (
-            unique_widths[0] if len(unique_widths) == 1 else layer_widths
-        )
+    actor_scene_attributes = _actor_attributes(config, summary.actor_block_ffn_widths, summary.actor_dense_layers)
     schema = default_scene_schema()
     encoded_outputs = ("scene_tokens", "preview_keys")
     emb_subnodes: list[JSONValue] = [
@@ -167,17 +187,7 @@ def render_model_preview(
             **subsizes["scene_encoding.owner_bind"],
         ),
         _node(
-            "Cold-pile pooling", "Cross-Attention", ("bound_tokens",), "pooled_tokens",
-            width=width,
-            heads=config.heads,
-            cold_pool_slots=schema.cold_pool_slots,
-            combat_cold_sections=list(schema.combat_cold_sections),
-            noncombat_cold_sections=list(schema.noncombat_cold_sections),
-            count_fold_sections=list(schema.count_fold_sections),
-            **subsizes["scene_encoding.cold_pool"],
-        ),
-        _node(
-            "Scene output & map", "Scene Readout", ("pooled_tokens", "legal_action_routes"), encoded_outputs,
+            "Scene output & map", "Scene Readout", ("bound_tokens", "legal_action_routes"), encoded_outputs,
             output_width=width,
             normalization="rmsnorm",
             noncombat_map_depth=config.noncombat_map_depth,
@@ -200,58 +210,26 @@ def render_model_preview(
               noncombat_map_depth=config.noncombat_map_depth,
               leaf_folds=list(schema.leaf_fold_kinds),
               owner_bind_kinds=list(schema.owner_bind_kinds),
-              cold_pool_slots=schema.cold_pool_slots,
-              combat_cold_sections=list(schema.combat_cold_sections),
-              noncombat_cold_sections=list(schema.noncombat_cold_sections),
               count_fold_sections=list(schema.count_fold_sections),
-              relations="Single-level leaf folds, typed/directed owner bindings, and 1-layer Cross-Attention cold-pile pooling",
+              relations="Single-level leaf folds and typed/directed owner bindings",
               map_propagation="Deterministic full-Act reverse DP summary (map_summary)",
               **sizes["scene_encoding"]),
         _node("Scene summary slot", "Learned Token", (), "scene_summary", slots=["summary"],
               **sizes["action_slots"]),
         _node("Public scene", "Scene Transformer", ("scene_tokens", "scene_summary"),
-              "actor_residual", weight_set="scene", schedule=config.actor_scene_layers, layers=config.scene_layers,
-              distinct_blocks=len(set(config.actor_scene_layers)), **actor_scene_attributes, **sizes["actor_scene"]),
-        _node("Action route scoring", "SwiGLU MLP", ("actor_residual", "preview_keys", "legal_action_routes"),
-              "action_scores", **policy_attributes, **sizes["action_scoring"]),
+              "actor_residual", weight_set="scene", **actor_scene_attributes, **sizes["actor_scene"]),
+        _node("Action route scoring", "Hierarchical Action Head", ("actor_residual", "preview_keys", "legal_action_routes"),
+              "action_scores", **_policy_attributes(config), **sizes["action_scoring"]),
     ]
     if training:
-        critic = config.critic
-        critic_outputs: tuple[str, ...] = (
-            "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit",
-        )
         inputs.append("privileged_columns")
-        outputs.extend(critic_outputs)
-        critic_extra: JSONObject = {
-            "domain_readouts": ["combat", "between_combat"],
-            "draw_next_turn_embedding": True,
-        }
-        if summary.critic_has_character_experts and experts is not None:
-            critic_extra.update(
-                character_expert_shared_width=experts.shared_width,
-                character_expert_width=experts.expert_width,
-                character_experts=list(experts.characters),
-            )
-        if summary.critic_has_scene_experts and (scene_ex := config.scene_experts) is not None:
-            critic_extra.update(
-                scene_expert_width=scene_ex.expert_width,
-                scene_experts=list(scene_ex.scenes),
-            )
-        if summary.critic_has_character_experts or summary.critic_has_scene_experts:
-            critic_extra["shared_feed_forward_width"] = summary.critic_shared_ffn_width
-            critic_extra["active_feed_forward_width"] = summary.critic_ffn_width
-        if summary.critic_per_character_readout:
-            critic_extra["per_character_readout"] = True
-            critic_extra["readout_out_features"] = summary.critic_readout_out_features
+        outputs.append("win_logit")
         nodes.append(
             _node("Privileged value estimation", "Critic Transformer",
-                  ("actor_residual", "privileged_columns"), critic_outputs,
-                  weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
-                  heads_output="4 conditional act-boss survival logits",
-                  readout=_readout((scene_hidden,) * critic.readout_layers),
-                  layers=critic.layers, heads=config.heads, feed_forward_width=summary.critic_ffn_width,
-                  compute_precision=config.precision, readout_layer_precision="float32",
-                  activation="SwiGLU", normalization="Pre-RMSNorm", **critic_extra, **sizes["critic"]),
+                  ("actor_residual", "privileged_columns"), "win_logit",
+                  weight_set="critic",
+                  **_critic_attributes(config, summary.critic_ffn_width, summary.critic_readout_out_features),
+                  **sizes["critic"]),
         )
 
     document: JSONObject = {
@@ -346,10 +324,26 @@ def reflect_model_graph(
             out_map[src].append(tname)
             in_map[dst].append(tname)
 
+    outputs: list[JSONValue] = []
+    descriptions: dict[str, JSONObject] = {}
+    config = getattr(module, "configuration", None)
+    if isinstance(config, ModelConfig):
+        descriptions["scene"] = _actor_attributes(config, *actor_layer_layout(config, module))
+        descriptions["action_head"] = _policy_attributes(config)
+        out_map["action_head"].append("action_scores")
+        outputs.append(_port("action_scores"))
+        if "critic" in present:
+            descriptions["critic"] = _critic_attributes(
+                config, module.critic.transformer.blocks[0].active_feed_forward_width, module.critic.readout.out_features,
+            )
+            out_map["critic"].append("win_logit")
+            outputs.append(_port("win_logit"))
+
     nodes: list[JSONValue] = []
     for name, kind, count, attrs in raw_items:
         share = f"{count / total_params:.2%}" if total_params > 0 else "0.00%"
         full_attrs = dict(attrs)
+        full_attrs.update(descriptions.get(name, {}))
         full_attrs["parameter_count"] = f"{count:,}"
         full_attrs["parameter_share"] = share
         nodes.append(_node(
@@ -373,6 +367,6 @@ def reflect_model_graph(
         "producer": "AutoSpire",
         "description": f"{title} (reflected)",
         "metadata": metadata,
-        "modules": [{"inputs": [], "outputs": [], "nodes": nodes}],
+        "modules": [{"inputs": [], "outputs": outputs, "nodes": nodes}],
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"

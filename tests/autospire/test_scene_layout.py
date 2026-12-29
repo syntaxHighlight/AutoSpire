@@ -78,14 +78,25 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
     assert tuple(action.command_ordinal for action in current.routes.actions) == (0, 1)
 
 
-def test_combat_hides_map_and_deck_pools_unreferenced_draw_pile_and_keeps_operand_addresses() -> None:
+def test_combat_keeps_all_card_groups_in_draw_discard_and_exhaust_piles_visible() -> None:
+    sections = (
+        ("combat", 1), ("deck", 1),
+        ("draw_pile", 2), ("discard_pile", 2), ("exhaust_pile", 2),
+    )
+    routes = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
+    layout = scene_layout(_decision(sections, (), routes))
+    assert tuple(layout.row_position(row) for row in range(2, 8)) == (1, 2, 3, 4, 5, 6)
+    assert layout.token_count == 7
+
+
+def test_combat_hides_map_and_deck_and_keeps_operand_addresses() -> None:
     sections = (
         ("other", 1),      # 0
         ("player", 1),     # 1
         ("combat", 1),     # 2
         ("deck", 1),       # 3 (hidden in combat)
         ("hand", 1),       # 4 (visible live pile)
-        ("draw_pile", 3),  # 5 (pooled cold), 6 & 7 (promoted hot as action operands)
+        ("draw_pile", 3),  # 5 unreferenced, 6 & 7 action operands
         ("enemies", 2),    # 8, 9
         ("intents", 2),    # 10, 11 (folded into enemies 8, 9)
         ("powers", 2),     # 12 (on player 1), 13 (on enemy 8) -> kept + owner_tag
@@ -116,16 +127,11 @@ def test_combat_hides_map_and_deck_pools_unreferenced_draw_pile_and_keeps_operan
         RecipeAction("select_one", 2, (RecipeOperand("source", "row", 7),)),
     ))
     layout = scene_layout(_decision(sections, relations, routes))
-    # Retained excludes deck(3), unreferenced draw_pile(5), intents(10,11), parameters(14,15),
-    # preview(16), and map_nodes(17,18,19). The 2 draw_pile cards referenced by action operands
-    # (6, 7) keep exact hot addresses while the 3rd (5) is pooled into 4 cold slots.
-    assert layout.retained is not None and tuple(layout.retained.tolist()) == (0, 1, 2, 4, 6, 7, 8, 9, 12, 13)
-    assert layout.row_position(6) == 4
-    assert layout.row_position(7) == 5
-    assert layout.row_position(5) == -1
-    assert layout.cold_groups == ((0, (5,)),)
-    assert layout.cold_slot_count == 4
-    assert layout.token_count == 14
+    # All three draw rows have distinct addresses even though only 6 and 7 are selectable.
+    assert layout.retained is not None and tuple(layout.retained.tolist()) == (0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 13)
+    assert tuple(layout.row_position(row) for row in (5, 6, 7)) == (4, 5, 6)
+    assert tuple(layout.action_rows) == (4, 6, 7, 8, 16)
+    assert layout.token_count == 11
     # Owner tags bind player(1)<->power(12) and enemy(8)<->power(13) with distinct deterministic ids.
     tags = {row: tag for row, tag, _slot, _pos in layout.owner_tags}
     assert tags[1] == tags[12]
@@ -134,13 +140,10 @@ def test_combat_hides_map_and_deck_pools_unreferenced_draw_pile_and_keeps_operan
 
     actor = layout.actor_encoding()
     # Deck(3) and its parameter(15) and map_nodes(17..19) do not enter actor_encoding at all.
-    # Unreferenced draw_pile(5) enters actor_encoding as a cold pool member, alongside intents(10,11),
-    # hand parameter(14), and preview operand(16).
     assert actor.input_rows is not None and tuple(actor.input_rows.tolist()) == (
         0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16,
     )
-    assert actor.cold_groups == ((0, (actor.input_position(5),)),)
-    assert actor.cold_slot_count == 4
+    assert actor.output_rows is not None and tuple(actor.output_rows) == (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12)
     assert actor.input_position(16) == 14
     assert layout.row_position(16) == -1
     assert {(e.source, e.target, e.kind) for e in actor.folds} == {
@@ -189,10 +192,9 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
     decision = _decision(sections, edges, routes)
 
     # Default noncombat_map_depth=2 keeps origin(9), d=1(10), d=2(11); hides behind(8) & d=3(12).
-    # All deck cards remain hot in non-combat so shop/reward/campfire decisions see the full deck.
+    # Shop/reward/campfire decisions see the full deck.
     depth2 = scene_layout(decision, noncombat_map_depth=2)
     assert depth2.retained is not None and tuple(depth2.retained.tolist()) == (0, 1, 2, 3, 4, 5, 9, 10, 11)
-    assert depth2.cold_groups == ()
     actor = depth2.actor_encoding()
     # 1-level fold: effect(2->6) folds 6 into 2; nested parameter(6->7) is not a 1-hop leaf of a visible node.
     assert actor.input_rows is not None and tuple(actor.input_rows.tolist()) == (0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11)
@@ -208,7 +210,6 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
     # noncombat_map_depth=0 hides all map nodes when none are action operands.
     depth0 = scene_layout(decision, noncombat_map_depth=0)
     assert depth0.retained is not None and tuple(depth0.retained.tolist()) == (0, 1, 2, 3, 4, 5)
-    assert depth0.cold_groups == ()
 
     # Before entering Floor 1 (no map_origin), depth=2 keeps Floor 1 roots and 1 child ahead.
     no_origin_edges = tuple(edge for edge in edges if edge[2] != "map_origin")

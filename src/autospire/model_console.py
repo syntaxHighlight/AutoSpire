@@ -13,12 +13,11 @@ from autospire.config import ModelConfig, read_config
 
 def _model_panel(
     model: ModelConfig, parameters: int, *details: RenderableType, vocabulary_bound: bool = True,
-    active_parameters: int | None = None,
+    active_parameters: int, dense_layers: str,
 ) -> Panel:
     parameter_label = "parameters" if vocabulary_bound else "known parameters"
     summary_parts: list[str | tuple[str, str]] = [(f"{parameters:,} {parameter_label}", "bold")]
-    if active_parameters is not None:
-        summary_parts.append(f" ({active_parameters:,} active/char)")
+    summary_parts.append(f" ({active_parameters:,} active per decision)")
     summary_parts.append(f" · {model.precision}")
     lines: list[RenderableType] = [
         Text.assemble(*summary_parts),
@@ -30,11 +29,15 @@ def _model_panel(
             f" + expert {experts.expert_width} × {len(experts.characters)} chars"
         ))
     if (scene_ex := model.scene_experts) is not None:
+        shared_part = f"shared {scene_ex.shared_width} + " if scene_ex.shared_width is not None else ""
         lines.append(Text(
-            f"Scene experts · layers {scene_ex.layers} · expert {scene_ex.expert_width}"
+            f"Scene experts · layers {scene_ex.layers} · {shared_part}expert {scene_ex.expert_width}"
             f" × {len(scene_ex.scenes)} scenes"
         ))
-    lines.append(Text(f"Critic · depth {model.critic.layers}"))
+    if dense_layers:
+        lines.append(Text(f"Shared dense layers · {dense_layers}"))
+    lines.append(Text("Policy · hierarchical group and conditional action probabilities"))
+    lines.append(Text(f"Critic · {model.critic.layers} dense layers · final win probability"))
     return Panel(
         Group(*lines, *details),
         title="Model", title_align="left", border_style="blue",
@@ -43,7 +46,7 @@ def _model_panel(
 
 def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
     from autospire.representation.preview import preview_vocabulary_sizes
-    from autospire.representation.preview_parameters import parameter_breakdown
+    from autospire.representation.preview_parameters import inspect_preview_model
 
     config = ModelConfig.from_json(read_config(path))
     vocabulary_bound = vocabulary_from is not None
@@ -51,16 +54,12 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
         preview_vocabulary_sizes(vocabulary_from, include_critic=True)
         if vocabulary_from is not None else (0, 0)
     )
-    counts = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size,
-                                 critic_move_count=critic_move_count)
-    total = sum(counts.values())
-    active_total = (
-        sum(parameter_breakdown(
-            config, training=True, vocabulary_size=vocabulary_size,
-            critic_move_count=critic_move_count, active_only=True,
-        ).values())
-        if (config.character_experts is not None or config.scene_experts is not None) else None
+    summary = inspect_preview_model(
+        config, training=True, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
     )
+    counts = summary.counts
+    total = sum(counts.values())
+    active_total = sum(summary.active_counts.values())
     labels = {
         "embedding": "Entity embeddings", "scene_encoding": "Scene encoding",
         "action_slots": "Action slots", "actor_scene": "Actor scene", "action_scoring": "Action scoring",
@@ -85,5 +84,7 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
                           style="dim")
     else:
         vocabulary = Text("Add --vocabulary-from CHECKPOINT to include vocabulary-dependent parameters.", style="dim")
-    Console().print(_model_panel(config, total, source, visibility, table, vocabulary,
-                                vocabulary_bound=vocabulary_bound, active_parameters=active_total))
+    Console().print(_model_panel(
+        config, total, source, visibility, table, vocabulary, vocabulary_bound=vocabulary_bound,
+        active_parameters=active_total, dense_layers=summary.actor_dense_layers,
+    ))

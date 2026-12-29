@@ -61,6 +61,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
             assert ops.dtype == np.int32
             assert not ops.flags.writeable and ops.flags.c_contiguous
             assert np.shares_memory(item.actions.operations, ops)
+            assert np.shares_memory(item.actions.group_ids, routes.group_ids)
             edges = item.encoding._compiled_edges
             assert edges is not None and any(
                 c is not None and not c.flags.writeable and c.flags.c_contiguous
@@ -104,6 +105,15 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
         resident.sampling.uniforms, resident.sampling.width, batch, out=_out(static_actions_layout(batch)),
     )
     assert actions is not None
+    dynamic = model.prepare_root_batch(items, [11, 12, 13]).actions
+    assert dynamic is not None
+    assert dynamic.group_starts[1] == 1  # Neow choices
+    assert dynamic.group_starts[3] - dynamic.group_starts[2] >= 2  # Play card vs end turn
+    n = dynamic.root_starts[-1]
+    np.testing.assert_array_equal(actions[5][:n], dynamic.action_groups)
+    assert actions[6].tolist() == [*dynamic.group_starts, dynamic.group_starts[-1] + 1]
+    assert actions[5][n] == dynamic.group_starts[-1]
+    assert (actions[5][n + 1:] == -1).all()
 
 
 def test_travel_burst_packs_cleanly_into_static_scene_buckets() -> None:
@@ -154,11 +164,14 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
         batch_obj, completed, done = run.take_batch(2, 65536, 5000, 50)
         assert batch_obj is not None and not completed and not done
         assert len(batch_obj) == 2
+        assert batch_obj.acts == [1, 1]
+        assert dict(zip(batch_obj.run_ids, batch_obj.ascensions, strict=True)) == {"r0": 0, "r1": 1}
         b = 4
         rows = b * 96
         scene_spec = default_scene_bucket(rows)
+        scene_shape = (scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap, scene_spec.owner_tags)
         act_spec = default_action_bucket(b)
-        # Layout: 7 entity/scene/gather/visible + 3 backbone (cu_seq, groups, experts) + 4 actions
+        # Layout: 7 entity/scene/gather/visible + 3 backbone (cu_seq, groups, experts) + 7 actions
         views = [
             np.empty(b * 1536, np.int32),                    # 0: entity indices
             np.empty(rows + 1, np.int32),                    # 1: entity offsets
@@ -170,19 +183,20 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
             np.empty(b + 1, np.int32),                       # 7: cu_seq
             np.empty(b * 64, np.int32),                      # 8: groups
             np.empty(6, np.int32),                           # 9: experts
-            *[t.numpy() for t in (torch.empty(s, dtype=d) for s, d in static_actions_layout(b))],  # 10..13
+            *[t.numpy() for t in (torch.empty(s, dtype=d) for s, d in static_actions_layout(b))],  # 10..16
         ]
         char_index = {"IRONCLAD": 2, "SILENT": 4}
         ok = batch_obj.pack_static_into(
             b, model._entity_offset,
-            (
-                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-            ),
+            scene_shape,
             (act_spec.action_cap, act_spec.operand_cap),
             char_index, False, views, 10,
         )
         assert ok is True
+        # Opening choices and each inactive decision have one independent group.
+        assert views[16].tolist() == [0, 1, 2, 3, 4]
+        assert views[15][:views[12][-1]].tolist() == np.repeat(np.arange(b), np.diff(views[12])).tolist()
+        assert (views[15][views[12][-1]:] == -1).all()
         # Expert routing: dense 0-based group IDs in groups, expert indices in experts[:2]
         groups, experts = views[8], views[9]
         assert int(groups.min()) == 0 and int(groups.max()) == 1
@@ -194,16 +208,23 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
         assert int(gather[0]) == 0  # summary token
         assert int(gather[1]) == 1  # first entity row
 
+        # A truncated grouping buffer must cause bucket fallback before any writes.
+        for column in (15, 16):
+            too_short = [np.full_like(view, -77) for view in views]
+            too_short[column] = too_short[column][:-1]
+            assert not batch_obj.pack_static_into(
+                b, model._entity_offset, scene_shape, (act_spec.action_cap, act_spec.operand_cap),
+                char_index, False, too_short, 10,
+            )
+            assert all((view == -77).all() for view in too_short)
+
         # Submit opening batch and verify next batch packs cleanly
         run.submit_batch(batch_obj.slots, [0, 0], [-0.5, -0.5], None)
         batch2, completed2, done2 = run.take_batch(2, 65536, 5000, 50)
         assert batch2 is not None and not completed2 and not done2
         ok2 = batch2.pack_static_into(
             b, model._entity_offset,
-            (
-                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-            ),
+            scene_shape,
             (act_spec.action_cap, act_spec.operand_cap),
             char_index, False, views, 10,
         )
@@ -215,10 +236,7 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
         with pytest.raises(ValueError, match="Unknown character expert"):
             batch2.pack_static_into(
                 b, model._entity_offset,
-                (
-                    scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                    scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-                ),
+                scene_shape,
                 (act_spec.action_cap, act_spec.operand_cap),
                 {"IRONCLAD": 2}, False, views, 10,
             )
@@ -231,10 +249,7 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
         ]
         ok_plain = batch2.pack_static_into(
             b, model._entity_offset,
-            (
-                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-            ),
+            scene_shape,
             (act_spec.action_cap, act_spec.operand_cap),
             None, False, plain_views, 8,
         )
@@ -249,10 +264,7 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
         compact_views[10].fill(-88)
         ok_compact = batch2.pack_static_into(
             b, model._entity_offset,
-            (
-                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-            ),
+            scene_shape,
             (act_spec.action_cap, act_spec.operand_cap),
             char_index, False, compact_views, 10,
         )
@@ -328,6 +340,7 @@ def test_pack_static_into_secondary_sorts_by_character_and_scene_kind() -> None:
         b = 4
         rows = b * 96
         scene_spec = default_scene_bucket(rows)
+        scene_shape = (scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap, scene_spec.owner_tags)
         act_spec = default_action_bucket(b)
         views = [
             np.empty(b * 1536, np.int32),
@@ -344,10 +357,7 @@ def test_pack_static_into_secondary_sorts_by_character_and_scene_kind() -> None:
         ]
         ok = mixed.pack_static_into(
             b, model._entity_offset,
-            (
-                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
-                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
-            ),
+            scene_shape,
             (act_spec.action_cap, act_spec.operand_cap),
             {"IRONCLAD": 0}, False, views, 10,
         )
@@ -361,6 +371,12 @@ def test_pack_static_into_secondary_sorts_by_character_and_scene_kind() -> None:
         # Action starts remain in original slot order 0..4, NOT reordered.
         action_starts = views[12]
         assert np.diff(action_starts[:5]).tolist() == list(mixed.action_counts)
+        eager = unpack_native_eager_batch(mixed, scene_depth=model.noncombat_map_depth)
+        items = [model.prepare_decision(entry.decision, character=entry.character) for entry in eager]
+        packed = model.prepare_root_batch(items, mixed.draw_keys).actions
+        assert packed is not None
+        np.testing.assert_array_equal(views[15][:action_starts[-1]], packed.action_groups)
+        assert views[16].tolist() == list(packed.group_starts)
 
         # Visible map stays in original slot order and points to each slot's packed span.
         packed_spans: dict[int, tuple[int, int]] = {}

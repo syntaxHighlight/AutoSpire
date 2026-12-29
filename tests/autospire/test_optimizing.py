@@ -113,7 +113,7 @@ def test_learning_rate_schedule_uses_completed_updates(
         assert optimizer.adamw.param_groups[0]["lr"] == pytest.approx(0.1 * ratio)
 
 
-def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
+def test_moonlight_resumes_actor_schedule_from_optimizer_state() -> None:
     model = _Model()
     config: JSONObject = {
         "learningRate": 0.1,
@@ -526,60 +526,6 @@ def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_l
     )
 
 
-def test_moonlight_dynamic_lr_scale_composes_with_warmup_schedule_and_critic_multiplier() -> None:
-    class _ActorCritic(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.scene = nn.Linear(4, 4)
-            self.critic = nn.Module()
-            self.critic.hidden = nn.Linear(4, 4)
-
-    model = _ActorCritic()
-    config = _optimizer_settings({
-        "learningRate": 0.02,
-        "criticLearningRateMultiplier": 2.5,
-        "learningRateSchedule": "linear",
-        "warmupUpdates": 2,
-        "decayUpdates": 2,
-        "minLearningRateRatio": 0.2,
-    })
-    optimizer = make_optimizer(model, config)
-    assert optimizer.lr_scale == 1.0
-    assert optimizer.muon is not None and optimizer.adamw is not None
-
-    # Step 0: warmup ratio = 0.5, lr_scale = 0.5 -> lr = 0.02 * 0.5 * 0.5 = 0.005, critic = 0.0125.
-    optimizer.set_lr_scale(0.5)
-    assert optimizer.lr_scale == pytest.approx(0.5)
-    assert optimizer.learning_rate == pytest.approx(0.005)
-    assert optimizer.critic_learning_rate == pytest.approx(0.0125)
-    _assign_ones_grads(model)
-    optimizer.step()
-    assert [g["lr"] for g in optimizer.muon.param_groups] == pytest.approx([0.005])
-    assert [g["lr"] for g in optimizer.adamw.param_groups] == pytest.approx([0.005, 0.0125])
-
-    # Step 1: warmup ratio = 1.0, lr_scale = 0.7 -> lr = 0.014, critic = 0.035.
-    optimizer.lr_scale = 0.7
-    _assign_ones_grads(model)
-    optimizer.step()
-    assert optimizer.learning_rate == pytest.approx(0.014)
-    assert optimizer.critic_learning_rate == pytest.approx(0.035)
-
-    # Step 2 (elapsed=0 in decay -> ratio 1.0), Step 3 (elapsed=1 -> ratio 0.6) with lr_scale=0.5 -> 0.006.
-    optimizer.set_lr_scale(0.5)
-    _assign_ones_grads(model)
-    optimizer.step()
-    assert optimizer.learning_rate == pytest.approx(0.02 * 1.0 * 0.5)
-    _assign_ones_grads(model)
-    optimizer.step()
-    assert optimizer.learning_rate == pytest.approx(0.02 * 0.6 * 0.5)
-
-    for bad in (0.0, -0.5, float("nan"), float("inf")):
-        with pytest.raises(OptimizerConfigError, match="lr_scale"):
-            optimizer.set_lr_scale(bad)
-    with pytest.raises(OptimizerConfigError, match="lr_scale"):
-        optimizer.set_lr_scale(True)
-
-
 def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:
     from autospire.training._support import _optimizer
 
@@ -631,7 +577,11 @@ def test_critic_learning_rate_multiplier_scales_critic_groups_and_resumes_cleanl
     _assign_ones_grads(model)
     base_opt.step()
     saved = base_opt.state_tensors()
-    assert optimizer_learning_rates(base_opt) == {"learning_rate": 0.01, "adamw_learning_rate": 0.01}
+    assert optimizer_learning_rates(base_opt) == {
+        "learning_rate": 0.01,
+        "adamw_learning_rate": 0.01,
+        "critic_learning_rate": 0.01,
+    }
 
     boosted_model = _ActorCritic()
     boosted_model.load_state_dict(model.state_dict())
@@ -701,7 +651,7 @@ def test_muon_adjust_lr_uses_match_rms_adamw_formula() -> None:
     assert _muon_adjust_lr(0.02, torch.Size((12, 24))) == pytest.approx(0.02 * 0.2 * sqrt(24))
 
 
-def test_v4_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation() -> None:
+def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation() -> None:
     from autospire.torch_model.layers import StaticMoEBranch
     from autospire.training._support import _optimizer, _training_optimizer_state
 
@@ -709,7 +659,7 @@ def test_v4_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validatio
     chars = ("ironclad", "silent", "defect")
     scenes = ("combat", "map")
 
-    class _V4MoEModel(nn.Module):
+    class _MoEModel(nn.Module):
         def __init__(self) -> None:
             super().__init__()
             self.scene = nn.Module()
@@ -717,7 +667,7 @@ def test_v4_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validatio
             self.scene.character_experts = StaticMoEBranch(len(chars), 8, 6, names=chars)
             self.scene.scene_experts = StaticMoEBranch(len(scenes), 8, 6, names=scenes)
 
-    model = _V4MoEModel()
+    model = _MoEModel()
     # Reference 2D per-expert parameters cloned from model's 3D StaticMoEBranch.
     ref_char_in = [nn.Parameter(model.scene.character_experts.w_in[i].detach().clone()) for i in range(len(chars))]
     ref_char_out = [nn.Parameter(model.scene.character_experts.w_out[i].detach().clone()) for i in range(len(chars))]
@@ -882,3 +832,82 @@ def test_3d_critic_moe_sparse_adamw_matches_independent_adamw_and_checkpoint_rou
     missing_sq = {k: v for k, v in state.items() if k != sq_key}
     with pytest.raises(OptimizerConfigError, match=f"Missing optimizer slot {sq_key}"):
         _optimizer(model, cfg, missing_sq, expected_updates=3)
+
+
+@pytest.mark.parametrize("multiplier", [1.0, 2.5])
+def test_actor_warmup_starts_after_critic_calibration_and_resumes(multiplier: float) -> None:
+    model = nn.Module()
+    model.actor = nn.Linear(2, 2)
+    model.critic = nn.Linear(2, 2)
+    settings: JSONObject = {
+        "learningRate": 0.032, "warmupUpdates": 32, "weightDecay": 0,
+        "criticLearningRateMultiplier": multiplier,
+    }
+    opt = make_optimizer(model, settings)
+    for _ in range(2):
+        _assign_ones_grads(model.critic)
+        opt.step()
+    assert opt.critic_learning_rate == pytest.approx(0.002 * multiplier)
+    restored = make_optimizer(model, settings)
+    restored.load_state_tensors(opt.state_tensors(training_checkpoint=True), expected_updates=2, training_checkpoint=True)
+    before = model.actor.bias.detach().clone()
+    _assign_ones_grads(model)
+    restored.step()
+    torch.testing.assert_close(before - model.actor.bias, torch.full_like(before, 0.001))
+    assert restored.learning_rate == pytest.approx(0.001)
+    assert restored.critic_learning_rate == pytest.approx(0.003 * multiplier)
+    assert (restored.actor_step_count, restored.critic_step_count, restored.step_count) == (1, 3, 3)
+    assert restored.muon is not None and restored.muon.param_groups[0]["lr"] == pytest.approx(0.001)
+    model.critic.zero_grad(set_to_none=True)
+    restored.step()
+    assert (restored.actor_step_count, restored.critic_step_count, restored.step_count) == (2, 3, 4)
+    assert restored.learning_rate == pytest.approx(0.002)
+    assert restored.critic_learning_rate == pytest.approx(0.003 * multiplier)
+    state = restored.state_tensors(training_checkpoint=True)
+    restored.zero_grad()
+    _assign_ones_grads(model.critic)
+    restored.step()
+    restored.load_state_tensors(state, expected_updates=4, training_checkpoint=True)
+    assert (restored.actor_step_count, restored.critic_step_count) == (2, 3)
+    assert restored.learning_rate == pytest.approx(0.002)
+    assert restored.critic_learning_rate == pytest.approx(0.003 * multiplier)
+
+
+@pytest.mark.parametrize("train_critic", [True, False])
+def test_frozen_branch_and_empty_steps_do_not_advance_warmup(train_critic: bool) -> None:
+    model = nn.Module()
+    model.scene = nn.Linear(2, 2).requires_grad_(not train_critic)
+    model.critic = nn.Linear(2, 2).requires_grad_(train_critic)
+    settings: JSONObject = {"learningRate": 0.032, "warmupUpdates": 32}
+    opt = make_optimizer(model, settings)
+    opt.step()
+    assert opt.step_count == opt.actor_step_count == opt.critic_step_count == 0
+    _assign_ones_grads(model)
+    opt.step()
+    state = opt.state_tensors(training_checkpoint=True)
+    restored = make_optimizer(model, settings)
+    restored.load_state_tensors(state, expected_updates=1, training_checkpoint=True)
+    restored.step()
+    assert restored.step_count == 2
+    assert (restored.actor_step_count, restored.critic_step_count) == ((0, 2) if train_critic else (2, 0))
+    assert (restored.critic_learning_rate if train_critic else restored.learning_rate) == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("optimizer.actor_step", torch.tensor(2)),
+    ("optimizer.actor_step", torch.tensor(-1)),
+    ("optimizer.critic_step", torch.tensor(1.0)),
+    ("optimizer.critic_step", torch.tensor(0)),
+    ("optimizer.actor_step", torch.tensor(1)),
+])
+def test_invalid_branch_steps_are_rejected_before_loading(key: str, value: torch.Tensor) -> None:
+    model = nn.Module()
+    model.scene = nn.Linear(2, 2)
+    model.critic = nn.Linear(2, 2)
+    opt = make_optimizer(model, {"learningRate": 0.032, "warmupUpdates": 32})
+    _assign_ones_grads(model.critic)
+    opt.step()
+    state = opt.state_tensors(training_checkpoint=True)
+    with pytest.raises(OptimizerConfigError):
+        opt.load_state_tensors({**state, key: value}, training_checkpoint=True)
+    torch.testing.assert_close(opt.state_tensors(training_checkpoint=True), state, rtol=0, atol=0)

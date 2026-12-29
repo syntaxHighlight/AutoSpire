@@ -17,9 +17,11 @@ from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 from kernels.v4_ops import (
     fused_residual_norm,
     fused_residual_norm_add2,
+    grouped_mm_offsets,
     grouped_moe_ffn,
     liger_rms_norm,
     liger_swiglu,
+    shared_swiglu_ffn,
 )
 
 from .frozen_weights import (
@@ -168,11 +170,7 @@ def _build_scene_perm_plan(
             total_for_scene += e - s
         starts_list.append(starts_list[-1] + total_for_scene)
     canonical_starts = tuple(starts_list)
-    offs = (
-        torch.tensor(canonical_starts[1:], dtype=torch.int32, device=device)
-        if device.type == "cuda"
-        else None
-    )
+    offs = grouped_mm_offsets(canonical_starts, device)
 
     if is_identity:
         return _ScenePermPlan(canonical_starts, offs, active_rows, total_rows, None, None, None)
@@ -505,9 +503,10 @@ class TransformerLayer(nn.Module):
         attn_delta = policy_linear(self.self_attention.out_proj, attended)
         tokens, ffn_in = fused_residual_norm(tokens, attn_delta, self.feed_forward_norm)
 
-        shared_delta = policy_linear(
-            self.feed_forward_out,
-            liger_swiglu(policy_linear(self.feed_forward_in, ffn_in)),
+        shared_delta = shared_swiglu_ffn(
+            ffn_in,
+            self.feed_forward_in.compute_weight(ffn_in.dtype),
+            self.feed_forward_out.compute_weight(ffn_in.dtype),
         )
         if self.character_experts is not None:
             char_delta = self.character_experts.forward_routed(
@@ -540,7 +539,8 @@ class TransformerStack(nn.Module):
         self, width: int, heads: int, layers: int, hidden: int, *,
         expert_layers: Sequence[int] = (), shared_hidden: int | None = None,
         expert_hidden: int | None = None, characters: Sequence[str] = (),
-        scene_expert_layers: Sequence[int] = (), scene_expert_hidden: int | None = None,
+        scene_expert_layers: Sequence[int] = (), scene_shared_hidden: int | None = None,
+        scene_expert_hidden: int | None = None,
         scenes: Sequence[str] = (),
     ) -> None:
         super().__init__()
@@ -550,10 +550,17 @@ class TransformerStack(nn.Module):
         scene_expert_set = set(scene_expert_layers)
         if scene_expert_set and (scene_expert_hidden is None or not scenes):
             raise ValueError("Scene expert stack requires scene_expert_hidden and scenes")
+
+        def shared_width(index: int) -> int:
+            if index in expert_set and shared_hidden is not None:
+                return shared_hidden
+            if index in scene_expert_set and scene_shared_hidden is not None:
+                return scene_shared_hidden
+            return hidden
+
         self.blocks = module_list(
             TransformerLayer(
-                width, heads,
-                shared_hidden if index in expert_set and shared_hidden is not None else hidden,
+                width, heads, shared_width(index),
                 expert_hidden=expert_hidden if index in expert_set else None,
                 characters=characters if index in expert_set else (),
                 scene_expert_hidden=scene_expert_hidden if index in scene_expert_set else None,
@@ -604,8 +611,7 @@ class TransformerStack(nn.Module):
         if len(slices) == 1 and slices[0][1] == 0 and slices[0][2] == total_rows:
             return None, None
         starts = branch.canonical_starts(slices, total_rows)
-        offs = torch.tensor(starts[1:], dtype=torch.int32, device=device) if device.type == "cuda" else None
-        return starts, offs
+        return starts, grouped_mm_offsets(starts, device)
 
     def _prepare_scene_plan(
         self,

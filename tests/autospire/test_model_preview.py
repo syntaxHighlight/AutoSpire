@@ -63,13 +63,13 @@ def test_preview_resolves_the_network_without_importing_training(
     assert attributes["Public scene"]["schedule"] == "ABA"
     assert attributes["Public scene"]["distinct_blocks"] == 2
     assert attributes["Scene summary slot"]["slots"] == ["summary"]
-    assert attributes["Public scene"]["feed_forward_width"] == 160
+    assert attributes["Public scene"]["feed_forward_width"] == 192
     assert attributes["Public scene"]["activation"] == "SwiGLU"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
     assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
         "actor_residual", "preview_keys", "legal_action_routes",
     }
-    assert nodes["Action route scoring"]["type"]["name"] == "SwiGLU MLP"
+    assert nodes["Action route scoring"]["type"]["name"] == "Hierarchical Action Head"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
     assert attributes["Privileged value estimation"]["readout"] == "Linear"
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
@@ -77,7 +77,7 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
         "actor_residual", "privileged_columns",
     }
-    critic_outputs = ["act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit"]
+    critic_outputs = ["win_logit"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
     assert [port["name"] for port in module["outputs"]][-len(critic_outputs):] == critic_outputs
     assert attributes["Privileged value estimation"]["layers"] == 4
@@ -120,7 +120,7 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
 
 @pytest.mark.parametrize(("view", "expected"), [
     ("sampling", ["action_scores"]),
-    ("training", ["action_scores", "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit"]),
+    ("training", ["action_scores", "win_logit"]),
 ])
 def test_preview_exports_requested_view(
     tmp_path: Path, view: str, expected: list[str],
@@ -167,7 +167,7 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert total > active > 0
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
              for node in graph["modules"][0]["nodes"]}
-    assert nodes["Privileged value estimation"]["query"] == "Character-conditioned value token"
+    assert nodes["Privileged value estimation"]["query"] == "Value token + character, scene, ascension and act embeddings"
     scene = nodes["Public scene"]
     assert scene["character_expert_layers"] == "CD"
     assert scene["character_expert_shared_width"] == 48
@@ -204,16 +204,16 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
     assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead"} <= kinds
 
 
-def test_preview_renders_v4_with_unified_moe_and_shared_action_head(tmp_path: Path) -> None:
+def test_preview_renders_v5_with_separate_expert_layers_and_hierarchical_action_head(tmp_path: Path) -> None:
     from autospire.config import ModelConfig, read_config
     from autospire.representation.preview import reflect_model_graph
     from autospire.torch_model.recipe_runtime import recipe_policy
 
-    v4_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l8-d256-v4.yaml"
-    out_train = tmp_path / "v4-train.json"
-    out_sample = tmp_path / "v4-sample.json"
-    assert main(["preview", "--model", str(v4_yaml), "--view", "training", "--output", str(out_train)]) == 0
-    assert main(["preview", "--model", str(v4_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
+    v5_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l12-d384-v5.yaml"
+    out_train = tmp_path / "v5-train.json"
+    out_sample = tmp_path / "v5-sample.json"
+    assert main(["preview", "--model", str(v5_yaml), "--view", "training", "--output", str(out_train)]) == 0
+    assert main(["preview", "--model", str(v5_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
 
     graph = json.loads(out_train.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
@@ -223,43 +223,54 @@ def test_preview_renders_v4_with_unified_moe_and_shared_action_head(tmp_path: Pa
     assert total > active > 0
     module, = graph["modules"]
     assert [port["name"] for port in module["outputs"]] == [
-        "action_scores", "act1_boss_logit", "act2_boss_logit", "act3_boss1_logit", "act3_boss2_logit",
+        "action_scores", "win_logit",
     ]
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]} for node in module["nodes"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
     assert nodes["Public scene"]["scene_experts"] == ["combat", "card_select", "map", "meta"]
-    assert nodes["Public scene"]["active_feed_forward_width"] == 896
+    assert nodes["Public scene"]["active_feed_forward_width"] == 1152
+    assert nodes["Public scene"]["character_expert_layers"] == "ABCD"
+    assert nodes["Public scene"]["character_expert_shared_width"] == 640
+    assert nodes["Public scene"]["scene_expert_layers"] == "IJKL"
+    assert nodes["Public scene"]["scene_expert_shared_width"] == 896
+    assert nodes["Public scene"]["dense_layers"] == "EFGH"
+    assert nodes["Action route scoring"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
     assert nodes["Action route scoring"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
     assert nodes["Action route scoring"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
     assert nodes["Action route scoring"]["scalar_projection"] == "per-role"
     critic_node = nodes["Privileged value estimation"]
-    assert critic_node["domain_readouts"] == ["combat", "between_combat"]
-    assert critic_node["heads_output"] == "4 conditional act-boss survival logits"
-    assert critic_node["feed_forward_width"] == 896
-    assert critic_node["active_feed_forward_width"] == 896
-    assert critic_node["shared_feed_forward_width"] == 256
-    assert critic_node["character_expert_width"] == 384
-    assert critic_node["scene_expert_width"] == 256
-    assert critic_node["scene_experts"] == ["combat", "card_select", "map", "meta"]
-    assert critic_node["per_character_readout"] is True
+    assert "domain_readouts" not in critic_node
+    assert critic_node["heads_output"] == "Final win logit"
+    assert critic_node["feed_forward_width"] == 1152
+    assert critic_node["readout_out_features"] == 1
+    assert not any("expert" in key for key in critic_node)
     assert critic_node["draw_next_turn_embedding"] is True
 
-    cfg = ModelConfig.from_json(read_config(v4_yaml))
+    cfg = ModelConfig.from_json(read_config(v5_yaml))
     import torch
 
     with torch.device("meta"):
         model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
     assert critic_node["feed_forward_width"] == model.critic.transformer.blocks[0].active_feed_forward_width
-    doc = json.loads(reflect_model_graph(model, "v4-test"))
-    reflected_kinds = {n["type"]["name"] for n in doc["modules"][0]["nodes"]}
+    doc = json.loads(reflect_model_graph(model, "v5-test"))
+    reflected = doc["modules"][0]
+    reflected_kinds = {n["type"]["name"] for n in reflected["nodes"]}
+    live = {n["name"]: {a["name"]: a["value"] for a in n["attributes"]} for n in reflected["nodes"]}
+    assert [p["name"] for p in reflected["outputs"]] == ["action_scores", "win_logit"]
+    assert live["scene"]["dense_layers"] == "EFGH"
+    assert live["scene"]["character_expert_layers"] == "ABCD"
+    assert live["scene"]["scene_expert_layers"] == "IJKL"
+    assert live["scene"]["scene_expert_shared_width"] == 896
+    assert live["action_head"]["joint_log_probability"] == nodes["Action route scoring"]["joint_log_probability"]
+    assert live["critic"]["readout_out_features"] == 1
     assert "SuccessorHead" not in reflected_kinds
     assert "ActionHead" in reflected_kinds
     assert "ModuleDict" not in reflected_kinds
     assert "CriticHead" in reflected_kinds
 
 
-def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(tmp_path: Path) -> None:
+def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_critic(tmp_path: Path) -> None:
     import torch
 
     from autospire.config import ModelConfig
@@ -286,9 +297,9 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(t
             "readoutLayers": 1,
         },
     }
-    model_path = tmp_path / "hetero-v3.json"
+    model_path = tmp_path / "hetero.json"
     model_path.write_text(json.dumps(cfg_dict), encoding="utf-8")
-    out_path = tmp_path / "hetero-v3-preview.json"
+    out_path = tmp_path / "hetero-preview.json"
 
     assert main(["preview", "--model", str(model_path), "--view", "training", "--output", str(out_path)]) == 0
     graph = json.loads(out_path.read_text(encoding="utf-8"))
@@ -307,7 +318,7 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(t
     }
     assert expected_layer_widths == {
         "A": 640, "B": 640, "C": 640, "D": 640,
-        "E": 928, "F": 928, "G": 928, "H": 928,
+        "E": 1024, "F": 1024, "G": 1024, "H": 1024,
     }
     scene_node = nodes["Public scene"]
     assert scene_node["layer_active_feed_forward_widths"] == expected_layer_widths
@@ -315,13 +326,8 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_v3_critic(t
 
     critic_node = nodes["Privileged value estimation"]
     expected_critic_ffn = meta_model.critic.transformer.blocks[0].active_feed_forward_width
-    assert expected_critic_ffn == 896
+    assert expected_critic_ffn == 768
     assert critic_node["feed_forward_width"] == expected_critic_ffn
-    assert critic_node["active_feed_forward_width"] == expected_critic_ffn
-    assert critic_node["shared_feed_forward_width"] == 256
-    assert critic_node["character_expert_shared_width"] == 256
-    assert critic_node["character_expert_width"] == 384
-    assert critic_node["scene_expert_width"] == 256
-    assert critic_node["domain_readouts"] == ["combat", "between_combat"]
-    assert critic_node["readout_out_features"] == 12
+    assert critic_node["readout_out_features"] == 1
     assert critic_node["draw_next_turn_embedding"] is True
+    assert not any("expert" in key for key in critic_node)

@@ -1,4 +1,4 @@
-"""V4 sampling-time async batched Critic valuation, isolation, single-slab Phase B, clustering, and guards."""
+"""Sampling-time async batched Critic valuation, isolation, single-slab Phase B, clustering, and guards."""
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy, sam
 from autospire.training import rloo, rloo_credit, rloo_update
 from autospire.training._support import PolicyVersion, memory_active
 from autospire.training.checkpoint import CheckpointError
-from autospire.training.critic_credit import milestone_value_weights
-from autospire.training.curriculum import CurriculumState
 from autospire.training.optimizing import make_optimizer
 from autospire.training.publication import CheckpointPublisher, TrainingState
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode, RLOOOptions, Rollout
@@ -68,12 +66,12 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
 
     events: list[str] = []
 
-    async def exercise() -> tuple[dict[int, np.ndarray], list[object], NativeRollout]:
+    async def exercise() -> tuple[dict[int, float], list[object], NativeRollout]:
         run = NativeRollout.new_batched(
             vocab,
             [
-                ("Ironclad", "v4-critic-parity-1", 0, "r0", 0, 101, True, False),
-                ("Silent", "v4-critic-parity-2", 0, "r1", 1, 102, True, False),
+                ("Ironclad", "v5-critic-parity-1", 9, "r0", 0, 101, True, False),
+                ("Silent", "v5-critic-parity-2", 10, "r1", 1, 102, True, False),
             ],
             workers=1,
             capacity=2,
@@ -135,7 +133,7 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
             attempt = materialize_completed_slot(
                 slot,
                 engine=run,
-                policy_id="v4-test",
+                policy_id="v5-test",
                 privileged=True,
                 audit=True,
                 diagnostic=False,
@@ -144,11 +142,9 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
             )
             ep = attempt.run
             assert ep is not None and ep.critic_inputs is not None and len(ep.steps) > 0
-            # Every settled step must have a finite 4-float sampled q_probs vector.
-            sampled_ep = np.stack([sampled_values[int(s.visible_key)] for s in ep.steps], axis=0)
-            assert sampled_ep.shape == (len(ep.steps), 4)
-            assert sampled_ep.dtype == np.float32
-            assert np.isfinite(sampled_ep).all()
+            sampled_ep = np.asarray([sampled_values[int(s.visible_key)] for s in ep.steps], dtype=np.float32)
+            assert sampled_ep.shape == (len(ep.steps),)
+            assert np.all((sampled_ep >= 0) & (sampled_ep <= 1))
 
             # Compare against explicit offline training_critic_values at identical weights.
             positions = tuple(range(len(ep.steps)))
@@ -158,8 +154,8 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
                     ((ep.steps, positions, choices),),
                     critic_inputs=ep.critic_inputs,
                 )
-                offline_q = torch.sigmoid(offline_logits.float()).cpu().numpy()
-            np.testing.assert_allclose(sampled_ep, offline_q, atol=1e-5, rtol=1e-5)
+                offline_probs = torch.sigmoid(offline_logits.float()).cpu().numpy()
+            np.testing.assert_allclose(sampled_ep, offline_probs, atol=1e-5, rtol=1e-5)
     finally:
         run.close()
 
@@ -187,7 +183,7 @@ def test_public_eval_and_play_isolation_never_touch_critic_or_privileged_columns
     async def check_eval_disabled() -> None:
         run = NativeRollout.new_batched(
             vocab,
-            [("Ironclad", "v4-isolation-1", 0, "r0", 0, 201, False, False)],
+            [("Ironclad", "v5-isolation-1", 0, "r0", 0, 201, False, False)],
             workers=1,
             capacity=1,
             privileged=False,
@@ -272,8 +268,7 @@ def test_install_actor_weights_refreshes_3_layer_critic_bf16_weights_in_place() 
             s_blk.self_attention.qkv_proj.weight.bfloat16(),
             rtol=0, atol=0,
         )
-    torch.testing.assert_close(actor.critic.readout_combat.weight, learner.critic.readout_combat.weight, rtol=0, atol=0)
-    torch.testing.assert_close(actor.critic.readout_between.weight, learner.critic.readout_between.weight, rtol=0, atol=0)
+    torch.testing.assert_close(actor.critic.readout.weight, learner.critic.readout.weight, rtol=0, atol=0)
 
 
 def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
@@ -285,7 +280,7 @@ def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
 
     run = NativeRollout.new_batched(
         vocab,
-        [("Ironclad", "v4-slab-1", 0, "r0", 0, 301, True, False)],
+        [("Ironclad", "v5-slab-1", 0, "r0", 0, 301, True, False)],
         workers=1,
         capacity=1,
         privileged=True,
@@ -320,14 +315,14 @@ def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
         positions = tuple(range(len(ep.steps)))
         choices = tuple(s.has_choice for s in ep.steps)
         with torch.no_grad():
-            q_np = torch.sigmoid(
+            probabilities = torch.sigmoid(
                 model.training_critic_values(((ep.steps, positions, choices),), critic_inputs=ep.critic_inputs).float()
             ).cpu().numpy()
-        sampled = {int(s.visible_key): q_np[i] for i, s in enumerate(ep.steps)}
+        sampled = {int(s.visible_key): float(probabilities[i]) for i, s in enumerate(ep.steps)}
 
         group = (
-            Rollout(ep.steps, 1.0, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, ep.boss_cleared, character="Ironclad"),
-            Rollout(ep.steps, 0.2, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, ep.boss_cleared, character="Ironclad"),
+            Rollout(ep.steps, 1.0, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, character="Ironclad"),
+            Rollout(ep.steps, 0.0, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, character="Ironclad"),
         )
         slab_calls = 0
         real_pack_slab = rep_packing.pack_slab
@@ -347,7 +342,7 @@ def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
         ):
             metrics = rloo.train_rloo(
                 model, opt, (group,),
-                options=RLOOOptions(),
+                options=RLOOOptions(update_minibatches=1),
                 training_memory_budget_bytes=memory_active() + (256 << 20),
                 sampled_critic_values=sampled,
             )
@@ -379,16 +374,15 @@ def test_actor_groups_clusters_by_character_and_scene_under_budget_cuts() -> Non
     from autospire.representation.critic_inputs import CriticInputs
 
     # Interleaved scenes across characters in episode order: Silent first, Ironclad second.
-    w = milestone_value_weights()
     priv = CriticInputs("decision", None, None, None, None, None)
     ep0 = PreparedEpisode(
         0, (si_meta, si_combat, si_meta, si_combat), (True,) * 4, (0.0,) * 4, 1.0, True,
-        CriticEpisodeData((priv,) * 4, (), (False, False, False), w, 0.0, 0.0),
+        CriticEpisodeData((priv,) * 4, (), 1.0, 0.0),
         character="Silent",
     )
     ep1 = PreparedEpisode(
         1, (ic_meta, ic_combat, ic_meta, ic_combat), (True,) * 4, (0.0,) * 4, -1.0, True,
-        CriticEpisodeData((priv,) * 4, (), (False, False, False), w, 0.0, 0.0),
+        CriticEpisodeData((priv,) * 4, (), 0.0, 1.0),
         character="Ironclad",
     )
 
@@ -396,7 +390,7 @@ def test_actor_groups_clusters_by_character_and_scene_under_budget_cuts() -> Non
     # Tight budget that fits exactly 2 steps per microbatch -> 4 microbatches.
     one_step_plan = plan_recipe_update(
         model, (PreparedEpisode(0, (ic_combat,), (True,), (0.0,), 1.0, True,
-                                CriticEpisodeData((priv,), (), (False, False, False), w, 0.0, 0.0), character="Ironclad"),),
+                                CriticEpisodeData((priv,), (), 1.0, 0.0), character="Ironclad"),),
         memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0,
     )
     two_step_budget = one_step_plan.peak_bytes * 2
@@ -421,15 +415,7 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=1e-3, weight_decay=0.0))
     from autospire.config import read_config
 
-    train_cfg = TrainingConfig.from_json({
-        **read_config(ROOT / "configs/training/rloo-64x4-g4-v4.yaml"),
-        "rounds": 1,
-        "groupsPerRound": 1,
-        "groupSize": 2,
-        "trainingSeed": 1,
-        "rolloutConcurrency": 2,
-        "rolloutBatchSize": 2,
-    })
+    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-96x4-g4-v5.yaml"))
     with ThreadPoolExecutor(max_workers=1) as pool:
         publisher = CheckpointPublisher(
             directory=tmp_path / "checkpoints",
@@ -445,7 +431,7 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
             local=None,
             confirmed=None,
         )
-        state = TrainingState(PolicyVersion(1, 1, "p:1"), CurriculumState.initial(train_cfg), None, 0)
+        state = TrainingState(PolicyVersion(1, 1, "p:1"), None, 0)
         # Healthy snapshot succeeds.
         snap = publisher._snapshot_state(state)
         assert snap.completed_rounds == 1

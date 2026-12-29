@@ -20,13 +20,11 @@ _SCENE_SCHEMA = default_scene_schema()
 LEAF_FOLD_KINDS = _SCENE_SCHEMA.leaf_fold_kinds
 OWNER_BIND_ORDER = _SCENE_SCHEMA.owner_bind_kinds
 OWNER_BIND_KINDS = frozenset(OWNER_BIND_ORDER)
-COLD_POOL_SLOTS = _SCENE_SCHEMA.cold_pool_slots
-COLD_POOL_SECTIONS = _SCENE_SCHEMA.cold_pool_sections
 
 
 @dataclass(frozen=True, slots=True)
 class _CompiledSceneEdges:
-    """Contiguous scene columns for 1-level folds, typed/directed owner bindings, and cold-pile groups."""
+    """Contiguous scene columns for 1-level folds and typed/directed owner bindings."""
 
     fold: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None
     tag_rows: NDArray[np.int32] | None
@@ -34,23 +32,6 @@ class _CompiledSceneEdges:
     tag_slots: NDArray[np.int32] | None
     tag_pos: NDArray[np.float32] | None
     max_tag: int
-    cold_members: NDArray[np.int32] | None = None
-    cold_pile_ids: NDArray[np.int32] | None = None
-    cold_group_lens: NDArray[np.int32] | None = None
-
-
-def _cold_groups_from_columns(
-    cols: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]] | None,
-) -> tuple[tuple[int, NDArray[np.int32]], ...]:
-    if cols is None:
-        return ()
-    piles, lens, members = cols
-    groups: list[tuple[int, NDArray[np.int32]]] = []
-    cursor = 0
-    for pile_id, length in zip(piles.tolist(), lens.tolist(), strict=True):
-        groups.append((pile_id, members[cursor:cursor + length]))
-        cursor += length
-    return tuple(groups)
 
 
 def materialize_encoding(
@@ -58,7 +39,6 @@ def materialize_encoding(
 ) -> tuple[
     Sequence[RecipeRelation],
     tuple[tuple[int, int, int, int], ...],
-    tuple[tuple[int, NDArray[np.int32]], ...],
     _CompiledSceneEdges,
 ]:
     """Build diagnostic and compiled edge views on demand from a PySceneEncoding."""
@@ -81,17 +61,10 @@ def materialize_encoding(
         t_rows = t_vals = t_slots = t_mod = None
         tags = ()
 
-    cold_cols = raw_enc.cold_columns()
-    cold_groups = _cold_groups_from_columns(cold_cols)
-    if cold_cols is not None:
-        c_piles, c_lens, c_members = cold_cols
-    else:
-        c_piles = c_lens = c_members = None
-
     compiled_edges = _CompiledSceneEdges(
-        fold, t_rows, t_vals, t_slots, t_mod, raw_enc.max_tag, c_members, c_piles, c_lens,
+        fold, t_rows, t_vals, t_slots, t_mod, raw_enc.max_tag,
     )
-    return folds, tags, cold_groups, compiled_edges
+    return folds, tags, compiled_edges
 
 
 def materialize_layout_graph(
@@ -99,7 +72,6 @@ def materialize_layout_graph(
 ) -> tuple[
     Sequence[RecipeRelation],
     tuple[tuple[int, int, int, int], ...],
-    tuple[tuple[int, NDArray[np.int32]], ...],
 ]:
     """Build diagnostic layout graph views on demand from a PySceneLayout."""
     fold_cols = raw_layout.fold_columns()
@@ -112,8 +84,7 @@ def materialize_layout_graph(
         )
     else:
         tags = ()
-    cold_groups = _cold_groups_from_columns(raw_layout.cold_columns())
-    return folds, tags, cold_groups
+    return folds, tags
 
 
 class NativeScene:
@@ -150,14 +121,12 @@ class SceneEncoding:
     output_rows: NDArray[np.int32] | Sequence[int] | None
     _folds: Sequence[RecipeRelation] | None = ()
     _owner_tags: Sequence[tuple[int, int, int, int]] | None = ()
-    _cold_groups: Sequence[tuple[int, NDArray[np.int32] | Sequence[int]]] | None = ()
     _compiled_edges_cache: _CompiledSceneEdges | None = field(default=None, repr=False)
     _input_arr: NDArray[np.int32] | None = field(default=None, repr=False)
     _native: Any = field(default=None, repr=False)
     _materialized: tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        Sequence[tuple[int, NDArray[np.int32] | Sequence[int]]],
         _CompiledSceneEdges | None,
     ] | None = field(default=None, init=False, repr=False)
 
@@ -169,7 +138,6 @@ class SceneEncoding:
                 (
                     () if self._folds is None else self._folds,
                     () if self._owner_tags is None else self._owner_tags,
-                    () if self._cold_groups is None else self._cold_groups,
                     self._compiled_edges_cache,
                 ),
             )
@@ -179,7 +147,6 @@ class SceneEncoding:
     ) -> tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        Sequence[tuple[int, NDArray[np.int32] | Sequence[int]]],
         _CompiledSceneEdges | None,
     ]:
         mat = self._materialized
@@ -200,15 +167,11 @@ class SceneEncoding:
         return self._materialize_native()[1]
 
     @property
-    def cold_groups(self) -> Sequence[tuple[int, NDArray[np.int32] | Sequence[int]]]:
-        return self._materialize_native()[2]
-
-    @property
     def _compiled_edges(self) -> _CompiledSceneEdges | None:
         if self._compiled_edges_cache is not None:
             return self._compiled_edges_cache
         if self._native is not None:
-            return self._materialize_native()[3]
+            return self._materialize_native()[2]
         return None
 
     @_compiled_edges.setter
@@ -221,18 +184,6 @@ class SceneEncoding:
         if isinstance(self.input_rows, np.ndarray):
             return int(np.searchsorted(self.input_rows, row))
         return bisect_left(self.input_rows, row)
-
-    @property
-    def hot_rows(self) -> NDArray[np.int32]:
-        if self.output_rows is None:
-            return np.arange(self.row_count, dtype=np.int32)
-        return np.asarray(self.output_rows, dtype=np.int32)
-
-    @property
-    def cold_slot_count(self) -> int:
-        if self._native is not None:
-            return int(self._native.cold_count) * COLD_POOL_SLOTS
-        return len(self.cold_groups) * COLD_POOL_SLOTS
 
     @property
     def message_count(self) -> int:
@@ -256,12 +207,10 @@ class SceneLayout:
     _owner_tags: Sequence[tuple[int, int, int, int]] | None = ()
     action_rows: NDArray[np.int32] = field(default_factory=lambda: np.empty(0, dtype=np.int32))
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
-    _cold_groups: Sequence[tuple[int, NDArray[np.int32]]] | None = ()
     _native: NativeScene | None = field(default=None, repr=False)
     _materialized: tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        Sequence[tuple[int, NDArray[np.int32]]],
     ] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -272,7 +221,6 @@ class SceneLayout:
                 (
                     () if self._folds is None else self._folds,
                     () if self._owner_tags is None else self._owner_tags,
-                    () if self._cold_groups is None else self._cold_groups,
                 ),
             )
 
@@ -281,7 +229,6 @@ class SceneLayout:
     ) -> tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        Sequence[tuple[int, NDArray[np.int32]]],
     ]:
         mat = self._materialized
         if mat is not None:
@@ -301,28 +248,8 @@ class SceneLayout:
         return self._materialize_native()[1]
 
     @property
-    def cold_groups(self) -> Sequence[tuple[int, NDArray[np.int32]]]:
-        return self._materialize_native()[2]
-
-    @property
-    def retained_count(self) -> int:
-        return self.row_count if self.retained is None else int(self.retained.size)
-
-    @property
-    def hot_rows(self) -> NDArray[np.int32]:
-        if self.retained is None:
-            return np.arange(self.row_count, dtype=np.int32)
-        return np.asarray(self.retained, dtype=np.int32)
-
-    @property
-    def cold_slot_count(self) -> int:
-        if self._native is not None:
-            return int(self._native._raw.cold_count) * COLD_POOL_SLOTS
-        return len(self.cold_groups) * COLD_POOL_SLOTS
-
-    @property
     def token_count(self) -> int:
-        return self.retained_count + self.cold_slot_count
+        return self.row_count if self.retained is None else int(self.retained.size)
 
     def row_position(self, row: int) -> int:
         return row if self.retained is None else int(self.positions[row])
@@ -346,7 +273,6 @@ def scene_encoding_from_native(raw_enc: Any) -> SceneEncoding:
         raw_enc.outputs,
         _folds=None,
         _owner_tags=None,
-        _cold_groups=None,
         _compiled_edges_cache=None,
         _input_arr=inputs_arr,
         _native=raw_enc,
@@ -370,7 +296,6 @@ def scene_layout_from_native(
         _owner_tags=None,
         action_rows=raw_layout.actions,
         noncombat_map_depth=depth,
-        _cold_groups=None,
         _native=NativeScene(frame, raw_layout, count, actor_encoding, routes, rows),
     )
 

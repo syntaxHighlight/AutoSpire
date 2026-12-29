@@ -41,7 +41,6 @@ from autospire.rollouts.qualification import (
     qualified_scores,
 )
 from autospire.rollouts.trajectory import (
-    LiveArchiveError,
     native_score,
 )
 
@@ -316,7 +315,7 @@ def _group_result(
             retry_counts[reason] += 1
     reports = tuple(_report(slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
     scores = qualified_scores(plan, reports)
-    valid = sum(report.score is not None for report in reports)
+    valid = sum(report.qualified for report in reports)
     manifest: JSONObject = {
         "type": "recipe_group_summary", "model": {"policy_id": plan.policy_id},
         "vocabulary_id": vocabulary.message.vocabulary_id,
@@ -326,8 +325,8 @@ def _group_result(
             "group_complete": valid == len(reports), "eligible": scores is not None,
             "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
             "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
-            "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
-            "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
+            "victories": sum(report.qualified and report.score == 1.0 for report in reports),
+            "defeats": sum(report.qualified and report.score == 0.0 for report in reports),
             "slots": [report.to_json() for report in reports],
         },
     }
@@ -341,16 +340,13 @@ def _report(slot: GroupSlot, result: _Attempt) -> SlotReport:
     detail = None
     failure_code = None
     run = result.run
-    if run is None:
+    if run is None or stop != "terminal" or row.get("failure") is not None:
         failure_code = "collection_failure"
         detail = str(row.get("failure") or stop)
     else:
-        try:
-            score = native_score(run.progress, run.ascension)
-            if score is None:
-                failure_code = "unknown_score"
-        except LiveArchiveError as error:
-            failure_code, detail = "invalid_score", str(error)
+        score = native_score(run.outcome)
+        if score is None:
+            failure_code = "unknown_score"
     counts = row.get("counts")
     steps = counts["trusted_successors"] if isinstance(counts, dict) else None
     decisions = counts["substantive"] if isinstance(counts, dict) else None
@@ -372,7 +368,7 @@ def _manifest(
         if isinstance(raw_counts, dict):
             run_counts = {k: v for k, v in raw_counts.items() if type(v) is int}
             counts.update(run_counts)
-            if row.get("stop") == "terminal":
+            if row.get("stop") == "terminal" and row.get("failure") is None:
                 # A verified terminal settles every substantive action in the confirmed prefix.
                 eligible_runs += 1
                 eligible_decisions += run_counts["substantive"]

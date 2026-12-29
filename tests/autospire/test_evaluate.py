@@ -62,7 +62,7 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
 
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", eval_attempt=capture)
     asyncio.run(train_configured_online(
-        _model_config(), TrainingConfig.from_json(_training_fields()), experiment,
+        _model_config(), TrainingConfig.from_json(_training_fields(rolloutAscensions={"Ironclad": 9})), experiment,
         emit=lambda _: None, checkpoint_store=store,
     ))
     (store / "round-2").mkdir()  # Unfinished upload.
@@ -85,11 +85,24 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     assert {file: file.stat().st_mtime_ns for file in store.rglob("*")} == before
     assert len(calls) == 4
 
-    greedy_out = tmp_path / "eval-greedy"
-    assert main([*args, "--output", str(greedy_out), "--greedy"]) == 0
-    greedy_summary = json.loads((greedy_out / "summary.json").read_text())
-    assert summary["greedy"] is False
-    assert greedy_summary["greedy"] is True
+    sampled_out = tmp_path / "eval-sampling"
+    assert main([*args, "--output", str(sampled_out), "--no-greedy"]) == 0
+    sampled_summary = json.loads((sampled_out / "summary.json").read_text())
+    assert summary["greedy"] is True
+    assert summary["mean_win_rate"] == 1.0
+    assert sampled_summary["greedy"] is False
+
+    fixed_out = tmp_path / "eval-fixed"
+    fixed_args = ["eval", "R1", "--checkpoint-store", str(store), "--seed-prefix", "fixed-", "--count", "1",
+                  "--character", "Defect", "--character", "Ironclad"]
+    assert main([*fixed_args, "--output", str(fixed_out)]) == 0
+    fixed = json.loads((fixed_out / "summary.json").read_text())
+    assert fixed["rollout_ascensions"] == {"Defect": 10, "Ironclad": 9}
+    assert [(row["character"], row["ascension"]) for row in fixed["reports"]] == [("Defect", 10), ("Ironclad", 9)]
+    a10_out = tmp_path / "eval-a10"
+    assert main([*fixed_args, "--output", str(a10_out), "--ascension", "10"]) == 0
+    a10 = json.loads((a10_out / "summary.json").read_text())
+    assert a10["rollout_ascensions"] == {"Defect": 10, "Ironclad": 10}
 
 
 def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
@@ -101,7 +114,7 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     location = storage.parse_storage("s3://bucket/sub")
     assert location is not None
     source = tmp_path / "source"
-    fields = _training_fields(trainingSeed=73, rolloutCharacters=["Silent"])
+    fields = _training_fields(trainingSeed=73, rolloutCharacters=["Silent"], rolloutAscensions={"Silent": 4})
     from autospire.training import checkpoint_store
 
     store = checkpoint_store.S3CheckpointStore(storage.S3Backend(location, client=fake), "R1", fields)
@@ -111,7 +124,7 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
         assert target is not None
         calls.append((target.character, seed, policy_id))
         progress = NativeMilestones((16, 16, 14), (1, 1, 1))
-        episode = RecipeEpisode(run_id, (), (), _VICTORY, progress, 0, policy_id)
+        episode = RecipeEpisode(run_id, (), (), _VICTORY, progress, target.ascension or 0, policy_id)
         return _Attempt({"seed": seed, "stop": "terminal"}, episode)
 
     _install_stub_collector(monkeypatch, checkpoints=source / "checkpoints", eval_attempt=capture)
@@ -143,6 +156,8 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     assert main(["eval", "R1", "--storage", location.display(), "--count", "1", "--seed-prefix", "set-", "--output", "eval"]) == 0
     summary = json.loads(Path("eval/summary.json").read_text())
     assert summary["round"] == 1 and summary["policy_id"] == manifest["online_policy_id"]
+    assert summary["rollout_ascensions"] == {"Silent": 4}
+    assert summary["reports"][0]["ascension"] == 4
     assert calls == [("Silent", "SET-01", summary["policy_id"])]
     assert len(restored_dirs) == 1 and not restored_dirs[0].exists()
     assert restored_files[0] == {"checkpoint.json", "model.pt", "training.json"}

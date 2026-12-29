@@ -49,7 +49,7 @@ def _action_decision(model: RecipePolicy, count: int):
     from tests.autospire.conftest import native_decision
 
     actions = tuple(RecipeAction("play_card" if i else "end_turn", i, ()) for i in range(count))
-    item = model.prepare_decision(native_decision("1", [[0], [1]], actions=actions))
+    item = model.prepare_decision(native_decision("1", [[0], [1]], actions=actions, in_combat=1))
     if count == 1:
         return item
     return replace(item, actions=replace(
@@ -78,11 +78,13 @@ def test_root_routes_static_padding_and_overflow() -> None:
         root.sampling.uniforms, root.sampling.width, 16, out=_alloc_out(static_actions_layout(16)),
     )
     assert padded is not None
-    pairs, arguments, starts, draws, scene_kinds, inv_temps = padded
+    pairs, arguments, starts, draws, scene_kinds, groups, group_starts = padded
     assert all(c.dtype == np.int32 for c in (pairs, arguments, starts, scene_kinds))
     assert draws.dtype == np.float32
-    assert inv_temps.dtype == np.float32
-    assert bool((inv_temps == 1.0).all())
+    assert groups.dtype == group_starts.dtype == np.int32
+    np.testing.assert_array_equal(groups[:18], [0, 1, 2, 2, *range(3, 17)])
+    np.testing.assert_array_equal(np.diff(group_starts), [1, 2] + [1] * 14)
+    assert (groups[18:] == -1).all()
     np.testing.assert_array_equal(draws[:2], root.sampling.uniforms)
     np.testing.assert_array_equal(np.diff(starts), [1, 3] + [1] * 14)
     start = root.plan.output_spans[1][0]
@@ -102,26 +104,15 @@ def test_root_routes_static_padding_and_overflow() -> None:
     assert _pack_actions(model, [_action_decision(model, 17)] * 16, list(range(16)), 16) is None
 
 
-def test_noncombat_temperature_scaling_leaves_combat_untouched_and_matches_log_softmax() -> None:
-    from autospire.torch_model.static_actions import fill_static_action_inv_temps
-
-    starts = np.array([0, 2, 5, 5], dtype=np.int32)
-    out = np.zeros(8, dtype=np.float32)
-    fill_static_action_inv_temps(starts, [0, 2], [1.0 / 0.75, 1.0 / 1.25], out)
-    # Item 0 is combat (scene_kind == 0) -> strictly 1.0; Item 1 is map (scene_kind == 2) -> 0.8; tail -> 1.0.
-    np.testing.assert_allclose(out[:2], [1.0, 1.0])
-    np.testing.assert_allclose(out[2:5], [0.8, 0.8, 0.8], rtol=1e-6)
-    np.testing.assert_allclose(out[5:], [1.0, 1.0, 1.0])
-
+def test_batch_sampling_returns_joint_log_probs_in_native_order() -> None:
     model = _action_policy()
-    item_a = _action_decision(model, 3)
-    item_b = _action_decision(model, 3)
-    decisions = model.decisions([item_a, item_b])
-    inv_t = 1.0 / 1.25
-    ord_t, lp_t = model.sample_roots_arrays(decisions, [101, 202], inv_temps=[1.0, inv_t])
-    ref_lp_b = torch.log_softmax(decisions[1].root_log_probs * inv_t, dim=0)
-    assert lp_t[0].item() == pytest.approx(decisions[0].root_log_probs[int(ord_t[0])].item(), abs=1e-6)
-    assert lp_t[1].item() == pytest.approx(ref_lp_b[int(ord_t[1])].item(), abs=1e-6)
+    items = [_action_decision(model, size) for size in (3, 1, 4)]
+    keys = [101, 202, 303]
+    root = model.prepare_root_batch(items, keys)
+    decisions = model.decisions(items, root=root)
+    ordinals, selected = model.sample_roots_arrays(decisions, keys, prepared=root.sampling)
+    for i, decision in enumerate(decisions):
+        assert torch.equal(selected[i], decision.root_log_probs[ordinals[i]])
 
 
 def test_dense_action_bucket_covers_wide_segments_and_checks_total_capacity() -> None:
@@ -163,13 +154,14 @@ def test_static_action_graph_replays_tail_and_refreshed_weights(bucket: int, cho
         else:
             for dst, src in zip(columns, host, strict=True):
                 dst.copy_(torch.from_numpy(src))
-            model.operation_embeddings.weight[0].add_(2.5)
+            model.operation_embeddings.weight[model._operation_ids["play_card"]].add_(2.5)
+            model.action_head.group_attn.out.weight.normal_(std=0.1)
             model.publish_compute_weights("all")
         graph.replay()
-        from autospire.torch_model.action_head import score_decisions_with_heads
+        from autospire.torch_model.action_head import score_decisions
 
-        states = score_decisions_with_heads(
-            model.scene_action_heads,
+        states = score_decisions(
+            model.action_head,
             items,
             device=model.device,
             entity_offset=model._entity_offset,
@@ -268,8 +260,8 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
     torch.manual_seed(754)
     model = _backbone_model().cuda().eval()
     block = model.scene.blocks[1]
-    for expert in block.character_experts.values():
-        expert.feed_forward_out.weight.normal_(std=0.08)
+    assert block.character_experts is not None
+    block.character_experts.w_out.normal_(std=0.08)
     model.refresh_training_weights()
     model.enable_frozen_cache()
     from tests.autospire.conftest import native_decision
@@ -285,7 +277,8 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
         items.append(model.prepare_decision(decision, character=name))
     root = model.prepare_root_batch(items, [4, 7, 8], resident=True)
     plan = root.plan
-    assert plan.output_spans[1][0] > plan.output_spans[2][0]
+    # Requests are B, A, B. The encoder packs A first and preserves order within B.
+    assert plan.output_spans == ((10, 22), (0, 10), (22, 35))
     columns = prepare_backbone(model, plan, 4, 256)
     assert columns is not None
     tokens = torch.randn((256, 64), device=model.device)
@@ -312,8 +305,10 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
     model = _backbone_model().cuda().eval()
     block = model.scene.blocks[1]
     block.feed_forward_out.weight.zero_()
-    expert = block.character_experts["B"]
-    expert.feed_forward_out.weight[0].fill_(0.25)
+    experts = block.character_experts
+    assert experts is not None
+    expert_row = experts.w_out[experts.name_to_index["B"], 0]
+    expert_row.fill_(0.25)
     model.enable_frozen_cache()
     tokens = torch.randn((128, 64), device="cuda")
     plans = (_backbone_plan((70,), ("A",)), _backbone_plan((32, 3, 36), ("B", "A", "B")), _backbone_plan((2,), ("B",)))
@@ -330,7 +325,7 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
         output = run_backbone(model, tokens, columns)
 
     for plan in plans:
-        expert.feed_forward_out.weight[0].add_(0.25)
+        expert_row.add_(0.25)
         model.scene.final_norm.weight[1] += 1
         model.publish_compute_weights("all")
         inputs = prepare_backbone(model, plan, 4, 128)
@@ -351,6 +346,47 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
         torch.testing.assert_close(output[:n], expected[:n], atol=3e-2, rtol=3e-2)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_compact_actor_promotes_without_truncating_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model import actor_graph
+    from tests.autospire.conftest import native_decision
+
+    torch.manual_seed(301)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        model = _backbone_model().cuda()
+        model.enable_frozen_cache()
+        graphs = actor_graph.ActorGraphs(model)
+        actions = (RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, ()))
+        for total, width in ((128, 4), (129, 8), (256, 8)):
+            frame = native_decision("compact", [[i % 16] for i in range(total - 1)], actions=actions)
+            item = model.prepare_decision(frame, character="A")
+            root = model.prepare_root_batch([item], [19], resident=True)
+            assert root.plan.starts[-1] == total
+            plan = graphs.prepare(root)
+            assert plan is not None and plan.batch == width
+            flight = graphs.launch(plan, [item], capture_context=True)
+            assert flight is not None and flight.context is not None and len(flight.context) == total
+            draw, logp, _ = graphs.finish(flight)[0]
+            # Replay the same scene with extra padding and unused action slots.
+            with monkeypatch.context() as patch:
+                patch.setattr(actor_graph, "ACTOR_GRAPH_BUCKETS", ACTOR_GRAPH_BUCKETS[2:])
+                padded = graphs.prepare(root)
+            assert padded is not None and padded.batch == 16
+            reference = graphs.launch(padded, [item], capture_context=True)
+            assert reference is not None and reference.context is not None
+            ref_draw, ref_logp, _ = graphs.finish(reference)[0]
+            assert draw == ref_draw
+            assert logp == pytest.approx(ref_logp, abs=0.005)
+            torch.testing.assert_close(flight.context, reference.context, atol=0.03, rtol=0.03)
+
+
+def test_actor_graph_dense_buckets() -> None:
+    assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS) == (
+        "4@128", "8@256", "16@512", "24@768", "32@1024", "48@1536", "64@2048", "64@3072", "64", "128",
+    )
+
+
 # ---------------------------------------------------------------------------
 # PyO3 out-buffer single-pass direct packing equivalence
 # ---------------------------------------------------------------------------
@@ -361,12 +397,6 @@ def _alloc_out(layout: tuple[tuple[int, object], ...]) -> tuple[np.ndarray, ...]
         for n, dt in layout
     )
 
-
-
-def test_actor_graph_dense_buckets() -> None:
-    assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS) == (
-        "4", "8", "16", "24", "32", "48", "64@2048", "64@3072", "64", "128",
-    )
 
 def test_pack_static_entities_and_gathers_matches_numpy() -> None:
     from autospire.engine.native import load_native_extension
@@ -391,7 +421,7 @@ def test_pack_static_entities_and_gathers_matches_numpy() -> None:
     out_visible = np.full(batch * 64, 99, dtype=np.int32)
     assert ext.pack_static_entities_and_gathers_into(
         [(p0.offsets, p0.indices, p0.coefficients), (p1.offsets, p1.indices, p1.coefficients)],
-        plan.gather, list(plan.output_spans), 3, batch * 96,
+        plan.gather, list(plan.output_spans),
         out_indices, out_offsets, out_weights, out_gather, out_visible,
     )
     assert np.array_equal(out_indices[:5], np.array([10, 11, 12, 20, 21], dtype=np.int32))
@@ -399,3 +429,10 @@ def test_pack_static_entities_and_gathers_matches_numpy() -> None:
     assert np.allclose(out_weights[:5], np.array([1.0, 2.0, 3.0, 1.0, 1.0], dtype=np.float32))
     assert np.array_equal(out_gather[:5], plan.gather)
     assert np.array_equal(out_visible[:5], np.array([0, 1, 2, 3, 4], dtype=np.int32))
+    # Inverted or negative output spans must fail cleanly without wrapping length.
+    for bad_spans in ([(3, 2)], [(-1, 2)]):
+        assert not ext.pack_static_entities_and_gathers_into(
+            [(p0.offsets, p0.indices, p0.coefficients)],
+            plan.gather, bad_spans,
+            out_indices, out_offsets, out_weights, out_gather, out_visible,
+        )

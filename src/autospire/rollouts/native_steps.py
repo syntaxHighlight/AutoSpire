@@ -16,8 +16,6 @@ from autospire.representation.scene_layout import SceneLayout, scene_layout_from
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,
-    act_floor_fractions,
-    native_progress_score,
 )
 from autospire.training.critic_credit import CriticCreditStep
 
@@ -47,13 +45,6 @@ class RecipeEpisode:
     @property
     def victory(self) -> bool:
         return self.outcome.result == "victory"
-
-    @property
-    def boss_cleared(self) -> tuple[bool, bool, bool, bool]:
-        if self.progress is None:
-            return (False, False, self.outcome.cleared_act3_first_boss, self.victory)
-        b = self.progress.bosses_by_act
-        return (b[0] > 0, b[1] > 0, self.outcome.cleared_act3_first_boss, self.victory)
 
 
 @dataclass(slots=True)
@@ -121,35 +112,12 @@ def _build_native_milestones(floors: Sequence[Any], bosses: Sequence[Any]) -> Na
     )
 
 
-def _decode_critic_credit_step(
-    credit_meta: Any,
-    *,
-    ascension: int,
-    decisions_so_far: int,
-) -> CriticCreditStep:
-    in_combat, battle_before, act_before, floors_before, bosses_before, _hp_fraction_before = credit_meta
-    prog_before = _build_native_milestones(floors_before, bosses_before)
-    score_before = native_progress_score(prog_before, ascension)
-    floor_fracs = act_floor_fractions(prog_before)
-    base_act = min(max(int(act_before), 0), 2)
-    act_idx = 3 if ascension >= 10 and int(bosses_before[2]) >= 1 else base_act
-    return CriticCreditStep(
-        score_before,
-        bool(in_combat),
-        int(battle_before),
-        act=act_idx,
-        act_floor_fraction=floor_fracs[base_act],
-        decisions_so_far=decisions_so_far,
-    )
-
-
 def _materialize_raw_steps(
     raw_steps: Sequence[Any],
     *,
     engine: NativeRollout,
     key_prefix: str,
     character: str,
-    ascension: int,
     privileged: bool,
     scene_depth: int,
 ) -> _MaterializedSteps:
@@ -198,13 +166,8 @@ def _materialize_raw_steps(
         if critic_inputs_list is not None:
             critic_inputs_list.append(before_frame.critic(before_rev))
         if critic_credit_list is not None:
-            critic_credit_list.append(
-                _decode_critic_credit_step(
-                    credit_meta,
-                    ascension=ascension,
-                    decisions_so_far=len(critic_credit_list),
-                ),
-            )
+            in_combat, battle = credit_meta
+            critic_credit_list.append(CriticCreditStep(bool(in_combat), int(battle)))
     return _MaterializedSteps(
         steps=steps,
         boundaries=boundaries,
@@ -261,17 +224,6 @@ def materialize_completed_slot(
     if failure is not None:
         if failure == "budget":
             row["stop"] = "budget"
-            if summary_only:
-                # Reaching decisionBudget during evaluation is a policy failure (defeat), not an engine crash.
-                progress = (
-                    _build_native_milestones(completed.floors, completed.bosses)
-                    if completed.floors is not None and completed.bosses is not None
-                    else None
-                )
-                return _Attempt(
-                    row,
-                    summary=EvaluationRun(run_id, ArchiveOutcome("defeat", "budget"), progress, ascension),
-                )
         return _Attempt(row)
 
     substantive = int(completed.substantive)
@@ -309,7 +261,6 @@ def materialize_completed_slot(
         engine=engine,
         key_prefix=key_prefix,
         character=character,
-        ascension=ascension,
         privileged=privileged,
         scene_depth=scene_depth,
     )

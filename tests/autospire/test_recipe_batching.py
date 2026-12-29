@@ -14,9 +14,6 @@ from autospire.representation.planning import PlanningCounts, RecipeDecisionWork
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory
-from autospire.training.critic_credit import milestone_value_weights
-
-_DEFAULT_WEIGHTS = milestone_value_weights()
 
 
 def _predict_bytes(model: OnlineStageModel, features: Sequence[float]) -> int:
@@ -363,7 +360,7 @@ def test_candidate_scoring_changes_joint_peak_and_cuts() -> None:
         private = CriticInputs(frame.revision, None, None, None, None, None)
         episode = _Episode(
             0, (step,) * 2, (True,) * 2, (0.,) * 2, 1., True,
-            CriticEpisodeData((private,) * 2, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            CriticEpisodeData((private,) * 2, (), 0.0, 0.0),
         )
         return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
 
@@ -412,7 +409,7 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
             index, (step,) * length, (True,) * length, (0.0,) * length, 1.0, True,
-            _CriticEpisode((private,) * length, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            _CriticEpisode((private,) * length, (), 0.0, 0.0),
         ))
 
     def plan(m: RecipeTrainingMemory, budget: int):
@@ -443,7 +440,7 @@ def test_forced_value_steps_keep_exact_joint_budget_cuts() -> None:
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
         0, (step,) * 5, (False,) * 5, (0.,) * 5, 0., False,
-        CriticEpisodeData((private,) * 5, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
+        CriticEpisodeData((private,) * 5, (), 0.0, 0.0),
     )
 
     scene, pairs, _ = memory.actor_prior()
@@ -487,7 +484,7 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
     )
     episodes = (
         _Episode(0, steps, (True, False, True, True), (0.,) * 4, 1., True,
-                 _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0)),
+                 _CriticEpisode(private, (), 0.0, 0.0)),
         _Episode(1, steps, (False, False, True, False), (0.,) * 4, 1., True),
     )
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
@@ -523,7 +520,7 @@ def test_plan_recipe_update_splits_single_huge_group_only_for_prefetch_overlap()
         private = (priv,) * count
         ep = _Episode(
             0, steps, (True,) * count, (0.,) * count, 1., True,
-            _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            _CriticEpisode(private, (), 0.0, 0.0),
         )
         return _plan_recipe_update(model, (ep,), memory=memory, budget_bytes=budget, optimizer_peak_bytes=0)
 

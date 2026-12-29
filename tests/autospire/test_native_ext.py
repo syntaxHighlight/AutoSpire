@@ -21,6 +21,7 @@ def test_native_extension_rust_numpy_kernels() -> None:
     ext = load_native_extension()
     packed = ext.pack_dynamic_scene([])
     assert packed is not None
+    assert len(packed) == 7
     assert packed[0] == [0]
 
 
@@ -87,7 +88,6 @@ def test_make_test_frame_smoke() -> None:
         return (
             enc.folds == ()
             and enc.owner_tags == ()
-            and enc.cold_groups == ()
             and enc._compiled_edges is not None
         )
 

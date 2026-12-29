@@ -16,7 +16,7 @@ from kernels.torch_device import ColumnTransfer, host_slab
 
 type IndexColumn = tuple[int, ...] | NDArray[np.int64] | NDArray[np.int32]
 type Segment = tuple[IndexColumn, int, int]
-type SceneSpan = tuple[int, int, int, NDArray[np.int32] | Sequence[int] | None, int, int]
+type SceneSpan = tuple[int, int, int, NDArray[np.int32] | Sequence[int] | None]
 type Integer = NDArray[np.integer] | Sequence[int] | None
 type Float = NDArray[np.float32] | None
 
@@ -94,10 +94,10 @@ def relocate(parts: Sequence[Segment], *, readonly: bool = True) -> NDArray[np.i
 
 
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:
-    """Gather summary, causal slots, visible entities, and cold-pile slots in expert order."""
+    """Gather summary, causal slots, and visible entities in expert order."""
     ext = load_native_extension()
     span_args = []
-    for readout, start, stop, rows, cold_start, cold_count in spans:
+    for readout, start, stop, rows in spans:
         if rows is None:
             arr = None
         else:
@@ -106,7 +106,7 @@ def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray
                 if isinstance(rows, np.ndarray) and rows.dtype == np.int32 and rows.flags.c_contiguous
                 else np.ascontiguousarray(rows, dtype=np.int32)
             )
-        span_args.append((readout, start, stop, arr, cold_start, cold_count))
+        span_args.append((readout, start, stop, arr))
     try:
         return ext.scene_gather(span_args, slots, length)
     except ValueError as exc:

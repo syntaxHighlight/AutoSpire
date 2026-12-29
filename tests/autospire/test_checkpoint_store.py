@@ -204,10 +204,9 @@ def test_store_sync_same_round_preserves_existing_tensors(tmp_path: Path, monkey
     initial_round_2 = _save(local, 2)
     assert store.sync(initial_round_2)
 
-    curriculum: JSONObject = {"progress": {"Ironclad": {"ascension": 1, "consecutivePasses": 0}}}
     updated = update_checkpoint_progress(
         local / "checkpoints", 2, online_policy_id="sess:2", optimizer_updates=2,
-        curriculum_state=curriculum, evaluated_round=2,
+        evaluated_round=2, curriculum_state={"progress": {"Ironclad": {"ascension": 9}}},
     )
 
     def reject_tensor_copy(source: Path, destination: Path) -> None:
@@ -221,7 +220,7 @@ def test_store_sync_same_round_preserves_existing_tensors(tmp_path: Path, monkey
     restored = restore_checkpoint(durable, tmp_path / "recovered")
     assert restored == replace(updated, directory=restored.directory)
     assert restored.evaluated_round == 2
-    assert restored.curriculum_state == curriculum
+    assert restored.curriculum_state == {"progress": {"Ironclad": {"ascension": 9}}}
 
 
 def test_store_failed_progress_update_keeps_only_copy_recoverable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +235,7 @@ def test_store_failed_progress_update_keeps_only_copy_recoverable(tmp_path: Path
     )
     assert store.sync(original)
     updated = update_checkpoint_progress(
-        local / "checkpoints", 1, online_policy_id="sess:1", optimizer_updates=1, curriculum_state=None, evaluated_round=1,
+        local / "checkpoints", 1, online_policy_id="sess:1", optimizer_updates=1, evaluated_round=1,
     )
 
     def fail_replace(source: Path, destination: Path) -> None:
@@ -298,7 +297,7 @@ def test_store_rejects_overlapping_store_and_experiment_directories(tmp_path: Pa
         restore_checkpoint(local, local)
 
 
-def test_resume_cli_recovers_safetensors_and_curriculum(
+def test_resume_cli_recovers_safetensors_and_evaluated_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import torch
@@ -306,7 +305,6 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
     monkeypatch.chdir(tmp_path)
     local, durable, recovered = (tmp_path / name for name in ("local", "store", "recovered"))
     store = CheckpointStore(durable, local, _TRAINING)
-    curriculum: JSONObject = {"progress": {"Ironclad": 1}}
 
     for completed_rounds in (1, 2):
         saved = save_checkpoint(
@@ -319,7 +317,7 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
                 "step": torch.tensor(completed_rounds, dtype=torch.int64),
                 "adamw.weight.exp_avg": torch.tensor([0.5]),
             },
-            optimizer_updates=completed_rounds, curriculum_state=curriculum,
+            optimizer_updates=completed_rounds, evaluated_round=completed_rounds,
             online_policy_id=f"sess:{completed_rounds}",
         )
         assert store.sync(saved)
@@ -349,7 +347,7 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
     assert restored.metadata.completed_rounds == restored.metadata.optimizer_updates == 1
     assert restored.optimizer_state["step"].item() == 1
     assert restored.optimizer_state["adamw.weight.exp_avg"].tolist() == [0.5]
-    assert restored.metadata.curriculum_state == curriculum
+    assert restored.metadata.evaluated_round == 1
 
     assert json.loads((recovered / "training.json").read_bytes()) == _TRAINING
     assert json.loads((recovered / "model.json").read_bytes()) == {"width": 16}
@@ -517,7 +515,7 @@ def test_checkpoint_publisher_serializes_concurrent_prune(tmp_path: Path, monkey
     meta = CheckpointMetadata(
         directory=tmp_path, completed_rounds=1, optimizer_updates=1,
         online_policy_id="policy:1", model_configuration={}, vocabulary={},
-        optimizer_configuration={}, curriculum_state=None, evaluated_round=0,
+        optimizer_configuration={}, evaluated_round=0,
     )
     with ThreadPoolExecutor(max_workers=2) as pool:
         f1 = pool.submit(pub._prune_locked, meta, keep_rounds=frozenset())
@@ -622,7 +620,6 @@ def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coales
     from collections import deque
 
     from autospire.training._support import PolicyVersion
-    from autospire.training.curriculum import CurriculumState
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
     published: list[tuple[int, str]] = []
@@ -644,7 +641,6 @@ def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coales
     def _state(completed: int) -> TrainingState:
         return TrainingState(
             version=PolicyVersion(policy_id=f"p:{completed}", completed_rounds=completed, optimizer_updates=completed),
-            curriculum=object.__new__(CurriculumState),
             ready=None,
             evaluated_round=0,
         )
@@ -653,6 +649,7 @@ def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coales
         await pub.publish_if_due(_state(64), final=False)
         await pub.publish_if_due(_state(512), final=False)
         await pub.publish_if_due(_state(100), final=False)
+        await pub.publish_if_due(_state(101), final=False, promoted=True)
 
         # Verify _enqueue_mirror does not coalesce milestone entries.
         done_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(0))
@@ -666,7 +663,7 @@ def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coales
         m1 = CheckpointMetadata(
             directory=tmp_path / "r1", completed_rounds=64, optimizer_updates=64,
             online_policy_id="p:64", model_configuration={}, vocabulary={},
-            optimizer_configuration={}, curriculum_state=None, evaluated_round=0,
+            optimizer_configuration={}, evaluated_round=0,
         )
         m2 = replace(m1, completed_rounds=128)
         m3 = replace(m1, completed_rounds=512)
@@ -683,7 +680,7 @@ def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coales
         ]
 
     asyncio.run(_run())
-    assert published == [(64, "periodic"), (512, "milestone")]
+    assert published == [(64, "periodic"), (512, "milestone"), (101, "curriculum")]
 
 
 class _InMemoryS3:
@@ -739,6 +736,59 @@ class _InMemoryS3:
             del self.files[key]
 
 
+def test_publisher_mirrors_same_round_curriculum_change_without_another_tensor_upload(tmp_path: Path) -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+
+    from autospire.config import TrainingConfig
+    from autospire.training._support import PolicyVersion
+    from autospire.training.curriculum import CurriculumState
+    from autospire.training.curriculum_metrics import CriticMoments, CurriculumObservation
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training.publication import CheckpointPublisher, TrainingState
+    from tests.autospire._support_fields import base_training_fields
+
+    config = TrainingConfig.from_json(base_training_fields(curriculum={"initialAscension": 8, "consecutivePasses": 1}))
+    before = CurriculumState.initial(config)
+    before = before.observe([CurriculumObservation(before.evaluation_targets()[0], 2, 4, CriticMoments(4, 2, 0, 0.04))])
+    after, decisions = before.advance([{
+        "character": "Ironclad", "target_ascension": 8, "greedy": True, "wins": 2,
+        "verified_terminal_runs": 2, "attempts": 2,
+    }])
+    assert decisions[0]["promoted"] is True
+    model = torch.nn.Linear(1, 1)
+    opt_cfg = config.optimizer_configuration()
+    remote = _InMemoryS3()
+    prefix = "experiments/exp/checkpoints/round-2"
+    store = checkpoint_store.S3CheckpointStore(remote, "exp", config.fields)  # ty: ignore[invalid-argument-type]
+
+    async def exercise() -> None:
+        with ThreadPoolExecutor(max_workers=1) as learner:
+            publisher = CheckpointPublisher(
+                directory=tmp_path / "checkpoints", mirror=store, learner=learner, emit=lambda _: None,
+                model=model, optimizer=make_optimizer(model, opt_cfg), model_configuration={"width": 1},
+                vocabulary=_VOCAB, optimizer_configuration=opt_cfg, configuration=config, local=None, confirmed=None,
+            )
+            state = TrainingState(PolicyVersion(2, 0, "policy:2"), None, 2, curriculum=before)
+            try:
+                await publisher.publish(state, "periodic")
+                await publisher.flush()
+                assert json.loads(remote.files[f"{prefix}/checkpoint.json"])["curriculum_state"] == before.to_json()
+                remote.fail_upload_keys.update({f"{prefix}/model.pt", f"{prefix}/optimizer.pt"})
+                await publisher.publish_if_due(replace(state, curriculum=after), final=False, promoted=True)
+                await publisher.flush()
+                assert publisher.confirmed is publisher.local
+                restored = json.loads(remote.files[f"{prefix}/checkpoint.json"])["curriculum_state"]
+                assert CurriculumState.from_json(config, restored) == after
+                assert checkpoint.read_checkpoint_metadata(publisher.directory, 2).curriculum_state == after.to_json()
+            finally:
+                await publisher.close()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.usefixtures("stub_tensor_io")
 def test_changing_archive_interval_respects_persisted_archive_identity_only(tmp_path: Path) -> None:
     fake = _InMemoryS3()
@@ -778,7 +828,6 @@ def test_archive_upload_failure_keeps_local_copy_protected_and_reports_on_final(
     from autospire.config import ModelConfig, TrainingConfig
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training._support import PolicyVersion
-    from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import make_optimizer
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
@@ -808,7 +857,6 @@ def test_archive_upload_failure_keeps_local_copy_protected_and_reports_on_final(
     def make_state(completed: int) -> TrainingState:
         return TrainingState(
             version=PolicyVersion(completed_rounds=completed, optimizer_updates=1, policy_id=f"p:{completed}"),
-            curriculum=CurriculumState.initial(training_cfg),
             ready=None,
             evaluated_round=0,
         )
@@ -832,8 +880,8 @@ def test_archive_upload_failure_keeps_local_copy_protected_and_reports_on_final(
                 checkpoint_archive_every_rounds=512,
             )
             try:
-                # Publish round 512 (even under reason="curriculum", archived=True must be persisted independently).
-                await pub.publish_if_due(make_state(512), final=False, promoted=True)
+                # Persist the archive flag before the remote upload.
+                await pub.publish_if_due(make_state(512), final=False)
                 await pub.flush()
                 assert (tmp_path / "checkpoints/round-512/checkpoint.json").is_file()
                 assert json.loads((tmp_path / "checkpoints/round-512/checkpoint.json").read_bytes())["archived"] is True
@@ -879,7 +927,6 @@ def test_real_s3_backend_archive_upload_failure_and_unexpected_mirror_error_pres
     from autospire.storage import S3Backend, parse_storage
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training._support import PolicyVersion
-    from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import make_optimizer
     from autospire.training.publication import CheckpointPublisher, TrainingState
     from tests.autospire.test_storage import FakeS3Client
@@ -925,7 +972,6 @@ def test_real_s3_backend_archive_upload_failure_and_unexpected_mirror_error_pres
     def make_state(completed: int) -> TrainingState:
         return TrainingState(
             version=PolicyVersion(completed_rounds=completed, optimizer_updates=1, policy_id=f"p:{completed}"),
-            curriculum=CurriculumState.initial(training_cfg),
             ready=None,
             evaluated_round=0,
         )

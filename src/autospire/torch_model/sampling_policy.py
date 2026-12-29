@@ -73,11 +73,42 @@ __all__ = [
     "PreparedRootBatch",
     "RecipePolicyDecision",
     "SamplingPolicy",
+    "active_parameter_numel",
     "draw_key",
     "uniform_from_key",
 ]
 
 _TRAINING_ONLY_PREFIXES = ("critic.",)
+
+
+def _gather_training_scene(
+    summary: torch.Tensor, entities: torch.Tensor, gather: torch.Tensor, scene_count: int,
+) -> torch.Tensor:
+    """Give each zero in the packed gather its own summary row for backward."""
+    # Expand the FP32 master before casting. Each scene writes one BF16 gradient,
+    # then expand's backward sums them in FP32 without a contended BF16 atomic.
+    summaries = summary.expand(scene_count, -1).to(entities.dtype)
+    is_summary = gather == 0
+    summary_rows = len(entities) + is_summary.cumsum(0, dtype=gather.dtype) - 1
+    rows = torch.where(is_summary, summary_rows, gather - 1)
+    return select_rows(torch.cat((entities, summaries), dim=0), rows)
+
+
+def active_parameter_numel(name: str, param: torch.Tensor) -> int:
+    """Count one selected row or expert per routed parameter for a single decision."""
+    if (
+        ".character_experts." in name
+        or ".scene_experts." in name
+        or name in (
+            "action_head.scene_embed.weight",
+            "action_head.scorer_out_w",
+            "action_head.scorer_out_b",
+            "action_head.group_scorer_out_w",
+            "action_head.group_scorer_out_b",
+        )
+    ):
+        return param.numel() // param.shape[0]
+    return param.numel()
 
 
 def _is_training_only_weight_key(name: str) -> bool:
@@ -178,7 +209,7 @@ class SamplingPolicy(nn.Module):
         self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
-        self.scene_encoder = SceneEncoder(width, heads=heads)
+        self.scene_encoder = SceneEncoder(width)
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
         self.scalar_weight = nn.Parameter(torch.randn((len(roles), width)) * width**-0.5)
@@ -210,6 +241,7 @@ class SamplingPolicy(nn.Module):
         if scene_experts is not None:
             if not set(scene_experts.layers) <= set(actor_symbols):
                 raise RecipeError("sceneExperts.layers must be a subset of actor scene layers")
+            scene_experts.validate_shared_width(character_experts)
             self._scene_names = scene_experts.scenes
             self._scene_order = {name: i for i, name in enumerate(self._scene_names)}
             self._scene_name_set = frozenset(self._scene_names)
@@ -227,6 +259,7 @@ class SamplingPolicy(nn.Module):
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
             characters=self._character_names,
             scene_expert_layers=tuple(sorted(self._scene_expert_block_indices)),
+            scene_shared_hidden=scene_experts.shared_width if scene_experts is not None else None,
             scene_expert_hidden=scene_experts.expert_width if scene_experts is not None else None,
             scenes=self._scene_names,
         )
@@ -281,28 +314,7 @@ class SamplingPolicy(nn.Module):
         return name
 
     def active_parameter_count(self) -> int:
-        total = 0
-        seen: set[int] = set()
-        for name, param in self.named_parameters():
-            pid = id(param)
-            if pid in seen:
-                continue
-            seen.add(pid)
-            if name.startswith("critic.readout_between."):
-                continue
-            if (
-                ".character_experts." in name
-                or ".scene_experts." in name
-                or name in (
-                    "action_head.scene_embed.weight",
-                    "action_head.scorer_out_w",
-                    "action_head.scorer_out_b",
-                )
-            ):
-                total += param.numel() // max(1, int(param.shape[0]))
-            else:
-                total += param.numel()
-        return total
+        return sum(active_parameter_numel(name, param) for name, param in self.named_parameters())
 
     def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
         return (ComputeBinding(self._summary_buf, self.scene_summary, cuda_only=True),)
@@ -456,7 +468,7 @@ class SamplingPolicy(nn.Module):
             scene.indices, plan.gather,
             None if fused else sampling.gather, None if fused else sampling.last,
             actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
-            actions.action_scene_kinds,
+            actions.action_scene_kinds, actions.action_groups, actions.group_starts,
         )
         floats = (scene.weights, sampling.uniforms)
         slab = pack_slab(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
@@ -508,32 +520,30 @@ class SamplingPolicy(nn.Module):
         else:
             scene, plan, uploaded = root.scene, root.plan, root.uploaded
             assert entities is not None
-        encoded_entities, cold_tokens, key_starts = self.scene_encoder.encode_scene_prepared(scene, entities, uploaded)
+        encoded_entities, key_starts = self.scene_encoder.encode_prepared(scene, entities, uploaded)
         attention = None if root is None else root.attention
         scene_slices = (
             _rle_scene_slices(plan.output_spans, [self.resolve_scene(item.scene_kind) for item in prepared])
             if self.has_scene_experts else ()
         )
         pack = self._gather_scene(
-            plan, encoded_entities, cold_tokens, uploaded, attention, pad=True, scene_slices=scene_slices,
+            plan, encoded_entities, uploaded, attention, pad=True, scene_slices=scene_slices,
         )
         return pack, encoded_entities, key_starts
 
     def _gather_scene(
-        self, plan: PackedScenePlan, entities: torch.Tensor, cold_tokens: torch.Tensor,
+        self, plan: PackedScenePlan, entities: torch.Tensor,
         uploaded: DeviceColumns | None, attention: PackedSceneAttention | None, *, pad: bool,
         scene_slices: tuple[tuple[str, int, int], ...] = (),
     ) -> _ScenePack:
         gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
         target_dtype = self.entities.compute_dtype if entities.is_cuda else torch.float32
-        summary = self._summary_token(target_dtype)
         ent = entities if entities.dtype == target_dtype else entities.to(target_dtype)
-        if cold_tokens.shape[0]:
-            cold = cold_tokens if cold_tokens.dtype == target_dtype else cold_tokens.to(target_dtype)
-            pool = torch.cat((summary, ent, cold), dim=0)
+        if ent.is_cuda and torch.is_grad_enabled() and target_dtype == torch.bfloat16:
+            tokens = _gather_training_scene(self.scene_summary, ent, gather, len(plan.starts) - 1)
         else:
-            pool = torch.cat((summary, ent), dim=0)
-        tokens = select_rows(pool, gather)
+            summary = self._summary_token(target_dtype)
+            tokens = select_rows(torch.cat((summary, ent), dim=0), gather)
         # Only the Actor needs static capacity. Exact training lengths also let
         # attention write out and dqkv without first zeroing the entire buffer.
         if pad:
@@ -596,10 +606,9 @@ class SamplingPolicy(nn.Module):
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
         *, prepared: RootSampling | None = None, greedy: bool = False,
-        inv_temps: Sequence[float] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Vectorized batch-width-invariant root sampling without host synchronization."""
         return sample_roots_arrays(
             states, keys, device=self.device, prepared=prepared, greedy=greedy,
-            uniform_fn=uniform_from_key, inv_temps=inv_temps,
+            uniform_fn=uniform_from_key,
         )

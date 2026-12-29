@@ -240,8 +240,6 @@ def plan_scene_gather(
     """
     readout_offset = 1
     entity_offset = readout_offset + len(layouts) * slot_count
-    cold_offset = entity_offset + key_starts[-1]
-    cold_starts = tuple(accumulate((layout.cold_slot_count for layout in layouts), initial=0))
     spans: list[native_batch.SceneSpan] = []
     starts = [0]
     output_spans: list[tuple[int, int]] = [(0, 0)] * len(layouts)
@@ -286,10 +284,8 @@ def plan_scene_gather(
             readout = readout_offset + i * slot_count
             start = entity_offset + key_starts[i]
             stop = entity_offset + key_starts[i + 1]
-            c_start = cold_offset + cold_starts[i]
-            c_count = layout.cold_slot_count
-            spans.append((readout, start, stop, layout.output_rows, c_start, c_count))
-            scene_len = 1 + slot_count + (stop - start if layout.output_rows is None else len(layout.output_rows)) + c_count
+            spans.append((readout, start, stop, layout.output_rows))
+            scene_len = 1 + slot_count + (stop - start if layout.output_rows is None else len(layout.output_rows))
             scene_start = starts[-1]
             scene_stop = scene_start + scene_len
             starts.append(scene_stop)
@@ -313,6 +309,8 @@ class PackedActionBatch:
     root_owners: NDArray[np.int32]
     output_starts: NDArray[np.int32]
     routes: ActionRoutes
+    action_groups: NDArray[np.int32]
+    group_starts: tuple[int, ...]
     action_scene_kinds: NDArray[np.int32] | None = None
 
 
@@ -327,8 +325,21 @@ def pack_decision_actions(
     """Flatten root action routes across a batch into global buffer indices."""
     counts = tuple(len(item.actions.operations) for item in items)
     root_starts = tuple(accumulate(counts, initial=0))
-    routes = _pack_routes([item.actions for item in items], root_starts, key_spans, output_spans, entity_offset)
     root_owners = np.repeat(np.arange(len(items), dtype=np.int32), counts)
+    # Every prepared decision has legal actions and dense local groups. Prefix
+    # counts relocate the IDs without sorting even non-adjacent group members.
+    group_starts = np.zeros(len(items) + 1, dtype=np.int32)
+    if items:
+        action_groups = np.concatenate([item.actions.group_ids for item in items], dtype=np.int32)
+        group_counts = np.maximum.reduceat(action_groups, root_starts[:-1]) + 1
+        np.cumsum(group_counts, out=group_starts[1:])
+        action_groups += group_starts[root_owners]
+    else:
+        action_groups = np.empty(0, dtype=np.int32)
+    action_groups.setflags(write=False)
+    routes = _pack_routes(
+        [item.actions for item in items], root_starts, key_spans, output_spans, entity_offset, action_groups,
+    )
     output_starts = np.asarray([span[0] for span in output_spans], dtype=np.int32)
     root_owners.setflags(write=False)
     output_starts.setflags(write=False)
@@ -340,12 +351,15 @@ def pack_decision_actions(
         action_scene_kinds = np.repeat(np.asarray(scene_kinds, dtype=np.int32), counts)
         action_scene_kinds.setflags(write=False)
 
-    return PackedActionBatch(root_starts, root_owners, output_starts, routes, action_scene_kinds)
+    return PackedActionBatch(
+        root_starts, root_owners, output_starts, routes, action_groups, tuple(group_starts.tolist()), action_scene_kinds,
+    )
 
 
 def _pack_routes(
     items: Sequence[ActionRoutes], root_starts: Sequence[int], key_spans: Sequence[tuple[int, int]],
     output_spans: Sequence[tuple[int, int]], entity_offset: int,
+    action_groups: NDArray[np.int32],
 ) -> ActionRoutes:
     operations: list[native_batch.Segment] = [(item.operations, 0, -1) for item in items]
     owners: list[native_batch.Segment] = []
@@ -382,7 +396,7 @@ def _pack_routes(
         ))
         start = stop
     row, preview, scalar, position = routes
-    return ActionRoutes(buffer[:roots], row, scalar, position, preview, packed=buffer)
+    return ActionRoutes(buffer[:roots], action_groups, row, scalar, position, preview, packed=buffer)
 
 
 class CriticTokenKind(IntEnum):

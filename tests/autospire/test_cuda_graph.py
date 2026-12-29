@@ -30,20 +30,21 @@ def _make_decision(entities: list[int], action_count: int = 2, *, table_size: in
     return native_decision("decision", [[e] for e in entities], actions=tuple(actions))
 
 
-def test_summary_graph_transfers_only_ordinals_and_releases_slab() -> None:
-    from types import SimpleNamespace
+def test_summary_graph_transfers_only_ordinals_and_releases_slab(cpu_actor_host: None) -> None:
     from unittest.mock import Mock
 
-    from autospire.torch_model.actor_graph import ActorGraphs
-    from autospire.torch_model.static_buckets import default_actor_bucket
+    from autospire.torch_model.actor_graph import ActorGraphs, _Captured
 
-    cache = {}
-    graphs = ActorGraphs(SimpleNamespace(scene=SimpleNamespace(_cuda_graphs=cache), _actor_order=[]))
-    bucket = default_actor_bucket(4)
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model)
+    item = model.prepare_decision(_make_decision([1, 2], 3), character="IRONCLAD")
+    plan = graphs.prepare(model.prepare_root_batch([item] * 3, [0, 1, 2], resident=True))
+    assert plan is not None and plan.batch == 4
+    host = plan.host
+    host.results.fill_(99)
     draws = torch.tensor([[2.0, 0.0, 1.0, 0.0], [-0.7, 0.0, -1.2, 0.0]])
-    cache[graphs._graph_key(bucket)] = SimpleNamespace(inputs=Mock(), graph=Mock(), outputs=(draws, None))
-    host = SimpleNamespace(inputs=Mock(), results=torch.full_like(draws, 99), done=Mock(), busy=True)
-    plan = SimpleNamespace(spec=bucket, batch=bucket.batch, host=host)
+    entry = _Captured(Mock(), torch.empty_like(host.inputs), (draws, torch.empty(0)))
+    model.scene._cuda_graphs.put(graphs._graph_key(plan.spec), entry)
     flight = graphs.launch_native(plan, 3, read_logps=False)
     assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], None)
     assert host.results[1].tolist() == [99] * 4 and not host.busy
@@ -55,13 +56,28 @@ def test_summary_graph_transfers_only_ordinals_and_releases_slab() -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_static_sampler_marks_invalid_draws_before_ordinal_only_readback() -> None:
-    from kernels._triton_actor import static_log_softmax_sample
+    from kernels._triton_actor import static_sample_roots
 
-    scores = torch.tensor([float("inf"), 1.0] * 2 + [1.0, 2.0], device="cuda")
+    scores = torch.tensor([float("inf"), -1.0] * 2 + [-18.0, -1.523e-8], device="cuda")
     draws = torch.tensor([-1.0, 0.5, -1.0], device="cuda")
     starts = torch.tensor([0, 2, 4, 6], dtype=torch.int32, device="cuda")
-    ordinals, _ = static_log_softmax_sample(scores, draws, starts)
+    ordinals, selected = static_sample_roots(scores, draws, starts)
     assert ordinals.tolist() == [-1, -1, 1]
+    assert torch.equal(selected[2], scores[-1])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_static_sampler_uses_strict_joint_cdf_and_first_greedy_max_across_tiles() -> None:
+    from kernels._triton_actor import static_sample_roots
+
+    probabilities = torch.tensor([0.3, 0.4, 0.3, 0.5, 0.5, 1.0], device="cuda")
+    wide = torch.full((256,), 1 / 256, device="cuda")
+    logp = torch.cat((probabilities, wide, wide, wide)).log()
+    starts = torch.tensor([0, 3, 5, 6, 262, 518, 774], dtype=torch.int32, device="cuda")
+    draws = torch.tensor([-1.0, 0.5, 0.0, 0.5, -1e-9, -1.0], device="cuda")
+    ordinals, selected = static_sample_roots(logp, draws, starts)
+    assert ordinals.tolist() == [1, 1, 0, 128, 255, 0]
+    assert torch.equal(selected, logp[starts[:-1] + ordinals])
 
 
 @pytest.mark.parametrize("order", [(1,), (3, 0), (2, 1, 3), (2, 3, 0, 1)])
@@ -76,9 +92,12 @@ def test_pack_static_grouped_slices_padding_and_permutation(order: tuple[int, ..
 
 
 def test_cuda_graph_key_and_lru_cache() -> None:
-    k1 = (128, 6, (0, 1), False, 0)
-    k2 = (256, 12, (0, 1), False, 0)
-    k3 = (128, 16, (0, 1), False, 0)
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS
+
+    graphs = ActorGraphs(_whole_policy("cpu"))
+    # Same batch width, different backbone capacities must never share a capture.
+    k1, k2, k3 = (graphs._graph_key(bucket) for bucket in ACTOR_GRAPH_BUCKETS if bucket.batch == 64)
 
     cache = _CudaGraphCache(max_entries=2)
     assert cache.get(k1) is None
@@ -303,8 +322,8 @@ def _check_mixed_graph_replay() -> None:
     for param in policy.parameters():
         param.mul_(0.8).add_(0.02)
     policy.enable_frozen_cache()
-    # Constant +0.02 DC shift across all matrices amplifies BF16 root_pairs vs FP32 eager rounding;
-    # verify both eager parity and exact bit-for-bit equality against a freshly captured graph.
+    # A uniform shift can amplify rounding differences between the two attention paths.
+    # Also check the refreshed graph against a fresh capture bit for bit.
     after = run_pair(chars, atol=0.01)
     assert not torch.allclose(before, after)
     stats = policy.scene.cuda_graph_stats()
@@ -328,8 +347,11 @@ def test_frozen_expert_selection_preserves_active_order(order: tuple[int, ...]) 
 
 
 def test_permanent_seal() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from autospire.torch_model.static_buckets import default_actor_bucket
+
     cache = _CudaGraphCache(max_entries=1)
-    a = (32, 16, (0,), False, 0)
+    a = ActorGraphs(_whole_policy("cpu"))._graph_key(default_actor_bucket(4))
     cache.put(a, "ready")
     cache.seal()
     assert cache.replay_only
@@ -390,7 +412,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     assert second is not None and second.host is not first.host
     torch.testing.assert_close(first.host.inputs, saved)
     columns = saved.split([size for size, _ in first.layout])
-    np.testing.assert_array_equal(columns[-3].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
+    np.testing.assert_array_equal(columns[first.backbone_end + 3].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
     # Canonical character order places IRONCLAD (item 1, len 4) before SILENT (items 0 & 2, lens 3 & 5).
     assert root.plan.output_spans == ((4, 7), (0, 4), (7, 12))
     graphs.release(first)
@@ -517,23 +539,10 @@ def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
         assert not a.host.busy and not b.host.busy
 
 
-def test_actor_graphs_prepare_skips_busy_host_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.torch_model import actor_graph as ag
+def test_actor_graphs_prepare_skips_busy_host_slot(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model.actor_graph import ActorGraphs
 
-    def cpu_host(layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> ag._Host:
-        inputs = torch.empty(sum(n for n, _ in layout), dtype=torch.int32)
-        results = torch.empty((2, batch), dtype=torch.float32)
-        raw = inputs.numpy()
-        views, offset = [], 0
-        for length, dtype in layout:
-            part = raw[offset:offset + length]
-            views.append(part.view(np.float32) if dtype == torch.float32 else part)
-            offset += length
-        return ag._Host(inputs, results, None, tuple(views))  # type: ignore[arg-type]
-
     monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
-    monkeypatch.setattr(ag._Host, "allocate", staticmethod(cpu_host))
     model = _whole_policy("cpu")
     graphs = ActorGraphs(model, host_slots=2)
     item = model.prepare_decision(_make_decision([1, 2]), character="IRONCLAD")
@@ -586,7 +595,10 @@ def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
         assert model.scene.cuda_graph_stats()["captures"] == 1
 
 
-def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("split", [False, True])
+def test_static_backbone_action_layout_and_hierarchical_action_head_static_parity(
+    cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch, split: bool,
+) -> None:
     from autospire.config import SceneExpertsConfig
     from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
     from autospire.torch_model import actor_graph as ag
@@ -596,20 +608,7 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
 
     assert default_action_bucket(8).operand_cap == 8 * 64
 
-    def cpu_host(layout, batch):
-        words = sum(n for n, _ in layout)
-        inputs = torch.empty(words, dtype=torch.int32, device="cpu")
-        results = torch.empty((2, batch), dtype=torch.float32, device="cpu")
-        raw = inputs.numpy()
-        views, offset = [], 0
-        for length, dtype in layout:
-            part = raw[offset:offset + length]
-            views.append(part.view(np.float32) if dtype == torch.float32 else part)
-            offset += length
-        return ag._Host(inputs, results, None, tuple(views))  # type: ignore[arg-type]
-
     monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
-    monkeypatch.setattr(ag._Host, "allocate", staticmethod(cpu_host))
 
     torch.manual_seed(202)
     chars = ("Ironclad", "Silent")
@@ -617,8 +616,12 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
         32, 32,
         operations=OPERATIONS, roles=ROLES,
         compute_dtype=torch.bfloat16, heads=2, schedule="AB",
-        character_experts=CharacterExpertsConfig(layers="AB", shared_width=16, expert_width=16, characters=chars),
-        scene_experts=SceneExpertsConfig(layers="AB", expert_width=16, scenes=SCENE_KINDS),
+        character_experts=CharacterExpertsConfig(
+            layers="A" if split else "AB", shared_width=64 if split else 16, expert_width=32 if split else 16, characters=chars,
+        ),
+        scene_experts=SceneExpertsConfig(
+            layers="B" if split else "AB", shared_width=80 if split else None, expert_width=16, scenes=SCENE_KINDS,
+        ),
     )
     model.enable_frozen_cache()
 
@@ -629,7 +632,7 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
         (256, torch.int32), (4, torch.int32),
     )
     a_layout = static_actions_layout(4)
-    assert len(a_layout) == 6 and a_layout[4] == (4 * 16, torch.int32) and a_layout[5] == (4 * 16, torch.float32)
+    assert a_layout[4:] == ((4 * 16, torch.int32), (4 * 16, torch.int32), (5, torch.int32))
 
     from autospire.recipes import RecipeOperand
 
@@ -667,13 +670,18 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
     root = model.prepare_root_batch(items, [11, 22], resident=True)
     static_root = graphs.prepare(root)
     assert static_root is not None
+    # The two expert tables follow the same token order even when used in different layers.
+    cu_seq, char_groups, char_ids, scene_groups, scene_ids = static_root.host.views[7:static_root.backbone_end]
+    assert cu_seq[:3].tolist() == [0, 3, 7]
+    assert char_ids[char_groups[:7]].tolist() == [0] * 3 + [1] * 4
+    assert scene_ids[scene_groups[:7]].tolist() == [0] * 3 + [2] * 4
     # Verify per-action scene_kind column matches (combat: 2 actions, map: 3 actions, tail: -1 sentinel).
     act_scene_kinds = static_root.host.views[static_root.backbone_end + 4]
     assert act_scene_kinds[:5].tolist() == [0, 0, 2, 2, 2]
     assert all(v == -1 for v in act_scene_kinds[5:].tolist())
     graphs.release(static_root)
 
-    # Verify shared ActionHead.score_static matches ActionHead.score_raw across mixed scenes and -1 padding.
+    # Verify shared ActionHead.score_static matches ActionHead.score across mixed scenes and -1 padding.
     with torch.no_grad():
         model.action_head.scorer_out_w.normal_(std=0.25)
         model.action_head.scene_film.weight.normal_(std=0.1)
@@ -684,29 +692,32 @@ def test_v4_static_backbone_action_layout_and_shared_action_head_static_parity(m
     sk_np = np.zeros(7, dtype=np.int32)
     fill_static_action_scene_kinds(starts.numpy(), [0, 2], sk_np)
     assert sk_np.tolist() == [0, 0, 2, 2, 2, -1, -1]
+    groups = torch.tensor([0, 1, 2, 3, 2, -1, -1], dtype=torch.int32)
     static_scores = model.action_head.score_static(
         inputs, starts, torch.from_numpy(sk_np),
+        action_groups=groups, group_starts=torch.tensor([0, 2, 4, 4, 4], dtype=torch.int32),
         max_choices=4, compute_dtype=torch.float32,
     )
     act_vecs, summaries = inputs[:5].split(32, dim=-1)
-    ref_mixed = model.action_head.score_raw(
+    ref_mixed = model.action_head.score(
         act_vecs, summaries, torch.tensor([0, 0, 2, 2, 2], dtype=torch.long),
-        root_starts=(0, 2, 5), compute_dtype=torch.float32,
+        root_starts=(0, 2, 5), action_groups=groups[:5], group_starts=(0, 2, 4), compute_dtype=torch.float32,
     )
     torch.testing.assert_close(static_scores[:5], ref_mixed, atol=1e-5, rtol=1e-5)
     assert model.scalar_weight.shape == (len(ROLES), 32)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_cuda_graph_v3_mixed_scenes_and_weight_update_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Real CUDA Graph capture/replay parity for V3 (character + scene MoE, 4 scene heads, 2D role-scalar coupling)."""
+@pytest.mark.parametrize("split", [False, True])
+def test_cuda_graph_mixed_scenes_and_weight_update_parity(monkeypatch: pytest.MonkeyPatch, split: bool) -> None:
+    """Real CUDA Graph capture/replay parity with co-located or separate character and scene experts."""
     monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
-        _check_v3_mixed_scene_graph_replay()
+        _check_mixed_scene_graph_replay(split)
 
 
-def _check_v3_mixed_scene_graph_replay() -> None:
+def _check_mixed_scene_graph_replay(split: bool) -> None:
     from autospire.config import CriticConfig, SceneExpertsConfig
     from autospire.recipes import RecipeOperand
     from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
@@ -721,15 +732,20 @@ def _check_v3_mixed_scene_graph_replay() -> None:
         operations=OPERATIONS, roles=ROLES,
         compute_dtype=torch.bfloat16, heads=4, schedule="AB",
         critic=CriticConfig(layers=1, readout_layers=1),
-        character_experts=CharacterExpertsConfig(layers="AB", shared_width=32, expert_width=32, characters=chars),
-        scene_experts=SceneExpertsConfig(layers="AB", expert_width=32, scenes=SCENE_KINDS),
+        character_experts=CharacterExpertsConfig(
+            layers="A" if split else "AB", shared_width=128 if split else 32, expert_width=64 if split else 32, characters=chars,
+        ),
+        scene_experts=SceneExpertsConfig(
+            layers="B" if split else "AB", shared_width=160 if split else None, expert_width=32, scenes=SCENE_KINDS,
+        ),
     ).to(device).eval()
     assert policy.scalar_weight.shape == (len(ROLES), 64)
     with torch.no_grad():
         for block in policy.scene.blocks:
-            assert block.character_experts is not None and block.scene_experts is not None
-            block.character_experts.w_out.normal_(std=0.15)
-            block.scene_experts.w_out.normal_(std=0.15)
+            if block.character_experts is not None:
+                block.character_experts.w_out.normal_(std=0.15)
+            if block.scene_experts is not None:
+                block.scene_experts.w_out.normal_(std=0.15)
         policy.action_head.scorer_out_w.normal_(std=0.25)
         policy.action_head.scene_film.weight.normal_(std=0.1)
     policy.enable_frozen_cache()

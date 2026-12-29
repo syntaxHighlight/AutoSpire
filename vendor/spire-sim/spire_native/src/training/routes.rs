@@ -1,5 +1,11 @@
 //! Borrow published frames and actor layout. The model owns the resulting columns.
-use super::{frame::Frame, rows::Rows, scene::Layout, session::Published};
+use super::{
+    frame::{ActionSubtype, Frame},
+    rows::Rows,
+    scene::Layout,
+    schema::Operation,
+    session::Published,
+};
 
 #[repr(C)]
 pub(crate) struct Symbols {
@@ -38,6 +44,7 @@ impl OperandColumns {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActionRoutesData {
     pub(crate) operations: Vec<i32>,
+    pub(crate) group_ids: Vec<i32>,
     pub(crate) groups: [OperandColumns; ACTION_KINDS],
 }
 
@@ -47,7 +54,7 @@ impl ActionRoutesData {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.operations.capacity() * size_of::<i32>()
+        (self.operations.capacity() + self.group_ids.capacity()) * size_of::<i32>()
             + self
                 .groups
                 .iter()
@@ -80,6 +87,39 @@ impl ActionRoutesData {
             ),
         ]
     }
+}
+
+/// Dense decision-local IDs in first-occurrence order, with no ordinal permutation.
+fn action_groups(frame: &Frame) -> Vec<i32> {
+    let hierarchical = frame.in_combat || frame.operations.iter().any(|&op| {
+        matches!(
+            Operation::ALL.get(op as usize),
+            Some(
+                Operation::PlayCard
+                    | Operation::EndTurn
+                    | Operation::TakeCardReward
+                    | Operation::TakeReward
+                    | Operation::ChooseRewardAlternative
+                    | Operation::LeaveRewards
+                    | Operation::TakeTreasureRelic
+                    | Operation::Travel
+                    | Operation::BuyItem
+            )
+        )
+    });
+    if !hierarchical {
+        return vec![0; frame.operations.len()];
+    }
+    let mut keys = Vec::new();
+    frame.operations.iter().enumerate().map(|(i, &op)| {
+        let subtype = frame.action_subtypes.get(i).copied().unwrap_or(ActionSubtype::Other);
+        let key = (op, subtype);
+        let group = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+            keys.push(key);
+            keys.len() - 1
+        });
+        group as i32
+    }).collect()
 }
 
 pub(crate) fn build_routes(
@@ -154,7 +194,8 @@ pub(crate) fn build_routes(
         groups[3].push(n as i32, symbols.col, rank);
         rank += 1;
     }
-    Some(ActionRoutesData { operations, groups })
+    let group_ids = if ordinal.is_some() { vec![0] } else { action_groups(frame) };
+    Some(ActionRoutesData { operations, group_ids, groups })
 }
 
 pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); ACTION_KINDS];

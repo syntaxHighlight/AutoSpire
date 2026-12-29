@@ -115,10 +115,6 @@ pub struct RustStepRecord {
     pub visible_key: u64,
     pub in_combat: bool,
     pub battle_before: u32,
-    pub act_before: u32,
-    pub floors_before: [u32; 3],
-    pub bosses_before: [u32; 3],
-    pub hp_fraction_before: Option<f32>,
 }
 
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -358,13 +354,11 @@ struct Slot {
     floors: [u32; 3],
     bosses: [u32; 3],
     battles: u32,
-    act: u32,
     substantive: usize,
     native_steps: u64,
     native_forced_steps: u64,
     started: Option<Instant>,
     terminal_hp_fraction: Option<f32>,
-    current_hp_fraction: Option<f32>,
     victory: Option<bool>,
     outcome_source: Option<&'static str>,
     reset_history: bool,
@@ -390,13 +384,11 @@ impl Slot {
         self.floors = [0; 3];
         self.bosses = [0; 3];
         self.battles = 0;
-        self.act = 0;
         self.substantive = 0;
         self.native_steps = 0;
         self.native_forced_steps = 0;
         self.started = None;
         self.terminal_hp_fraction = None;
-        self.current_hp_fraction = None;
         self.victory = None;
         self.outcome_source = None;
         self.reset_history = true;
@@ -450,15 +442,6 @@ impl Slot {
             self.bosses[i] += next.bosses[i];
         }
         self.battles += next.battles;
-        self.act = if next.act > 0 {
-            (next.act - 1).min(2)
-        } else if self.bosses[1] > 0 {
-            2
-        } else if self.bosses[0] > 0 {
-            1
-        } else {
-            0
-        };
         self.native_steps += next.native_steps;
         self.native_forced_steps += next.forced_steps;
         match next.outcome {
@@ -475,22 +458,11 @@ impl Slot {
                 self.outcome_source = None;
             }
         }
-        if self.victory == Some(false) {
-            self.current_hp_fraction = Some(0.0);
-            self.terminal_hp_fraction = Some(0.0);
-        } else if next.in_combat == 0 || self.victory == Some(true) {
-            let hp = if next.player_hp_fraction >= 0.0 {
-                Some(next.player_hp_fraction)
-            } else {
-                None
-            };
-            self.current_hp_fraction = hp;
-            if self.victory == Some(true) {
-                self.terminal_hp_fraction = hp;
-            }
-        } else {
-            self.current_hp_fraction = None;
-        }
+        self.terminal_hp_fraction = match self.victory {
+            Some(false) => Some(0.0),
+            Some(true) if next.player_hp_fraction >= 0.0 => Some(next.player_hp_fraction),
+            _ => None,
+        };
     }
 
     fn accept(&mut self, path: &mut Trajectory, stats: &mut Stats) -> Result<(), String> {
@@ -520,10 +492,6 @@ impl Slot {
                 .and_then(|s| s.after_layout.as_ref())
                 .map_or(ptr::null(), |l| ptr::from_ref(&l.layout));
             let battle_before = self.battles;
-            let act_before = self.act;
-            let floors_before = self.floors;
-            let bosses_before = self.bosses;
-            let hp_fraction_before = self.current_hp_fraction;
             let prev_frame_view = self.current_frame.take();
             let prev_layout = self.current_layout.take();
             let in_combat = prev_frame_view
@@ -553,10 +521,6 @@ impl Slot {
                     visible_key: self.last_visible_key,
                     in_combat,
                     battle_before,
-                    act_before,
-                    floors_before,
-                    bosses_before,
-                    hp_fraction_before,
                 });
             }
             self.current_layout = after_layout;
@@ -610,12 +574,8 @@ impl Slot {
             frame.frame.rows.indices.len()
         };
         let g = &layout.actor.graph;
-        let messages = g.fold_src.len() + g.cold_members.len();
-        let tags = g.tag_rows.len();
-        let work = rows + terms + messages + tags;
-        let output_rows = layout.actor.outputs.as_ref().map_or(rows, Vec::len);
-        let cold_slots = g.cold_piles.len() * layout.layout.cold_pool_slots;
-        let token_count = output_rows + cold_slots;
+        let work = rows + terms + g.fold_src.len() + g.tag_rows.len();
+        let token_count = layout.actor.outputs.as_ref().map_or(rows, Vec::len);
         (work, rows, terms, action_count, token_count)
     }
 
@@ -871,13 +831,11 @@ impl Rollout {
                 floors: [0; 3],
                 bosses: [0; 3],
                 battles: 0,
-                act: 0,
                 substantive: 0,
                 native_steps: 0,
                 native_forced_steps: 0,
                 started: None,
                 terminal_hp_fraction: None,
-                current_hp_fraction: None,
                 victory: None,
                 outcome_source: None,
                 reset_history: true,
@@ -952,12 +910,14 @@ impl Rollout {
                         slot.current_layout = None;
                         slot.current_frame = None;
                         slot.last_settled = None;
+                        slot.steps.clear();
                         None
                     } else if slot.failure.is_some() {
                         slot.flight.before = None;
                         slot.current_layout = None;
                         slot.current_frame = None;
                         slot.last_settled = None;
+                        slot.steps.clear();
                         s.arena.paths[id] = Arc::default();
                         None
                     } else {

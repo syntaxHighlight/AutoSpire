@@ -15,9 +15,7 @@ from threading import Lock
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-import numpy as np
 import torch
-from numpy.typing import NDArray
 
 from autospire.config import ModelConfig, TrainingConfig
 from autospire.engine.training_vocabulary import vocabulary_symbols
@@ -28,11 +26,9 @@ from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
-from autospire.training.adaptive_entropy import AdaptiveEntropyState
-from autospire.training.adaptive_lr import AdaptiveLrState
-from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
+    CheckpointError,
     CheckpointMetadata,
     LoadedCheckpoint,
     load_checkpoint_tensors,
@@ -40,8 +36,8 @@ from autospire.training.checkpoint import (
     load_model_weights_with_vocab_migration,
     verify_checkpoint_compatibility,
 )
-from autospire.training.curriculum import CurriculumObservation, CurriculumState
-from autospire.training.online_outcomes import _resume_curriculum, _round_options
+from autospire.training.curriculum import CurriculumState
+from autospire.training.online_outcomes import _round_options
 from autospire.training.optimizing import (
     LEARNING_RATE_SCHEDULE_FIELDS,
     make_optimizer,
@@ -139,7 +135,7 @@ class _CaptureOutput:
     groups: Sequence[RecipeGroupResult]
     round_plans: list[GroupPlan]
     plan_options: RLOOOptions
-    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None
+    sampled_critic_values: Mapping[int, float]
     owner_tag_perm: torch.Tensor | None = None
 
 
@@ -154,8 +150,7 @@ class _OnlineBatch:
     scene_compile: JSONObject
     groups: list[list[Rollout[RecipeStep]]]
     sources: list[str]
-    curriculum_observations: list[CurriculumObservation]
-    sampled_critic_values: Mapping[int, NDArray[np.float32]] | None = None
+    sampled_critic_values: Mapping[int, float] | None = None
     precomputed: object | None = None
     owner_tag_perm: torch.Tensor | None = None
 
@@ -195,12 +190,9 @@ class _OnlineBatch:
                 f"Training batch exceeded lag-1 pipeline bounds "
                 f"(round_lag={round_lag}, update_lag={update_lag}, max_update_lag={max_update_lag})"
             )
-        has_temp_diversity = any(t != 1.0 for t in options.between_combat_temperatures)
-        off_policy = (current.optimizer_updates != self.behavior.optimizer_updates) or has_temp_diversity
-        round_opts = _round_options(round_index, options, state.adaptive_entropy, state.adaptive_schedules)
         if not self.groups:
             raise ValueError("No eligible RLOO group")
-        return off_policy, round_opts
+        return update_lag > 0, _round_options(round_index, options)
 
     def metrics_payload(
         self, round_index: int, *, learner_updates_before: int, update_seconds: float,
@@ -243,29 +235,24 @@ class _RoundExecutor:
 
     model: RecipePolicy
     optimizer: Optimizer
-    options: RLOOOptions
-    scheduled: bool
     debug_validation: bool
     memory_budget_bytes: int
     calibrator: MemoryCalibrator | None
     host_executor: ThreadPoolExecutor | None = None
     train_step: Callable[..., RLOOMetrics] = train_rloo
+    collect_curriculum: bool = False
 
     def update(
-        self, round_index: int, batch: _OnlineBatch, *, off_policy: bool = False,
-        round_options: RLOOOptions | None = None,
-        adaptive_schedules: AdaptiveScheduleState | None = None,
+        self, round_index: int, batch: _OnlineBatch, *, off_policy: bool, round_options: RLOOOptions,
     ) -> _RoundUpdate:
         started = perf_counter()
-        active_options = self.options if round_options is None else round_options
         try:
             metrics = self.train_step(
-                self.model, self.optimizer, batch.groups, options=active_options,
+                self.model, self.optimizer, batch.groups, options=round_options,
                 debug_validation=self.debug_validation, training_memory_budget_bytes=self.memory_budget_bytes,
                 sampled_critic_values=batch.sampled_critic_values, calibrator=self.calibrator, off_policy=off_policy,
-                precomputed=batch.precomputed,
+                precomputed=batch.precomputed, collect_curriculum=self.collect_curriculum,
                 host_executor=self.host_executor,
-                adaptive_schedules=adaptive_schedules,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
@@ -277,7 +264,7 @@ class _RoundExecutor:
             })
             raise
         seconds = perf_counter() - started
-        rates = optimizer_learning_rates(self.optimizer) if self.scheduled and metrics.did_update else {}
+        rates = optimizer_learning_rates(self.optimizer) if metrics.did_update else {}
         return _RoundUpdate(metrics, seconds, self.model.scene_compile_metrics(), rates)
 
 
@@ -292,7 +279,6 @@ def _started_event(
     version: PolicyVersion,
     move_id: str,
     critic_move_count: int,
-    scheduled_openings: bool,
     checkpoint_every_rounds: int | None,
     checkpoint_archive_every_rounds: int | None,
     elapsed_seconds: float,
@@ -324,7 +310,9 @@ def _started_event(
         "ascension": configuration.engine.ascension,
         "completed_rounds": version.completed_rounds,
         "precision": model_config.precision,
-        **({"rollout_characters": list(configuration.rollout_characters)} if scheduled_openings else {}),
+        "rollout_characters": list(configuration.rollout_characters),
+        "rollout_ascensions": dict(configuration.rollout_ascensions),
+        "curriculum": configuration.curriculum.to_json() if configuration.curriculum is not None else None,
         "model_configuration": model_configuration,
         "rollout_concurrency": configuration.rollout.concurrency,
         "training_memory_budget_mib": configuration.training_memory_budget_mib,
@@ -343,29 +331,16 @@ def _started_event(
         "critic_max_grad_norm": options.critic_max_grad_norm,
         "critic_move_vocabulary_id": move_id,
         "critic_move_count": critic_move_count,
-        "critic_lambda": options.critic_lambda,
         "combat_lambda": options.combat_lambda,
-        "combat_terminal_mix": options.combat_terminal_mix,
-        "between_critic_mix_max": options.between_critic_mix_max,
-        **(
-            {"between_combat_temperatures": list(options.between_combat_temperatures)}
-            if options.between_combat_temperatures else {}
-        ),
+        "between_causal_beta": options.between_causal_beta,
+        "combat_entropy_weight": options.combat_entropy_weight,
+        "between_combat_entropy_weight": options.between_combat_entropy_weight,
+        "ppo_clip_eps": options.ppo_clip_eps,
         "combat_policy_share": options.combat_policy_share,
-        "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),
         "ppo_epochs": options.ppo_epochs,
         "update_minibatches": options.update_minibatches,
-        "pure_victory": options.pure_victory,
         **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
-        **(
-            {"adaptive_entropy": options.adaptive_entropy.to_json()}
-            if options.adaptive_entropy is not None else {}
-        ),
-        **(
-            {"adaptive_lr": options.adaptive_lr.to_json()}
-            if options.adaptive_lr is not None else {}
-        ),
     }
 
 
@@ -458,133 +433,37 @@ def _initialize_learner_state(
     return model, optimizer, version
 
 
-def _build_fresh_curriculum_state(
-    configuration: TrainingConfig,
-    ascensions: Mapping[str, int],
-) -> CurriculumState:
-    settings = configuration.curriculum
-    assert settings is not None
-    normalized: JSONObject = {
-        "progress": {
-            character: {"ascension": ascensions[character], "evalHistory": []}
-            for character in configuration.rollout_characters
-        },
-        "observations": {character: {} for character in configuration.rollout_characters},
-    }
-    if settings.role_exploration_fraction is not None:
-        normalized["roleSampling"] = {
-            character: {"assignedGroups": 0, "lastGroup": 0, "decisionHistory": {}}
-            for character in configuration.rollout_characters
-        }
-    if settings.frontier_preview_fraction > 0:
-        normalized["previewVisits"] = dict.fromkeys(configuration.rollout_characters, 0)
-    return CurriculumState.from_json(configuration, normalized)
-
-
-def _inherit_curriculum(
-    source: CheckpointMetadata,
-    configuration: TrainingConfig,
-) -> CurriculumState:
-    """Inherit only per-character ascensions with fresh eval history, observations, and role-sampling state."""
-    settings = configuration.curriculum
-    raw_state = source.curriculum_state
-    if settings is None or raw_state is None:
-        return CurriculumState.initial(configuration)
-    raw_progress = raw_state.get("progress")
-    if not isinstance(raw_progress, dict):
-        return CurriculumState.initial(configuration)
-    initial_asc = configuration.engine_ascension or 0
-    max_asc = settings.max_ascension
-    ascensions: dict[str, int] = {}
-    for character in configuration.rollout_characters:
-        entry = raw_progress.get(character)
-        asc = initial_asc
-        if isinstance(entry, dict):
-            raw_asc = entry.get("ascension")
-            if type(raw_asc) is int:
-                asc = min(max(raw_asc, initial_asc), max_asc)
-        ascensions[character] = asc
-    return _build_fresh_curriculum_state(configuration, ascensions)
-
-
-def _curriculum_at_ascension(
-    configuration: TrainingConfig,
-    ascension: int,
-) -> CurriculumState:
-    """Start all rollout characters at `ascension` while preserving lower-level retention from engine.ascension."""
-    settings = configuration.curriculum
-    if settings is None:
-        raise ValueError("--init-curriculum-ascension requires curriculum to be enabled")
-    initial_asc = configuration.engine_ascension or 0
-    if not initial_asc <= ascension <= settings.max_ascension:
-        raise ValueError(
-            f"--init-curriculum-ascension ({ascension}) must be in [{initial_asc}, {settings.max_ascension}]"
-        )
-    return _build_fresh_curriculum_state(
-        configuration,
-        dict.fromkeys(configuration.rollout_characters, ascension),
-    )
-
-
 def _initial_training_state(
     version: PolicyVersion,
     metadata: CheckpointMetadata | None,
-    configuration: TrainingConfig,
     ready: torch.cuda.Event | None,
-    *,
-    init_from: CheckpointMetadata | None = None,
-    init_curriculum_ascension: int | None = None,
+    configuration: TrainingConfig,
 ) -> TrainingState:
-    options = configuration.rloo_options
-    initial_adaptive_entropy: AdaptiveEntropyState | None = None
-    if options.adaptive_entropy is not None:
-        if metadata is not None and metadata.adaptive_entropy_state is not None:
-            initial_adaptive_entropy = AdaptiveEntropyState.from_json(
-                options.adaptive_entropy, metadata.adaptive_entropy_state,
-            )
+    curriculum = None
+    if configuration.curriculum is not None:
+        saved = None if metadata is None else metadata.curriculum_state
+        if saved is not None:
+            curriculum = CurriculumState.from_json(configuration, saved)
         else:
-            initial_adaptive_entropy = AdaptiveEntropyState.initial(options.adaptive_entropy)
-    initial_adaptive_schedules = (
-        AdaptiveScheduleState.from_json(metadata.adaptive_schedule_state)
-        if metadata is not None and metadata.adaptive_schedule_state is not None
-        else AdaptiveScheduleState.initial()
-    )
-    initial_adaptive_lr: AdaptiveLrState | None = None
-    if options.adaptive_lr is not None and options.adaptive_lr.enabled:
-        if metadata is not None and metadata.adaptive_lr_state is not None:
-            initial_adaptive_lr = AdaptiveLrState.from_json(
-                options.adaptive_lr, metadata.adaptive_lr_state,
-            )
-        else:
-            initial_adaptive_lr = AdaptiveLrState.initial(options.adaptive_lr)
-    if metadata is not None:
-        curriculum = _resume_curriculum(metadata, configuration)
-    elif init_curriculum_ascension is not None:
-        curriculum = _curriculum_at_ascension(configuration, init_curriculum_ascension)
-    elif init_from is not None:
-        curriculum = _inherit_curriculum(init_from, configuration)
-    else:
-        curriculum = CurriculumState.initial(configuration)
+            previous = metadata.training_configuration if metadata is not None else None
+            if previous is not None and previous.get("curriculum") is not None:
+                raise CheckpointError("Missing curriculum progress on resume")
+            curriculum = CurriculumState.initial(configuration)
     return TrainingState(
-        version,
-        curriculum,
-        ready,
-        0 if metadata is None else metadata.evaluated_round,
-        None if metadata is None else metadata.evaluation_receipts,
+        version=version,
+        curriculum=curriculum,
+        ready=ready,
+        evaluated_round=0 if metadata is None else metadata.evaluated_round,
+        evaluation_receipts=None if metadata is None else metadata.evaluation_receipts,
         evaluated_openings=None if metadata is None else metadata.evaluated_openings,
-        adaptive_entropy=initial_adaptive_entropy,
-        adaptive_schedules=initial_adaptive_schedules,
-        adaptive_lr=initial_adaptive_lr,
     )
 
 
-def _write_model_graph_preview(experiment: Path, model: RecipePolicy, model_config: ModelConfig) -> None:
+def _write_model_graph_preview(experiment: Path, model: RecipePolicy) -> None:
     try:
         from autospire.representation.preview import reflect_model_graph
 
-        extra_meta: dict[str, str] = {}
-        if model_config.character_experts is not None:
-            extra_meta["Active parameters per character"] = f"{model.active_parameter_count():,}"
+        extra_meta = {"Active parameters": f"{model.active_parameter_count():,}"}
         (experiment / "model-graph.json").write_text(
             reflect_model_graph(model, experiment.name, extra_metadata=extra_meta),
             encoding="utf-8",

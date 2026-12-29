@@ -15,7 +15,6 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_layout import unpack_native_eager_batch
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.training.critic_credit import milestone_value_weights
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode
 from autospire.training.rloo_plan import round_work
 from tests.autospire.conftest import native_decision, native_step
@@ -52,9 +51,7 @@ def _check_plan(model: RecipePolicy, steps: tuple[RecipeStep, ...]) -> tuple[Cri
     episode = PreparedEpisode(
         0, steps, tuple(step.has_choice for step in steps),
         (0.0,) * len(steps), 1.0, True,
-        CriticEpisodeData(
-            private, (), (False, False, False, False), milestone_value_weights(), 0.0, 0.0,
-        ),
+        CriticEpisodeData(private, (), 1.0, 0.0),
     )
     shapes = round_work(model, [episode], model.training_memory(0, 0)).shapes
     packed = model._prepare_critic_inputs(steps, private).batch.packed
@@ -76,7 +73,7 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     requests = ((steps, tuple(range(5)), (True,) * 5),)
     prepared = model.prepare_training_batch(requests, critic_inputs=private)
     assert prepared.critic is not None
-    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 78, 81, 81]
+    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 76, 76, 77]
     anchors = prepared.critic.anchors
     assert anchors.hidden_map_counts.tolist() == [44, 0, 38, 38, 38]
     assert anchors.hidden_map_batch is not None
@@ -140,9 +137,9 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
     assert losses.critic_logits is not None
     assert not torch.allclose(losses.critic_logits[0], losses.critic_logits[2])
     losses.critic_logits.sum().backward()
-    grads = model.entities.embedding.weight.grad
-    assert grads is not None and grads[1].count_nonzero()
-    assert not grads[[3, 5, 6]].count_nonzero()
+    assert model.entities.embedding.weight.grad is None
+    assert model.critic.entity_projection.weight.grad is not None
+    assert model.critic.entity_projection.weight.grad.count_nonzero()
 
 
 def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: InstalledVocabulary) -> None:

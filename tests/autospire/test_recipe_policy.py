@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from dataclasses import replace as _dataclass_replace
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -230,6 +229,7 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_combat_policy_uses_compact_rows_and_keeps_action_addresses(precision: str) -> None:
+    torch.manual_seed(606)
     model = RecipePolicy(8, 8, compute_dtype=precision)
     routes = RecipeRoutes((
         RecipeAction("play_card", 0, (RecipeOperand("source", "row", 5),)),
@@ -244,26 +244,24 @@ def test_combat_policy_uses_compact_rows_and_keeps_action_addresses(precision: s
     step = RecipeStep(frame, 0, prepared=item, after=frame)
     state = _decide(model, item)
     # Combat hides deck(2,3,4) (5 stays as operand) and folded single-parent parameters(11,12).
-    # In draw_pile(7,8,9), operands 8 & 9 keep hot addresses while unreferenced 7 is pooled into 4 cold slots.
-    # Hot rows (0,1,5,6,8,9,10,13) = 8 + 4 cold slots + 1 summary = 13 tokens.
-    assert item.scene.retained is not None and tuple(item.scene.retained.tolist()) == (0, 1, 5, 6, 8, 9, 10, 13)
-    assert item.scene.row_position(8) >= 0 and item.scene.row_position(9) >= 0
-    assert item.scene.row_position(7) == -1
-    assert item.scene.cold_groups == ((0, (7,)),)
-    assert item.scene.cold_slot_count == 4
-    assert state.context_tokens.shape == (13, 8)
+    # The unreferenced draw group (7) and action operands (8, 9) each get a backbone row.
+    assert item.scene.retained is not None and tuple(item.scene.retained.tolist()) == (0, 1, 5, 6, 7, 8, 9, 10, 13)
+    assert tuple(item.scene.row_position(i) for i in (7, 8, 9)) == (4, 5, 6)
+    assert state.context_tokens.shape == (10, 8)
     assert tuple(state.command_ordinals) == (0, 1, 2)
     work, = model.training_memory_work((step,), include_policy=(True,))
-    assert (work.scene_rows, work.public_rows) == (13, 13)
+    assert (work.scene_rows, work.public_rows) == (10, 10)
     losses = model.training_batch_losses([((step,), (0,), (True,))])
     assert losses.log_probs[0].item() == pytest.approx(_action_logp(model, state, 0).item())
     assert losses.entropies[0].item() >= 0.0
+    # Only the unreferenced draw group uses symbol 6. Its embedding must receive policy gradients.
+    grad, = torch.autograd.grad(losses.log_probs[0], model.entities.embedding.weight)
+    assert torch.isfinite(grad[6]).all() and grad[6].any()
 
     outside_combat = _decode(entities, routes, *edges, sections=(("other", 2), *sections[2:]))
     outside = _decide(model, outside_combat)
-    # Outside combat retains all deck cards (2,3,4,5) and draw_pile(7,8,9) hot, folding parameters(11,12) -> 12 hot + 1 summary = 13.
+    # Outside combat retains the full deck and draw pile while folding parameters (11, 12).
     assert outside.prepared.scene.retained is not None and tuple(outside.prepared.scene.retained.tolist()) == (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13)
-    assert outside.prepared.scene.cold_groups == ()
     assert outside.context_tokens.shape == (13, 8)
     assert outside.prepared.scene.row_position(5) == 5
 
@@ -372,7 +370,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     value, flattened = _value_and_grads(model, loss)
     assert bool(torch.isfinite(value).item())
     for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "scene_summary",
-                 "scene.blocks.1.feed_forward_in.weight", "critic.readout_between.weight"):
+                 "scene.blocks.1.feed_forward_in.weight", "critic.readout.weight"):
         assert bool(torch.any(flattened[name] != 0).item()), name
 
 
@@ -569,9 +567,9 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
         behavior = tuple(score.item() for score in scores)
     episodes = tuple(Rollout(
         steps, reward, behavior, critic_inputs=(private,) * len(steps),
-        critic_credit=(CriticCreditStep(0.0, in_combat, int(in_combat)),) * len(steps),
-    ) for reward in ((0.7, 0.7) if audit_tie else (0.7, 0.3)))
-    options = RLOOOptions(max_grad_norm=0.00001, critic_max_grad_norm=0.04)
+        critic_credit=(CriticCreditStep(in_combat, int(in_combat)),) * len(steps),
+    ) for reward in ((1.0, 1.0) if audit_tie else (1.0, 0.0)))
+    options = RLOOOptions(max_grad_norm=1e-7, critic_max_grad_norm=1e-7, update_minibatches=1)
 
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01, weight_decay=0.1))
     # Seed momentum on every parameter without altering model weights so omitted branches still receive an update.
@@ -592,17 +590,20 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
     )
     assert metrics.did_update
     assert options.max_grad_norm is not None
-    assert metrics.actor_gradient_norm is not None and metrics.actor_gradient_norm > options.max_grad_norm
     assert metrics.critic_gradient_norm is not None and metrics.critic_gradient_norm > options.critic_max_grad_norm
-    assert metrics.actor_gradient_clip_scale == pytest.approx(options.max_grad_norm / metrics.actor_gradient_norm)
     assert metrics.critic_gradient_clip_scale == pytest.approx(options.critic_max_grad_norm / metrics.critic_gradient_norm)
+    if choice:
+        assert metrics.actor_gradient_norm is not None and metrics.actor_gradient_norm > options.max_grad_norm
+        assert metrics.actor_gradient_clip_scale == pytest.approx(options.max_grad_norm / metrics.actor_gradient_norm)
     if audit_tie:
-        assert metrics.policy_objective_decision_count == 0
+        assert metrics.policy_objective_decision_count == len(steps) * len(episodes)
         assert metrics.max_behavior_log_probability_error is not None
-    # Non-expert parameters update via seeded momentum + gradient.
     for name, param in model.named_parameters():
         if param.requires_grad and param.numel() > 0:
-            assert not torch.equal(before[name], param), name
+            if choice or name.startswith("critic."):
+                assert not torch.equal(before[name], param), name
+            else:
+                assert torch.equal(before[name], param), name
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
@@ -780,7 +781,7 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     assert bool(grads["scene_encoder.fold_projection.weight"].any())
 
 
-def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> None:
+def test_forced_critic_matches_frozen_values_and_does_not_update_actor() -> None:
     torch.manual_seed(20261218)
     model = RecipePolicy(8, 16, heads=2, schedule="AB")
     frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
@@ -791,30 +792,14 @@ def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> Non
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
 
-    forward = partial(model.training_batch_losses, requests, critic_inputs=inputs)
-
-    def objective(critic_trunk_grad_scale: float | None = None) -> torch.Tensor:
-        losses = forward() if critic_trunk_grad_scale is None else forward(critic_trunk_grad_scale=critic_trunk_grad_scale)
-        assert not len(losses.log_probs)
-        assert losses.critic_logits is not None
-        torch.testing.assert_close(losses.critic_logits, frozen)
-        return torch.nn.functional.binary_cross_entropy_with_logits(
-            losses.critic_logits.float(), torch.tensor([[0.2, 0.3, 0.4, 0.5]]),
-        ).sum()
-
-    _, full = _value_and_grads(model, lambda: objective(critic_trunk_grad_scale=1.0))
-    _, half = _value_and_grads(model, objective)
-    _, disabled = _value_and_grads(model, lambda: objective(critic_trunk_grad_scale=0.0))
-    for name in ("scene_summary", "scene.final_norm.weight", "entities.embedding.weight",
-                 "scene.blocks.0.feed_forward_in.weight", "scene.blocks.1.feed_forward_in.weight"):
-        assert full[name].count_nonzero(), name
-        torch.testing.assert_close(half[name], full[name] * 0.5, atol=1e-10, rtol=1e-5)
-        assert disabled[name].count_nonzero() == 0, name
-    assert full["critic.readout_between.weight"].count_nonzero()
-    for name, gradient in full.items():
-        if name.startswith("critic."):
-            torch.testing.assert_close(half[name], gradient)
-            torch.testing.assert_close(disabled[name], gradient)
+    losses = model.training_batch_losses(requests, critic_inputs=inputs)
+    assert not len(losses.log_probs)
+    assert losses.critic_logits is not None and losses.critic_logits.shape == (1,)
+    torch.testing.assert_close(losses.critic_logits, frozen)
+    torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_logits, torch.tensor([1.0])).backward()
+    assert all(p.grad is None for name, p in model.named_parameters() if not name.startswith("critic."))
+    assert model.critic.readout.weight.grad is not None and model.critic.readout.weight.grad.count_nonzero()
+    assert model.training_critic_values((), critic_inputs=()).shape == (0,)
 
 
 def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1132,7 +1117,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
             rollouts.append(Rollout(
                 (step,), reward, (float(state.root_log_probs[idx % 2].item()),),
                 critic_inputs=(CriticInputs(frame.revision, None, None, None, None, None),),
-                critic_credit=(CriticCreditStep(0.0, True, 1),),
+                critic_credit=(CriticCreditStep(True, 1),),
             ))
         return rollouts
 
@@ -1153,8 +1138,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 
     # Round 1: Ironclad + Silent only (Defect is completely absent).
     metrics1 = train_rloo(
-        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.8, 0.2))],
-        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
+        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (1.0, 0.0))],
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3, update_minibatches=1),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics1.did_update
@@ -1185,8 +1170,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 
     # Round 2: Ironclad + Defect (Silent is now absent, with NON-ZERO momentum from Round 1!).
     metrics2 = train_rloo(
-        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.DEFECT", (0.9, 0.1))],
-        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
+        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.DEFECT", (1.0, 0.0))],
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3, update_minibatches=1),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics2.did_update
@@ -1206,8 +1191,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     # Tied terminal scores still train the active character on combat credit and MC value targets.
     before_r3 = {char: snapshot_expert(char) for char in ("Ironclad", "Silent", "Defect")}
     metrics3 = train_rloo(
-        model, optimizer, [make_group("CHARACTER.IRONCLAD", (0.5, 0.5))],
-        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
+        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 1.0))],
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3, update_minibatches=1),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics3.did_update
@@ -1224,10 +1209,10 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 
     # A later mixed round must leave the absent Defect expert untouched.
     defect_before_r4, defect_state_before_r4 = snapshot_expert("Defect")
-    groups = [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.2, 0.9))]
+    groups = [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.0, 1.0))]
     metrics4 = train_rloo(
         model, optimizer, groups,
-        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3, update_minibatches=1),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics4.did_update
@@ -1458,8 +1443,8 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
 
     model.zero_grad()
     losses_base.critic_logits.sum().backward()
-    assert model.scene_encoder.fold_projection.weight.grad is not None
-    assert torch.any(model.scene_encoder.fold_projection.weight.grad != 0).item()
+    assert model.scene_encoder.fold_projection.weight.grad is None
+    assert model.critic.entity_projection.weight.grad is not None and model.critic.entity_projection.weight.grad.count_nonzero()
 
 
 def test_cross_action_attention_compares_candidates_and_matches_static_path() -> None:

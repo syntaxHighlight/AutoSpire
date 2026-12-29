@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any, Self
 
 import torch
 import torch.nn.functional as F
@@ -61,7 +62,7 @@ class EntityRecipeEncoder(nn.Module):
         self.width = width
         self.compute_dtype = resolved
         self.embedding = nn.Embedding(table_size, width)
-        # Keep zero-term recipes zero in both the pooled and normalized spaces.
+        # CPU embedding_bag needs its compute copy. CUDA gathers directly from the master.
         self._embedding_buf = ComputeBuffer()
         with torch.inference_mode(False):
             self.register_buffer("numeric_mask", torch.zeros(table_size, dtype=torch.uint8), persistent=False)
@@ -91,7 +92,13 @@ class EntityRecipeEncoder(nn.Module):
         else:
             self.register_buffer("numeric_mask", mask, persistent=False)
 
+    def _apply(self, fn: Any, recurse: bool = True) -> Self:
+        self._embedding_buf.clear(release=True)
+        return super()._apply(fn, recurse=recurse)
+
     def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
+        if self.embedding.weight.is_cuda:
+            return ()
         return (ComputeBinding(self._embedding_buf, self.embedding.weight),)
 
     def publish_compute_weights(self, *, check_versions: bool = False) -> None:
@@ -103,15 +110,6 @@ class EntityRecipeEncoder(nn.Module):
     def prepare_batch(self, rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
         """Lay out all groups consecutively, retaining their row counts for routing."""
         return prepare_recipe_batch(rows)
-
-    def _cuda_embedding_weight(self) -> torch.Tensor:
-        """Return frozen BF16 table when active in no_grad, else FP32 master directly (zero full-table cast)."""
-        if self._embedding_buf.active and self._embedding_buf.tensor is not None and not torch.is_grad_enabled():
-            return self._embedding_buf.tensor
-        return self.embedding.weight
-
-    def _embedding_weight(self) -> torch.Tensor:
-        return self._embedding_buf.get(self.embedding.weight, self.compute_dtype)
 
     def _combine_and_normalize(self, disc: torch.Tensor, num: torch.Tensor) -> torch.Tensor:
         if disc.is_cuda and use_scene_kernels(disc.device):
@@ -130,7 +128,7 @@ class EntityRecipeEncoder(nn.Module):
     def _cpu_dual_bag(
         self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        weight = self._embedding_weight()
+        weight = self._embedding_buf.get(self.embedding.weight, self.compute_dtype)
         is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
         base_w = (
             torch.ones_like(is_num)
@@ -151,12 +149,12 @@ class EntityRecipeEncoder(nn.Module):
         self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Encode a fixed actor bucket. Padded rows repeat the terminal CSR offset."""
-        if self.embedding.weight.is_cuda:
+        if self.embedding.weight.is_cuda and use_scene_kernels(self.embedding.weight.device):
             from kernels._triton_actor import static_dual_embedding_bag
 
-            weight = self._cuda_embedding_weight()
+            # Match training: round after the FP32 weighted CSR sum, including its coefficients.
             disc, num = static_dual_embedding_bag(
-                indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
+                indices, self.embedding.weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
             )
         else:
             terms = int(offsets[-1])
@@ -187,9 +185,8 @@ class EntityRecipeEncoder(nn.Module):
         if use_cuda_bag:
             from kernels._triton_actor import dual_embedding_bag
 
-            weight = self._cuda_embedding_weight()
             disc, num = dual_embedding_bag(
-                indices, weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
+                indices, self.embedding.weight, offsets, self.numeric_mask, coefficients, out_dtype=self.compute_dtype,
             )
         else:
             disc, num = self._cpu_dual_bag(indices, offsets, coefficients)

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from autospire.config import (
     ModelConfig,
     TrainingConfig,
+    default_rollout_ascension,
     normalize_character_name,
     read_config,
     string,
@@ -22,7 +23,7 @@ from autospire.json_types import JSONObject, JSONValue, json_object, load_json, 
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.recipe_collection import RecipeEvaluation, recipe_vocabulary
-from autospire.rollouts.trajectory import native_score
+from autospire.rollouts.trajectory import native_progress_score
 from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
 from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
@@ -82,9 +83,32 @@ def load_sampling_policy(
     return model.load_weights(weights)
 
 
+def fixed_targets(configuration: TrainingConfig) -> tuple[RunTarget, ...]:
+    return tuple(
+        RunTarget(name, configuration.rollout_ascensions[name]) for name in configuration.rollout_characters
+    )
+
+
+def evaluation_summary(
+    version: PolicyVersion, targets: Sequence[RunTarget], reports: Sequence[JSONObject], *,
+    greedy: bool, expected_attempts: int,
+) -> JSONObject:
+    """Treat a missing terminal result as missing evidence, never as a loss."""
+    rates: list[float] = []
+    for _, report in zip(targets, reports, strict=True):
+        wins, verified, attempts = validate_evaluation_counts(report, expected_attempts=expected_attempts)
+        if verified == attempts:
+            rates.append(wins / verified)
+    return {
+        "type": "rloo_evaluation_summary", "round": version.completed_rounds, "policy_id": version.policy_id,
+        "greedy": greedy, "rollout_ascensions": {target.character: target.ascension for target in targets},
+        "mean_win_rate": sum(rates) / len(rates) if rates and len(rates) == len(targets) else None,
+    }
+
+
 async def evaluate_checkpoint(
-    store: Path | RestoredCheckpoint, output: Path, *, characters: list[str] | None, ascension: int,
-    seed_prefix: str, count: int, emit: Emit, greedy: bool = False,
+    store: Path | RestoredCheckpoint, output: Path, *, characters: list[str] | None, ascension: int | None,
+    seed_prefix: str, count: int, emit: Emit, greedy: bool = True,
 ) -> None:
     if isinstance(store, Path):
         store = RestoredCheckpoint(latest_complete_checkpoint(store), store)
@@ -93,15 +117,24 @@ async def evaluate_checkpoint(
     model_config = ModelConfig.from_json(metadata.model_configuration)
     fields = read_config(store.training_path)
     # Keep both game and action sampling seeds fixed across policies.
+    fields.pop("curriculum", None)  # Standalone evaluation always uses the fixed comparison panel.
     fields["trainingSeed"] = 0
     fields["evaluation"] = {"everyRounds": 1, "seeds": {"prefix": seed_prefix, "count": count}}
     if characters is not None:
         fields["rolloutCharacters"] = list(characters)
+        if fields.get("rolloutAscensions") is not None:
+            configured = json_object(fields["rolloutAscensions"], "rolloutAscensions")
+            fields["rolloutAscensions"] = {
+                name: configured.get(name, default_rollout_ascension(name)) for name in characters
+            }
     config = TrainingConfig.from_json(fields)
     validate_character_experts(model_config, config.rollout_characters)
     assert config.evaluation is not None
     seeds = config.evaluation.seeds
-    targets = [RunTarget(name, ascension) for name in config.rollout_characters]
+    targets = (
+        fixed_targets(config) if ascension is None
+        else tuple(RunTarget(name, ascension) for name in config.rollout_characters)
+    )
     concurrency = min(config.rollout.concurrency, len(seeds) * len(targets))
     version = PolicyVersion(
         metadata.completed_rounds, metadata.optimizer_updates,
@@ -144,7 +177,10 @@ async def evaluate_checkpoint(
                     output, version, actor, vocabulary, config, record, targets=targets, collector=collector,
                     concurrency=concurrency, greedy=greedy,
                 )
+                panel_summary = evaluation_summary(version, targets, reports, greedy=greedy, expected_attempts=len(seeds))
+                record(panel_summary)
     summary: JSONObject = {
+        "mean_win_rate": panel_summary["mean_win_rate"], "rollout_ascensions": panel_summary["rollout_ascensions"],
         "checkpoint": str(metadata.directory), "round": version.completed_rounds, "policy_id": version.policy_id,
         "policy_seed": 0, "greedy": greedy, "seeds": list(seeds), "ascension": ascension, "reports": list(reports),
     }
@@ -158,12 +194,6 @@ def _new_directory(parent: Path, name: str) -> Path:
         candidate = parent / f"{name}-capture-{serial}"
         serial += 1
     return candidate
-
-
-def _resolve_evaluation_target(configuration: TrainingConfig, target: RunTarget | None) -> RunTarget:
-    if target is None:
-        return RunTarget(configuration.engine.character, configuration.engine.ascension or 0)
-    return RunTarget(target.character, 0 if target.ascension is None else target.ascension)
 
 
 def _evaluation_panel_target(completed: int, target: RunTarget) -> tuple[str, JSONObject]:
@@ -198,7 +228,9 @@ def _find_completed_evaluation(
             raise ValueError(f"Evaluation report disagrees with the policy: {name}")
         if saved.get("status") != "completed":
             return False
-        validate_evaluation_counts(saved, expected_attempts=expected_attempts)
+        _, verified, _ = validate_evaluation_counts(saved, expected_attempts=expected_attempts)
+        if verified and saved.get("ascension") != expected_ascension:
+            raise ValueError(f"Evaluation report disagrees with target ascension: {name}")
         return True
 
     for candidate in receipts:
@@ -234,7 +266,7 @@ def _verify_evaluation_seeds(evaluation: RecipeEvaluation, seeds: Sequence[str])
 
 async def evaluate_recipes(
     experiment: Path, version: PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
-    configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget | None] = (None,),
+    configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget] | None = None,
     collector: recipe_collection.RecipeCollector, concurrency: int | None = None, greedy: bool | None = None,
     receipts: JSONObject | None = None, debug_validation: bool = False,
 ) -> list[JSONObject]:
@@ -253,16 +285,15 @@ async def evaluate_recipes(
     completed = version.completed_rounds
     attempts = len(seeds)
     parent = experiment / "evaluation"
-    durable = configuration.curriculum is not None
+    if targets is None:
+        targets = fixed_targets(configuration)
     if not parent.exists():
         parent.mkdir()
-        if durable:
-            _sync_directory(experiment)
+        _sync_directory(experiment)
 
     reports: dict[int, JSONObject] = {}
     pending: list[tuple[int, RunTarget, str, JSONObject]] = []
-    for index, target in enumerate(targets):
-        resolved = _resolve_evaluation_target(configuration, target)
+    for index, resolved in enumerate(targets):
         name, target_fields = _evaluation_panel_target(completed, resolved)
         candidate_receipts: list[JSONValue] = []
         if name in prior_receipts:
@@ -273,6 +304,12 @@ async def evaluate_recipes(
             expected_attempts=attempts,
         )
         if saved is not None:
+            # The panel label does not change the policy, difficulty, or seed set.
+            saved = dict(saved)
+            if configuration.curriculum is not None:
+                saved["panel"] = "curriculum"
+            else:
+                saved.pop("panel", None)
             receipts[name] = saved
             emit({**saved, "type": "rloo_evaluation_restored"})
             reports[index] = saved
@@ -289,6 +326,8 @@ async def evaluate_recipes(
     for _, target, name, target_fields in pending:
         panels.append((_new_directory(parent, name), target))
         context: JSONObject = {"round": completed, "attempts": attempts, **target_fields}
+        if configuration.curriculum is not None:
+            context["panel"] = "curriculum"
         contexts.append(context)
         emit({"type": "rloo_evaluation_started", **context})
 
@@ -304,9 +343,8 @@ async def evaluate_recipes(
             evaluation, version, directory, {**context, "settings_id": settings_id}, use_greedy,
             expected_attempts=attempts,
         )
-        write_json(directory / "metrics.json", report, durable=durable)
-        if durable:
-            _sync_directory(parent)
+        write_json(directory / "metrics.json", report, durable=True)
+        _sync_directory(parent)
         receipts[name] = report
         reports[index] = report
         emit(report)
@@ -336,13 +374,14 @@ def _evaluation_report(
     scores: list[float] = []
     wins = act1_boss_wins = act2_boss_wins = 0
     for run in completed_runs:
+        if run.ascension != context["target_ascension"]:
+            raise ValueError(f"Evaluation run {run.run_id} disagrees with target ascension")
         wins += run.outcome.victory_score
         if run.progress is not None:
             act1_boss_wins += int(run.progress.bosses_by_act[0] > 0)
             act2_boss_wins += int(len(run.progress.bosses_by_act) > 1 and run.progress.bosses_by_act[1] > 0)
             floors.add(sum(run.progress.floors_by_act))
-        if (score := native_score(run.progress, run.ascension)) is not None:
-            scores.append(score)
+            scores.append(native_progress_score(run.progress, run.ascension))
     report: JSONObject = {
         "type": "rloo_evaluation", "policy_id": version.policy_id,
         "status": "completed", "directory": str(directory),

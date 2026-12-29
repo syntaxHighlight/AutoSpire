@@ -1,3 +1,4 @@
+use super::schema::MEMORY_FIELDS;
 use super::Vocabulary;
 use crate::sim::public_cards::{
     dynamic_card_stat_kind, eval_dynamic_card_stat, DynamicCardStat, TypedCombatCard,
@@ -87,6 +88,7 @@ pub(super) struct Projection {
     characters: Table<u32>,
     categories: Table<Table<u32>>,
     numbers: Table<Number>,
+    memory: Table<(usize, Number)>,
     stats: Table<Number>,
     effects: Table<Vec<Effect>>,
     cards: Table<[CompiledCardFace; 2]>,
@@ -183,6 +185,10 @@ impl Projection {
             };
             if let Some(name) = field.strip_prefix("stats.") {
                 p.stats.insert(name.to_owned(), number);
+            } else if let Some(scope) = field.strip_prefix("memory.") {
+                let index = MEMORY_FIELDS.iter().position(|&(_, _, s)| s == scope)
+                    .ok_or_else(|| format!("Unknown run memory field {scope}"))?;
+                p.memory.insert(scope.to_owned(), (index, number));
             } else {
                 p.numbers.insert(field.clone(), number);
             }
@@ -606,6 +612,105 @@ fn visible(e: &Entity) -> bool {
     ["known", "revealed", "applicable"]
         .iter()
         .all(|&k| e.get(k) != Some(&Value::Bool(false)))
+}
+
+#[derive(Clone, Copy)]
+enum MemoryValue {
+    Value(f64),
+    Unknown,
+    Na,
+}
+
+// Collect in schema order so public JSON and native observations produce identical CSR rows.
+pub(super) struct RunMemory<'a> {
+    projection: &'a Projection,
+    fields: [Option<(&'a Number, MemoryValue)>; MEMORY_FIELDS.len()],
+}
+
+impl<'a> RunMemory<'a> {
+    pub(super) fn new(v: &'a Vocabulary) -> Self {
+        Self { projection: v.projection(), fields: [None; MEMORY_FIELDS.len()] }
+    }
+
+    fn insert(&mut self, content: &str, scope: &str, value: MemoryValue) -> Result<(), String> {
+        let &(index, ref number) = self.projection.memory.get(scope)
+            .filter(|(i, _)| MEMORY_FIELDS[*i].1 == content)
+            .ok_or_else(|| format!("Unknown run memory fact {content}/{scope}"))?;
+        if self.fields[index].replace((number, value)).is_some() {
+            return Err(format!("Duplicate run memory fact {content}/{scope}"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn typed(&mut self, item: &TypedEntity) -> Result<(), String> {
+        match item {
+            TypedEntity::HistoryProbability(h) => {
+                self.insert(h.content_id, &h.scope, MemoryValue::Value(h.probability))
+            }
+            TypedEntity::HistoryRule(r) => {
+                let value = match (r.applicable, r.known, r.enabled) {
+                    (Some(false), _, _) => MemoryValue::Na,
+                    (_, Some(false), _) | (_, _, None) => MemoryValue::Unknown,
+                    (_, _, Some(enabled)) => MemoryValue::Value(u8::from(enabled).into()),
+                };
+                self.insert("history_rule", "question_previous_shop", value)
+            }
+            _ => Err("Unexpected run memory entity".into()),
+        }
+    }
+
+    pub(super) fn json(&mut self, e: &Entity) -> Result<(), String> {
+        let reader = Reader::new(e);
+        let rule = e["entity_type"] == "history_rule";
+        let (content, scope, field) = if rule {
+            ("history_rule", "question_previous_shop", "enabled")
+        } else {
+            let (Reading::Value(Value::String(content)), Reading::Value(Value::String(scope))) =
+                (reader.get("content_id"), reader.get("scope"))
+            else {
+                return Err("Missing run memory content or scope".into());
+            };
+            (content.as_str(), scope.as_str(), "probability")
+        };
+        let value = if e.get("applicable") == Some(&Value::Bool(false)) {
+            MemoryValue::Na
+        } else if !visible(e) {
+            MemoryValue::Unknown
+        } else {
+            match reader.get(field) {
+                Reading::Na => MemoryValue::Na,
+                Reading::Absent | Reading::Unknown => MemoryValue::Unknown,
+                Reading::Value(v) => {
+                    let x = if rule { v.as_bool().map(u8::from).map(f64::from) } else { v.as_f64() };
+                    MemoryValue::Value(x.ok_or_else(|| format!("Invalid run memory {field}"))?)
+                }
+            }
+        };
+        self.insert(content, scope, value)
+    }
+
+    pub(super) fn emit(self, rows: &mut Rows) -> Result<(), String> {
+        let mut current = None;
+        for (&(kind, _, _), field) in MEMORY_FIELDS.iter().zip(self.fields) {
+            let Some((number, value)) = field else { continue };
+            if current != Some(kind) {
+                if current.is_some() {
+                    rows.finish()?;
+                }
+                rows.symbol(&self.projection.kinds, "kind:", kind)?;
+                current = Some(kind);
+            }
+            match value {
+                MemoryValue::Value(x) => rows.number_value(number, x)?,
+                MemoryValue::Na => rows.number(number, Reading::Na)?,
+                MemoryValue::Unknown => rows.number(number, Reading::Unknown)?,
+            }
+        }
+        if current.is_some() {
+            rows.finish()?;
+        }
+        Ok(())
+    }
 }
 
 fn stat_entity<'a>(

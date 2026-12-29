@@ -59,23 +59,23 @@ class ArchiveOutcome:
         }
 
 
+def native_score(outcome: ArchiveOutcome) -> float | None:
+    """Only an observed terminal outcome can supervise the policy and value model."""
+    if outcome.result not in ("victory", "defeat") or outcome.source == "budget":
+        return None
+    return float(outcome.victory_score)
+
+
 ACT_PROGRESS_WEIGHTS = (1.0, 1.5, 2.0)
 PROGRESS_MAX_POINTS_STANDARD = 115.0
 PROGRESS_MAX_POINTS_ASCENSION_10 = 137.0
 
 
-def native_score(progress: NativeMilestones | None, ascension: int) -> float | None:
-    if progress is None:
-        return None
-    if any(count > limit for count, limit in zip(
-        progress.bosses_by_act, (1, 1, 2 if ascension == 10 else 1), strict=True,
-    )):
-        raise LiveArchiveError("progress exceeds the available native boss victories")
-    return native_progress_score(progress, ascension)
-
-
 def native_progress_score(progress: NativeMilestones, ascension: int = 0) -> float:
-    """Smooth, cliff-free floor and boss progress in [0, 1] with gentle act weights."""
+    """Diagnostic floor and boss progress in [0, 1]. Excluded from rewards and baselines."""
+    limits = (1, 1, 2 if ascension == 10 else 1)
+    if any(count > limit for count, limit in zip(progress.bosses_by_act, limits, strict=True)):
+        raise LiveArchiveError("progress exceeds the available native boss victories")
     points = sum(
         weight * (floors + 10 * bosses)
         for weight, floors, bosses in zip(
@@ -84,16 +84,3 @@ def native_progress_score(progress: NativeMilestones, ascension: int = 0) -> flo
     )
     max_points = PROGRESS_MAX_POINTS_ASCENSION_10 if ascension == 10 else PROGRESS_MAX_POINTS_STANDARD
     return min(points / max_points, 1.0)
-
-
-def act_floor_fractions(
-    progress: NativeMilestones, *, victory: bool = False,
-) -> tuple[float, float, float]:
-    """Per-act normalized floor progress in [0, 1], saturating to 1.0 on boss clear / victory."""
-    floors = progress.floors_by_act
-    bosses = progress.bosses_by_act
-    return (
-        1.0 if bosses[0] > 0 else min(floors[0] / 16.0, 1.0),
-        1.0 if bosses[1] > 0 else min(floors[1] / 16.0, 1.0),
-        1.0 if victory else min(floors[2] / 15.0, 1.0),
-    )

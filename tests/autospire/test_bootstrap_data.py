@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from autospire.bootstrap_data import (
     BOOTSTRAP_FORMAT,
@@ -41,15 +43,7 @@ def _make_tiny_shard() -> BootstrapShard:
         step_starts=np.asarray([0, 2, 3], dtype=np.int64),
         chosen_ordinal=np.asarray([1, 0, 2], dtype=np.uint16),
         action_counts=np.asarray([3, 2, 4], dtype=np.uint16),
-        logp_starts=np.asarray([0, 3, 5, 9], dtype=np.int64),
-        log_probs=np.asarray([-2.0, -0.5, -1.5, -0.3, -1.4, -2.0, -2.0, -0.4, -2.5], dtype=np.float16),
-        q_probs=np.asarray([
-            [0.8, 0.6, 0.4, np.nan],
-            [0.9, 0.7, 0.5, np.nan],
-            [0.5, 0.3, 0.1, np.nan],
-        ], dtype=np.float16),
-        in_combat=np.asarray([True, False, True], dtype=np.bool_),
-        acts=np.asarray([0, 0, 1], dtype=np.uint8),
+        log_probs=np.log([0.1, 0.6, 0.3, 0.8, 0.2, 0.1, 0.1, 0.7, 0.1]).astype(np.float16),
     )
 
 
@@ -57,6 +51,9 @@ def test_bootstrap_shard_and_manifest_roundtrip(tmp_path: Path) -> None:
     shard = _make_tiny_shard()
     shard_path = tmp_path / "shard-0000.npz"
     meta = write_bootstrap_shard(shard_path, shard)
+    with np.load(shard_path, allow_pickle=False) as raw:
+        assert "q_probs" not in raw.files
+        assert raw["format"].item() == "autospire-bootstrap-v2"
     assert meta.episodes == 2
     assert meta.decisions == 3
     assert meta.bytes > 0
@@ -68,8 +65,9 @@ def test_bootstrap_shard_and_manifest_roundtrip(tmp_path: Path) -> None:
     assert np.array_equal(loaded.chosen_ordinal, shard.chosen_ordinal)
     assert np.array_equal(loaded.action_counts, shard.action_counts)
     assert np.array_equal(loaded.log_probs, shard.log_probs)
-    assert np.array_equal(loaded.q_probs[:, :3], shard.q_probs[:, :3])
-    assert bool(np.isnan(loaded.q_probs[:, 3]).all())
+    assert np.array_equal(loaded.logp_starts, [0, 3, 5, 9])
+    assert np.array_equal(loaded.ascensions, shard.ascensions)
+    assert np.array_equal(loaded.cleared_act3_first_boss, shard.cleared_act3_first_boss)
 
     with pytest.raises(BootstrapError, match="checksum mismatch"):
         read_bootstrap_shard(shard_path, expected_sha256="0" * 64)
@@ -78,8 +76,8 @@ def test_bootstrap_shard_and_manifest_roundtrip(tmp_path: Path) -> None:
         format=BOOTSTRAP_FORMAT,
         sim_version=BOOTSTRAP_SIM_VERSION,
         rng_mode=BOOTSTRAP_RNG_MODE,
-        teacher_source="test/round-0",
-        teacher_critic_heads=3,
+        teacher_source="test",
+        teacher_round=7,
         greedy=False,
         characters=("IRONCLAD", "SILENT"),
         ascensions=(0, 3),
@@ -90,6 +88,9 @@ def test_bootstrap_shard_and_manifest_roundtrip(tmp_path: Path) -> None:
     write_bootstrap_manifest(tmp_path, manifest)
     loaded_manifest = read_bootstrap_manifest(tmp_path)
     assert loaded_manifest == manifest
+    with pytest.raises(BootstrapError, match="teacher"):
+        replace(manifest, teacher_source="")
+    assert "teacher_critic_heads" not in manifest.to_json()
 
     with pytest.raises(BootstrapError, match="sim_version mismatch"):
         read_bootstrap_manifest(tmp_path, expected_sim_version="v9.99.0")
@@ -100,21 +101,11 @@ def test_bootstrap_shard_validation_errors() -> None:
     bad_chosen = shard.chosen_ordinal.copy()
     bad_chosen[0] = 3  # equal to action_counts[0]
     with pytest.raises(BootstrapError, match="chosen_ordinal"):
-        BootstrapShard(
-            seeds=shard.seeds,
-            characters=shard.characters,
-            ascensions=shard.ascensions,
-            outcomes=shard.outcomes,
-            cleared_act3_first_boss=shard.cleared_act3_first_boss,
-            step_starts=shard.step_starts,
-            chosen_ordinal=bad_chosen,
-            action_counts=shard.action_counts,
-            logp_starts=shard.logp_starts,
-            log_probs=shard.log_probs,
-            q_probs=shard.q_probs,
-            in_combat=shard.in_combat,
-            acts=shard.acts,
-        )
+        replace(shard, chosen_ordinal=bad_chosen)
+    with pytest.raises(BootstrapError, match="log_probs length"):
+        replace(shard, log_probs=shard.log_probs[:-1])
+    with pytest.raises(BootstrapError, match="outcome"):
+        replace(shard, outcomes=("victory", "budget"))
 
 
 def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) -> None:
@@ -138,7 +129,7 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
             heads=2,
             scene_schedule="A",
             precision="float32",
-            critic=CriticConfig(layers=1, readout_layers=1),
+            critic=CriticConfig(layers=1),
         )
         from autospire.engine import critic_move_vocabulary
 
@@ -149,6 +140,10 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
             critic_move_count=move_count,
             numeric_symbol_ids=numeric_symbol_ids(vocab.message),
         )
+        # Zero logits assign equal mass to groups, then to leaves in each group.
+        with torch.no_grad():
+            for parameter in policy.action_head.parameters():
+                parameter.zero_()
         opt_cfg = OptimizerConfig(learning_rate=1e-3, weight_decay=0.0)
         opt = make_optimizer(policy, opt_cfg)
         ckpt_dir = tmp_path / "teacher-ckpt"
@@ -185,8 +180,10 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
             seed_prefix="TEST-BS",
             decision_budget=400,
             timeout_seconds=30.0,
-            verify_first_shard=True,
+            verify_first_shard=False,
         )
+        assert result.manifest.teacher_source == "local-test"
+        assert result.manifest.teacher_round == meta.completed_rounds
         assert result.manifest.episodes == 2
         assert result.manifest.decisions > 0
         assert len(result.manifest.shards) == 1
@@ -196,46 +193,44 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
             shard,
             vocab,
             scene_depth=model_cfg.noncombat_map_depth,
-            privileged=True,
             record_steps=True,
             max_steps=400,
             timeout_seconds=30.0,
         )
         assert len(replayed) == 2
+        has_unequal_groups = False
         for idx, ep in enumerate(replayed):
             assert ep is not None
             expected_len = int(shard.step_starts[idx + 1] - shard.step_starts[idx])
             assert len(ep.steps) == expected_len
-            assert ep.critic_inputs is not None and len(ep.critic_inputs) == expected_len
+            assert ep.critic_inputs is None
+            assert ep.outcome.result == shard.outcomes[idx]
+            start, stop = shard.step_starts[idx:idx + 2]
+            assert np.array_equal(shard.chosen_ordinal[start:stop], [step.command_ordinal for step in ep.steps])
+
+            for i, step in enumerate(ep.steps, int(start)):
+                decision = policy.prepare_decision(
+                    step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+                )
+                groups = np.asarray(decision.actions.group_ids)
+                sizes = np.bincount(groups)
+                has_unequal_groups |= bool(sizes.min() != sizes.max())
+                expected_probs = 1.0 / (len(sizes) * sizes[groups])
+                lo, hi = shard.logp_starts[i:i + 2]
+                actual_probs = np.exp(shard.log_probs[lo:hi].astype(np.float32))
+                np.testing.assert_allclose(actual_probs, expected_probs, rtol=2e-3)
+        assert has_unequal_groups
+
 
         # Corrupting an action_count must trigger Fail-Fast BootstrapReplayError.
         bad_counts = shard.action_counts.copy()
         bad_counts[0] = np.uint16(int(bad_counts[0]) + 1)
-        bad_logp_starts = np.empty(shard.decision_count + 1, dtype=np.int64)
-        bad_logp_starts[0] = 0
-        np.cumsum(bad_counts.astype(np.int64), out=bad_logp_starts[1:])
-        bad_logps = np.concatenate([shard.log_probs, np.asarray([-1.0], dtype=np.float16)])
-        bad_shard = BootstrapShard(
-            seeds=shard.seeds,
-            characters=shard.characters,
-            ascensions=shard.ascensions,
-            outcomes=shard.outcomes,
-            cleared_act3_first_boss=shard.cleared_act3_first_boss,
-            step_starts=shard.step_starts,
-            chosen_ordinal=shard.chosen_ordinal,
-            action_counts=bad_counts,
-            logp_starts=bad_logp_starts,
-            log_probs=bad_logps,
-            q_probs=shard.q_probs,
-            in_combat=shard.in_combat,
-            acts=shard.acts,
-        )
+        bad_shard = replace(shard, action_counts=bad_counts, log_probs=np.append(shard.log_probs, np.float16(-1.0)))
         with pytest.raises(BootstrapReplayError, match="legal action count mismatch"):
             replay_bootstrap_shard(
                 bad_shard,
                 vocab,
                 scene_depth=model_cfg.noncombat_map_depth,
-                privileged=False,
                 record_steps=False,
                 max_steps=400,
                 timeout_seconds=30.0,

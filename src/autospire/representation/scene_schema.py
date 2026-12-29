@@ -30,16 +30,8 @@ class SceneSchema:
     map_origin_relation: str
     map_child_relation: str
     target_preview_role: str
-    cold_pool_slots: int
-    combat_cold_sections: tuple[str, ...]
-    noncombat_cold_sections: tuple[str, ...]
     count_fold_sections: tuple[str, ...]
     digest: str
-
-    @property
-    def cold_pool_sections(self) -> tuple[str, ...]:
-        """Deterministic ordered union of combat and noncombat cold-pool sections."""
-        return tuple(dict.fromkeys((*self.combat_cold_sections, *self.noncombat_cold_sections)))
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -58,9 +50,6 @@ class SceneSchema:
             "map_origin_relation": self.map_origin_relation,
             "map_child_relation": self.map_child_relation,
             "target_preview_role": self.target_preview_role,
-            "cold_pool_slots": self.cold_pool_slots,
-            "combat_cold_sections": list(self.combat_cold_sections),
-            "noncombat_cold_sections": list(self.noncombat_cold_sections),
             "count_fold_sections": list(self.count_fold_sections),
         }
 
@@ -86,10 +75,6 @@ class SceneSchema:
             "owner_bind_kinds": [rel_id[name] for name in self.owner_bind_kinds],
             "preview_source_edges": [rel_id[name] for name in self.preview_source_edges],
             "preview_target_edges": [rel_id[name] for name in self.preview_target_edges],
-            "cold_pool_slots": self.cold_pool_slots,
-            "cold_pool_sections": [sec_id[name] for name in self.cold_pool_sections],
-            "combat_cold_sections": [sec_id[name] for name in self.combat_cold_sections],
-            "noncombat_cold_sections": [sec_id[name] for name in self.noncombat_cold_sections],
             "count_fold_sections": [sec_id[name] for name in self.count_fold_sections],
         }
 
@@ -118,9 +103,6 @@ def default_scene_schema() -> SceneSchema:
         map_origin_relation=str(raw["map_origin_relation"]),
         map_child_relation=str(raw["map_child_relation"]),
         target_preview_role=str(raw["target_preview_role"]),
-        cold_pool_slots=int(raw["cold_pool_slots"]),
-        combat_cold_sections=tuple(raw["combat_cold_sections"]),
-        noncombat_cold_sections=tuple(raw["noncombat_cold_sections"]),
         count_fold_sections=tuple(raw["count_fold_sections"]),
         digest=str(raw["digest"]),
     )

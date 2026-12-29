@@ -1,4 +1,4 @@
-"""Architecture-agnostic offline soft-label bootstrap dataset (autospire-bootstrap-v1)."""
+"""Architecture-agnostic offline soft-label bootstrap dataset (autospire-bootstrap-v2)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import tempfile
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ from autospire.recipes import RecipeVocabulary
 from autospire.rollouts.native_steps import RecipeEpisode, materialize_completed_slot
 from autospire.storage import S3Backend
 
-BOOTSTRAP_FORMAT = "autospire-bootstrap-v1"
+BOOTSTRAP_FORMAT = "autospire-bootstrap-v2"
 BOOTSTRAP_SIM_VERSION = "v0.115.0"
 BOOTSTRAP_RNG_MODE = "exact"
 
@@ -51,11 +51,8 @@ class BootstrapShard:
     step_starts: NDArray[np.int64]
     chosen_ordinal: NDArray[np.uint16]
     action_counts: NDArray[np.uint16]
-    logp_starts: NDArray[np.int64]
     log_probs: NDArray[np.float16]
-    q_probs: NDArray[np.float16]
-    in_combat: NDArray[np.bool_]
-    acts: NDArray[np.uint8]
+    logp_starts: NDArray[np.int64] = field(init=False)
 
     def __post_init__(self) -> None:
         n_ep = len(self.seeds)
@@ -68,36 +65,22 @@ class BootstrapShard:
         if n_ep and bool(np.any(np.diff(self.step_starts) < 0)):
             raise BootstrapError("step_starts must be monotonically non-decreasing")
         n_steps = int(self.step_starts[-1])
-        if (
-            self.chosen_ordinal.shape != (n_steps,)
-            or self.action_counts.shape != (n_steps,)
-            or self.in_combat.shape != (n_steps,)
-            or self.acts.shape != (n_steps,)
-            or self.q_probs.shape != (n_steps, 4)
-        ):
+        if self.chosen_ordinal.shape != (n_steps,) or self.action_counts.shape != (n_steps,):
             raise BootstrapError("Step array shapes must match total step count")
-        if self.logp_starts.shape != (n_steps + 1,) or int(self.logp_starts[0]) != 0:
-            raise BootstrapError("logp_starts must have length N+1 starting at 0")
         if n_steps:
-            expected_counts = np.diff(self.logp_starts)
-            if not np.array_equal(expected_counts, self.action_counts.astype(np.int64)):
-                raise BootstrapError("logp_starts differences must match action_counts")
             if bool(np.any(self.action_counts == 0)):
                 raise BootstrapError("action_counts must be strictly positive")
             if bool(np.any(self.chosen_ordinal >= self.action_counts)):
                 raise BootstrapError("chosen_ordinal must be strictly less than action_counts")
-        total_actions = int(self.logp_starts[-1])
+        logp_starts = np.empty(n_steps + 1, dtype=np.int64)
+        logp_starts[0] = 0
+        np.cumsum(self.action_counts, dtype=np.int64, out=logp_starts[1:])
+        object.__setattr__(self, "logp_starts", logp_starts)
+        total_actions = int(logp_starts[-1])
         if self.log_probs.shape != (total_actions,):
             raise BootstrapError("log_probs length must match logp_starts[-1]")
         if total_actions and not bool(np.isfinite(self.log_probs).all()):
             raise BootstrapError("log_probs must be finite")
-        if n_steps:
-            q_f32 = self.q_probs.astype(np.float32)
-            non_nan = ~np.isnan(q_f32)
-            if bool(non_nan.any()):
-                vals = q_f32[non_nan]
-                if not bool(np.isfinite(vals).all()) or float(vals.min()) < 0.0 or float(vals.max()) > 1.0:
-                    raise BootstrapError("q_probs values must be NaN or within [0, 1]")
         for outcome in self.outcomes:
             if outcome not in _OUTCOME_CODES:
                 raise BootstrapError(f"Unsupported bootstrap episode outcome: {outcome!r}")
@@ -151,7 +134,7 @@ class BootstrapManifest:
     sim_version: str
     rng_mode: str
     teacher_source: str
-    teacher_critic_heads: int
+    teacher_round: int
     greedy: bool
     characters: tuple[str, ...]
     ascensions: tuple[int, ...]
@@ -164,8 +147,8 @@ class BootstrapManifest:
             raise BootstrapError(f"Unsupported bootstrap format {self.format!r} (expected {BOOTSTRAP_FORMAT!r})")
         if self.rng_mode != BOOTSTRAP_RNG_MODE:
             raise BootstrapError(f"Unsupported bootstrap rng_mode {self.rng_mode!r} (expected {BOOTSTRAP_RNG_MODE!r})")
-        if self.teacher_critic_heads not in (3, 4):
-            raise BootstrapError(f"teacher_critic_heads must be 3 or 4, got {self.teacher_critic_heads}")
+        if not self.teacher_source.strip() or self.teacher_round < 0:
+            raise BootstrapError("Bootstrap manifest must identify the teacher source")
 
     def to_json(self) -> JSONObject:
         return {
@@ -173,7 +156,7 @@ class BootstrapManifest:
             "sim_version": self.sim_version,
             "rng_mode": self.rng_mode,
             "teacher_source": self.teacher_source,
-            "teacher_critic_heads": self.teacher_critic_heads,
+            "teacher_round": self.teacher_round,
             "greedy": self.greedy,
             "characters": list(self.characters),
             "ascensions": list(self.ascensions),
@@ -191,12 +174,15 @@ class BootstrapManifest:
         ascs_raw = raw.get("ascensions")
         if not isinstance(chars_raw, list) or not isinstance(ascs_raw, list):
             raise BootstrapError("Bootstrap manifest characters/ascensions must be lists")
+        teacher_source = raw.get("teacher_source")
+        if not isinstance(teacher_source, str):
+            raise BootstrapError("Bootstrap manifest must identify the teacher source")
         return cls(
             format=str(raw.get("format", "")),
             sim_version=str(raw.get("sim_version", "")),
             rng_mode=str(raw.get("rng_mode", "")),
-            teacher_source=str(raw.get("teacher_source", "")),
-            teacher_critic_heads=_json_int(raw["teacher_critic_heads"], "teacher_critic_heads"),
+            teacher_source=teacher_source,
+            teacher_round=_json_int(raw["teacher_round"], "teacher_round"),
             greedy=bool(raw.get("greedy", False)),
             characters=tuple(normalize_character_name(str(c)) for c in chars_raw),
             ascensions=tuple(_json_int(a, "ascension") for a in ascs_raw),
@@ -233,11 +219,7 @@ def write_bootstrap_shard(path: Path, shard: BootstrapShard) -> BootstrapShardMe
             step_starts=shard.step_starts.astype(np.int64, copy=False),
             chosen_ordinal=shard.chosen_ordinal.astype(np.uint16, copy=False),
             action_counts=shard.action_counts.astype(np.uint16, copy=False),
-            logp_starts=shard.logp_starts.astype(np.int64, copy=False),
             log_probs=shard.log_probs.astype(np.float16, copy=False),
-            q_probs=shard.q_probs.astype(np.float16, copy=False),
-            in_combat=shard.in_combat.astype(np.bool_, copy=False),
-            acts=shard.acts.astype(np.uint8, copy=False),
         )
         os.replace(tmp_path, path)
     except BaseException:
@@ -278,11 +260,7 @@ def read_bootstrap_shard(path: Path, *, expected_sha256: str | None = None) -> B
             step_starts=np.asarray(z["step_starts"], dtype=np.int64),
             chosen_ordinal=np.asarray(z["chosen_ordinal"], dtype=np.uint16),
             action_counts=np.asarray(z["action_counts"], dtype=np.uint16),
-            logp_starts=np.asarray(z["logp_starts"], dtype=np.int64),
             log_probs=np.asarray(z["log_probs"], dtype=np.float16),
-            q_probs=np.asarray(z["q_probs"], dtype=np.float16),
-            in_combat=np.asarray(z["in_combat"], dtype=np.bool_),
-            acts=np.asarray(z["acts"], dtype=np.uint8),
         )
 
 
@@ -340,7 +318,6 @@ def replay_bootstrap_shard(
     vocabulary: RecipeVocabulary,
     *,
     scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
-    privileged: bool = False,
     record_steps: bool = False,
     timeout_seconds: float = 120.0,
     max_steps: int = 1500,
@@ -372,7 +349,7 @@ def replay_bootstrap_shard(
         vocabulary.message,
         starts,
         workers=eff_workers,
-        privileged=privileged,
+        privileged=False,
         timeout_ms=max(1, int(timeout_seconds * 1000)),
         max_steps=max_steps,
         retries=0,
@@ -380,7 +357,6 @@ def replay_bootstrap_shard(
         scene_depth=scene_depth,
     )
     cursors: dict[int, int] = {}
-    slot_to_ep: dict[int, int] = {}
     results: list[RecipeEpisode | None] = [None] * n_ep
     completed_count = 0
 
@@ -418,7 +394,7 @@ def replay_bootstrap_shard(
                     slot,
                     engine=engine,
                     policy_id="bootstrap-replay",
-                    privileged=privileged,
+                    privileged=False,
                     audit=False,
                     diagnostic=False,
                     scene_depth=scene_depth,
@@ -440,9 +416,8 @@ def replay_bootstrap_shard(
             counts = batch.action_counts
             ordinals: list[int] = []
             logps: list[float] | None = [] if record_steps else None
-            for slot_id, rid, count in zip(slots, run_id_batch, counts, strict=True):
+            for rid, count in zip(run_id_batch, counts, strict=True):
                 ep_idx = run_id_to_idx[rid]
-                slot_to_ep[slot_id] = ep_idx
                 pos = cursors.get(ep_idx, 0)
                 start = int(shard.step_starts[ep_idx])
                 stop = int(shard.step_starts[ep_idx + 1])

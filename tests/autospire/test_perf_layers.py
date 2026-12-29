@@ -17,8 +17,26 @@ from autospire.torch_model.layers import (
     refresh_training_weights,
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.sampling_policy import SamplingPolicy
+from autospire.torch_model.sampling_policy import SamplingPolicy, _gather_training_scene
 from kernels.v4_ops import fused_residual_norm, liger_swiglu
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_training_scene_summary_reduces_in_fp32_and_preserves_duplicate_entities(device: str) -> None:
+    count, width = 1071, 16
+    summary = torch.randn((1, width), device=device, requires_grad=True)
+    entities = torch.randn((4, width), device=device, dtype=torch.bfloat16, requires_grad=True)
+    indices = torch.tensor([0, 4, 3, 0, 4, 1] + [0] * (count - 2), device=device, dtype=torch.int32)
+    tokens = _gather_training_scene(summary, entities, indices, count)
+    expected = torch.cat((summary.bfloat16(), entities)).index_select(0, indices)
+    assert torch.equal(tokens, expected)
+    assert tokens.dtype == entities.dtype
+    tokens.sum().backward()
+    assert summary.grad is not None and torch.equal(summary.grad, torch.full_like(summary, count))
+    expected_rows = entities.new_tensor([1, 0, 1, 2])[:, None].expand_as(entities)
+    assert entities.grad is not None and torch.equal(entities.grad, expected_rows)
 
 
 def _attend(

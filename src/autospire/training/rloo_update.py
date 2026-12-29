@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from math import isfinite, sqrt
 from typing import cast
 
@@ -16,12 +16,11 @@ from autospire.json_types import JSONObject
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit
 from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter
-from autospire.training.rloo_credit import CriticReportHost, _PolicyReportCache, _RoundCredit
+from autospire.training.rloo_credit import CriticReportHost
 from autospire.training.rloo_math import (
     AdvantageSequence,
     RLOOBehaviorAuditError,
     RLOOError,
-    RLOOMetrics,
     RLOOOptions,
     TrainingBatchLosses,
 )
@@ -55,14 +54,12 @@ class PolicyReportHost:
     has_policy_signal: bool
     metadata: NDArray[np.float32] | None
 
-    def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> _PolicyReportCache:
+    def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> torch.Tensor | None:
         if self.metadata is None:
-            return _PolicyReportCache(self.num_choices, self.active_count, self.has_policy_signal, None)
+            return None
         if uploaded is not None:
-            tensor = uploaded[self.metadata].view(self.metadata.shape)
-        else:
-            tensor = to_device(self.metadata, device)
-        return _PolicyReportCache(self.num_choices, self.active_count, self.has_policy_signal, tensor)
+            return uploaded[self.metadata].view(self.metadata.shape)
+        return to_device(self.metadata, device)
 
 
 def _build_policy_report_host(
@@ -103,21 +100,14 @@ def _build_policy_report_host(
         if episode.critic is None:
             combat_mask = np.ones(m, dtype=np.bool_)
         else:
-            combat_mask = episode.critic.credit_arrays().in_combat[chosen_pos]
+            combat_mask = episode.critic.step_arrays.in_combat[chosen_pos]
         host[0, cursor:end] = combat_mask
-        adv = advantages_by_episode.get(episode.index)
-        if adv is None:
-            host[1, cursor:end] = episode.advantage
-        elif isinstance(adv, np.ndarray):
-            host[1, cursor:end] = adv[chosen_pos]
-        else:
-            host[1, cursor:end] = np.fromiter((adv[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
         if episode.policy_signal:
+            host[1, cursor:end] = np.asarray(advantages_by_episode[episode.index])[chosen_pos]
             host[2, cursor:end] = np.where(combat_mask, c_pol, b_pol)
             host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
         else:
-            host[2, cursor:end] = 0.0
-            host[3, cursor:end] = 0.0
+            host[1:4, cursor:end] = 0.0
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
@@ -134,62 +124,16 @@ def _build_policy_report_host(
     return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
 
 
-def _build_policy_report_cache(
-    blocks: tuple[_Block, ...],
-    *,
-    advantages_by_episode: Mapping[int, AdvantageSequence],
-    policy_scales: _PolicyScales,
-    device: torch.device,
-    include_behavior: bool,
-) -> _PolicyReportCache:
-    return _build_policy_report_host(
-        blocks,
-        advantages_by_episode=advantages_by_episode,
-        policy_scales=policy_scales,
-        include_behavior=include_behavior,
-    ).bind(device, None)
-
-
 def _batch_report(
-    blocks: tuple[_Block, ...], losses: _ModelLosses, options: RLOOOptions,
-    *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
-    advantages_by_episode: Mapping[int, AdvantageSequence], policy_scales: _PolicyScales, device: torch.device,
-    credit: _RoundCredit | None = None, batch_index: int | None = None,
-    prepared_policy_report: PolicyReportHost | None = None,
-    uploaded: DeviceColumns | None = None,
+    losses: _ModelLosses, options: RLOOOptions,
+    *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
+    prepared: PolicyReportHost, uploaded: DeviceColumns | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    # Only the audit needs original block boundaries. The optimizer and metrics
-    # consume sums, with episode and phase normalizations applied per choice.
-    cache_enabled = credit is not None and batch_index is not None and options.ppo_epochs > 1
-    include_behavior = audit_behavior or off_policy or cache_enabled
-    cached: _PolicyReportCache | None = None
-    if prepared_policy_report is not None and (
-        prepared_policy_report.metadata is None
-        or not include_behavior
-        or prepared_policy_report.metadata.shape[0] >= 5
-    ):
-        cached = prepared_policy_report.bind(device, uploaded)
-    else:
-        cached = credit.policy_report_cache.get(batch_index) if cache_enabled else None
-        if cached is not None and cached.metadata is not None and (
-            cached.metadata.device != device or (include_behavior and cached.metadata.shape[0] < 5)
-        ):
-            cached = None
-        if cached is None:
-            cached = _build_policy_report_cache(
-                blocks,
-                advantages_by_episode=advantages_by_episode,
-                policy_scales=policy_scales,
-                device=device,
-                include_behavior=include_behavior,
-            )
-            if cache_enabled:
-                assert credit is not None and batch_index is not None
-                credit.policy_report_cache[batch_index] = cached
-
+    device = losses.log_probs.device
+    metadata = prepared.bind(device, uploaded)
     current, ent = losses.log_probs.float(), losses.entropies.float()
     if debug_validation and (
-        current.shape != (cached.num_choices,)
+        current.shape != (prepared.num_choices,)
         or ent.shape != current.shape
     ):
         raise RLOOError("RLOO model results must correspond to requested choices")
@@ -201,10 +145,9 @@ def _batch_report(
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
     approx_kl_sum = clipped_count = ppo_choice_count = zero
     errors = None
-    if cached.metadata is not None:
+    if metadata is not None:
         if options.policy_update_enabled:
-            reports.policy_objective_decisions += cached.active_count
-        metadata = cached.metadata
+            reports.policy_objective_decisions += prepared.active_count
         combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()
@@ -223,7 +166,7 @@ def _batch_report(
             combat_norm_count = (combat_mask * multi_mask).sum()
             between_norm_count = (between_mask * multi_mask).sum()
 
-        if cached.has_policy_signal and options.policy_update_enabled:
+        if prepared.has_policy_signal and options.policy_update_enabled:
             if off_policy:
                 behavior_logp = metadata[4]
                 eps = options.ppo_clip_eps
@@ -233,11 +176,13 @@ def _batch_report(
                 surr = torch.minimum(ratio * adv, clipped * adv)
                 policy_loss = -(surr * p_scale).sum()
                 active_mask = (p_scale > 0).float()
-                approx_kl_sum = (((ratio.detach() - 1.0) - log_ratio.detach()) * active_mask).sum()
+                approx_kl_sum = ((log_ratio.detach().expm1() - log_ratio.detach()) * active_mask).sum()
                 clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * active_mask).sum()
                 ppo_choice_count = active_mask.sum()
             else:
-                policy_loss = -(current * adv * p_scale).sum()
+                # The first on-policy ratio is exactly one, with gradient through the numerator.
+                ratio = (current - current.detach()).exp()
+                policy_loss = -(ratio * adv * p_scale).sum()
             if options.entropy_enabled:
                 policy_loss = policy_loss - (ent * ent_scale).sum()
 
@@ -258,54 +203,32 @@ def _batch_report(
 def _differentiate_device_batch(
     batch: _ActorBatch, options: RLOOOptions, model: RecipePolicy,
     *,
-    head_scales: Sequence[tuple[float, float]],
-    credit: _RoundCredit,
-    reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
-    advantages_by_episode: Mapping[int, AdvantageSequence], policy_scales: _PolicyScales, device: torch.device,
-    prepared_batch: PreparedTrainingBatch | None = None,
-    batch_index: int | None = None,
+    minibatch_steps: int,
+    reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
+    prepared_batch: PreparedTrainingBatch,
 ) -> tuple[bool, float | None]:
-    """Joint microbatch forward/backward: all heads share one scene graph and backward pass."""
+    """One shared scene forward, with the Critic detached from the Actor trunk."""
     blocks = batch.blocks
-    if prepared_batch is not None and prepared_batch.uploaded is None and prepared_batch.transfer is not None:
-        prepared_batch = prepared_batch.bind_device(device)
-    uploaded = None if prepared_batch is None else prepared_batch.uploaded
-    prepared_policy_report = (
-        prepared_batch.policy_report
-        if prepared_batch is not None and isinstance(prepared_batch.policy_report, PolicyReportHost)
-        else None
-    )
-    prepared_critic_report = (
-        prepared_batch.critic_report
-        if prepared_batch is not None and isinstance(prepared_batch.critic_report, CriticReportHost)
-        else None
-    )
+    uploaded = prepared_batch.uploaded
+    assert isinstance(prepared_batch.policy_report, PolicyReportHost)
     with torch.set_grad_enabled(any(block.has_signal for block in blocks)):
+        policy_grad = prepared_batch.policy_report.has_policy_signal and options.policy_update_enabled
         losses = model.training_batch_losses(
-            batch.requests, critic_inputs=batch.private,
-            critic_trunk_grad_scale=options.critic_trunk_grad_scale,
-            prepared=prepared_batch,
+            batch.requests, critic_inputs=batch.private, prepared=prepared_batch, policy_grad=policy_grad,
         )
         total, values, audit_errors = _batch_report(
-            blocks, losses, options,
+            losses, options,
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
-            off_policy=off_policy,
-            advantages_by_episode=advantages_by_episode, policy_scales=policy_scales, device=device,
-            credit=credit, batch_index=batch_index,
-            prepared_policy_report=prepared_policy_report,
-            uploaded=uploaded,
+            off_policy=off_policy, prepared=prepared_batch.policy_report, uploaded=uploaded,
         )
         reports.policy.append(values)
         if batch.private is not None:
             logits = losses.critic_logits
-            if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] != 4:
-                raise RLOOError("Invalid joint Critic logits shape (expected 4-head critic)")
-            value_loss, stats = rloo_credit._critic_value_report(
-                blocks, logits, head_scales, credit,
-                batch_index=batch_index,
-                prepared_report=prepared_critic_report,
-                uploaded=uploaded,
-            )
+            if logits is None or logits.shape != (len(batch.private),):
+                raise RLOOError("Expected a single Critic logit per settled step")
+            assert isinstance(prepared_batch.critic_report, CriticReportHost)
+            metadata = prepared_batch.critic_report.bind(logits.device, uploaded)
+            value_loss, stats = rloo_credit._critic_value_report(logits, metadata, minibatch_steps)
             reports.critic.append(stats)
             total = total + value_loss
             if debug_validation and not bool(torch.isfinite(stats).all().item()):
@@ -415,7 +338,6 @@ def _publish_update(
         return
 
     saved_params = _snapshot(dict(model.named_parameters()))
-    saved_lr = optimizer.learning_rate
     saved_opt = _snapshot(optimizer.state_views())
     try:
         _step_and_validate(model, optimizer, params=params, debug_validation=True)
@@ -423,7 +345,7 @@ def _publish_update(
         with torch.no_grad():
             for name, param in model.named_parameters():
                 param.copy_(saved_params[name])
-        optimizer.load_state_tensors(saved_opt, rollback_lr=saved_lr)
+        optimizer.load_state_tensors(saved_opt, rollback=True)
         raise
 
 
@@ -533,26 +455,4 @@ def commit_gradient_step(
         actor_gradient_clip_scale=actor_scale,
         critic_gradient_norm=critic_norm,
         critic_gradient_clip_scale=critic_scale,
-    )
-
-
-def _validate_and_publish(
-    model: RecipePolicy, optimizer: MoonlightOptimizer, metrics: RLOOMetrics, options: RLOOOptions, *, debug_validation: bool,
-) -> RLOOMetrics:
-    if not metrics.did_update:
-        return metrics
-    grad_stats = commit_gradient_step(
-        model,
-        optimizer,
-        max_grad_norm=options.max_grad_norm,
-        critic_max_grad_norm=options.critic_max_grad_norm,
-        debug_validation=debug_validation,
-        critic_only=not options.policy_update_enabled,
-    )
-    return replace(
-        metrics,
-        actor_gradient_norm=grad_stats.actor_gradient_norm,
-        actor_gradient_clip_scale=grad_stats.actor_gradient_clip_scale,
-        critic_gradient_norm=grad_stats.critic_gradient_norm,
-        critic_gradient_clip_scale=grad_stats.critic_gradient_clip_scale,
     )

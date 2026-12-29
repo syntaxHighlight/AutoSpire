@@ -1874,7 +1874,6 @@ mod training_tests {
                 actions: Vec::new(),
                 graph: Default::default(),
                 fold_ids: Vec::new(),
-                cold_pool_slots: 0,
             };
             let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
             let hidden_count = critic_hidden_map_count(&frame, &layout, 3);

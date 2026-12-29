@@ -172,6 +172,31 @@ def test_budget_does_not_publish_terminal(vocabulary: InstalledVocabulary) -> No
     assert saved and retained.tolist() == saved and not retained.flags.writeable
 
 
+def test_budget_exhausted_recorded_slot_releases_steps_before_refill(vocabulary: InstalledVocabulary) -> None:
+    run = NativeRollout.new_batched(
+        vocabulary, [("SILENT", "test2", 0, "r0", 0, 101, True, True)],
+        workers=1, capacity=1, privileged=True, max_steps=3, timeout_ms=5000, retries=0,
+    )
+    ended_all = []
+    try:
+        while True:
+            batch, ended, done = run.take_batch(1, 1, 65536, 5000)
+            ended_all.extend(ended)
+            if batch is None:
+                if done:
+                    break
+                continue
+            run.submit_batch(batch, [0], [-0.3], None)
+        assert len(ended_all) == 1
+        failed = ended_all[0]
+        assert failed.failure == "budget" and failed.trajectory is None
+        assert failed.step_count == 0
+        # Even while CompletedSlot is still referenced, failed slot steps must already be freed.
+        assert run.stats()["live_frame_bytes"] == 0
+    finally:
+        run.close()
+
+
 def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: InstalledVocabulary) -> None:
     import torch
 
@@ -532,11 +557,11 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
         # Planning counts & visible successors match real settled steps.
         rollout_a = Rollout(
             episode.steps, 1.0, episode.behavior_logps,
-            episode.critic_inputs, episode.critic_credit, episode.boss_cleared, character="Ironclad",
+            episode.critic_inputs, episode.critic_credit, character="Ironclad",
         )
         rollout_b = Rollout(
             episode.steps, 0.0, episode.behavior_logps,
-            episode.critic_inputs, episode.critic_credit, episode.boss_cleared, character="Ironclad",
+            episode.critic_inputs, episode.critic_credit, character="Ironclad",
         )
         options = RLOOOptions()
         planned, tied, policy_decisions = prepare_episodes(
@@ -578,7 +603,6 @@ def test_settled_episode_planning_counts_visible_successors_boundaries_and_relea
             scene_compile={},
             groups=[[rollout_a, rollout_b]],
             sources=["r0", "r0"],
-            curriculum_observations=[],
             precomputed=work,
         )
         batch.release()
