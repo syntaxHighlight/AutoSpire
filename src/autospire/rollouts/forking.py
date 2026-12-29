@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +14,7 @@ from autospire.rollouts.qualification import GroupPlan, online_policy_seed
 _SCENE_KIND_TO_KEY: tuple[str, ...] = ("combat_entry", "card_select", "map", "meta")
 _MIN_FORK_P0 = 1e-4
 _MAX_FORK_P0 = 1.0 - 1e-4
+_MIN_WIN_RATE_OBSERVATIONS = 8
 
 
 def _fork_uniform(training_seed: int, run_id: str, position: int) -> float:
@@ -39,6 +40,8 @@ class ExAnteForkController:
         plans: Sequence[GroupPlan],
         *,
         training_seed: int,
+        round_index: int | None = None,
+        win_rate_lookup: Callable[[str, int], tuple[float, int] | None] | None = None,
     ) -> None:
         self.config = config
         self._training_seed = training_seed
@@ -48,7 +51,26 @@ class ExAnteForkController:
         self._child_to_parent: dict[str, str] = {}
         if not config.enabled:
             return
+        if round_index is not None and round_index < config.min_round:
+            return
+        check_wr = win_rate_lookup is not None and (
+            config.min_win_rate is not None or config.max_win_rate is not None
+        )
         for group_idx, plan in enumerate(plans):
+            if plan.start.ascension < config.min_ascension:
+                continue
+            if check_wr:
+                assert win_rate_lookup is not None
+                obs = win_rate_lookup(plan.start.character, plan.start.ascension)
+                if obs is None:
+                    continue
+                rate, verified = obs
+                if verified < _MIN_WIN_RATE_OBSERVATIONS:
+                    continue
+                if config.min_win_rate is not None and rate < config.min_win_rate:
+                    continue
+                if config.max_win_rate is not None and rate > config.max_win_rate:
+                    continue
             if config.group_rate < 1.0:
                 u = _fork_uniform(training_seed, plan.slots[0].run_id, -1)
                 if u >= config.group_rate:

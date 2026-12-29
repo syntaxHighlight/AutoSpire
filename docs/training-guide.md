@@ -84,7 +84,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 | `combatPolicyShare` / `combatLambda` / `betweenCausalBeta` | 0.65 / 0.985 / 0.20 | 战斗内单场 GAE，局外 RLOO 修正。优势按战斗与局外分域 RMS 归一化。 |
 | `combatEntropyWeight` / `betweenCombatEntropyWeight` | 0.0025 / 0.006 | 战斗与局外各自的固定原始熵系数。 |
 | `evaluation` | 每 64 轮，每角色 256 个种子 | 按角色当前进阶进行贪心留出评估，并判断是否晋级。 |
-| `forking` | 默认 `null`；对照预设 [rloo-160x2-fork-v5.yaml](../configs/training/rloo-160x2-fork-v5.yaml) 启用 | 可选 Y 型共享前缀无放回反事实分叉（事前可测触发、Rao-Blackwellized 四段信用与 Critic 成对排序监督）。 |
+| `forking` | 主线 [rloo-192x2-g4-v5.yaml](../configs/training/rloo-192x2-g4-v5.yaml) 默认启用自动门控（`groupRate: 0.5`、`minWinRate: 0.15`、`maxWinRate: 0.78`）；全量对照见 [rloo-160x2-fork-v5.yaml](../configs/training/rloo-160x2-fork-v5.yaml) | Y 型共享前缀无放回反事实分叉（自动跳过 Critic warmup，按 `(character, ascension)` 近期胜率区间自动启停、事前可测触发、Rao-Blackwellized 四段信用与 Critic 成对排序监督）。 |
 
 ### 课程与升阶
 

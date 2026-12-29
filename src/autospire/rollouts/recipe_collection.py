@@ -254,6 +254,8 @@ class RecipeCollector:
         opening_priority: Mapping[tuple[str, int], float] | None = None,
         forking: ForkingConfig | None = None,
         training_seed: int = 0,
+        round_index: int | None = None,
+        win_rate_lookup: Callable[[str, int], tuple[float, int] | None] | None = None,
     ) -> RecipeRoundResult:
         if (not plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
@@ -283,11 +285,17 @@ class RecipeCollector:
             if opening_priority
             else plans
         )
-        fork_controller = (
-            ExAnteForkController(forking, plans, training_seed=training_seed)
-            if forking is not None and forking.enabled
-            else None
-        )
+        fork_controller: ExAnteForkController | None = None
+        if forking is not None and forking.enabled:
+            candidate = ExAnteForkController(
+                forking,
+                plans,
+                training_seed=training_seed,
+                round_index=round_index,
+                win_rate_lookup=win_rate_lookup,
+            )
+            if candidate.eligible_count > 0:
+                fork_controller = candidate
         # The collector owns this mapping so cancellation can publish already settled groups.
         settled: dict[str, tuple[_Attempt, str | None]] = {}
         try:

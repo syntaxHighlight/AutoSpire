@@ -16,6 +16,22 @@ curriculum:
   forcePromotionWinRate: 0.85
   minCriticEv: 0.15
   consecutivePasses: 2
+forking:
+  enabled: true
+  groupRate: 0.5
+  minRound: 0
+  minAscension: 0
+  minWinRate: 0.15
+  maxWinRate: 0.78
+  sceneWeights:
+    meta: 0.14
+    card_select: 0.10
+    map: 0.04
+    combat_entry: 0.05
+  minEntropy: 0.25
+  minFloor: 1
+  suffixCausalBeta: 0.35
+  criticRankWeight: 0.05
 # 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
 rolloutAscensions:
   Ironclad: 9

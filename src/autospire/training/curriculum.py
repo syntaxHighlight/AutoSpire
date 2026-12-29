@@ -76,6 +76,21 @@ class CurriculumState:
     def evaluation_targets(self) -> tuple[RunTarget, ...]:
         return tuple(RunTarget(role.character, role.level) for role in self._characters)
 
+    def recent_win_rate(self, character: str, ascension: int) -> tuple[float, int] | None:
+        """Return (Laplace-smoothed win rate, verified run count) for a (character, ascension) pair."""
+        norm = normalize_character_name(character)
+        role = next((r for r in self._characters if normalize_character_name(r.character) == norm), None)
+        if role is None or ascension < 0:
+            return None
+        if ascension < len(role.outcomes):
+            window = role.outcomes[ascension]
+            verified = sum(count for _, count in window)
+            return _smoothed_rate(window), verified
+        if ascension == len(role.outcomes):
+            runs = role.preview.runs
+            return (1 + role.preview.wins) / (2 + runs), runs
+        return None
+
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
         """Use global role visits so Lag-1 planning and restart need no in-flight counter."""
         roles = self._characters

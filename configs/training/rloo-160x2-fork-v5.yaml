@@ -19,6 +19,10 @@ curriculum:
 forking:
   enabled: true
   groupRate: 1.0
+  minRound: 0
+  minAscension: 0
+  minWinRate: 0.15
+  maxWinRate: 0.78
   sceneWeights:
     meta: 0.14
     card_select: 0.10

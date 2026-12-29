@@ -442,7 +442,13 @@ async def train_configured_online(
                                 "completed_runs": completed, "planned_runs": planned_runs,
                             })
 
-                        if configuration.forking is not None and configuration.forking.enabled:
+                        fork_active = (
+                            configuration.forking is not None
+                            and configuration.forking.enabled
+                            and plan_options.policy_update_enabled
+                            and round_index >= configuration.forking.min_round
+                        )
+                        if fork_active:
                             collection = await collector.collect_recipe_round(
                                 attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
                                 decision_budget=decision_budget, policy_id=behavior_id,
@@ -450,6 +456,11 @@ async def train_configured_online(
                                 on_slot_finished=_on_slot, opening_priority=opening_length_ema,
                                 forking=configuration.forking,
                                 training_seed=(training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFFFFFFFFFF,
+                                round_index=round_index,
+                                win_rate_lookup=(
+                                    behavior.curriculum.recent_win_rate
+                                    if behavior.curriculum is not None else None
+                                ),
                             )
                         else:
                             collection = await collector.collect_recipe_round(

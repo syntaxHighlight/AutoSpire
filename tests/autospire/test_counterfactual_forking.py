@@ -43,6 +43,11 @@ def test_forking_config_validation_and_preset() -> None:
     for bad in (
         {"groupRate": 0.0},
         {"groupRate": 1.1},
+        {"minRound": -1},
+        {"minAscension": -1},
+        {"minWinRate": -0.1},
+        {"maxWinRate": 1.1},
+        {"minWinRate": 0.8, "maxWinRate": 0.5},
         {"minFloor": -1},
         {"minEntropy": -0.1},
         {"suffixCausalBeta": 1.2},
@@ -54,11 +59,86 @@ def test_forking_config_validation_and_preset() -> None:
         with pytest.raises(ValueError):
             ForkingConfig.from_json(bad)
 
+    main_preset = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-192x2-g4-v5.yaml"))
+    assert main_preset.groups_per_round == 192 and main_preset.group_size == 2
+    assert main_preset.forking is not None and main_preset.forking.enabled is True
+    assert main_preset.forking.group_rate == pytest.approx(0.5)
+    assert main_preset.forking.min_win_rate == pytest.approx(0.15)
+    assert main_preset.forking.max_win_rate == pytest.approx(0.78)
+
     preset = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-160x2-fork-v5.yaml"))
     assert preset.groups_per_round == 160 and preset.group_size == 2
     assert preset.forking is not None and preset.forking.enabled is True
     assert preset.rloo_options.fork_suffix_causal_beta == pytest.approx(0.35)
     assert preset.rloo_options.critic_fork_rank_weight == pytest.approx(0.05)
+
+
+def test_ex_ante_fork_controller_auto_gates_by_round_ascension_and_curriculum_win_rate() -> None:
+    from autospire.engine import EffectiveStart, RunTarget
+    from autospire.rollouts.forking import ExAnteForkController
+    from autospire.rollouts.qualification import GroupPlan
+    from autospire.training.curriculum import CurriculumState
+    from autospire.training.curriculum_metrics import CriticMoments, CurriculumObservation
+
+    main_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-192x2-g4-v5.yaml"))
+    course = CurriculumState.initial(main_cfg)
+
+    def _obs(char: str, asc: int, wins: int, verified: int) -> CurriculumObservation:
+        return CurriculumObservation(
+            target=RunTarget(char, asc),
+            wins=wins,
+            verified=verified,
+            critic=CriticMoments(runs=verified, wins=wins),
+        )
+
+    # Ironclad A0: 5/10 (~0.50) -> in [0.15, 0.78] (eligible)
+    # Silent A0: 10/10 (~0.92) -> above maxWinRate (skipped)
+    # Defect A0: 0/10 (~0.08) -> below minWinRate (skipped)
+    # Regent A0: 2/4 (< 8 obs) -> waiting for minimum observations (skipped)
+    # Ironclad preview A1: 4/8 (~0.50) -> in [0.15, 0.78] (eligible)
+    course = course.observe([
+        *[_obs("Ironclad", 0, 1, 2) for _ in range(5)],
+        *[_obs("Silent", 0, 2, 2) for _ in range(5)],
+        *[_obs("Defect", 0, 0, 2) for _ in range(5)],
+        *[_obs("Regent", 0, 1, 2) for _ in range(2)],
+        *[_obs("Ironclad", 1, 1, 2) for _ in range(4)],
+    ])
+    assert course.recent_win_rate("Ironclad", 0) == (pytest.approx(6 / 12), 10)
+    assert course.recent_win_rate("Ironclad", 1) == (pytest.approx(5 / 10), 8)
+
+    plans = [
+        GroupPlan.create(EffectiveStart(seed="S1", character="Ironclad", ascension=0), policy_id="p:1", group_size=2, policy_seed=1),
+        GroupPlan.create(EffectiveStart(seed="S2", character="Silent", ascension=0), policy_id="p:1", group_size=2, policy_seed=2),
+        GroupPlan.create(EffectiveStart(seed="S3", character="Defect", ascension=0), policy_id="p:1", group_size=2, policy_seed=3),
+        GroupPlan.create(EffectiveStart(seed="S4", character="Regent", ascension=0), policy_id="p:1", group_size=2, policy_seed=4),
+        GroupPlan.create(EffectiveStart(seed="S5", character="Ironclad", ascension=1), policy_id="p:1", group_size=2, policy_seed=5),
+    ]
+    cfg = ForkingConfig(
+        enabled=True, group_rate=1.0, min_round=5, min_ascension=0, min_win_rate=0.15, max_win_rate=0.78,
+    )
+    # Before min_round -> 0 eligible.
+    ctrl_early = ExAnteForkController(
+        cfg, plans, training_seed=7, round_index=4, win_rate_lookup=course.recent_win_rate,
+    )
+    assert ctrl_early.eligible_count == 0
+
+    # At min_round -> only Ironclad A0 and Ironclad preview A1 pass win-rate & obs gates.
+    ctrl = ExAnteForkController(
+        cfg, plans, training_seed=7, round_index=5, win_rate_lookup=course.recent_win_rate,
+    )
+    assert ctrl.eligible_count == 2
+    assert plans[0].slots[0].run_id in ctrl._eligible
+    assert plans[4].slots[0].run_id in ctrl._eligible
+
+    # Raising min_ascension=1 filters out Ironclad A0 and leaves only A1.
+    cfg_a1 = ForkingConfig(
+        enabled=True, group_rate=1.0, min_round=5, min_ascension=1, min_win_rate=0.15, max_win_rate=0.78,
+    )
+    ctrl_a1 = ExAnteForkController(
+        cfg_a1, plans, training_seed=7, round_index=5, win_rate_lookup=course.recent_win_rate,
+    )
+    assert ctrl_a1.eligible_count == 1
+    assert plans[4].slots[0].run_id in ctrl_a1._eligible
 
 
 def test_sample_counterfactual_alternatives_is_distinct_unmasked_and_exact_entropy() -> None:

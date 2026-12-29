@@ -807,6 +807,10 @@ class ForkingConfig:
 
     enabled: bool = True
     group_rate: float = 1.0
+    min_round: int = 0
+    min_ascension: int = 0
+    min_win_rate: float | None = None
+    max_win_rate: float | None = None
     scene_weights: dict[str, float] = field(default_factory=lambda: dict(_DEFAULT_FORK_SCENE_WEIGHTS))
     min_entropy: float = 0.25
     min_floor: int = 1
@@ -818,6 +822,24 @@ class ForkingConfig:
             raise ValueError("forking.enabled must be a boolean")
         if isinstance(self.group_rate, bool) or not 0 < self.group_rate <= 1:
             raise ValueError("forking.groupRate must be in (0, 1]")
+        if type(self.min_round) is not int or self.min_round < 0:
+            raise ValueError("forking.minRound must be a nonnegative integer")
+        if type(self.min_ascension) is not int or self.min_ascension < 0:
+            raise ValueError("forking.minAscension must be a nonnegative integer")
+        if self.min_win_rate is not None and (
+            isinstance(self.min_win_rate, bool) or not 0 <= float(self.min_win_rate) <= 1
+        ):
+            raise ValueError("forking.minWinRate must be in [0, 1]")
+        if self.max_win_rate is not None and (
+            isinstance(self.max_win_rate, bool) or not 0 <= float(self.max_win_rate) <= 1
+        ):
+            raise ValueError("forking.maxWinRate must be in [0, 1]")
+        if (
+            self.min_win_rate is not None
+            and self.max_win_rate is not None
+            and float(self.min_win_rate) > float(self.max_win_rate)
+        ):
+            raise ValueError("forking.minWinRate must not exceed forking.maxWinRate")
         if not isinstance(self.scene_weights, dict):
             raise ValueError("forking.sceneWeights must be a mapping")
         unknown_scenes = sorted(set(self.scene_weights) - _FORK_SCENE_KEYS)
@@ -838,8 +860,8 @@ class ForkingConfig:
     @classmethod
     def from_json(cls, fields: JSONObject) -> ForkingConfig:
         allowed = frozenset({
-            "enabled", "groupRate", "sceneWeights", "minEntropy",
-            "minFloor", "suffixCausalBeta", "criticRankWeight",
+            "enabled", "groupRate", "minRound", "minAscension", "minWinRate", "maxWinRate",
+            "sceneWeights", "minEntropy", "minFloor", "suffixCausalBeta", "criticRankWeight",
         })
         unknown = sorted(set(fields) - allowed)
         if unknown:
@@ -859,9 +881,15 @@ class ForkingConfig:
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                     raise ValueError(f"forking.sceneWeights.{k} must be a real number")
                 weights[k] = float(v)
+        min_wr = None if fields.get("minWinRate") is None else real(fields, "minWinRate")
+        max_wr = None if fields.get("maxWinRate") is None else real(fields, "maxWinRate")
         return cls(
             enabled=enabled,
             group_rate=real(fields, "groupRate", 1.0),
+            min_round=integer(fields, "minRound", 0, minimum=0),
+            min_ascension=integer(fields, "minAscension", 0, minimum=0),
+            min_win_rate=min_wr,
+            max_win_rate=max_wr,
             scene_weights=weights,
             min_entropy=real(fields, "minEntropy", 0.25),
             min_floor=integer(fields, "minFloor", 1, minimum=0),
@@ -870,15 +898,22 @@ class ForkingConfig:
         )
 
     def to_json(self) -> JSONObject:
-        return {
+        out: JSONObject = {
             "enabled": self.enabled,
             "groupRate": self.group_rate,
+            "minRound": self.min_round,
+            "minAscension": self.min_ascension,
             "sceneWeights": {k: float(self.scene_weights.get(k, 0.0)) for k in sorted(_FORK_SCENE_KEYS)},
             "minEntropy": self.min_entropy,
             "minFloor": self.min_floor,
             "suffixCausalBeta": self.suffix_causal_beta,
             "criticRankWeight": self.critic_rank_weight,
         }
+        if self.min_win_rate is not None:
+            out["minWinRate"] = self.min_win_rate
+        if self.max_win_rate is not None:
+            out["maxWinRate"] = self.max_win_rate
+        return out
 
 
 _TRAINING_CONFIG_FIELDS = frozenset({
