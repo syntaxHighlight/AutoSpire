@@ -1,0 +1,20 @@
+# V5 Blackwell 128 MiB L2 双流驻留版：前两层按角色路由，中间四层全共享，后两层按场景路由。每层激活的 FFN 宽度均为 768。
+width: 256
+heads: 4
+sceneLayers: "[A-H]"
+precision: bfloat16
+characterExperts:
+  layers: "[A-B]"
+  sharedWidth: 384
+  expertWidth: 384
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+sceneExperts:
+  layers: "[G-H]"
+  sharedWidth: 640
+  expertWidth: 128
+  scenes: [combat, card_select, map, meta]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+critic:
+  layers: 4
+  readoutLayers: 1
