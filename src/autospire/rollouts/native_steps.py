@@ -248,12 +248,10 @@ def materialize_completed_slot(
     if diagnostic and not audit:
         return _Attempt(row)
 
-    fork_parent: str | None = getattr(completed, "fork_parent_run_id", None)
-    fork_step: int | None = getattr(completed, "fork_step", None)
-    fork_p0: float | None = getattr(completed, "fork_p0", None)
+    raw_fork = getattr(completed, "fork_metadata", None)
     fork_meta = (
-        ForkMetadata(fork_parent, int(fork_step), float(fork_p0))
-        if fork_parent is not None and fork_step is not None and fork_p0 is not None
+        ForkMetadata(str(raw_fork[0]), int(raw_fork[1]), float(raw_fork[2]))
+        if raw_fork is not None
         else None
     )
     if fork_meta is not None:

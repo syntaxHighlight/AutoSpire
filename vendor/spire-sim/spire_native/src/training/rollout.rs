@@ -151,9 +151,7 @@ pub struct CompletedSlot {
     pub terminal_hp_fraction: Option<f32>,
     pub trajectory: Option<Arc<Trajectory>>,
     pub steps: Vec<RustStepRecord>,
-    pub fork_parent_run_id: Option<String>,
-    pub fork_step: Option<usize>,
-    pub fork_p0: Option<f64>,
+    pub fork_metadata: Option<(String, usize, f64)>,
 }
 
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -387,9 +385,11 @@ struct Slot {
     cached_work: (usize, usize, usize, usize, usize),
     ready_at: Option<Instant>,
     was_in_combat_before_current: bool,
-    action_history: Vec<usize>,
     is_fork_start: bool,
     fork_prefix_actions: Vec<usize>,
+    fork_parent_slot: Option<usize>,
+    fork_parent_attempt: usize,
+    stale_fork: bool,
     fork_parent_run_id: Option<String>,
     fork_step: Option<usize>,
     fork_p0: Option<f64>,
@@ -424,7 +424,6 @@ impl Slot {
         self.cached_work = (0, 0, 0, 0, 0);
         self.ready_at = None;
         self.was_in_combat_before_current = false;
-        self.action_history.clear();
         self.is_fork_start = false;
         self.fork_prefix_actions.clear();
     }
@@ -516,6 +515,11 @@ impl Slot {
         if !self.record_steps {
             // The worker is done with the previous publication. Any outstanding
             // batch or PyFrame has its own Arc, so this slot needs no history.
+            let prev_in_combat = self
+                .current_frame
+                .as_ref()
+                .is_some_and(|(_, v)| v.in_combat != 0);
+            self.was_in_combat_before_current = f.before.is_some() && prev_in_combat;
             self.position += usize::from(f.before.is_some());
             self.substantive = self.position;
             self.current_layout = f.opening.take();
@@ -540,8 +544,6 @@ impl Slot {
             if self.is_fork_start {
                 self.is_fork_start = false;
                 self.fork_prefix_actions.clear();
-            } else if self.fork_parent_run_id.is_none() {
-                self.action_history.push(self.flight.route);
             }
             let route = self.flight.route;
             let logp = self.flight.logp;
@@ -727,6 +729,7 @@ impl RolloutState {
         }
         slot.retry_reason = Some(reason);
         slot.attempt += 1;
+        let new_attempt = slot.attempt;
         slot.position = 0;
         slot.flight.before = None;
         slot.reset_episode();
@@ -736,6 +739,31 @@ impl RolloutState {
                 .push(std::mem::take(&mut self.arena.paths[id]));
         }
         jobs.push(slot.job(Arc::as_ptr(&self.vocab), &self.config));
+
+        // Invalidate any forks spawned from an earlier attempt of this parent slot so a
+        // retried parent can never be paired with a stale suffix from attempt N-1.
+        let mut kept_pending = VecDeque::with_capacity(self.pending_forks.len());
+        while let Some(cid) = self.pending_forks.pop_front() {
+            let child = &mut self.slots[cid];
+            if child.fork_parent_slot == Some(id) && child.fork_parent_attempt < new_attempt {
+                child.stale_fork = true;
+                child.failure = Some(CString::new("stale_parent_retry").unwrap());
+                self.ready.push_back(cid);
+            } else {
+                kept_pending.push_back(cid);
+            }
+        }
+        self.pending_forks = kept_pending;
+        for (cid, child) in self.slots.iter_mut().enumerate() {
+            if cid != id
+                && child.fork_parent_slot == Some(id)
+                && child.fork_parent_attempt < new_attempt
+                && !child.stale_fork
+            {
+                child.stale_fork = true;
+                child.flight.cancel.store(true, Ordering::Release);
+            }
+        }
     }
 
     fn accept(&mut self, done: &mut Vec<pool::Done>) -> Result<(), String> {
@@ -755,7 +783,12 @@ impl RolloutState {
                 }
                 continue;
             }
-            let status = if result.ok {
+            let status = if slot.stale_fork {
+                if result.ok {
+                    unsafe { super::session::training_drop_frame(slot.flight.out.as_mut_ptr()) };
+                }
+                Err("stale_parent_retry".into())
+            } else if result.ok {
                 slot.accept(self.arena.active(id), &mut self.stats)
             } else {
                 if result.panicked {
@@ -911,9 +944,11 @@ impl Rollout {
                 cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
                 was_in_combat_before_current: false,
-                action_history: Vec::new(),
                 is_fork_start: false,
                 fork_prefix_actions: Vec::new(),
+                fork_parent_slot: None,
+                fork_parent_attempt: 0,
+                stale_fork: false,
                 fork_parent_run_id: None,
                 fork_step: None,
                 fork_p0: None,
@@ -961,6 +996,9 @@ impl Rollout {
             while let Some(id) = state.ready.pop_front() {
                 let s = &mut *state;
                 let slot = &mut s.slots[id];
+                if slot.stale_fork && slot.failure.is_none() {
+                    slot.failure = Some(CString::new("stale_parent_retry").unwrap());
+                }
                 let is_active = slot.failure.is_none()
                     && slot.flight.before.is_some_and(|v| v.outcome == 0);
                 if is_active {
@@ -988,9 +1026,7 @@ impl Rollout {
                         slot.current_layout = None;
                         slot.current_frame = None;
                         slot.last_settled = None;
-                        if slot.failure.as_ref().is_some_and(|f| f.as_bytes() != b"budget") {
-                            slot.steps.clear();
-                        }
+                        slot.steps.clear();
                         s.arena.paths[id] = Arc::default();
                         None
                     } else {
@@ -1005,6 +1041,10 @@ impl Rollout {
                                 .is_some_and(|v| v.cleared_act3_first_boss)
                     } else {
                         slot.victory == Some(true)
+                    };
+                    let fork_metadata = match (&slot.fork_parent_run_id, slot.fork_step, slot.fork_p0) {
+                        (Some(parent), Some(step), Some(p0)) => Some((parent.clone(), step, p0)),
+                        _ => None,
                     };
                     ended.push(CompletedSlot {
                         slot: id,
@@ -1033,9 +1073,7 @@ impl Rollout {
                         terminal_hp_fraction: slot.terminal_hp_fraction,
                         trajectory,
                         steps: std::mem::take(&mut slot.steps),
-                        fork_parent_run_id: slot.fork_parent_run_id.clone(),
-                        fork_step: slot.fork_step,
-                        fork_p0: slot.fork_p0,
+                        fork_metadata,
                     });
                 }
             }
@@ -1277,6 +1315,7 @@ impl Rollout {
                 battles,
                 was_in_combat_before_current,
                 parent_run_id,
+                parent_attempt,
                 prefix_actions,
                 current_frame,
                 current_layout,
@@ -1298,7 +1337,8 @@ impl Rollout {
                     p.battles,
                     p.was_in_combat_before_current,
                     p.run_id.clone(),
-                    p.action_history.clone(),
+                    p.attempt,
+                    p.steps.iter().map(|s| s.action_ordinal).collect::<Vec<_>>(),
                     p.current_frame.clone(),
                     p.current_layout.clone(),
                     p.last_settled.clone(),
@@ -1359,9 +1399,11 @@ impl Rollout {
                 cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
                 was_in_combat_before_current,
-                action_history: Vec::new(),
                 is_fork_start: true,
                 fork_prefix_actions: prefix_actions,
+                fork_parent_slot: Some(spec.parent_slot),
+                fork_parent_attempt: parent_attempt,
+                stale_fork: false,
                 fork_parent_run_id: Some(parent_run_id),
                 fork_step: Some(position),
                 fork_p0: Some(spec.fork_p0),
@@ -1760,7 +1802,7 @@ mod tests {
             capacity: 1,
             budget: 64 * 1024 * 1024,
             timeout_ms: 5000,
-            max_steps: 4,
+            max_steps: 1500,
             retries: 0,
             privileged: false,
             scene_depth: 5,
@@ -1768,7 +1810,7 @@ mod tests {
         let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
 
         let mut completed = Vec::new();
-        for _ in 0..8 {
+        loop {
             let out = run.take_batch(1, 1, 1 << 20, 5000).unwrap();
             completed.extend(out.ended);
             if out.done {
@@ -1838,9 +1880,9 @@ mod tests {
         let cfg = Config {
             workers: 2,
             capacity: 2,
-            budget: 128 << 20,
-            timeout_ms: 10_000,
-            max_steps: 5,
+            budget: 256 << 20,
+            timeout_ms: 15_000,
+            max_steps: 1500,
             retries: 0,
             privileged: true,
             scene_depth: 5,
@@ -1848,7 +1890,8 @@ mod tests {
         let run = Rollout::new_batched(vocab.clone(), &starts, cfg).unwrap();
         let mut completed = Vec::new();
         let mut forked_at: Option<usize> = None;
-        for _ in 0..32 {
+        let mut fork_vkey: Option<u64> = None;
+        loop {
             let out = run.take_batch(2, 1, 1 << 20, 5000).unwrap();
             completed.extend(out.ended);
             if out.done {
@@ -1864,6 +1907,7 @@ mod tests {
                 for it in &batch.items {
                     if forked_at.is_none() && it.run_id == "parent-0" && it.position >= 1 && it.action_count >= 2 {
                         forked_at = Some(it.position);
+                        fork_vkey = Some(it.visible_key);
                         forks.push(ForkSpec {
                             parent_slot: it.slot,
                             parent_visible_key: it.visible_key,
@@ -1894,19 +1938,19 @@ mod tests {
         assert_eq!(completed.len(), 2);
         let parent = completed.iter().find(|c| c.run_id == "parent-0").unwrap();
         let child = completed.iter().find(|c| c.run_id == "child-0").unwrap();
-        assert_eq!(child.fork_parent_run_id.as_deref(), Some("parent-0"));
-        assert_eq!(child.fork_step, Some(fork_step));
-        assert_eq!(child.fork_p0, Some(0.6));
-        // Child takes alt_ordinal = 1 at step 0, while parent takes 0 at fork_step.
+        assert!(parent.failure.is_none() && child.failure.is_none());
+        assert_eq!(child.fork_metadata, Some(("parent-0".into(), fork_step, 0.6)));
         assert_eq!(parent.steps[fork_step].action_ordinal, 0);
         assert_eq!(child.steps[0].action_ordinal, 1);
+        assert_eq!(child.steps[0].visible_key, fork_vkey.unwrap());
+        assert_eq!(parent.steps[fork_step].visible_key, child.steps[0].visible_key);
         assert!((child.steps[0].logp - (-0.7)).abs() < 1e-9);
-        assert_eq!(child.steps.len() + fork_step, 5);
+        assert_eq!(child.steps.len() + fork_step, child.substantive);
         assert!(child.steps[0].before_frame.is_some());
         assert!(child.steps[0].before_layout.is_some());
 
         // Regression test: child's post-fork frames must match a fresh non-forked rollout
-        // executing the exact same action sequence (including full deck entities!).
+        // executing the exact same action sequence field-for-field (rows, actions, sections, hidden).
         let ref_starts = vec![BatchedStart {
             character: "CHARACTER.IRONCLAD".into(),
             seed: "FORK-UNIT-01".into(),
@@ -1919,16 +1963,16 @@ mod tests {
         let ref_cfg = Config {
             workers: 1,
             capacity: 1,
-            budget: 128 << 20,
-            timeout_ms: 10_000,
-            max_steps: 5,
+            budget: 256 << 20,
+            timeout_ms: 15_000,
+            max_steps: 1500,
             retries: 0,
             privileged: true,
             scene_depth: 5,
         };
-        let ref_run = Rollout::new_batched(vocab, &ref_starts, ref_cfg).unwrap();
+        let ref_run = Rollout::new_batched(vocab.clone(), &ref_starts, ref_cfg).unwrap();
         let mut ref_completed = Vec::new();
-        for _ in 0..16 {
+        loop {
             let out = ref_run.take_batch(1, 1, 1 << 20, 5000).unwrap();
             ref_completed.extend(out.ended);
             if out.done {
@@ -1951,18 +1995,58 @@ mod tests {
         }
         ref_run.close();
         let ref_slot = &ref_completed[0];
+        assert_eq!(child.steps.len() + fork_step, ref_slot.steps.len());
         for (idx, child_step) in child.steps.iter().enumerate() {
             let ref_step = &ref_slot.steps[fork_step + idx];
-            assert_eq!(
-                child_step.after_frame.frame.rows.offsets.len(),
-                ref_step.after_frame.frame.rows.offsets.len(),
-                "post-fork step {idx} row count mismatch vs fresh rollout (deck missing?)"
-            );
-            assert_eq!(
-                child_step.after_frame.frame.operations.len(),
-                ref_step.after_frame.frame.operations.len(),
-                "post-fork step {idx} action count mismatch vs fresh rollout"
-            );
+            let cf = &child_step.after_frame.frame;
+            let rf = &ref_step.after_frame.frame;
+            assert_eq!(cf.rows.offsets, rf.rows.offsets, "step {idx} row offsets mismatch");
+            assert_eq!(cf.rows.indices, rf.rows.indices, "step {idx} row indices mismatch");
+            assert_eq!(cf.rows.weights, rf.rows.weights, "step {idx} row weights mismatch");
+            assert_eq!(cf.operations, rf.operations, "step {idx} operations mismatch");
+            assert_eq!(cf.edges, rf.edges, "step {idx} edges mismatch");
+            assert_eq!(cf.sections, rf.sections, "step {idx} sections mismatch");
+            assert_eq!(cf.act, rf.act, "step {idx} act mismatch");
+            assert_eq!(cf.in_combat, rf.in_combat, "step {idx} in_combat mismatch");
+            assert_eq!(cf.outcome, rf.outcome, "step {idx} outcome mismatch");
         }
+
+        // Regression test (P1-04): budget-exhausted slot must immediately clear steps & release frames.
+        let bud_cfg = Config {
+            workers: 1,
+            capacity: 1,
+            budget: 64 << 20,
+            timeout_ms: 10_000,
+            max_steps: 3,
+            retries: 0,
+            privileged: true,
+            scene_depth: 5,
+        };
+        let bud_run = Rollout::new_batched(vocab, &ref_starts, bud_cfg).unwrap();
+        let mut bud_completed = Vec::new();
+        loop {
+            let out = bud_run.take_batch(1, 1, 1 << 20, 5000).unwrap();
+            bud_completed.extend(out.ended);
+            if out.done {
+                break;
+            }
+            if let Some(batch) = out.batch {
+                let it = &batch.items[0];
+                bud_run
+                    .submit_batch(
+                        batch.rollout_id,
+                        &[it.slot],
+                        &[it.visible_key],
+                        &[0],
+                        Some(&[-0.5]),
+                        &[None],
+                    )
+                    .unwrap();
+            }
+        }
+        assert_eq!(bud_completed.len(), 1);
+        assert_eq!(bud_completed[0].failure.as_deref(), Some("budget"));
+        assert!(bud_completed[0].steps.is_empty(), "budget failure must clear steps immediately");
+        bud_run.close();
     }
 }

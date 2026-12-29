@@ -869,8 +869,85 @@ impl NativeTrainingEngine {
         self.training_observation(progress)
     }
 
-    fn advance_forced_silent(&mut self) -> Result<Arc<Vec<Candidate>>, String> {
+    fn check_replay_control(
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("fork prefix replay cancelled".into());
+        }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err("fork prefix replay timed out".into());
+        }
+        Ok(())
+    }
+
+    fn prepare_step_candidates(
+        &mut self,
+        build_deck_static: bool,
+    ) -> Result<
+        (
+            crate::sim::campaign::training::Decision,
+            TypedCombatPiles,
+            usize,
+            bool,
+            Arc<Vec<Candidate>>,
+            Value,
+            crate::sim::training_actions::ActionIndex,
+            crate::sim::campaign::training::Versions,
+        ),
+        String,
+    > {
+        let campaign = self.current.as_ref().ok_or("No active campaign")?;
+        let versions = campaign.training_versions(build_deck_static && self.privileged);
+        if self.deck_ver != Some(versions.deck) || (build_deck_static && self.deck_static.is_none()) {
+            let snapshot = deck(&campaign.training_deck())?;
+            self.deck_static = build_deck_static.then(|| build_static_deck(&snapshot));
+            self.deck_cache = Some(snapshot);
+            self.deck_ver = Some(versions.deck);
+        }
+        let deck = self.deck_cache.as_ref().unwrap();
+        let offset = deck.deck_refs.len();
+        let mut decision = campaign.training_decision(offset)?;
+        // A singleton selection may refer to an instance in a sorted pile.
+        // Keep those bindings for the event, even though no frame is published.
+        let piles = if decision.legal.len() == 1
+            && decision.bindings.hand.is_empty()
+            && decision.bindings.selection.is_none()
+        {
+            TypedCombatPiles::default()
+        } else {
+            crate::sim::public_cards::training_piles_typed(
+                crate::sim::campaign::cards_public::training_piles(&campaign.game),
+                offset,
+                &mut decision.bindings.hand,
+            )?
+        };
+        let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
+        let active_combat = in_combat
+            .then_some(campaign.game.combat.as_ref())
+            .flatten();
+        let (candidates, selection, index) =
+            training_candidates(&decision, deck, &piles, active_combat)?;
+        Ok((
+            decision,
+            piles,
+            offset,
+            in_combat,
+            Arc::new(candidates),
+            selection,
+            index,
+            versions,
+        ))
+    }
+
+    fn advance_forced_silent(
+        &mut self,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Arc<Vec<Candidate>>, String> {
         loop {
+            Self::check_replay_control(cancel, deadline)?;
             let campaign = self.current.as_ref().ok_or("No active campaign")?;
             if campaign.game.run_state.at_second_boss_point() {
                 self.cleared_act3_first_boss = true;
@@ -878,35 +955,7 @@ impl NativeTrainingEngine {
             if campaign.game.phase() == sts2_core::Phase::RunOver {
                 return Err("Fork prefix terminated before fork step".into());
             }
-            let versions = campaign.training_versions(false);
-            if self.deck_ver != Some(versions.deck) {
-                let snapshot = deck(&campaign.training_deck())?;
-                self.deck_cache = Some(snapshot);
-                self.deck_static = None;
-                self.deck_ver = Some(versions.deck);
-            }
-            let deck = self.deck_cache.as_ref().unwrap();
-            let offset = deck.deck_refs.len();
-            let mut decision = campaign.training_decision(offset)?;
-            let piles = if decision.legal.len() == 1
-                && decision.bindings.hand.is_empty()
-                && decision.bindings.selection.is_none()
-            {
-                TypedCombatPiles::default()
-            } else {
-                crate::sim::public_cards::training_piles_typed(
-                    crate::sim::campaign::cards_public::training_piles(&campaign.game),
-                    offset,
-                    &mut decision.bindings.hand,
-                )?
-            };
-            let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
-            let active_combat = in_combat
-                .then_some(campaign.game.combat.as_ref())
-                .flatten();
-            let (candidates, _, _) =
-                training_candidates(&decision, deck, &piles, active_combat)?;
-            let candidates = Arc::new(candidates);
+            let (_, _, _, _, candidates, _, _, _) = self.prepare_step_candidates(false)?;
             if automatic(&candidates) {
                 self.decisions += 1;
                 let progress = self
@@ -953,13 +1002,8 @@ impl NativeTrainingEngine {
         self.current = Some(Campaign::reset_training(&ch, seed, ascension)?);
         self.new_episode(None, ascension);
         for &ord in prefix {
-            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-                return Err("fork prefix replay cancelled".into());
-            }
-            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                return Err("fork prefix replay timed out".into());
-            }
-            let candidates = self.advance_forced_silent()?;
+            Self::check_replay_control(cancel, deadline)?;
+            let candidates = self.advance_forced_silent(cancel, deadline)?;
             if ord >= candidates.len() {
                 return Err(format!(
                     "Fork prefix action {ord} out of range (len={})",
@@ -977,7 +1021,7 @@ impl NativeTrainingEngine {
             }
             self.version += 1;
         }
-        let candidates = self.advance_forced_silent()?;
+        let candidates = self.advance_forced_silent(cancel, deadline)?;
         if candidates.len() != expected_actions || route >= candidates.len() {
             return Err(format!(
                 "Fork state candidate mismatch (got {}, expected {}, route {})",
@@ -986,6 +1030,7 @@ impl NativeTrainingEngine {
                 route
             ));
         }
+        Self::check_replay_control(cancel, deadline)?;
         // Force training_observation() to materialize deck_static on the first post-fork frame.
         self.deck_ver = None;
         self.step_training(route)
@@ -1011,37 +1056,8 @@ impl NativeTrainingEngine {
             }));
         }
 
-        let versions = campaign.training_versions(self.privileged);
-        if self.deck_ver != Some(versions.deck) || self.deck_static.is_none() {
-            let snapshot = deck(&campaign.training_deck())?;
-            self.deck_static = Some(build_static_deck(&snapshot));
-            self.deck_cache = Some(snapshot);
-            self.deck_ver = Some(versions.deck);
-        }
-        let deck = self.deck_cache.as_ref().unwrap();
-        let offset = deck.deck_refs.len();
-        let mut decision = campaign.training_decision(offset)?;
-        // A singleton selection may refer to an instance in a sorted pile.
-        // Keep those bindings for the event, even though no frame is published.
-        let piles = if decision.legal.len() == 1
-            && decision.bindings.hand.is_empty()
-            && decision.bindings.selection.is_none()
-        {
-            TypedCombatPiles::default()
-        } else {
-            crate::sim::public_cards::training_piles_typed(
-                crate::sim::campaign::cards_public::training_piles(&campaign.game),
-                offset,
-                &mut decision.bindings.hand,
-            )?
-        };
-        let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
-        let active_combat = in_combat
-            .then_some(campaign.game.combat.as_ref())
-            .flatten();
-        let (candidates, selection, index) =
-            training_candidates(&decision, deck, &piles, active_combat)?;
-        let candidates = Arc::new(candidates);
+        let (decision, piles, offset, in_combat, candidates, selection, index, versions) =
+            self.prepare_step_candidates(true)?;
         if automatic(&candidates) {
             self.decisions += 1;
             self.training_candidates = Some(candidates.clone());
@@ -1050,6 +1066,7 @@ impl NativeTrainingEngine {
                 candidates,
             }));
         }
+        let campaign = self.current.as_ref().unwrap();
         if self.map_topo_ver != Some(versions.map_topology) {
             self.map_topo = Some(ActMapTopology::build(&campaign.game.run_state));
             self.map_topo_ver = Some(versions.map_topology);

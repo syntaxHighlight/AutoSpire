@@ -173,12 +173,11 @@ class NativeRollout:
     def fork_batch(
         self,
         batch: ActorBatch | LeasedBatchSlots,
-        forks: Sequence[tuple[int, str, int, int, int, float, float]],
+        forks: Sequence[Any],
     ) -> list[int]:
         """Clone leased parent slots at their current decision and launch counterfactual suffixes.
 
-        Each tuple in ``forks`` is ``(batch_index, child_run_id, child_group_slot,
-        child_policy_seed, alt_ordinal, alt_logp, fork_p0)``.
+        Accepts ``ForkRequest`` objects (or matching 7-tuples for low-level tests).
         """
         if not forks:
             return []
@@ -187,10 +186,29 @@ class NativeRollout:
             raise EngineError("Foreign rollout batch")
         if tuple(bound) != bound._bound_slots:
             raise EngineError("Tampered rollout batch slots")
+        batch_len = len(bound._bound_slots)
+        seen_parents: set[int] = set()
         raw_specs: list[tuple[int, int, str, int, int, int, float, float]] = []
-        for idx, child_run_id, child_group_slot, child_policy_seed, alt_ordinal, alt_logp, fork_p0 in forks:
+        for req in forks:
+            if hasattr(req, "batch_index"):
+                idx = int(req.batch_index)
+                child_run_id = str(req.child_run_id)
+                child_group_slot = int(req.child_group_slot)
+                child_policy_seed = int(req.child_policy_seed)
+                alt_ordinal = int(req.alt_ordinal)
+                alt_logp = float(req.alt_logp)
+                fork_p0 = float(req.parent_probability)
+            else:
+                idx, child_run_id, child_group_slot, child_policy_seed, alt_ordinal, alt_logp, fork_p0 = req
+                idx = int(idx)
+            if not (0 <= idx < batch_len):
+                raise EngineError(f"Fork batch_index out of range: {idx} (batch size {batch_len})")
+            parent_slot = bound._bound_slots[idx]
+            if parent_slot in seen_parents:
+                raise EngineError(f"Duplicate fork request for parent slot {parent_slot}")
+            seen_parents.add(parent_slot)
             raw_specs.append((
-                bound._bound_slots[idx],
+                parent_slot,
                 bound._visible_keys[idx],
                 child_run_id,
                 int(child_group_slot),

@@ -1970,34 +1970,14 @@ impl PyCompletedSlot {
     }
 
     #[getter]
-    fn fork_parent_run_id(&self) -> PyResult<Option<String>> {
+    fn fork_metadata(&self) -> PyResult<Option<(String, usize, f64)>> {
         Ok(self
             .inner
             .lock()
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
-            .fork_parent_run_id
+            .fork_metadata
             .clone())
-    }
-
-    #[getter]
-    fn fork_step(&self) -> PyResult<Option<usize>> {
-        Ok(self
-            .inner
-            .lock()
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
-            .fork_step)
-    }
-
-    #[getter]
-    fn fork_p0(&self) -> PyResult<Option<f64>> {
-        Ok(self
-            .inner
-            .lock()
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
-            .fork_p0)
     }
 
     #[getter]
