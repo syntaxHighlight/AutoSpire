@@ -14,6 +14,7 @@ from time import perf_counter
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from numpy.typing import NDArray
 
 from autospire.bootstrap_data import (
@@ -28,6 +29,7 @@ from autospire.bootstrap_data import (
     replay_bootstrap_shard,
 )
 from autospire.config import (
+    DEFAULT_CRITIC_MAX_GRAD_NORM,
     DEFAULT_MAX_GRAD_NORM,
     LearningRateSchedule,
     ModelConfig,
@@ -39,6 +41,7 @@ from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata,
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend
@@ -62,8 +65,9 @@ from autospire.training.checkpoint import (
     verify_checkpoint_compatibility,
 )
 from autospire.training.online_runtime import _write_model_graph_preview
-from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
+from autospire.training.optimizing import MoonlightOptimizer, make_optimizer, optimizer_learning_rates
 from autospire.training.publication import CheckpointMirror
+from autospire.training.rloo_math import explained_variance_from_moments
 from autospire.training.rloo_update import GradientStepStats, _zero_all_grads, commit_gradient_step
 from kernels.torch_device import default_device, to_device
 
@@ -81,6 +85,9 @@ class BootstrapConfig:
     min_learning_rate_ratio: float = 0.1
     combat_policy_share: float = 0.65
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
+    train_critic: bool = True
+    critic_max_grad_norm: float | None = DEFAULT_CRITIC_MAX_GRAD_NORM
+    critic_learning_rate_multiplier: float = 1.0
     microbatch_decisions: int = 1024
     batch_decisions: int = 8192
     report_every_shards: int = 5
@@ -116,10 +123,12 @@ class BootstrapConfig:
         if self.learning_rate_schedule == "constant":
             return OptimizerConfig(
                 learning_rate=self.learning_rate, weight_decay=self.weight_decay,
+                critic_learning_rate_multiplier=self.critic_learning_rate_multiplier,
                 learning_rate_schedule="constant", warmup_updates=warmup,
             )
         return OptimizerConfig(
             learning_rate=self.learning_rate, weight_decay=self.weight_decay,
+            critic_learning_rate_multiplier=self.critic_learning_rate_multiplier,
             learning_rate_schedule=self.learning_rate_schedule, warmup_updates=warmup,
             decay_updates=max(1, total - warmup), min_learning_rate_ratio=self.min_learning_rate_ratio,
         )
@@ -130,7 +139,12 @@ class BootstrapConfig:
             "learningRateSchedule": self.learning_rate_schedule, "warmupRatio": self.warmup_ratio,
             **({"warmupUpdates": self.warmup_updates} if self.warmup_updates is not None else {}),
             "minLearningRateRatio": self.min_learning_rate_ratio, "combatPolicyShare": self.combat_policy_share,
-            "maxGradNorm": self.max_grad_norm,
+            "maxGradNorm": self.max_grad_norm, "trainCritic": self.train_critic,
+            "criticMaxGradNorm": self.critic_max_grad_norm,
+            **(
+                {"criticLearningRateMultiplier": self.critic_learning_rate_multiplier}
+                if self.critic_learning_rate_multiplier != 1.0 else {}
+            ),
             "microbatchDecisions": self.microbatch_decisions, "batchDecisions": self.batch_decisions,
             "reportEveryShards": self.report_every_shards,
             "trainingSeed": self.training_seed, "decisionBudget": self.decision_budget,
@@ -149,6 +163,9 @@ class BootstrapEpochMetrics:
     replay_seconds: float
     update_seconds: float
     epoch_seconds: float
+    critic_bce: float | None = None
+    critic_brier: float | None = None
+    critic_ev: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +186,8 @@ class _PreparedMicrobatch:
     in_combat: NDArray[np.float32]
     is_choice: NDArray[np.float32]
     size: int
+    terminal_y: NDArray[np.float32] | None = None
+    critic_weights: NDArray[np.float32] | None = None
 
 
 def _resolve_datasets(
@@ -205,9 +224,12 @@ def _resolve_datasets(
 
 def _replay_shard_frames(
     shard: BootstrapShard, vocabulary: RecipeVocabulary, *, scene_depth: int, config: BootstrapConfig,
-) -> tuple[list[RecipeStep], NDArray[np.bool_]]:
+) -> tuple[
+    list[RecipeStep], NDArray[np.bool_], list[CriticInputs] | None,
+    NDArray[np.float32] | None, NDArray[np.float32] | None,
+]:
     replayed = replay_bootstrap_shard(
-        shard, vocabulary, scene_depth=scene_depth, record_steps=True,
+        shard, vocabulary, scene_depth=scene_depth, record_steps=True, privileged=config.train_critic,
         timeout_seconds=config.timeout_seconds, max_steps=config.decision_budget,
         workers=config.replay_workers, concurrency=config.replay_concurrency,
     )
@@ -215,19 +237,29 @@ def _replay_shard_frames(
         raise BootstrapReplayError(f"Replayed {len(replayed)} episodes, expected {shard.episode_count}")
     steps: list[RecipeStep] = []
     in_combat = np.empty(shard.decision_count, dtype=np.bool_)
+    critic_inputs: list[CriticInputs] | None = [] if config.train_critic else None
+    terminal_y = np.empty(shard.decision_count, dtype=np.float32) if config.train_critic else None
+    critic_weights = np.empty(shard.decision_count, dtype=np.float32) if config.train_critic else None
     for ep_idx, ep in enumerate(replayed):
         start, stop = int(shard.step_starts[ep_idx]), int(shard.step_starts[ep_idx + 1])
         expected = stop - start
         if ep is None or len(ep.steps) != expected:
             raise BootstrapReplayError(f"Episode {ep_idx} replay produced invalid step count")
         steps.extend(ep.steps)
+        if critic_inputs is not None and terminal_y is not None and critic_weights is not None:
+            raw_critic = ep.critic_inputs
+            if raw_critic is None or len(raw_critic) != expected or any(item is None for item in raw_critic):
+                raise BootstrapReplayError(f"Episode {ep_idx} replay missing privileged critic inputs")
+            critic_inputs.extend(item for item in raw_critic if item is not None)
+            terminal_y[start:stop] = 1.0 if shard.outcomes[ep_idx] == "victory" else 0.0
+            critic_weights[start:stop] = 1.0 / math.sqrt(max(1, expected))
         for idx, step in enumerate(ep.steps, start):
             frame = step.decision.native_frame
             assert frame is not None
             in_combat[idx] = bool(frame.view.in_combat)
     if len(steps) != shard.decision_count:
         raise BootstrapReplayError(f"Flattened replay steps {len(steps)} != shard decisions {shard.decision_count}")
-    return steps, in_combat
+    return steps, in_combat, critic_inputs, terminal_y, critic_weights
 
 
 def _phase_weights(combat_count: int, between_count: int, combat_share: float) -> tuple[float, float]:
@@ -238,15 +270,32 @@ def _phase_weights(combat_count: int, between_count: int, combat_share: float) -
     return (0.0, 1.0 / between_count) if between_count > 0 else (0.0, 0.0)
 
 
+def _summarize_critic_moments(moments: Sequence[float]) -> tuple[float | None, float | None, float | None]:
+    count, wins, bce_sum, residual_sum, sq_err_sum = moments
+    if not count:
+        return None, None, None
+    ev = explained_variance_from_moments(
+        wins * (count - wins) / count,
+        max(0.0, sq_err_sum - residual_sum * residual_sum / count),
+        int(count),
+    )
+    return bce_sum / count, sq_err_sum / count, ev
+
+
 def _prepare_microbatch(
     model: RecipePolicy, shard: BootstrapShard, steps: Sequence[RecipeStep],
     combat_mask: NDArray[np.bool_], mb_indices: NDArray[np.int64], *,
     policy_scales: tuple[float, float],
+    critic_inputs: Sequence[CriticInputs] | None = None,
+    terminal_y: NDArray[np.float32] | None = None,
+    critic_weights: NDArray[np.float32] | None = None,
 ) -> _PreparedMicrobatch:
     idx_list = mb_indices.tolist()
     m = len(idx_list)
+    mb_critic = [critic_inputs[i] for i in idx_list] if critic_inputs is not None else None
     prepared = model.prepare_training_batch(
         (([steps[i] for i in idx_list], tuple(range(m)), (True,) * m),),
+        critic_inputs=mb_critic,
     )
     if prepared.actions is None:
         raise BootstrapReplayError("Prepared bootstrap microbatch has no action routes")
@@ -262,6 +311,8 @@ def _prepare_microbatch(
 
     return _PreparedMicrobatch(
         prepared, teacher_logp, p_w, in_combat.astype(np.float32), is_choice.astype(np.float32), m,
+        terminal_y=None if terminal_y is None else terminal_y[mb_indices],
+        critic_weights=None if critic_weights is None else critic_weights[mb_indices],
     )
 
 
@@ -269,15 +320,20 @@ def _train_update_batch(
     model: RecipePolicy, optimizer: MoonlightOptimizer, shard: BootstrapShard,
     steps: Sequence[RecipeStep], combat_mask: NDArray[np.bool_],
     update_indices: NDArray[np.int64], *, config: BootstrapConfig, pool: ThreadPoolExecutor, debug_validation: bool,
-) -> tuple[float, float, int, int, GradientStepStats | None]:
+    critic_inputs: Sequence[CriticInputs] | None = None,
+    terminal_y: NDArray[np.float32] | None = None,
+    critic_weights: NDArray[np.float32] | None = None,
+) -> tuple[float, float, int, int, tuple[float, float, float, float, float], GradientStepStats | None]:
     device = model.device
     in_combat_u = combat_mask[update_indices]
     choice_u = shard.action_counts[update_indices] > 1
     n_c = int(np.count_nonzero(in_combat_u & choice_u))
     n_b = int(np.count_nonzero((~in_combat_u) & choice_u))
-    if n_c == 0 and n_b == 0:
-        return 0.0, 0.0, 0, 0, None
+    has_critic = config.train_critic and critic_inputs is not None and critic_weights is not None and len(update_indices) > 0
+    if n_c == 0 and n_b == 0 and not has_critic:
+        return 0.0, 0.0, 0, 0, (0.0, 0.0, 0.0, 0.0, 0.0), None
     policy_scales = _phase_weights(n_c, n_b, config.combat_policy_share)
+    critic_weight_sum = float(critic_weights[update_indices].sum()) if has_critic and critic_weights is not None else 1.0
 
     mb_slices = [update_indices[s:s + config.microbatch_decisions] for s in range(0, len(update_indices), config.microbatch_decisions)]
     pending: deque[Future[_PreparedMicrobatch]] = deque()
@@ -286,12 +342,14 @@ def _train_update_batch(
         pending.append(pool.submit(
             _prepare_microbatch, model, shard, steps, combat_mask, mb_slices[next_mb],
             policy_scales=policy_scales,
+            critic_inputs=critic_inputs, terminal_y=terminal_y, critic_weights=critic_weights,
         ))
         next_mb += 1
 
     _zero_all_grads(model, optimizer)
     zero = torch.zeros((), dtype=torch.float32, device=device)
     combat_kl_acc = between_kl_acc = zero
+    critic_acc = torch.zeros(5, dtype=torch.float32, device=device)
     did_backward = False
     try:
         while pending:
@@ -300,6 +358,7 @@ def _train_update_batch(
                 pending.append(pool.submit(
                     _prepare_microbatch, model, shard, steps, combat_mask, mb_slices[next_mb],
                     policy_scales=policy_scales,
+                    critic_inputs=critic_inputs, terminal_y=terminal_y, critic_weights=critic_weights,
                 ))
                 next_mb += 1
             forwarded = forward_packed_batch(model, mb.batch, include_owners=True)
@@ -311,11 +370,26 @@ def _train_update_batch(
             kl_step = torch.zeros((mb.size,), dtype=torch.float32, device=device)
             kl_step.index_add_(0, owners, torch.where(t_prob > 0, t_prob * (t_logp - student_logp.float()), zero))
 
-            policy_loss = (kl_step * to_device(mb.policy_weights, device)).sum()
-            if debug_validation and not bool(torch.isfinite(policy_loss).item()):
+            total_loss = (kl_step * to_device(mb.policy_weights, device)).sum() if (n_c > 0 or n_b > 0) else zero
+            if has_critic and forwarded.critic_logits is not None and mb.terminal_y is not None and mb.critic_weights is not None:
+                c_logits = forwarded.critic_logits.float()
+                c_targets = to_device(mb.terminal_y, device)
+                c_weights = to_device(mb.critic_weights, device)
+                c_losses = F.binary_cross_entropy_with_logits(c_logits, c_targets, reduction="none")
+                total_loss = total_loss + (c_losses * c_weights).sum() / critic_weight_sum
+                with torch.no_grad():
+                    residual = c_logits.detach().sigmoid() - c_targets
+                    critic_acc = critic_acc + torch.stack((
+                        torch.ones_like(c_targets).sum(),
+                        c_targets.sum(),
+                        c_losses.detach().sum(),
+                        residual.sum(),
+                        residual.square().sum(),
+                    ))
+            if debug_validation and not bool(torch.isfinite(total_loss).item()):
                 raise BootstrapError("Non-finite bootstrap loss encountered")
-            if policy_loss.requires_grad:
-                policy_loss.backward()
+            if total_loss.requires_grad:
+                total_loss.backward()
                 did_backward = True
 
             with torch.no_grad():
@@ -327,7 +401,9 @@ def _train_update_batch(
         grad_stats = (
             commit_gradient_step(
                 model, optimizer, max_grad_norm=config.max_grad_norm,
-                critic_max_grad_norm=None, debug_validation=debug_validation,
+                critic_max_grad_norm=config.critic_max_grad_norm if has_critic else None,
+                debug_validation=debug_validation,
+                critic_only=(n_c == 0 and n_b == 0),
             )
             if did_backward else None
         )
@@ -336,14 +412,17 @@ def _train_update_batch(
             pending.popleft().cancel()
         _zero_all_grads(model, optimizer)
 
-    c_kl, b_kl = (float(v) for v in torch.stack((combat_kl_acc, between_kl_acc)).cpu().tolist())
-    return c_kl, b_kl, n_c, n_b, grad_stats
+    packed = torch.cat((torch.stack((combat_kl_acc, between_kl_acc)), critic_acc)).cpu().tolist()
+    c_kl, b_kl = float(packed[0]), float(packed[1])
+    critic_moments = (float(packed[2]), float(packed[3]), float(packed[4]), float(packed[5]), float(packed[6]))
+    return c_kl, b_kl, n_c, n_b, critic_moments, grad_stats
 
 
 def _init_student_model(
     model_config: ModelConfig, vocabulary: RecipeVocabulary, *,
     move_id: str, critic_move_count: int, checkpoint_vocabulary: JSONObject,
     device: torch.device, training_seed: int, init_from: CheckpointMetadata | None,
+    train_critic: bool = True,
 ) -> RecipePolicy:
     torch.manual_seed(training_seed)
     model = recipe_policy(
@@ -363,9 +442,10 @@ def _init_student_model(
             new_moves=vocabulary.message.moves,
         )
         model.load_weights(weights)
-    # The shared gradient commit zero-fills missing trainable gradients. Exclude
-    # the Critic entirely so decoupled weight decay cannot update it either.
-    model.critic.requires_grad_(False)
+    if not train_critic:
+        # Exclude the Critic entirely when actor-only bootstrap is requested so
+        # decoupled weight decay cannot update it either.
+        model.critic.requires_grad_(False)
     model.train()
     model.refresh_training_weights()
     return model
@@ -421,7 +501,7 @@ def bootstrap_online(
         model = _init_student_model(
             model_config, vocabulary, move_id=move_id, critic_move_count=critic_move_count,
             checkpoint_vocabulary=checkpoint_vocabulary, device=resolved_device,
-            training_seed=cfg.training_seed, init_from=init_from,
+            training_seed=cfg.training_seed, init_from=init_from, train_critic=cfg.train_critic,
         )
         optimizer = make_optimizer(model, optimizer_config)
         materialize()
@@ -443,6 +523,7 @@ def bootstrap_online(
             "learning_rate": cfg.learning_rate, "weight_decay": cfg.weight_decay,
             "learning_rate_schedule": cfg.learning_rate_schedule, "warmup_updates": optimizer_config.warmup_updates,
             "combat_policy_share": cfg.combat_policy_share, "max_grad_norm": cfg.max_grad_norm,
+            "train_critic": cfg.train_critic, "critic_max_grad_norm": cfg.critic_max_grad_norm,
             "microbatch_decisions": cfg.microbatch_decisions,
             "batch_decisions": cfg.batch_decisions, "precision": model_config.precision,
             "model_configuration": model_configuration, "parameter_count": sum(p.numel() for p in model.parameters()),
@@ -464,11 +545,13 @@ def bootstrap_online(
             rng = np.random.default_rng(cfg.training_seed + epoch * 1009)
             replay_seconds = update_seconds = combat_kl_sum = between_kl_sum = 0.0
             epoch_decisions = combat_choices = between_choices = 0
+            epoch_critic_moments = [0.0, 0.0, 0.0, 0.0, 0.0]
             last_grads: GradientStepStats | None = None
 
             win_started = epoch_started
             win_replay_s = win_update_s = win_c_kl = win_b_kl = 0.0
             win_decisions = win_c_cnt = win_b_cnt = 0
+            win_critic_moments = [0.0, 0.0, 0.0, 0.0, 0.0]
             shard_order = rng.permutation(num_shards).tolist()
 
             for shard_done, shard_pos in enumerate(shard_order, 1):
@@ -476,7 +559,7 @@ def bootstrap_online(
                 shard = read_bootstrap_shard(shard_path, expected_sha256=shard_meta.sha256)
                 if shard.decision_count > 0:
                     t0 = perf_counter()
-                    steps, combat_mask = _replay_shard_frames(
+                    steps, combat_mask, critic_inputs, terminal_y, critic_weights = _replay_shard_frames(
                         shard, vocabulary, scene_depth=model_config.noncombat_map_depth, config=cfg,
                     )
                     dt_replay = perf_counter() - t0
@@ -485,10 +568,11 @@ def bootstrap_online(
                     t1 = perf_counter()
                     perm = rng.permutation(shard.decision_count).astype(np.int64, copy=False)
                     for offset in range(0, shard.decision_count, cfg.batch_decisions):
-                        c_kl, b_kl, n_c, n_b, grad_stats = _train_update_batch(
+                        c_kl, b_kl, n_c, n_b, c_moments, grad_stats = _train_update_batch(
                             model, optimizer, shard, steps, combat_mask,
                             perm[offset:offset + cfg.batch_decisions],
                             config=cfg, pool=pool, debug_validation=debug_validation,
+                            critic_inputs=critic_inputs, terminal_y=terminal_y, critic_weights=critic_weights,
                         )
                         combat_kl_sum += c_kl
                         between_kl_sum += b_kl
@@ -498,6 +582,9 @@ def bootstrap_online(
                         win_b_kl += b_kl
                         win_c_cnt += n_c
                         win_b_cnt += n_b
+                        for i, val in enumerate(c_moments):
+                            epoch_critic_moments[i] += val
+                            win_critic_moments[i] += val
                         if grad_stats is not None:
                             last_grads = grad_stats
                     dt_update = perf_counter() - t1
@@ -514,15 +601,39 @@ def bootstrap_online(
                     report_step += 1
                     win_seconds = perf_counter() - win_started
                     w_kl, w_c_kl, w_b_kl = _combine_kl(win_c_kl, win_c_cnt, win_b_kl, win_b_cnt)
+                    w_c_bce, w_c_brier, w_c_ev = _summarize_critic_moments(win_critic_moments)
                     lr = optimizer.learning_rate
+                    critic_summary: JSONObject = (
+                        {
+                            "bootstrap_critic_bce": w_c_bce,
+                            "bootstrap_critic_brier": w_c_brier,
+                            "bootstrap_critic_ev": w_c_ev,
+                            "critic_gradient_norm": None if last_grads is None else last_grads.critic_gradient_norm,
+                            "critic_gradient_clip_scale": (
+                                None if last_grads is None else last_grads.critic_gradient_clip_scale
+                            ),
+                        }
+                        if cfg.train_critic
+                        else {}
+                    )
                     summary: JSONObject = {
                         "bootstrap_policy_kl": w_kl, "bootstrap_combat_policy_kl": w_c_kl,
                         "bootstrap_between_combat_policy_kl": w_b_kl,
+                        **critic_summary,
                         "actor_gradient_norm": None if last_grads is None else last_grads.actor_gradient_norm,
                         "actor_gradient_clip_scale": None if last_grads is None else last_grads.actor_gradient_clip_scale,
-                        "learning_rate": lr, "adamw_learning_rate": lr,
+                        **optimizer_learning_rates(optimizer),
                         "replay_seconds": win_replay_s, "update_seconds": win_update_s, "epoch_seconds": win_seconds,
                     }
+                    critic_top: JSONObject = (
+                        {
+                            "bootstrap_critic_bce": w_c_bce,
+                            "bootstrap_critic_brier": w_c_brier,
+                            "bootstrap_critic_ev": w_c_ev,
+                        }
+                        if cfg.train_critic
+                        else {}
+                    )
                     _emit({
                         "type": "bootstrap_epoch_committed",
                         "epoch": epoch, "epochs": cfg.epochs,
@@ -533,21 +644,25 @@ def bootstrap_online(
                         "commit_interval_seconds": win_seconds, "elapsed_seconds": perf_counter() - started,
                         "bootstrap_policy_kl": w_kl, "bootstrap_combat_policy_kl": w_c_kl,
                         "bootstrap_between_combat_policy_kl": w_b_kl,
+                        **critic_top,
                         "learning_rate": lr, "summary": summary,
                     })
                     win_started = perf_counter()
                     win_replay_s = win_update_s = win_c_kl = win_b_kl = 0.0
                     win_decisions = win_c_cnt = win_b_cnt = 0
+                    win_critic_moments = [0.0, 0.0, 0.0, 0.0, 0.0]
 
             epoch_seconds = perf_counter() - epoch_started
             policy_kl, combat_kl, between_kl = _combine_kl(
                 combat_kl_sum, combat_choices, between_kl_sum, between_choices,
             )
+            critic_bce, critic_brier, critic_ev = _summarize_critic_moments(epoch_critic_moments)
             lr = optimizer.learning_rate
 
             report = BootstrapEpochMetrics(
                 epoch, optimizer.step_count, epoch_decisions, policy_kl, combat_kl, between_kl,
                 lr, replay_seconds, update_seconds, epoch_seconds,
+                critic_bce=critic_bce, critic_brier=critic_brier, critic_ev=critic_ev,
             )
             epoch_reports.append(report)
 
@@ -571,12 +686,22 @@ def bootstrap_online(
             checkpoint_mirror.sync(metadata, reason="final")
 
         final = epoch_reports[-1]
+        final_critic: JSONObject = (
+            {
+                "bootstrap_critic_bce": final.critic_bce,
+                "bootstrap_critic_brier": final.critic_brier,
+                "bootstrap_critic_ev": final.critic_ev,
+            }
+            if cfg.train_critic
+            else {}
+        )
         _emit({
             "type": "bootstrap_completed", "epoch": cfg.epochs, "round": report_step, "epochs": cfg.epochs,
             "rounds": total_reports,
             "optimizer_updates": optimizer.step_count, "checkpoint": str(metadata.directory),
             "bootstrap_policy_kl": final.policy_kl, "bootstrap_combat_policy_kl": final.combat_policy_kl,
             "bootstrap_between_combat_policy_kl": final.between_combat_policy_kl,
+            **final_critic,
             "learning_rate": final.learning_rate,
             "elapsed_seconds": perf_counter() - started,
         })

@@ -217,13 +217,16 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
         assert "bootstrap_policy_kl" in epoch_ev
         assert "bootstrap_combat_policy_kl" in epoch_ev
         assert "bootstrap_between_combat_policy_kl" in epoch_ev
-        assert "bootstrap_critic_bce" not in epoch_ev
+        assert "bootstrap_critic_bce" in epoch_ev
+        assert "bootstrap_critic_brier" in epoch_ev
+        assert "bootstrap_critic_ev" in epoch_ev
         assert "learning_rate" in epoch_ev
 
     # Verify TrainingConsole rendered bootstrap telemetry cleanly.
     rendered = Text.from_ansi(stderr.getvalue()).plain
     assert "离线软标签预热" in rendered
     assert "策略 KL" in rendered
+    assert "Critic" in rendered
     assert "软交叉熵" not in rendered
 
     # Verify RunCache ingests the emitted events.jsonl cleanly.
@@ -233,7 +236,8 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
     assert summary["completed"] is True
     assert summary["latest_round"] == 2
     assert summary["kpi"]["bootstrap_policy_kl"] == pytest.approx(ep2.policy_kl)
-    assert "bootstrap_critic_bce" not in summary["kpi"]
+    assert ep2.critic_bce is not None
+    assert summary["kpi"]["bootstrap_critic_bce"] == pytest.approx(ep2.critic_bce)
 
     # Verify standard autospire-checkpoint-v7 metadata & reloadability.
     ckpt_meta = result.checkpoint
@@ -246,7 +250,7 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
     loaded = load_checkpoint(exp_dir / "checkpoints", 2, model_configuration=model_cfg.to_json())
     verify_checkpoint_compatibility(loaded.metadata, model_configuration=model_cfg.to_json())
     assert loaded.optimizer_state["optimizer.actor_step"].item() == result.optimizer_updates
-    assert loaded.optimizer_state["optimizer.critic_step"].item() == 0
+    assert loaded.optimizer_state["optimizer.critic_step"].item() == result.optimizer_updates
     weights = loaded.weights
     table_size = int(loaded.metadata.vocabulary["tableSize"])  # ty: ignore[invalid-argument-type]
     move_count = int(loaded.metadata.vocabulary["criticMoveCount"])  # ty: ignore[invalid-argument-type]
@@ -256,10 +260,42 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
         not torch.equal(weights[name], parameter)
         for name, parameter in fresh.named_parameters() if name.startswith("action_head.")
     )
-    for name, parameter in fresh.critic.named_parameters():
-        assert torch.equal(weights[f"critic.{name}"], parameter), name
+    assert any(
+        not torch.equal(weights[f"critic.{name}"], parameter)
+        for name, parameter in fresh.critic.named_parameters()
+    )
     verify_checkpoint_tensors(weights, fresh.state_dict())
     fresh.load_weights(weights)
+
+    # Verify train_critic=False preserves Critic weights and omits Critic telemetry.
+    actor_only_events: list[dict[str, JSONValue]] = []
+    actor_only_dir = tmp_path / "exp-bootstrap-actor-only"
+    actor_only_cfg = BootstrapConfig(
+        epochs=1,
+        learning_rate=5e-3,
+        train_critic=False,
+        microbatch_decisions=32,
+        batch_decisions=64,
+        training_seed=cfg.training_seed,
+        decision_budget=250,
+        timeout_seconds=30.0,
+    )
+    bootstrap_online(
+        model_cfg,
+        [ds_local],
+        actor_only_dir,
+        config=actor_only_cfg,
+        emit=lambda ev: actor_only_events.append(ev) if isinstance(ev, dict) else None,
+        device=torch.device("cpu"),
+    )
+    actor_only_epoch = next(ev for ev in actor_only_events if ev["type"] == "bootstrap_epoch_committed")
+    assert "bootstrap_critic_bce" not in actor_only_epoch
+    loaded_ao = load_checkpoint(actor_only_dir / "checkpoints", 1, model_configuration=model_cfg.to_json())
+    assert loaded_ao.optimizer_state["optimizer.critic_step"].item() == 0
+    torch.manual_seed(cfg.training_seed)
+    fresh_ao = recipe_policy(table_size, model_cfg, critic_move_count=move_count, device=torch.device("cpu"))
+    for name, parameter in fresh_ao.critic.named_parameters():
+        assert torch.equal(loaded_ao.weights[f"critic.{name}"], parameter), name
 
 
 def test_bootstrap_online_fail_fast_on_sim_version_and_action_count_mismatch(tmp_path: Path) -> None:

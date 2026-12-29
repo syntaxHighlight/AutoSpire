@@ -429,11 +429,23 @@ class TrainingConsole:
             f"战斗 {_metric(_val('bootstrap_combat_policy_kl'), '.4f')}",
             f"局外 {_metric(_val('bootstrap_between_combat_policy_kl'), '.4f')}",
         )
+        if _val("bootstrap_critic_bce") is not None:
+            details.add_row(
+                "Critic",
+                f"BCE {_metric(_val('bootstrap_critic_bce'), '.4f')}",
+                f"Brier {_metric(_val('bootstrap_critic_brier'), '.4f')}",
+                f"EV {_metric(_val('bootstrap_critic_ev'), '.3f')}",
+            )
         details.add_row("更新步", _metric(event.get("optimizer_updates"), "d"))
         if summary.get("actor_gradient_norm") is not None:
             details.add_row(
                 "Actor", f"范数 {_metric(summary.get('actor_gradient_norm'))}",
                 f"裁剪系数 {_metric(summary.get('actor_gradient_clip_scale'))}",
+            )
+        if summary.get("critic_gradient_norm") is not None:
+            details.add_row(
+                "Critic 梯度", f"范数 {_metric(summary.get('critic_gradient_norm'))}",
+                f"裁剪系数 {_metric(summary.get('critic_gradient_clip_scale'))}",
             )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
