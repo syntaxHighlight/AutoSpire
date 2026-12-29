@@ -57,7 +57,7 @@ def models() -> dict[str, ModelConfig]:
 
 
 def _plan(args: argparse.Namespace) -> JSONObject:
-    training = read_config(Path("configs/training/rloo-96x4-g4-v5.yaml"))
+    training = read_config(Path("configs/training/rloo-192x2-g4-v5.yaml"))
     training.update(curriculum=None, evaluation=None, criticWarmupRounds=0, rounds=args.rounds)
     TrainingConfig.from_json(training)
     vocab = load_catalog(Path("vendor/spire-sim"))

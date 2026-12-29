@@ -415,7 +415,7 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=1e-3, weight_decay=0.0))
     from autospire.config import read_config
 
-    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-96x4-g4-v5.yaml"))
+    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-192x2-g4-v5.yaml"))
     with ThreadPoolExecutor(max_workers=1) as pool:
         publisher = CheckpointPublisher(
             directory=tmp_path / "checkpoints",

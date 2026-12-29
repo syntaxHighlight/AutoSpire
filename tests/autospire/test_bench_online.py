@@ -11,7 +11,7 @@ from autospire.bench.online import format_ab_summary, format_run_summary, summar
 from autospire.training import online as training_online
 
 
-@pytest.mark.parametrize(("args", "groups"), [([], 96), (["--groups", "24"], 24)])
+@pytest.mark.parametrize(("args", "groups"), [([], 192), (["--groups", "24"], 24)])
 def test_full_episode_benchmark_options_reach_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
 ) -> None:

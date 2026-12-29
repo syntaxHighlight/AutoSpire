@@ -42,7 +42,7 @@ uv run --project . --locked autospire model-info
 uv run --project . --locked autospire preview
 
 # V5 使用新检查点和语料。请使用新实验名，V4 权重无法直接续训。
-# 本机训练与续训（默认 V5 档位：scene-l12-d384-v5.yaml + rloo-96x4-g4-v5.yaml）
+# 本机训练与续训（默认 V5 档位：scene-l12-d384-v5.yaml + rloo-192x2-g4-v5.yaml）
 uv run autospire train R1 --gpu local
 uv run autospire resume R1 --gpu local --rounds 8192
 

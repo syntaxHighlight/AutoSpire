@@ -493,13 +493,13 @@ def test_cli_parses_storage_watch_and_resume_rounds() -> None:
     assert watch_args.json is True
 
     resume_args = parser.parse_args([
-        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-96x4-g4-v5.yaml",
+        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-192x2-g4-v5.yaml",
         "--note", "raise criticLambda", "--storage", "s3://autospire",
     ])
     assert resume_args.command == "resume"
     assert resume_args.experiment == "exp1"
     assert resume_args.rounds == 8192
-    assert resume_args.training == Path("configs/training/rloo-96x4-g4-v5.yaml")
+    assert resume_args.training == Path("configs/training/rloo-192x2-g4-v5.yaml")
     assert resume_args.note == "raise criticLambda"
 
 

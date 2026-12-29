@@ -2,7 +2,7 @@
 
 V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍和 V4 证据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)，牌堆和运行记忆的输入变更见 [ADR-0007](adr/0007-direct-pile-groups.md)。
 
-**首轮训练只采用 [默认入口](../configs/autospire.yaml) 的一套配置。** 用已有教师语料蒸馏 12 层、宽 384 的 Actor，随后从 A8 开始，前 8 轮冻结 Actor 校准 Critic，再按每轮 96 组 × 4 局联合训练。规模基准中的 D 只用于对照。首个完整评测周期看固定难度、角色等权的整局贪心胜率，各角色另看 Critic EV、BSS 和历史进阶胜率。课程面板用于升阶，跨轮比较时保持评测难度和种子不变。
+**首轮训练只采用 [默认入口](../configs/autospire.yaml) 的一套配置。** 用已有教师语料蒸馏 12 层、宽 384 的 Actor 并同步用终局标签预热特权 Critic，随后从 A8 开始，前 8 轮冻结 Actor 对齐学生分布校准 Critic，再按每轮 192 组 × 2 局联合训练。规模基准中的 D 只用于对照。首个完整评测周期看固定难度、角色等权的整局贪心胜率，各角色另看 Critic EV、BSS 和历史进阶胜率。课程面板用于升阶，跨轮比较时保持评测难度和种子不变。
 
 **已知数值风险**　在 L4（SM89）联合训练复测中，默认模型的三轮联合训练完成；另载入第 79 轮基准权重后，同版本行为对数概率核对仍有 1/2,340 个动作超过 0.005（最大 0.008485），触发严格调试校验（详情见[关键问题与教训](lessons-learned.md)）。本次保留 0.005 阈值，尚未验证长训稳定性和策略收益。
 
@@ -14,7 +14,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 1. 在仓库根目录运行 `uv sync --locked`，再运行 `python3 vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"` 更新原生扩展。V5 需要配套的场景词表、动作分组和特权帧。
 2. 使用新实验名。V4 权重、优化器与旧版离线语料不能直接使用。两类专家都位于前四层的旧模型也不能直接加载到新布局。没有现行教师时可以从随机初始化开始，但要先检查胜利样本是否足够。
-3. 默认配置为 [12 层 Actor](../configs/models/scene-l12-d384-v5.yaml) 和 [每轮 96 组的训练计划](../configs/training/rloo-96x4-g4-v5.yaml)。按当前词表计算，完整模型约 52.69M 参数，单次路由约激活 37.35M。旧版显存与吞吐数据无法预测本版开销。建议在目标 GPU 上先用短基准检查峰值显存、吞吐和静态桶命中率。
+3. 默认配置为 [12 层 Actor](../configs/models/scene-l12-d384-v5.yaml) 和 [每轮 192 组的训练计划](../configs/training/rloo-192x2-g4-v5.yaml)。旧版显存与吞吐数据无法预测本版开销。建议在目标 GPU 上先用短基准检查峰值显存、吞吐和静态桶命中率。
 
 **已有教师语料**　V2 R8192 的 12,000 局、7,271,181 步已转换为 `autospire-bootstrap-v2`，可用 `uv run autospire bootstrap v5-bs --dataset v2-r8192-a0a9-12000-actor --epochs 2 --storage s3://autospire` 蒸馏 Actor。新目录保留所有合法动作的联合对数概率，移除旧价值头标签。S3 中 [ADR-0005](adr/0005-v4-simplified-architecture.md) 提及的旧目录已清理。转换时校验全部 50 个分片，按角色与进阶抽样重放 60 局共 36,100 步。原档不含逐项候选身份，无法单靠重放核对所有未选动作的顺序。语料只覆盖 A0–A9。
 
@@ -28,7 +28,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 | --- | --- | --- |
 | **新训** | `uv run autospire train R1 --gpu local` | 默认前 8 轮只校准 Critic，随后联合训练。可用 `--critic-warmup-rounds` 覆盖。 |
 | **导出离线语料** | `uv run autospire export-bootstrap v5-corpus --teacher R1 --storage s3://autospire` | 需要可加载的教师。使用 `autospire-bootstrap-v2`，记录来源、轮次、终局和完整合法动作的联合对数概率。 |
-| **蒸馏 Actor** | `uv run autospire bootstrap v5-bs --dataset v5-corpus --epochs 2 --storage s3://autospire` | 可重复指定 `--dataset`。只更新公开策略，不蒸馏 Critic。 |
+| **蒸馏 Actor 与预热 Critic** | `uv run autospire bootstrap v5-bs --dataset v5-corpus --epochs 2 --storage s3://autospire` | 可重复指定 `--dataset`。联合动作分布 Forward-KL 蒸馏公开策略，同时用真实终局 `Y` 预热停止梯度的特权 Critic。 |
 | **接力 RL** | `uv run autospire train v5-rl --init-from v5-bs --storage s3://autospire` | 只读加载模型权重，从第 0 轮启用新优化器，按在线配置校准 Critic。 |
 | **续训 / 延长轮数** | `uv run autospire resume R1 --gpu local --rounds 8192` | 复用已保存的 `model.json` / `training.json` 与最新完整检查点；`--rounds` 可拉长目标总轮数，`--training` 可替换训练配置并记录调整日志。 |
 | **Colab 远端训练 / 预热** | `uv run --no-default-groups autospire train R1 --gpu G4,A100,L4 --max-retries 6 --request-timeout 60` | 按优先级抢占 Colab GPU；`train` / `resume` / `bootstrap` / `export-bootstrap` / `eval` 均支持 `--gpu` / `-s` 远端分发。详见 [本机与 Colab 训练](colab.md)。 |
@@ -75,13 +75,13 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `rounds` / `groupsPerRound` / `groupSize` | 2048 / 96 / 4 | 每轮 384 局。同组共享开局并独立采样动作，至少两局合格才能计算留一基线。 |
-| `rolloutCharacters` / `rolloutAscensions` | 每角色 16 组 | 角色等额轮转。独立评估和关闭课程时按固定难度运行，Defect 和 Regent 为 A10，其余四角色为 A9。 |
+| `rounds` / `groupsPerRound` / `groupSize` | 2048 / 192 / 2 | 每轮 384 局（每角色 32 个独立种子）。同组共享开局并独立采样动作，至少两局合格才能计算留一基线。 |
+| `rolloutCharacters` / `rolloutAscensions` | 每角色 32 组 | 角色等额轮转。独立评估和关闭课程时按固定难度运行，Defect 和 Regent 为 A10，其余四角色为 A9。 |
 | `rolloutConcurrency` / `rolloutBatchSize` / `rolloutBatchWorkLimit` | 256 / 64 / 131072 | 并发局数、采样目标批宽、单批工作量上限。 |
 | `engine.decisionBudget` | 1500 | 超预算或引擎失败的局没有胜负标签。 |
-| `criticWarmupRounds` / `learningRate` / `warmupUpdates` | 8 / 0.00009 / 32 | 前 8 轮冻结 Actor。两个分支从各自首次更新开始预热，之后学习率固定。 |
+| `criticWarmupRounds` / `learningRate` / `criticLearningRateMultiplier` / `warmupUpdates` | 8 / 0.00009 / 2.0 / 32 | 前 8 轮冻结 Actor 对齐校准 Critic。两个分支从各自首次更新开始预热，之后学习率固定。 |
 | `ppoEpochs` / `updateMinibatches` / `ppoClipEps` / `targetKl` | 1 / 4 / 0.2 / 0.02 | 每轮一次遍历，分四个小批更新。滞后策略的首批也检查 KL，超限时停止且不提交该批。 |
-| `combatPolicyShare` / `combatLambda` / `betweenCausalBeta` | 0.65 / 0.985 / 0.25 | 战斗内单场 GAE，局外 RLOO 修正。优势统一按整轮 RMS 缩放。 |
+| `combatPolicyShare` / `combatLambda` / `betweenCausalBeta` | 0.65 / 0.985 / 0.20 | 战斗内单场 GAE，局外 RLOO 修正。优势按战斗与局外分域 RMS 归一化。 |
 | `combatEntropyWeight` / `betweenCombatEntropyWeight` | 0.0025 / 0.006 | 战斗与局外各自的固定原始熵系数。 |
 | `evaluation` | 每 64 轮，每角色 256 个种子 | 按角色当前进阶进行贪心留出评估，并判断是否晋级。 |
 
@@ -94,7 +94,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 | `initialAscension` / `maxAscension` | 8 / 10 | 默认 YAML 适配教师预热。自行配置空对象时起点为 A0。 |
 | `frontierMinFraction` / `retentionFraction` | 0.70 / 0.10 | 当前进阶预留 70%，历史进阶从 A0 起均匀轮转 10%。余下 20% 按各级近期胜率 p 的 4p(1−p) 加权，包含当前进阶。 |
 | `frontierPreviewFraction` | 0.10 | 当前进阶最近 8 个合格组累计至少 16 局、平滑胜率 ≥ 35% 时，从当前名额中抽约一成训练下一进阶。达到上限后不再预览。 |
-| `promotionWinRate` / `minCriticEv` / `consecutivePasses` | 0.55 / 0.15 / 2 | 连续两期完整评估胜率 ≥ 55%，且两期各自的当前进阶 Critic EV ≥ 0.15、BSS > 0，才升一级。 |
+| `promotionWinRate` / `forcePromotionWinRate` / `minCriticEv` / `consecutivePasses` | 0.55 / 0.90 / 0.15 / 2 | 连续两期完整评估胜率 ≥ 55%，且两期各自的当前进阶 Critic EV ≥ 0.15、BSS > 0，才升一级；完整贪心胜率 ≥ 90% 时豁免 Critic 门控。 |
 
 看 `rloo_curriculum.characters` 里的 `reasons`、`critic_runs`、`critic_ev`、`critic_bss` 和 `consecutive_passes` 判断停留原因。EV 和 BSS 使用本周期冻结的训练采样预测，每局等权。BSS 的基准是该角色在该进阶本周期的常数胜率。缺少胜局或败局时两项均为空，本期不达标。下一进阶的 `preview_*` 只作诊断。公式与决策依据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)。
 
