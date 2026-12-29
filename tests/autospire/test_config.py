@@ -185,7 +185,7 @@ def test_curriculum_is_optional_and_independent_of_fixed_ascensions() -> None:
     assert enabled.curriculum.to_json() == {
         "initialAscension": 0, "maxAscension": 10,
         "frontierMinFraction": 0.70, "retentionFraction": 0.10, "frontierPreviewFraction": 0.10,
-        "promotionWinRate": 0.55, "forcePromotionWinRate": 0.90, "minCriticEv": 0.15, "consecutivePasses": 2,
+        "promotionWinRate": 0.55, "forcePromotionWinRate": 0.85, "minCriticEv": 0.15, "consecutivePasses": 2,
     }
     for disabled in (fields, {**fields, "curriculum": None, "evaluation": None}):
         fixed = TrainingConfig.from_json(disabled)
@@ -399,7 +399,7 @@ def test_project_preset_collects_full_groups_and_uses_v5_defaults() -> None:
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
-    assert config.curriculum == CurriculumConfig(initial_ascension=8)
+    assert config.curriculum == CurriculumConfig()
     assert config.evaluation is not None
     assert config.evaluation.every_rounds == 64
     assert config.evaluation.greedy is True

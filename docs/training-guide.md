@@ -2,7 +2,7 @@
 
 V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍和 V4 证据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)，牌堆和运行记忆的输入变更见 [ADR-0007](adr/0007-direct-pile-groups.md)。
 
-**首轮训练只采用 [默认入口](../configs/autospire.yaml) 的一套配置。** 用已有教师语料蒸馏 12 层、宽 384 的 Actor 并同步用终局标签预热特权 Critic，随后从 A8 开始，前 8 轮冻结 Actor 对齐学生分布校准 Critic，再按每轮 192 组 × 2 局联合训练。规模基准中的 D 只用于对照。首个完整评测周期看固定难度、角色等权的整局贪心胜率，各角色另看 Critic EV、BSS 和历史进阶胜率。课程面板用于升阶，跨轮比较时保持评测难度和种子不变。
+**首轮训练只采用 [默认入口](../configs/autospire.yaml) 的一套配置。** 用已有教师语料轻蒸馏 12 层、宽 384 的 Actor 并同步用终局标签预热特权 Critic，随后从 A0 启动并在 Round 0 完成各角色初始高速级联定级，前 8 轮冻结 Actor 对齐学生分布校准 Critic，再按每轮 192 组 × 2 局联合训练。规模基准中的 D 只用于对照。首个完整评测周期看固定难度、角色等权的整局贪心胜率，各角色另看 Critic EV、BSS 和历史进阶胜率。课程面板用于升阶，跨轮比较时保持评测难度和种子不变。
 
 **已知数值风险**　在 L4（SM89）联合训练复测中，默认模型的三轮联合训练完成；另载入第 79 轮基准权重后，同版本行为对数概率核对仍有 1/2,340 个动作超过 0.005（最大 0.008485），触发严格调试校验（详情见[关键问题与教训](lessons-learned.md)）。本次保留 0.005 阈值，尚未验证长训稳定性和策略收益。
 
@@ -18,7 +18,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 **已有教师语料**　V2 R8192 的 12,000 局、7,271,181 步已转换为 `autospire-bootstrap-v2`，可用 `uv run autospire bootstrap v5-bs --dataset v2-r8192-a0a9-12000-actor --epochs 2 --storage s3://autospire` 蒸馏 Actor。新目录保留所有合法动作的联合对数概率，移除旧价值头标签。S3 中 [ADR-0005](adr/0005-v4-simplified-architecture.md) 提及的旧目录已清理。转换时校验全部 50 个分片，按角色与进阶抽样重放 60 局共 36,100 步。原档不含逐项候选身份，无法单靠重放核对所有未选动作的顺序。语料只覆盖 A0–A9。
 
-**冷启动风险**　默认 A8 起步面向已蒸馏的 Actor。若从随机初始化开始，可在训练 YAML 中将 `curriculum.initialAscension` 降至 0。采用纯胜负奖励时，随机策略可能长时间没有胜利。默认 8 轮校准共计划 3,072 局。若各角色全部零胜，Critic 只见过负标签，局外 RLOO 也缺少同组胜负差异。此时应先检查分角色有效终局数、胜场和估值分布，再决定是否继续长跑。校准损失下降本身不能说明策略已经学会通关。`bench online` 跳过校准，不能用来验证冷启动效果。
+**冷启动风险**　默认从 A0 起步并在 Round 0 做初始定级，强角色会沿 ≥85% 胜率高速级联到各自合适进阶，弱角色则留在低阶保持正样本密度。若从随机初始化且不经蒸馏直接开始，采用纯胜负奖励时可能长时间没有胜利。默认 8 轮校准共计划 3,072 局。若各角色全部零胜，Critic 只见过负标签，局外 RLOO 也缺少同组胜负差异。此时应先检查分角色有效终局数、胜场和估值分布，再决定是否继续长跑。校准损失下降本身不能说明策略已经学会通关。`bench online` 跳过校准，不能用来验证冷启动效果。
 
 ## CLI 速查表
 
@@ -87,14 +87,14 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 ### 课程与升阶
 
-默认从 A8 开始，最高 A10。每个角色独立计算下列比例，单轮会有取整及抽样波动。将 `curriculum` 设为 `null` 可关闭课程，训练使用 `rolloutAscensions`。
+默认从 A0 开始并在 Round 0 执行初始定级，最高 A10。每个角色独立计算下列比例，单轮会有取整及抽样波动。将 `curriculum` 设为 `null` 可关闭课程，训练使用 `rolloutAscensions`。
 
 | `curriculum` 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `initialAscension` / `maxAscension` | 8 / 10 | 默认 YAML 适配教师预热。自行配置空对象时起点为 A0。 |
+| `initialAscension` / `maxAscension` | 0 / 10 | 统一从 A0 起步，Round 0 初始定级自动把强角色级联到各自合适进阶。 |
 | `frontierMinFraction` / `retentionFraction` | 0.70 / 0.10 | 当前进阶预留 70%，历史进阶从 A0 起均匀轮转 10%。余下 20% 按各级近期胜率 p 的 4p(1−p) 加权，包含当前进阶。 |
 | `frontierPreviewFraction` | 0.10 | 当前进阶最近 8 个合格组累计至少 16 局、平滑胜率 ≥ 35% 时，从当前名额中抽约一成训练下一进阶。达到上限后不再预览。 |
-| `promotionWinRate` / `forcePromotionWinRate` / `minCriticEv` / `consecutivePasses` | 0.55 / 0.90 / 0.15 / 2 | 连续两期完整评估胜率 ≥ 55%，且两期各自的当前进阶 Critic EV ≥ 0.15、BSS > 0，才升一级；完整贪心胜率 ≥ 90% 时豁免 Critic 门控。 |
+| `promotionWinRate` / `forcePromotionWinRate` / `minCriticEv` / `consecutivePasses` | 0.55 / 0.85 / 0.15 / 2 | 常规升阶需连续两期完整评估胜率 ≥ 55%，且两期各自的当前进阶 Critic EV ≥ 0.15、BSS > 0；完整贪心胜率 ≥ 85% 时单次免除连续期数与 Critic 门控立刻升 1 阶，并对触发升阶的角色自动级联续测 $A_{n+1}$ 直到低于 85% 或达到 `maxAscension`。 |
 
 看 `rloo_curriculum.characters` 里的 `reasons`、`critic_runs`、`critic_ev`、`critic_bss` 和 `consecutive_passes` 判断停留原因。EV 和 BSS 使用本周期冻结的训练采样预测，每局等权。BSS 的基准是该角色在该进阶本周期的常数胜率。缺少胜局或败局时两项均为空，本期不达标。下一进阶的 `preview_*` 只作诊断。公式与决策依据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)。
 

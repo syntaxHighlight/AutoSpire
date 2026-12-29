@@ -142,8 +142,11 @@ class CheckpointPublisher:
             reason = "final"
         elif promoted:
             reason = "curriculum"
-        elif self.local is not None and state.version.completed_rounds == self.local.completed_rounds:
-            # A resumed evaluation can complete the round already saved on interrupt.
+        elif (
+            (self.local is not None and state.version.completed_rounds == self.local.completed_rounds)
+            or (state.version.completed_rounds == 0 and state.evaluated_openings is not None)
+        ):
+            # Persist resumed evaluations and Round 0 placement so restarts skip re-placement.
             reason = "evaluation"
         else:
             completed = state.version.completed_rounds

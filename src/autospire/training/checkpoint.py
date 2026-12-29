@@ -300,8 +300,6 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
         raise malformed()
     evaluated_openings = _parse_evaluated_openings(manifest.get("evaluated_openings"), directory)
-    if evaluated_openings is not None and evaluated_round == 0:
-        raise malformed()
     receipts = manifest.get("evaluation_receipts")
     if receipts is not None and not isinstance(receipts, dict):
         raise malformed()
@@ -342,7 +340,7 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
     }
     if metadata.online_policy_id is not None:
         manifest["online_policy_id"] = metadata.online_policy_id
-    if metadata.evaluated_round > 0:
+    if metadata.evaluated_round > 0 or metadata.evaluated_openings is not None:
         manifest["evaluated_round"] = metadata.evaluated_round
     if metadata.evaluated_openings is not None:
         manifest["evaluated_openings"] = [
@@ -414,8 +412,8 @@ def _validate_evaluated_openings(
 ) -> None:
     if evaluated_openings is None:
         return
-    if evaluated_round == 0 or not evaluated_openings:
-        raise CheckpointError("Evaluated openings require a nonzero evaluated round")
+    if evaluated_round < 0 or not evaluated_openings:
+        raise CheckpointError("Evaluated openings require a nonnegative evaluated round and non-empty targets")
     for character, ascension in evaluated_openings:
         if not isinstance(character, str) or not character.strip() or type(ascension) is not int or ascension < 0:
             raise CheckpointError("Invalid evaluated opening entry")
@@ -432,7 +430,7 @@ def _validate_receipts(
         return
     if policy_id is None or not receipts:
         raise CheckpointError("Only a pending policy evaluation can carry receipts")
-    if evaluated == completed and evaluated_openings is None:
+    if completed > 0 and evaluated == completed and evaluated_openings is None:
         raise CheckpointError("Only a pending policy evaluation can carry receipts")
     for report in receipts.values():
         if (not isinstance(report, dict) or report.get("status") != "completed"

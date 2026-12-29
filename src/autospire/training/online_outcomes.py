@@ -205,7 +205,11 @@ def _round_summary(
 
 def _evaluation_due(configuration: TrainingConfig, completed_rounds: int) -> bool:
     settings = configuration.evaluation
-    return settings is not None and completed_rounds > 0 and completed_rounds % settings.every_rounds == 0
+    if settings is None:
+        return False
+    if completed_rounds == 0:
+        return configuration.curriculum is not None
+    return completed_rounds % settings.every_rounds == 0
 
 
 def _canonical_openings(targets: Sequence[RunTarget]) -> tuple[tuple[str, int], ...]:

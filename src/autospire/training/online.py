@@ -15,7 +15,13 @@ from uuid import uuid4
 
 import torch
 
-from autospire.config import ModelConfig, TrainingConfig, read_config, validate_rl_training_config
+from autospire.config import (
+    ModelConfig,
+    TrainingConfig,
+    normalize_character_name,
+    read_config,
+    validate_rl_training_config,
+)
 from autospire.engine import EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, numeric_symbol_ids
 from autospire.host_workers import host_workers
@@ -43,6 +49,7 @@ from autospire.training.checkpoint import (
     verify_checkpoint_compatibility,
 )
 from autospire.training.checkpoint_store import CheckpointStore
+from autospire.training.curriculum import merge_cascade_decision
 from autospire.training.evaluate import evaluate_recipes, evaluation_summary, fixed_targets
 from autospire.training.online_outcomes import (
     _committed_state,
@@ -315,26 +322,73 @@ async def train_configured_online(
                         saved_perm = installed_perm if installed_perm is not None else identity_perm
                         await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(identity_perm))
                         try:
-                            reports = await evaluate_recipes(
-                                experiment, current.version, actor, vocabulary, configuration, emit,
-                                targets=targets,
-                                collector=collector, concurrency=concurrency, receipts=receipts,
-                                debug_validation=debug_validation,
-                            )
+                            if course is None:
+                                pass_receipts = dict(receipts)
+                                try:
+                                    final_reports = await evaluate_recipes(
+                                        experiment, current.version, actor, vocabulary, configuration, emit,
+                                        targets=targets,
+                                        collector=collector, concurrency=concurrency, receipts=pass_receipts,
+                                        debug_validation=debug_validation,
+                                    )
+                                finally:
+                                    receipts.update(pass_receipts)
+                                final_targets = targets
+                                advanced = None
+                                decisions = None
+                            else:
+                                active_course = course
+                                active_targets = list(targets)
+                                landing_targets: dict[str, RunTarget] = {}
+                                landing_reports: dict[str, JSONObject] = {}
+                                steps_by_char: dict[str, list[JSONObject]] = {
+                                    normalize_character_name(target.character): [] for target in targets
+                                }
+                                while active_targets:
+                                    pass_receipts = dict(receipts)
+                                    try:
+                                        pass_reports = await evaluate_recipes(
+                                            experiment, current.version, actor, vocabulary, configuration, emit,
+                                            targets=active_targets,
+                                            collector=collector, concurrency=concurrency, receipts=pass_receipts,
+                                            debug_validation=debug_validation,
+                                        )
+                                    finally:
+                                        receipts.update(pass_receipts)
+                                    for target, report in zip(active_targets, pass_reports, strict=True):
+                                        norm = normalize_character_name(target.character)
+                                        landing_targets[norm] = target
+                                        landing_reports[norm] = report
+                                    active_course, pass_rows = active_course.advance(
+                                        pass_reports, characters=[target.character for target in active_targets],
+                                    )
+                                    next_targets: list[RunTarget] = []
+                                    for row in pass_rows:
+                                        char_name = str(row["character"])
+                                        steps_by_char[normalize_character_name(char_name)].append(row)
+                                        if row["forced_by_win_rate"]:
+                                            next_level = row["next_ascension"]
+                                            assert type(next_level) is int
+                                            next_targets.append(RunTarget(char_name, next_level))
+                                    active_targets = next_targets
+                                ordered_norms = [normalize_character_name(target.character) for target in targets]
+                                final_targets = tuple(landing_targets[norm] for norm in ordered_norms)
+                                final_reports = [landing_reports[norm] for norm in ordered_norms]
+                                advanced = active_course
+                                decisions = [merge_cascade_decision(steps_by_char[norm]) for norm in ordered_norms]
                         finally:
                             await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(saved_perm))
                         assert configuration.evaluation is not None
                         summary = evaluation_summary(
-                            current.version, targets, reports, greedy=configuration.evaluation.greedy,
+                            current.version, final_targets, final_reports, greedy=configuration.evaluation.greedy,
                             expected_attempts=len(configuration.evaluation.seeds),
                         )
                         if course is not None:
                             summary["panel"] = "curriculum"
                         emit(summary)
-                        evaluated = _evaluated_state(current, targets)
+                        evaluated = _evaluated_state(current, final_targets)
                         promoted = False
-                        if course is not None:
-                            advanced, decisions = course.advance(reports)
+                        if advanced is not None and decisions is not None:
                             promoted = any(row["promoted"] for row in decisions)
                             evaluated = replace(evaluated, curriculum=advanced)
                             emit({

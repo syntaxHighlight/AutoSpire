@@ -1032,8 +1032,25 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
     assert updated.evaluated_openings == (("Ironclad", 6),)
     assert read_checkpoint_metadata(tmp_path, 2).evaluated_openings == (("Ironclad", 6),)
 
-    # Invalid evaluated_openings when evaluated_round == 0 is rejected.
-    with pytest.raises(CheckpointError, match="nonzero evaluated round"):
+    # Round 0 placement persists evaluated_openings cleanly with evaluated_round == 0.
+    r0 = save_checkpoint(
+        tmp_path,
+        0,
+        model_configuration=model_cfg,
+        vocabulary={"tableSize": 8},
+        optimizer_configuration=opt_cfg,
+        weights={"w": torch.zeros(1)},
+        optimizer_state={"optimizer.step": torch.tensor(0, dtype=torch.int64)},
+        optimizer_updates=0,
+        online_policy_id="sess:0",
+        evaluated_round=0,
+        evaluated_openings=(("Ironclad", 2),),
+    )
+    assert r0.evaluated_round == 0 and r0.evaluated_openings == (("Ironclad", 2),)
+    assert read_checkpoint_metadata(tmp_path, 0).evaluated_openings == (("Ironclad", 2),)
+
+    # Empty evaluated_openings is still rejected.
+    with pytest.raises(CheckpointError, match="non-empty"):
         save_checkpoint(
             tmp_path,
             3,
@@ -1044,6 +1061,6 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
             optimizer_state={"optimizer.step": torch.tensor(3, dtype=torch.int64)},
             optimizer_updates=3,
             online_policy_id="sess:3",
-            evaluated_round=0,
-            evaluated_openings=(("Ironclad", 0),),
+            evaluated_round=3,
+            evaluated_openings=(),
         )

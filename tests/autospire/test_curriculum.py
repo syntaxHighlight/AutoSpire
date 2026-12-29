@@ -108,24 +108,47 @@ def test_promotion_is_per_character_requires_two_full_periods_and_resets_critic(
 
 
 def test_high_win_rate_forces_promotion_despite_critic_gate() -> None:
-    config = _configuration(initialAscension=8, consecutivePasses=1, forcePromotionWinRate=0.90)
+    from autospire.training.curriculum import merge_cascade_decision
+
+    # Default consecutivePasses=2: >= 0.85 bypasses BOTH consecutivePasses and Critic EV/BSS in a single pass.
+    config = _configuration(initialAscension=0, consecutivePasses=2, forcePromotionWinRate=0.85)
     state = CurriculumState.initial(config)
-    # 85% (17/20) without Critic still fails Critic gate.
-    blocked, rows = state.advance([_report(8, 17)])
-    assert blocked.evaluation_targets() == (RunTarget("Ironclad", 8),)
+    # 80% (16/20) without Critic still fails Critic gate.
+    blocked, rows = state.advance([_report(0, 16)])
+    assert blocked.evaluation_targets() == (RunTarget("Ironclad", 0),)
     assert rows[0]["reasons"] == ["missing_critic"]
     assert rows[0]["forced_by_win_rate"] is False
-    # 90% (18/20) with complete greedy eval bypasses missing/weak Critic gate.
-    promoted, rows = state.advance([_report(8, 18)])
-    assert promoted.evaluation_targets() == (RunTarget("Ironclad", 9),)
+    # 85% (17/20) with complete greedy eval bypasses consecutivePasses=2 and Critic gate immediately.
+    promoted, rows = state.advance([_report(0, 17)])
+    assert promoted.evaluation_targets() == (RunTarget("Ironclad", 1),)
     assert rows[0]["promoted"] is True
     assert rows[0]["forced_by_win_rate"] is True
+    assert rows[0]["consecutive_passes"] == 2
     assert rows[0]["reasons"] == []
     # Incomplete eval cannot force promotion even at 100% win rate.
-    incomplete, rows = state.advance([_report(8, 19, verified_terminal_runs=19)])
-    assert incomplete.evaluation_targets() == (RunTarget("Ironclad", 8),)
+    incomplete, rows = state.advance([_report(0, 19, verified_terminal_runs=19)])
+    assert incomplete.evaluation_targets() == (RunTarget("Ironclad", 0),)
     assert rows[0]["reasons"] == ["incomplete_evaluation", "missing_critic"]
     assert rows[0]["forced_by_win_rate"] is False
+
+    # Character-subset advance leaves stopped characters untouched and merges cascade steps cleanly.
+    multi_cfg = _configuration("Ironclad", "Silent", initialAscension=0, consecutivePasses=2)
+    multi = CurriculumState.initial(multi_cfg)
+    s1, r1 = multi.observe([_group(0), _group(0, character="Silent")]).advance([
+        _report(0, 18, "Ironclad"), _report(0, 12, "Silent"),
+    ])
+    assert s1.evaluation_targets() == (RunTarget("Ironclad", 1), RunTarget("Silent", 0))
+    assert r1[0]["forced_by_win_rate"] is True and r1[1]["passed"] is True and r1[1]["consecutive_passes"] == 1
+    # Cascade only Ironclad at A1 (14/20 = 70% < 85% -> stops at A1); Silent retains consecutive_passes=1.
+    s2, r2 = s1.advance([_report(1, 14, "Ironclad")], characters=["Ironclad"])
+    assert s2.evaluation_targets() == (RunTarget("Ironclad", 1), RunTarget("Silent", 0))
+    assert len(r2) == 1 and r2[0]["promoted"] is False
+    assert s2.to_json()["progress"]["Silent"]["passes"] == 1  # type: ignore[index]
+    merged = merge_cascade_decision([r1[0], r2[0]])
+    assert merged["ascension"] == 0 and merged["next_ascension"] == 1
+    assert merged["promoted"] is True and merged["forced_by_win_rate"] is True
+    assert merged["win_rate"] == pytest.approx(14 / 20)
+    assert isinstance(merged["cascade"], list) and len(merged["cascade"]) == 2
 
 
 @pytest.mark.parametrize(("groups", "reports", "reason"), [
@@ -146,11 +169,11 @@ def test_failed_period_breaks_streak_without_pooling(
     groups: list[CurriculumObservation], reports: list[JSONObject], reason: str,
 ) -> None:
     state = CurriculumState.initial(_configuration())
-    state, _ = state.observe([_group(0)]).advance([_report(0, 20)])
+    state, _ = state.observe([_group(0)]).advance([_report(0, 12)])
     failed, rows = state.observe(groups).advance(reports)
     assert rows[0]["reasons"] == [reason]
     assert not rows[0]["passed"] and rows[0]["consecutive_passes"] == 0
-    restarted, rows = failed.observe([_group(0)]).advance([_report()])
+    restarted, rows = failed.observe([_group(0)]).advance([_report(0, 12)])
     assert restarted.evaluation_targets() == (RunTarget("Ironclad", 0),)
     assert rows[0]["consecutive_passes"] == 1
 

@@ -121,16 +121,26 @@ class CurriculumState:
                 roles[name] = roles[name].observe(group)
         return replace(self, _characters=tuple(roles.values()))
 
-    def advance(self, reports: Sequence[JSONObject]) -> tuple[Self, list[JSONObject]]:
-        """Close one evaluation period. No training moments cross this boundary."""
+    def advance(
+        self, reports: Sequence[JSONObject], *, characters: Sequence[str] | None = None,
+    ) -> tuple[Self, list[JSONObject]]:
+        """Close one evaluation period (or cascade pass for a character subset)."""
         panels = {
             (normalize_character_name(string(report, "character")), report["target_ascension"]): report
             for report in reports
         }
+        active = (
+            None if characters is None
+            else {normalize_character_name(name) for name in characters}
+        )
         roles: list[_Progress] = []
         decisions: list[JSONObject] = []
         for role in self._characters:
-            panel = panels.get((normalize_character_name(role.character), role.level))
+            norm = normalize_character_name(role.character)
+            if active is not None and norm not in active:
+                roles.append(role)
+                continue
+            panel = panels.get((norm, role.level))
             updated, row = _advance_character(role, panel, self._settings, self._evaluation_size)
             roles.append(updated)
             decisions.append(row)
@@ -202,8 +212,11 @@ def _advance_character(
             if bss <= 0:
                 reasons.append("critic_bss")
 
-    passes = 0 if reasons else role.passes + 1
-    promoted = passes == settings.consecutive_passes
+    passes = (
+        0 if reasons
+        else (settings.consecutive_passes if forced_by_win_rate else role.passes + 1)
+    )
+    promoted = passes >= settings.consecutive_passes
     next_role = _Progress(
         role.character,
         (*role.outcomes, ()) if promoted else role.outcomes,
@@ -216,6 +229,48 @@ def _advance_character(
         "preview_runs": role.preview.runs, "preview_ev": role.preview.ev, "preview_bss": role.preview.bss,
         "forced_by_win_rate": forced_by_win_rate,
         "passed": not reasons, "consecutive_passes": passes, "promoted": promoted, "reasons": reasons,
+    }
+
+
+def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
+    """Collapse per-level cascade evaluations for one character into a single round decision."""
+    assert steps
+    if len(steps) == 1:
+        return dict(steps[0])
+    first, last = steps[0], steps[-1]
+    cascade: list[JSONValue] = [
+        {
+            "ascension": step["ascension"],
+            "next_ascension": step["next_ascension"],
+            "wins": step["wins"],
+            "verified_terminal_runs": step["verified_terminal_runs"],
+            "attempts": step["attempts"],
+            "win_rate": step["win_rate"],
+            "promoted": step["promoted"],
+            "forced_by_win_rate": step["forced_by_win_rate"],
+        }
+        for step in steps
+    ]
+    return {
+        "character": first["character"],
+        "ascension": first["ascension"],
+        "next_ascension": last["next_ascension"],
+        "wins": last["wins"],
+        "verified_terminal_runs": last["verified_terminal_runs"],
+        "attempts": last["attempts"],
+        "win_rate": last["win_rate"],
+        "critic_runs": first["critic_runs"],
+        "critic_ev": first["critic_ev"],
+        "critic_bss": first["critic_bss"],
+        "preview_runs": first["preview_runs"],
+        "preview_ev": first["preview_ev"],
+        "preview_bss": first["preview_bss"],
+        "forced_by_win_rate": True,
+        "passed": True,
+        "consecutive_passes": first["consecutive_passes"],
+        "promoted": True,
+        "reasons": [],
+        "cascade": cascade,
     }
 
 

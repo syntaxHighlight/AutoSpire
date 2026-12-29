@@ -719,7 +719,7 @@ class CurriculumConfig:
     retention_fraction: float = _codec_field("real", default=0.10)
     frontier_preview_fraction: float = _codec_field("real", default=0.10)
     promotion_win_rate: float = _codec_field("real", default=0.55)
-    force_promotion_win_rate: float = _codec_field("real", default=0.90)
+    force_promotion_win_rate: float = _codec_field("real", default=0.85)
     min_critic_ev: float = _codec_field("real", default=0.15)
     consecutive_passes: int = _codec_field("int", default=2)
 
@@ -753,7 +753,7 @@ class CurriculumConfig:
     def from_json(cls, fields: JSONObject) -> CurriculumConfig:
         if "forcePromotionWinRate" not in fields:
             promo = fields.get("promotionWinRate")
-            if isinstance(promo, (int, float)) and not isinstance(promo, bool) and promo > 0.90:
+            if isinstance(promo, (int, float)) and not isinstance(promo, bool) and promo > 0.85:
                 fields = {**fields, "forcePromotionWinRate": float(promo)}
         return _decode_dataclass(cls, fields, reject_unknown=True, label="curriculum")
 

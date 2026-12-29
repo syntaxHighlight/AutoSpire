@@ -198,7 +198,7 @@ def _new_directory(parent: Path, name: str) -> Path:
 
 def _evaluation_panel_target(completed: int, target: RunTarget) -> tuple[str, JSONObject]:
     assert target.ascension is not None
-    name = f"round-{completed}-{target.character}"
+    name = f"round-{completed}-{target.character}-a{target.ascension}"
     target_fields: JSONObject = {
         "character": target.character, "target_ascension": target.ascension,
     }

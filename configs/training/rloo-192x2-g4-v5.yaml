@@ -1,4 +1,4 @@
-# V5 每角色 32 组，每组 2 局（共 384 局/轮）。蒸馏后各角色从 A8 独立晋级，历史组从 A0 轮转。
+# V5 每角色 32 组，每组 2 局（共 384 局/轮）。统一从 A0 起步，Round 0 初始定级并支持高胜率级联升阶。
 rounds: 2048
 groupsPerRound: 192
 groupSize: 2
@@ -7,13 +7,13 @@ checkpointEveryRounds: 64
 checkpointArchiveEveryRounds: 1024
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 curriculum:
-  initialAscension: 8
+  initialAscension: 0
   maxAscension: 10
   frontierMinFraction: 0.70
   retentionFraction: 0.10
   frontierPreviewFraction: 0.10  # 从当前进阶的组内划出
   promotionWinRate: 0.55
-  forcePromotionWinRate: 0.90
+  forcePromotionWinRate: 0.85
   minCriticEv: 0.15
   consecutivePasses: 2
 # 关闭课程（curriculum: null）时的训练难度，也用于独立评测。

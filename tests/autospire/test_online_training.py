@@ -949,17 +949,98 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
     shutil.rmtree(experiment / "evaluation")
     train_until(4)
     assert captures == [8, 8, 8, 9]
-    assert evaluations == [8] * 6 + [9] * 2
+    assert evaluations == [8] * 8 + [9] * 2
     summaries = _events_of_type(events, "rloo_evaluation_summary")
-    assert len(summaries) == 4 and all(event["panel"] == "curriculum" for event in summaries)
+    assert len(summaries) == 5 and all(event["panel"] == "curriculum" for event in summaries)
+    assert [s["round"] for s in summaries] == [0, 1, 2, 3, 4]
     gates = []
     for event in _events_of_type(events, "rloo_curriculum"):
         rows = event["characters"]
         assert isinstance(rows, list) and len(rows) == 1
         gates.append(json_object(rows[0], "promotion decision"))
-    assert [g["promoted"] for g in gates] == [False, False, True, False]
-    assert [g["critic_ev"] for g in gates] == pytest.approx([0, 0.75, 0.75, 0.75])
-    assert [g["critic_runs"] for g in gates] == [2] * 4
+    assert [g["promoted"] for g in gates] == [False, False, False, True, False]
+    assert gates[0]["critic_ev"] is None and gates[0]["critic_runs"] == 0
+    assert [g["critic_ev"] for g in gates[1:]] == pytest.approx([0, 0.75, 0.75, 0.75])
+    assert [g["critic_runs"] for g in gates[1:]] == [2] * 4
+
+
+def test_round_zero_cascading_placement_and_mid_cascade_receipt_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.dashboard import RunStore
+    from autospire.training.online import train_configured_online
+
+    experiment = tmp_path / "cascade-exp"
+    checkpoints = experiment / "checkpoints"
+    model = _default_model_config()
+    captures: list[tuple[str, int]] = []
+    eval_calls: list[tuple[str, int, str]] = []
+    fail_ironclad_a1_once = True
+
+    async def record_target(_round: int, _group: int, plan: GroupPlan) -> None:
+        captures.append((plan.start.character.split(".")[-1].title(), plan.start.ascension))
+
+    async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
+        nonlocal fail_ironclad_a1_once
+        assert target is not None and target.ascension is not None
+        eval_calls.append((target.character, target.ascension, seed))
+        if target.character == "Ironclad" and target.ascension == 1 and fail_ironclad_a1_once:
+            fail_ironclad_a1_once = False
+            raise RuntimeError("mid-cascade boom")
+        # Ironclad clears A0 and A1 at 100%, lands at A2 (50%).
+        # Silent gets 50% at A0 and stops immediately without re-evaluation during Ironclad's cascade.
+        won = (
+            (target.character == "Ironclad" and target.ascension < 2)
+            or seed == "EV1"
+        )
+        episode = RecipeEpisode(run_id, (), (), _VICTORY if won else _DEFEAT, None, target.ascension, policy_id)
+        return _Attempt({"seed": seed, "stop": "terminal"}, episode)
+
+    _install_stub_collector(
+        monkeypatch, checkpoints=checkpoints, before_group=record_target, eval_attempt=eval_attempt,
+        qualified_groups={0, 1}, alternate_wins=True, frozen_value=lambda _: 0.5,
+    )
+    config = TrainingConfig.from_json(_base_fields(
+        rounds=1, groupsPerRound=2, rolloutCharacters=["Ironclad", "Silent"],
+        curriculum={"initialAscension": 0, "maxAscension": 4, "forcePromotionWinRate": 0.85},
+        evaluation={"everyRounds": 64, "seeds": ["EV1", "EV2"]},
+    ))
+    first_events: list[JSONValue] = []
+    with pytest.raises(RuntimeError, match="mid-cascade boom"):
+        asyncio.run(train_configured_online(model, config, experiment, emit=first_events.append))
+    # Pass 1 (A0 for both) completed and was persisted in round-0 evaluation_receipts.
+    interrupted = load_checkpoint(checkpoints, 0).metadata
+    assert interrupted.evaluation_receipts is not None
+    assert set(interrupted.evaluation_receipts) == {"round-0-Ironclad-a0", "round-0-Silent-a0"}
+
+    # Resume finishes Ironclad A1->A2 without re-running A0 for either character, then runs Round 1 at (A2, A0).
+    eval_calls.clear()
+    resume_events: list[JSONValue] = []
+    asyncio.run(train_configured_online(model, config, experiment, emit=resume_events.append))
+    assert eval_calls == [
+        ("Ironclad", 1, "EV1"), ("Ironclad", 1, "EV2"),
+        ("Ironclad", 2, "EV1"), ("Ironclad", 2, "EV2"),
+    ]
+    assert ("Ironclad", 2) in captures and ("Silent", 0) in captures
+    summary, = _events_of_type(resume_events, "rloo_evaluation_summary")
+    assert summary["round"] == 0
+    assert summary["rollout_ascensions"] == {"Ironclad": 2, "Silent": 0}
+    assert summary["mean_win_rate"] == pytest.approx(0.5)
+    curriculum_ev, = _events_of_type(resume_events, "rloo_curriculum")
+    rows = {str(r["character"]): r for r in curriculum_ev["characters"]}  # type: ignore[union-attr]
+    assert rows["Ironclad"]["ascension"] == 0 and rows["Ironclad"]["next_ascension"] == 2
+    assert rows["Ironclad"]["promoted"] is True and rows["Ironclad"]["forced_by_win_rate"] is True
+    assert len(rows["Ironclad"]["cascade"]) == 3  # type: ignore[arg-type]
+    assert rows["Silent"]["ascension"] == 0 and rows["Silent"]["next_ascension"] == 0
+    assert "cascade" not in rows["Silent"]
+
+    # Dashboard RunStore records only the final landing ascension (A2 / A0) at round 0.
+    series = RunStore(experiment).get_series([experiment.name])[experiment.name]
+    assert series["eval_steps"] == [0]
+    assert series["eval_chars"]["铁甲战士"]["ascension"] == [2.0]
+    assert series["eval_chars"]["静默猎手"]["ascension"] == [0.0]
+    assert series["eval_curriculum"]["0"]["铁甲战士"]["forced_by_win_rate"] is True
+    assert len(series["eval_curriculum"]["0"]["铁甲战士"]["cascade"]) == 3
 
 
 def test_curriculum_resume_never_silently_resets_missing_progress(tmp_path: Path) -> None:
@@ -1185,7 +1266,7 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
     assert restored_before.completed_rounds == 1
     assert restored_before.evaluated_round == 0
     assert restored_before.evaluation_receipts is not None
-    assert list(restored_before.evaluation_receipts) == ["round-1-Ironclad"]
+    assert list(restored_before.evaluation_receipts) == ["round-1-Ironclad-a9"]
 
     should_cancel = False
     resume_events: list[JSONValue] = []
@@ -1277,8 +1358,8 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
             on_attempt(_Attempt(row, summary=run))
             completed.append(slot.run_id)
             if len(completed) == len(seeds):
-                assert (tmp_path / "evaluation/round-2-Silent/metrics.json").exists()
-                assert not (tmp_path / "evaluation/round-2-Ironclad/metrics.json").exists()
+                assert (tmp_path / "evaluation/round-2-Silent-a2/metrics.json").exists()
+                assert not (tmp_path / "evaluation/round-2-Ironclad-a1/metrics.json").exists()
         return {}, {}
 
     warm = RecipeCollector(EngineOptions.from_config(configuration.engine), concurrency=6)
@@ -1302,7 +1383,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     assert [report["wins"] for report in reports] == [0, 1]
     assert [report["ascension"] for report in reports] == [1, 2]
     for target, report in zip(targets, reports, strict=True):
-        panel_dir = tmp_path / "evaluation" / f"round-2-{target.character}"
+        panel_dir = tmp_path / "evaluation" / f"round-2-{target.character}-a{target.ascension}"
         assert load_json((panel_dir / "metrics.json").read_bytes()) == report
         summary = load_json((panel_dir / "summary.json").read_bytes())
         assert isinstance(summary, dict)
@@ -1568,7 +1649,7 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
         ))
         return report
 
-    receipt = tmp_path / "evaluation/round-2-Ironclad/metrics.json"
+    receipt = tmp_path / "evaluation/round-2-Ironclad-a1/metrics.json"
     if stale_report is not None:
         stale = evaluate()
         if stale_report == "greedy":
@@ -1587,7 +1668,7 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     assert report["max_floors_reached"] == reached
     if stale_report is not None:
         assert load_json(receipt.read_bytes()) == stale
-        receipt = receipt.parent.with_name("round-2-Ironclad-capture-2") / "metrics.json"
+        receipt = receipt.parent.with_name("round-2-Ironclad-a1-capture-2") / "metrics.json"
     assert events[-1] == report == load_json(receipt.read_bytes())
     num_events = len(events)
     assert evaluate() == report
@@ -1858,7 +1939,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
 
     commits = _events_of_type(events, "rloo_round_committed")
     assert [e["optimizer_updates"] for e in commits] == [1, 2, 3]
-    assert [e["round"] for e in _events_of_type(events, "rloo_evaluation")] == [2, 2]
+    assert [e["round"] for e in _events_of_type(events, "rloo_evaluation")] == [0, 0, 2, 2]
     groups = _events_of_type(events, "rloo_group")
     assert [str(group["character"]).split(".")[-1] for group in groups] == ["IRONCLAD", "SILENT", "IRONCLAD"]
     assert [group["game_seed"] for group in groups] == [f"GRP-{4771:X}-{i}-1" for i in range(1, 4)]
@@ -1925,17 +2006,18 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     assert {panel["character"] for panel in panels if panel["verified_terminal_runs"] == 1} == set(config.rollout_characters)
     checkpoint = load_checkpoint(experiment / "checkpoints", 2)
     assert checkpoint.metadata.optimizer_updates == 2 * config.rloo_options.update_minibatches
-    gates, = _events_of_type(events, "rloo_curriculum")
-    rows = gates["characters"]
+    r0_gates, r2_gates = _events_of_type(events, "rloo_curriculum")
+    assert r0_gates["round"] == 0 and r2_gates["round"] == 2
+    rows = r2_gates["characters"]
     assert isinstance(rows, list) and len(rows) == 6
     for item in rows:
         row = json_object(item, "promotion decision")
-        assert row["ascension"] == 8 and row["critic_runs"] == 4
+        assert row["ascension"] == 0 and row["critic_runs"] == 4
     fool_idx = model.character_experts.characters.index("Fool")
     assert checkpoint.weights["scene.blocks.0.character_experts.w_out"][fool_idx].count_nonzero().item() > 0
     series = RunStore(experiment).get_series(["six"])["six"]
     assert "愚者" in series["train_chars"]["floors"]
-    assert series["eval_chars"]["愚者"]["steps"] == [2]
+    assert series["eval_chars"]["愚者"]["steps"] == [0, 2]
 
 
 def test_lagged_first_minibatch_kl_stop_keeps_policy_and_next_round_uses_new_capture(
@@ -2140,7 +2222,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     ))
     assert collected_targets == [RunTarget("Ironclad", 0)]
     assert first["character"] == "Ironclad" and first["target_ascension"] == 0 and first["ascension"] == 0
-    assert list(receipts) == ["round-2-Ironclad"]
+    assert list(receipts) == ["round-2-Ironclad-a0"]
 
     # Same opening (via disk and via receipt, including omitted engine ascension) reuses with 0 new runs.
     for cfg_same, passed_receipts in (
@@ -2186,7 +2268,7 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
     ))
     assert collected_targets == [RunTarget("Ironclad", 0), RunTarget("Ironclad", 6), RunTarget("Silent", 0)]
     assert silent_report["character"] == "Silent" and silent_report["target_ascension"] == 0
-    assert list(silent_receipts) == ["round-2-Silent"]
+    assert list(silent_receipts) == ["round-2-Silent-a0"]
     assert not _events_of_type(silent_events, "rloo_evaluation_restored")
 
     # 2. End-to-end online resume: single-character training re-evaluates when character or ascension changes,
@@ -2223,11 +2305,11 @@ def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on
             if resume_mode == "interrupted":
                 # Simulate interruption after panel persisted on disk and in checkpoint evaluation_receipts
                 # before evaluated_round was finalized.
-                saved_report = json_object(load_json((exp / "evaluation/round-1-Ironclad/metrics.json").read_bytes()), "metrics")
+                saved_report = json_object(load_json((exp / "evaluation/round-1-Ironclad-a0/metrics.json").read_bytes()), "metrics")
                 raw_manifest = json.loads(manifest_path.read_bytes())
                 raw_manifest.pop("evaluated_round", None)
                 raw_manifest.pop("evaluated_openings", None)
-                raw_manifest["evaluation_receipts"] = {"round-1-Ironclad": saved_report}
+                raw_manifest["evaluation_receipts"] = {"round-1-Ironclad-a0": saved_report}
                 manifest_path.write_text(json.dumps(raw_manifest), encoding="utf-8")
             else:
                 raw_manifest = json.loads(manifest_path.read_bytes())
@@ -2326,12 +2408,12 @@ def test_evaluation_rejects_impossible_count_summaries_before_reporting_win_rate
                 online_policy_id=version.policy_id,
                 optimizer_updates=2,
                 evaluated_round=0,
-                evaluation_receipts={"round-2-Ironclad": bad_report},
+                evaluation_receipts={"round-2-Ironclad-a0": bad_report},
             )
         # Tampered manifest on disk is also rejected on read.
         manifest_path = ckpt_dir / "round-2" / "checkpoint.json"
         raw = json.loads(manifest_path.read_bytes())
-        raw["evaluation_receipts"] = {"round-2-Ironclad": bad_report}
+        raw["evaluation_receipts"] = {"round-2-Ironclad-a0": bad_report}
         manifest_path.write_text(json.dumps(raw), encoding="utf-8")
         with pytest.raises(CheckpointError):
             read_checkpoint_metadata(ckpt_dir, 2)
@@ -2346,12 +2428,12 @@ def test_evaluation_rejects_impossible_count_summaries_before_reporting_win_rate
             configuration, lambda _: None,
             targets=(RunTarget("Ironclad", 0),),
             collector=collector,
-            receipts={"round-2-Ironclad": bad_report},
+            receipts={"round-2-Ironclad-a0": bad_report},
         ))
     collector.collect_recipes.assert_not_called()
 
     disk_exp = tmp_path / "via-disk"
-    metrics_dir = disk_exp / "evaluation" / "round-2-Ironclad"
+    metrics_dir = disk_exp / "evaluation" / "round-2-Ironclad-a0"
     metrics_dir.mkdir(parents=True)
     (metrics_dir / "metrics.json").write_text(json.dumps(bad_report), encoding="utf-8")
     with pytest.raises(CheckpointError):
@@ -2415,8 +2497,8 @@ def test_partial_evaluation_resumes_missing_character_and_withholds_incomplete_w
             tmp_path, version, _TrackingActor(4), Mock(spec=RecipeVocabulary),
             configuration, lambda _: None, targets=targets, collector=collector, receipts=receipts,
         ))
-    assert list(receipts) == ["round-2-Ironclad"]
-    iron_receipt = json_object(receipts["round-2-Ironclad"], "Ironclad receipt")
+    assert list(receipts) == ["round-2-Ironclad-a0"]
+    iron_receipt = json_object(receipts["round-2-Ironclad-a0"], "Ironclad receipt")
     assert iron_receipt["wins"] == 1 and iron_receipt["verified_terminal_runs"] == 1 and iron_receipt["attempts"] == 2
 
     # Valid partial receipt persists cleanly in checkpoint metadata.
