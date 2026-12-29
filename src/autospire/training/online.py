@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 from uuid import uuid4
 
 import torch
@@ -442,18 +443,14 @@ async def train_configured_online(
                                 "completed_runs": completed, "planned_runs": planned_runs,
                             })
 
-                        fork_active = (
+                        extra_kwargs: dict[str, Any] = {}
+                        if (
                             configuration.forking is not None
                             and configuration.forking.enabled
                             and plan_options.policy_update_enabled
                             and round_index >= configuration.forking.min_round
-                        )
-                        if fork_active:
-                            collection = await collector.collect_recipe_round(
-                                attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
-                                decision_budget=decision_budget, policy_id=behavior_id,
-                                actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
-                                on_slot_finished=_on_slot, opening_priority=opening_length_ema,
+                        ):
+                            extra_kwargs.update(
                                 forking=configuration.forking,
                                 training_seed=(training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFFFFFFFFFF,
                                 round_index=round_index,
@@ -462,13 +459,13 @@ async def train_configured_online(
                                     if behavior.curriculum is not None else None
                                 ),
                             )
-                        else:
-                            collection = await collector.collect_recipe_round(
-                                attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
-                                decision_budget=decision_budget, policy_id=behavior_id,
-                                actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
-                                on_slot_finished=_on_slot, opening_priority=opening_length_ema,
-                            )
+                        collection = await collector.collect_recipe_round(
+                            attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
+                            decision_budget=decision_budget, policy_id=behavior_id,
+                            actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
+                            on_slot_finished=_on_slot, opening_priority=opening_length_ema,
+                            **extra_kwargs,
+                        )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
 
                         sampled_values = await asyncio.to_thread(actor.flush_critic_values)
@@ -485,6 +482,7 @@ async def train_configured_online(
                         batch_stats, capture_compile, collection.groups, plans, plan_options,
                         sampled_critic_values=sampled_values,
                         owner_tag_perm=captured_perm,
+                        fork_stats=getattr(collection, "fork_stats", None),
                     )
 
                 async def finalize_capture(raw: _CaptureOutput) -> _OnlineBatch:
@@ -499,6 +497,7 @@ async def train_configured_online(
                         groups, sources, summary = _round_objectives(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append,
+                            fork_stats=raw.fork_stats,
                         )
                         precomputed: object | None = None
                         if groups:

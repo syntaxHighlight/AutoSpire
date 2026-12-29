@@ -137,6 +137,7 @@ class _CaptureOutput:
     plan_options: RLOOOptions
     sampled_critic_values: Mapping[int, float]
     owner_tag_perm: torch.Tensor | None = None
+    fork_stats: JSONObject | None = None
 
 
 @dataclass(slots=True)
@@ -163,7 +164,10 @@ class _OnlineBatch:
         *, debug_validation: bool,
     ) -> None:
         summary = self.summary
+        collection_fork_rate = summary.get("fork_rate") if "fork_stats" in summary else None
         summary.update(metrics.to_json())
+        if collection_fork_rate is not None:
+            summary["fork_rate"] = collection_fork_rate
         summary.update({
             "capture_seconds": self.capture_seconds,
             "update_seconds": update_seconds,

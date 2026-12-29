@@ -697,6 +697,9 @@ def sample_roots_arrays(
     return indices, padded.gather(1, indices[:, None]).squeeze(1)
 
 
+_STATE_MAX_FORK_PROB = 1.0 - 1e-4
+
+
 def sample_counterfactual_alternatives(
     log_probs: torch.Tensor,
     starts: torch.Tensor,
@@ -708,9 +711,14 @@ def sample_counterfactual_alternatives(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Sample a distinct counterfactual action a1 ~ pi(. | a != a0) and policy entropy without extra forward passes.
 
+    Uses FP64 strict CDF arithmetic matching ``static_sample_roots`` (signed uniforms
+    ``u < 0 -> u + 1.0``, no tail clamping). Eligibility ``has_alt`` is strictly
+    state-level (``seg_lens >= 2`` and ``max_a pi(a | s) <= 1 - 1e-4``) so ex-ante
+    triggering never depends on which primary action ``a0`` was sampled.
+
     Returns ``(alt_ordinals, alt_logps, entropies)`` where ``alt_logps`` stores the
     *unmasked* policy log-probability ``log pi(a1 | s)`` so PPO ratios stay exact, and
-    single-action / padded decisions emit ``alt_ordinal = -1``.
+    ineligible / padded decisions emit ``alt_ordinal = -1``.
     """
     device = log_probs.device
     batch = int(starts.shape[0]) - 1
@@ -727,9 +735,11 @@ def sample_counterfactual_alternatives(
     safe_idx = (seg_starts[:, None] + pos).clamp(0, max(0, total_actions - 1))
     padded = torch.where(valid, log_probs.float()[safe_idx], torch.full((1,), -float("inf"), device=device))
 
-    probs = torch.where(valid, padded.exp(), torch.zeros_like(padded))
-    safe_lp = torch.where(probs > 0, padded, torch.zeros_like(padded))
-    entropies = (-(probs * safe_lp).sum(dim=-1)).clamp_min(0.0)
+    # Match _static_sample_roots: exp in FP32 promoted to FP64 for exact CDF accumulation.
+    probs_f64 = torch.where(valid, padded.exp().to(torch.float64), torch.zeros(1, dtype=torch.float64, device=device))
+    total_f64 = probs_f64.sum(dim=-1)
+    safe_lp = torch.where(probs_f64 > 0.0, padded.to(torch.float64), torch.zeros(1, dtype=torch.float64, device=device))
+    entropies = (-(probs_f64 * safe_lp).sum(dim=-1)).clamp_min(0.0).to(torch.float32)
 
     if max_choices == 1:
         return (
@@ -738,31 +748,48 @@ def sample_counterfactual_alternatives(
             entropies,
         )
 
+    # Strictly state-level forkability: independent of which primary action a0 was drawn.
+    max_prob = probs_f64.max(dim=-1).values
+    state_forkable = (
+        (seg_lens >= 2)
+        & (total_f64 > 0.0)
+        & torch.isfinite(total_f64)
+        & ((max_prob / total_f64.clamp_min(1e-30)) <= _STATE_MAX_FORK_PROB)
+    )
+
     safe_primary = primary_ordinals.long().clamp(0, max_choices - 1)
     if alt_uniforms is None:
-        # Conditional residual U_alt = (U * total - F(a0 - 1)) / p(a0) matches static_sample_roots.
-        cdf_full = probs.cumsum(dim=-1)
-        prev_cdf = torch.cat((torch.zeros((batch, 1), dtype=torch.float32, device=device), cdf_full[:, :-1]), dim=1)
-        u = torch.where(draws < 0, draws + 1.0, draws).clamp(0.0, 1.0 - 1e-6)
-        threshold = u * cdf_full[:, -1]
-        p0 = probs.gather(1, safe_primary[:, None]).squeeze(1).clamp_min(1e-7)
+        # Conditional residual U_alt = (U * total - F(a0 - 1)) / p(a0) in FP64 matches static_sample_roots.
+        cdf_full = probs_f64.cumsum(dim=-1)
+        prev_cdf = torch.cat((torch.zeros((batch, 1), dtype=torch.float64, device=device), cdf_full[:, :-1]), dim=1)
+        u_raw = draws.to(torch.float64)
+        u_f64 = torch.where(u_raw < 0.0, u_raw + 1.0, u_raw).clamp(0.0, 1.0)
+        threshold = u_f64 * total_f64
+        p0 = probs_f64.gather(1, safe_primary[:, None]).squeeze(1).clamp_min(1e-30)
         f_prev = prev_cdf.gather(1, safe_primary[:, None]).squeeze(1)
-        u_alt = ((threshold - f_prev) / p0).clamp(0.0, 1.0 - 1e-6)
+        u_alt = ((threshold - f_prev) / p0).clamp(0.0, 1.0)
     else:
-        u_alt = alt_uniforms.float().clamp(0.0, 1.0 - 1e-6)
+        u_raw = alt_uniforms.to(torch.float64)
+        u_alt = torch.where(u_raw < 0.0, u_raw + 1.0, u_raw).clamp(0.0, 1.0)
 
-    alt_mask = valid & (pos != safe_primary[:, None])
-    alt_probs = torch.where(alt_mask, probs, torch.zeros_like(probs))
-    alt_sum = alt_probs.sum(dim=-1, keepdim=True)
-    has_alt = (seg_lens >= 2) & (alt_sum.squeeze(1) > 1e-12)
-    norm_alt = alt_probs / alt_sum.clamp_min(1e-12)
-    alt_cdf = norm_alt.cumsum(dim=-1)
-    # Last valid alternative index per row to clamp roundoff safely.
+    alt_mask = valid & (pos != safe_primary[:, None]) & (probs_f64 > 0.0)
+    alt_probs = torch.where(alt_mask, probs_f64, torch.zeros_like(probs_f64))
+    alt_sum = alt_probs.sum(dim=-1)
+    has_alt = state_forkable & (alt_sum > 0.0)
+    alt_threshold = u_alt * alt_sum
+    alt_cdf = alt_probs.cumsum(dim=-1)
     last_alt = torch.where(alt_mask, pos, torch.full_like(pos, -1)).max(dim=-1).values.clamp_min(0)
-    alt_idx = (alt_cdf <= u_alt[:, None]).sum(dim=-1).clamp_max(max_choices - 1)
+    # Count alternative entries with cumulative mass <= alt_threshold (exact FP64 CDF inversion).
+    alt_idx = (alt_cdf <= alt_threshold[:, None]).sum(dim=-1).clamp_max(max_choices - 1)
     alt_idx = torch.minimum(alt_idx, last_alt)
-    # If alt_idx somehow landed on primary (e.g. numerical zero-mass tail), fall back to last_alt.
-    alt_idx = torch.where(alt_idx == safe_primary, last_alt, alt_idx)
+    # If alt_idx landed on primary (possible when primary is sandwiched and has 0 mass in alt_probs),
+    # step forward to the next valid alternative slot or clamp to last_alt.
+    next_alt = torch.where(alt_mask & (pos > safe_primary[:, None]), pos, torch.full_like(pos, max_choices)).min(dim=-1).values
+    alt_idx = torch.where(
+        alt_idx == safe_primary,
+        torch.where(next_alt < max_choices, next_alt, last_alt),
+        alt_idx,
+    )
     alt_logps = padded.gather(1, alt_idx[:, None]).squeeze(1)
     alt_ordinals = torch.where(has_alt, alt_idx.to(torch.int32), torch.full((batch,), -1, dtype=torch.int32, device=device))
     alt_logps = torch.where(has_alt, alt_logps, torch.zeros_like(alt_logps))

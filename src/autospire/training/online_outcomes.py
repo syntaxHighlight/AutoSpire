@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from math import exp, isfinite
 from pathlib import Path
 from statistics import pstdev
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ from autospire.config import TrainingConfig, normalize_character_name
 from autospire.engine import EffectiveStart, RunTarget
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
+from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.rollouts.trajectory import native_progress_score
@@ -76,14 +78,17 @@ def _round_options(round_index: int, options: RLOOOptions) -> RLOOOptions:
 def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[GroupPlan], *, evidence: Path,
     round_index: int, emit: Emit,
+    fork_stats: JSONObject | None = None,
 ) -> tuple[list[list[Rollout[RecipeStep]]], list[str], JSONObject]:
     groups: list[list[Rollout[RecipeStep]]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
+    trained_forks = 0
     for plan, collection in zip(plans, collections, strict=True):
         group = _group_objectives(plan, collection, outcomes, sources)
         if collection.scores is not None:
             groups.append(group)
+            trained_forks += sum(1 for run in group if run.fork is not None)
     summary = _round_summary(
         outcomes, evidence=evidence, round_index=round_index, emit=emit,
     )
@@ -91,6 +96,14 @@ def _round_objectives(
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
+    if fork_stats is not None:
+        stats_copy = dict(fork_stats)
+        stats_copy["trained_forks"] = trained_forks
+        summary["fork_stats"] = stats_copy
+        raw_eligible = stats_copy.get("eligible_groups", 0)
+        raw_triggered = stats_copy.get("triggered_forks", 0)
+        if isinstance(raw_eligible, int) and isinstance(raw_triggered, int) and raw_eligible > 0:
+            summary["fork_rate"] = raw_triggered / raw_eligible
     return groups, sources, summary
 
 
@@ -105,7 +118,7 @@ def _group_objectives(
     group: list[Rollout[RecipeStep]] = []
     eligible = collection.scores is not None
     ascension = plan.start.ascension
-    qualified_parent_lengths: dict[str, int] = {}
+    qualified_parents: dict[str, RecipeEpisode] = {}
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if not report.qualified:
             continue
@@ -120,7 +133,7 @@ def _group_objectives(
             group_act2_boss_wins += int(episode.progress.bosses_by_act[1] > 0)
             group_floors.add(sum(episode.progress.floors_by_act))
         if eligible:
-            qualified_parent_lengths[episode.run_id] = len(episode.steps)
+            qualified_parents[episode.run_id] = episode
             group.append(Rollout(
                 episode.steps, reward, episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
@@ -135,13 +148,26 @@ def _group_objectives(
             meta = fork_ep.fork
             if meta is None or meta.parent_run_id in seen_parents:
                 continue
-            parent_len = qualified_parent_lengths.get(meta.parent_run_id)
+            parent_ep = qualified_parents.get(meta.parent_run_id)
             if (
-                parent_len is None
-                or not (0 <= meta.fork_step < parent_len)
+                parent_ep is None
+                or not (0 <= meta.fork_step < len(parent_ep.steps))
                 or not (0.0 < meta.fork_p0 < 1.0)
                 or not fork_ep.steps
             ):
+                continue
+            p_step = parent_ep.steps[meta.fork_step]
+            c_step = fork_ep.steps[0]
+            if (
+                p_step.visible_key is not None
+                and c_step.visible_key is not None
+                and p_step.visible_key != c_step.visible_key
+            ):
+                continue
+            if p_step.command_ordinal == c_step.command_ordinal:
+                continue
+            p_lp = float(parent_ep.behavior_logps[meta.fork_step])
+            if not isfinite(p_lp) or p_lp > 0.0 or abs(exp(p_lp) - meta.fork_p0) > 1e-4:
                 continue
             seen_parents.add(meta.parent_run_id)
             fork_reward = float(fork_ep.outcome.victory_score)

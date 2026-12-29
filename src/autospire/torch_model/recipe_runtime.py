@@ -328,7 +328,7 @@ class RecipeActor:
         tuple[list[int], list[float], list[float]] | None,
     ]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
-        from autospire.torch_model.action_head import sample_counterfactual_alternatives, uniform_from_key
+        from autospire.torch_model.action_head import sample_counterfactual_alternatives
 
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
@@ -372,12 +372,10 @@ class RecipeActor:
                     starts_list.append(starts_list[-1] + len(d.command_ordinals))
             starts_t = torch.tensor(starts_list, dtype=torch.long, device=self.model.device)
             max_choices = max(len(d.command_ordinals) for d in decisions)
-            alt_u = torch.tensor(
-                [uniform_from_key((k ^ 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF) for k in draw_keys_list],
-                dtype=torch.float32, device=self.model.device,
-            )
+            # Share the exact signed-uniform conditional-residual stream with CUDA Graph static sampling.
+            draws_t = torch.as_tensor(packed.sampling.uniforms, dtype=torch.float32, device=self.model.device)
             alt_ord_t, alt_lp_t, ent_t = sample_counterfactual_alternatives(
-                packed_lp, starts_t, ordinals_arr, alt_u, max_choices=max_choices, alt_uniforms=alt_u,
+                packed_lp, starts_t, ordinals_arr, draws_t, max_choices=max_choices,
             )
             alt_bundle = (
                 [int(o) for o in alt_ord_t.cpu().tolist()],
@@ -413,9 +411,9 @@ class RecipeActor:
         eff_wait_ms = max(0, int(self._wait_seconds * 1000)) if wait_ms is None else wait_ms
         want_forks = fork_controller is not None and read_logps and not self._greedy
 
-        # 2-deep double-buffered CUDA graph replay: (slots, batch_obj, future)
+        # 2-deep double-buffered CUDA graph replay: (slots, batch_obj, future, batch_wants_forks)
         prev_flight: tuple[
-            list[int], Any, Future[tuple[InFlight | None, float]],
+            list[int], Any, Future[tuple[InFlight | None, float]], bool,
         ] | None = None
 
         def resolve[T](future: Future[tuple[T, float]]) -> T:
@@ -454,8 +452,8 @@ class RecipeActor:
                 if eager and self.graphs is not None:
                     self._resident_eager_batches += 1
 
-        def run_eager(slots: list[int], batch: Any) -> None:
-            if want_forks:
+        def run_eager(slots: list[int], batch: Any, *, batch_wants_forks: bool) -> None:
+            if batch_wants_forks:
                 future = self._executor.submit(
                     _timed, self._sample_native_eager_impl, batch, scene_depth, read_logps, True,
                 )
@@ -470,9 +468,11 @@ class RecipeActor:
             if ctx is not None:
                 self._enqueue_critic_native(batch, ctx)
 
-        def finish(slots: list[int], batch: Any, flight: InFlight, *, submit: bool) -> None:
+        def finish(
+            slots: list[int], batch: Any, flight: InFlight, *, submit: bool, batch_wants_forks: bool,
+        ) -> None:
             assert self.graphs is not None
-            if want_forks:
+            if batch_wants_forks:
                 alt_result, elapsed = _timed(self.graphs.finish_native_alternatives, flight)
                 with self._lock:
                     self._native_wait += elapsed
@@ -496,13 +496,13 @@ class RecipeActor:
             nonlocal prev_flight
             if prev_flight is None:
                 return
-            p_slots, p_batch, p_fut = prev_flight
+            p_slots, p_batch, p_fut, p_forks = prev_flight
             prev_flight = None
             flight = resolve(p_fut)
             if flight is not None:
-                finish(p_slots, p_batch, flight, submit=submit)
+                finish(p_slots, p_batch, flight, submit=submit, batch_wants_forks=p_forks)
             elif submit:
-                run_eager(p_slots, p_batch)
+                run_eager(p_slots, p_batch, batch_wants_forks=p_forks)
 
         try:
             while True:
@@ -521,11 +521,16 @@ class RecipeActor:
                     continue
 
                 batch_slots: list[int] = batch.slots
+                batch_wants_forks = (
+                    want_forks
+                    and fork_controller is not None
+                    and fork_controller.has_eligible_in_batch(batch.run_ids)
+                )
                 if self.graphs is not None:
                     started = perf_counter()
                     static = (
                         self.graphs.prepare_native_batch(batch, greedy=self._greedy, include_alternatives=True)
-                        if want_forks
+                        if batch_wants_forks
                         else self.graphs.prepare_native_batch(batch, greedy=self._greedy)
                     )
                     elapsed = perf_counter() - started
@@ -537,6 +542,7 @@ class RecipeActor:
                         def _submit_static(
                             plan: Any = static,
                             t_counts: list[int] = token_counts,
+                            with_forks: bool = batch_wants_forks,
                         ) -> Future[tuple[InFlight | None, float]]:
                             return self._executor.submit(
                                 _timed,
@@ -544,7 +550,7 @@ class RecipeActor:
                                 plan,
                                 t_counts,
                                 read_logps,
-                                want_forks,
+                                with_forks,
                             )
 
                         if prev_flight is None:
@@ -553,10 +559,10 @@ class RecipeActor:
                             except BaseException:
                                 self.graphs.release(static)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
+                            prev_flight = (batch_slots, batch, fut, batch_wants_forks)
                             continue
 
-                        p_slots, p_batch, p_fut = prev_flight
+                        p_slots, p_batch, p_fut, p_forks = prev_flight
                         prev_flight = None
                         try:
                             flight = resolve(p_fut)
@@ -569,24 +575,24 @@ class RecipeActor:
                             except BaseException:
                                 self.graphs.release(static)
                                 with suppress(BaseException):
-                                    finish(p_slots, p_batch, flight, submit=False)
+                                    finish(p_slots, p_batch, flight, submit=False, batch_wants_forks=p_forks)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
-                            finish(p_slots, p_batch, flight, submit=True)
+                            prev_flight = (batch_slots, batch, fut, batch_wants_forks)
+                            finish(p_slots, p_batch, flight, submit=True, batch_wants_forks=p_forks)
                         else:
                             # Run eager fallback for prev_flight before launching the new
                             # static batch so execution order remains deterministic.
                             try:
-                                run_eager(p_slots, p_batch)
+                                run_eager(p_slots, p_batch, batch_wants_forks=p_forks)
                                 fut = _submit_static()
                             except BaseException:
                                 self.graphs.release(static)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
+                            prev_flight = (batch_slots, batch, fut, batch_wants_forks)
                         continue
 
                 drain_prev(submit=True)
-                run_eager(batch_slots, batch)
+                run_eager(batch_slots, batch, batch_wants_forks=batch_wants_forks)
             if self.record_critic_values:
                 self._critic.submit_pending()
         finally:

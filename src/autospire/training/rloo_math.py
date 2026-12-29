@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
-from math import fsum, isfinite, sqrt
+from math import exp, fsum, isfinite, sqrt
 from typing import Literal, NamedTuple, Protocol
 
 import numpy as np
@@ -266,6 +266,7 @@ class CriticEpisodeData:
     fork_link: ForkLink | None = None
     step_targets: NDArray[np.float32] | None = None
     step_weights: NDArray[np.float32] | None = None
+    eval_weights: NDArray[np.float32] | None = None
     step_arrays: CreditStepArrays = field(init=False, repr=False, compare=False)
 
     def __post_init__(self, credit: Sequence[CriticCreditStep]) -> None:
@@ -281,7 +282,15 @@ class CriticEpisodeData:
 
 @dataclass(frozen=True, slots=True)
 class PreparedEpisode[Step: RLOOStep]:
-    """Qualified rollout contributing policy and critic targets."""
+    """Qualified rollout contributing policy and critic targets.
+
+    Sampling distribution contract for Y-tree counterfactual forks:
+    - ``policy_grad_weights`` (None == all 1.0): prefix ``1``, parent/child fork
+      point ``0.5`` each, parent suffix ``p0``, child suffix ``1 - p0``.
+    - ``visitation_weights`` (None == all 1.0): prefix ``1``, parent ``[t*:]``
+      ``p0``, child ``[0:]`` ``1 - p0``. Used for entropy, KL, clip rate, and
+      effective decision denominators.
+    """
 
     index: int
     steps: Sequence[Step]
@@ -292,6 +301,8 @@ class PreparedEpisode[Step: RLOOStep]:
     critic: CriticEpisodeData | None = None
     character: str | None = None
     ascension: int | None = None
+    policy_grad_weights: NDArray[np.float32] | None = None
+    visitation_weights: NDArray[np.float32] | None = None
     choice_mask: NDArray[np.bool_] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -347,6 +358,29 @@ def prepare_episodes[Step: RLOOStep](
                     f"Invalid or unmatched forked rollout (parent_run_id={meta.parent_run_id!r}, "
                     f"fork_step={meta.fork_step}, fork_p0={meta.fork_p0})"
                 )
+            parent_run = roots[parent_local]
+            p_step = parent_run.steps[meta.fork_step]
+            c_step = child.steps[0]
+            p_vk = getattr(p_step, "visible_key", None)
+            c_vk = getattr(c_step, "visible_key", None)
+            if p_vk is not None and c_vk is not None and p_vk != c_vk:
+                raise RLOOError(
+                    f"Forked rollout visible_key mismatch with parent step "
+                    f"(parent={p_vk}, child={c_vk}, parent_run_id={meta.parent_run_id!r})"
+                )
+            p_ord = getattr(p_step, "command_ordinal", None)
+            c_ord = getattr(c_step, "command_ordinal", None)
+            if p_ord is not None and c_ord is not None and p_ord == c_ord:
+                raise RLOOError(
+                    f"Forked rollout must diverge from parent action at fork_step "
+                    f"(ordinal={p_ord}, parent_run_id={meta.parent_run_id!r})"
+                )
+            if meta.fork_step < len(parent_run.behavior_log_probabilities):
+                p_lp = float(parent_run.behavior_log_probabilities[meta.fork_step])
+                if isfinite(p_lp) and p_lp <= 0.0 and abs(exp(p_lp) - meta.fork_p0) > 1e-4:
+                    raise RLOOError(
+                        f"Forked rollout fork_p0={meta.fork_p0} disagrees with parent behavior logp={p_lp}"
+                    )
             parent_to_fork[parent_local] = child
             matched_forks.append((parent_local, child))
 
@@ -392,6 +426,9 @@ def prepare_episodes[Step: RLOOStep](
                 fork_link = None
                 step_targets = None
                 step_weights = None
+                eval_weights = None
+                pg_weights = None
+                vis_weights = None
                 if child is not None and child.fork is not None:
                     t_star = child.fork.fork_step
                     p0 = child.fork.fork_p0
@@ -403,9 +440,19 @@ def prepare_episodes[Step: RLOOStep](
                         sibling_y=float(child.reward),
                     )
                     n_steps = len(run.steps)
+                    pg_weights = np.ones(n_steps, dtype=np.float32)
+                    pg_weights[t_star] = np.float32(0.5)
+                    vis_weights = np.ones(n_steps, dtype=np.float32)
+                    vis_weights[t_star:] = np.float32(p0)
                     step_targets = np.full(n_steps, terminal_y, dtype=np.float32)
                     step_targets[:t_star + 1] = np.float32(eff_y)
-                    step_weights = np.full(n_steps, 1.0 / sqrt(max(1, n_steps)), dtype=np.float32)
+                    inv_sqrt = np.float32(1.0 / sqrt(max(1, n_steps)))
+                    step_weights = np.full(n_steps, inv_sqrt, dtype=np.float32)
+                    eval_weights = np.ones(n_steps, dtype=np.float32)
+                    if t_star + 1 < n_steps:
+                        pg_weights[t_star + 1:] = np.float32(p0)
+                        step_weights[t_star + 1:] = np.float32(inv_sqrt * p0)
+                        eval_weights[t_star + 1:] = np.float32(p0)
                 critic = CriticEpisodeData(
                     inputs=inputs,
                     credit=run.critic_credit,
@@ -414,7 +461,11 @@ def prepare_episodes[Step: RLOOStep](
                     fork_link=fork_link,
                     step_targets=step_targets,
                     step_weights=step_weights,
+                    eval_weights=eval_weights,
                 )
+            else:
+                pg_weights = None
+                vis_weights = None
             policy_signal = choice_count > 0 and options.policy_update_enabled
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
@@ -422,6 +473,7 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, choices,
                 run.behavior_log_probabilities, advantage, policy_signal, critic,
                 character=run.character, ascension=run.ascension,
+                policy_grad_weights=pg_weights, visitation_weights=vis_weights,
             ))
 
         for parent_local, child in matched_forks:
@@ -438,12 +490,19 @@ def prepare_episodes[Step: RLOOStep](
                 raise RLOOError("Critic rollout data must match every settled step")
             terminal_y = float(child.reward)
             n_child = len(child.steps)
+            q0 = 1.0 - meta.fork_p0
             eff_len = max(1, meta.fork_step + n_child)
+            pg_weights = np.full(n_child, q0, dtype=np.float32)
+            pg_weights[0] = np.float32(0.5)
+            vis_weights = np.full(n_child, q0, dtype=np.float32)
             step_targets = np.full(n_child, terminal_y, dtype=np.float32)
-            step_weights = np.full(n_child, 1.0 / sqrt(eff_len), dtype=np.float32)
-            # Step 0 of the forked suffix is identical to parent[t*]; zero its Critic BCE weight
+            inv_sqrt = np.float32(1.0 / sqrt(eff_len))
+            step_weights = np.full(n_child, inv_sqrt * q0, dtype=np.float32)
+            # Step 0 of the forked suffix is identical to parent[t*]; zero its Critic BCE & eval weights
             # so s_{t*} is never double-counted.
             step_weights[0] = 0.0
+            eval_weights = np.full(n_child, q0, dtype=np.float32)
+            eval_weights[0] = 0.0
             fork_link = ForkLink(
                 role="child",
                 sibling_index=base_ep_idx + parent_local,
@@ -459,6 +518,7 @@ def prepare_episodes[Step: RLOOStep](
                 fork_link=fork_link,
                 step_targets=step_targets,
                 step_weights=step_weights,
+                eval_weights=eval_weights,
             )
             policy_signal = choice_count > 0 and options.policy_update_enabled
             if debug_validation and not valid_behavior_logs(child.behavior_log_probabilities, choices):
@@ -468,6 +528,7 @@ def prepare_episodes[Step: RLOOStep](
                 child.behavior_log_probabilities, terminal_y - float(parent_run.reward),
                 policy_signal, critic,
                 character=child.character, ascension=child.ascension,
+                policy_grad_weights=pg_weights, visitation_weights=vis_weights,
             ))
     return episodes, tied_groups, policy_decisions
 
@@ -479,10 +540,10 @@ def build_policy_advantage_arrays[Step: RLOOStep](
     episodes: Sequence[PreparedEpisode[Step]],
     raw_advantages: Mapping[int, AdvantageSequence],
 ) -> dict[int, NDArray[np.float32]]:
-    """Per-domain uncentered RMS over the round so combat GAE and between-combat MC stay balanced."""
+    """Per-domain weighted uncentered RMS over the round so combat GAE and between-combat MC stay balanced."""
     base: dict[int, tuple[NDArray[np.float64], NDArray[np.bool_] | None]] = {}
     combat_sum_sq = between_sum_sq = 0.0
-    combat_count = between_count = 0
+    combat_weight = between_weight = 0.0
     for episode in episodes:
         if not episode.policy_signal:
             continue
@@ -491,24 +552,44 @@ def build_policy_advantage_arrays[Step: RLOOStep](
             raise RLOOError("Expected one policy advantage per settled step")
         values = np.asarray(advantages, dtype=np.float64)
         in_combat = None if episode.critic is None else episode.critic.step_arrays.in_combat
+        pg_w = (
+            None
+            if episode.policy_grad_weights is None
+            else np.asarray(episode.policy_grad_weights, dtype=np.float64)
+        )
         base[episode.index] = (values, in_combat)
         if in_combat is None:
             chosen = values[episode.choice_mask]
-            combat_sum_sq += float(np.dot(chosen, chosen))
-            combat_count += chosen.size
+            if pg_w is None:
+                combat_sum_sq += float(np.dot(chosen, chosen))
+                combat_weight += float(chosen.size)
+            else:
+                w = pg_w[episode.choice_mask]
+                combat_sum_sq += float(np.dot(w, chosen * chosen))
+                combat_weight += float(w.sum())
         else:
             c_mask = episode.choice_mask & in_combat
             b_mask = episode.choice_mask & (~in_combat)
             if bool(c_mask.any()):
                 chosen_c = values[c_mask]
-                combat_sum_sq += float(np.dot(chosen_c, chosen_c))
-                combat_count += chosen_c.size
+                if pg_w is None:
+                    combat_sum_sq += float(np.dot(chosen_c, chosen_c))
+                    combat_weight += float(chosen_c.size)
+                else:
+                    w_c = pg_w[c_mask]
+                    combat_sum_sq += float(np.dot(w_c, chosen_c * chosen_c))
+                    combat_weight += float(w_c.sum())
             if bool(b_mask.any()):
                 chosen_b = values[b_mask]
-                between_sum_sq += float(np.dot(chosen_b, chosen_b))
-                between_count += chosen_b.size
-    combat_scale = sqrt(combat_sum_sq / combat_count) if combat_sum_sq else 1.0
-    between_scale = sqrt(between_sum_sq / between_count) if between_sum_sq else 1.0
+                if pg_w is None:
+                    between_sum_sq += float(np.dot(chosen_b, chosen_b))
+                    between_weight += float(chosen_b.size)
+                else:
+                    w_b = pg_w[b_mask]
+                    between_sum_sq += float(np.dot(w_b, chosen_b * chosen_b))
+                    between_weight += float(w_b.sum())
+    combat_scale = sqrt(combat_sum_sq / combat_weight) if combat_sum_sq and combat_weight > 0.0 else 1.0
+    between_scale = sqrt(between_sum_sq / between_weight) if between_sum_sq and between_weight > 0.0 else 1.0
     normalized: dict[int, NDArray[np.float32]] = {}
     for index, (values, in_combat) in base.items():
         if in_combat is None:
@@ -522,31 +603,36 @@ def build_policy_advantage_arrays[Step: RLOOStep](
 def compute_policy_scales[Step: RLOOStep](
     episodes: Sequence[PreparedEpisode[Step]], options: RLOOOptions,
 ) -> PolicyScales:
-    combat_choices = between_choices = 0
+    combat_weight = between_weight = 0.0
     for episode in episodes:
         norm_mask = episode.choice_mask
-        if not norm_mask.size:
+        if not norm_mask.size or not bool(norm_mask.any()):
             continue
-        ep_choices = int(np.count_nonzero(norm_mask))
-        if not ep_choices:
-            continue
+        vis_w = episode.visitation_weights
         if episode.critic is None:
-            combat_choices += ep_choices
+            combat_weight += float(np.count_nonzero(norm_mask)) if vis_w is None else float(vis_w[norm_mask].sum())
         else:
             in_combat = episode.critic.step_arrays.in_combat
-            ep_combat = int(np.count_nonzero(norm_mask & in_combat))
-            combat_choices += ep_combat
-            between_choices += ep_choices - ep_combat
-    total_choices = combat_choices + between_choices
-    if combat_choices and between_choices:
-        combat_policy = options.combat_policy_share / combat_choices
-        between_policy = (1.0 - options.combat_policy_share) / between_choices
-    elif total_choices:
-        combat_policy = between_policy = 1.0 / total_choices
+            c_mask = norm_mask & in_combat
+            b_mask = norm_mask & (~in_combat)
+            if vis_w is None:
+                combat_weight += float(np.count_nonzero(c_mask))
+                between_weight += float(np.count_nonzero(b_mask))
+            else:
+                if bool(c_mask.any()):
+                    combat_weight += float(vis_w[c_mask].sum())
+                if bool(b_mask.any()):
+                    between_weight += float(vis_w[b_mask].sum())
+    total_weight = combat_weight + between_weight
+    if combat_weight > 0.0 and between_weight > 0.0:
+        combat_policy = options.combat_policy_share / combat_weight
+        between_policy = (1.0 - options.combat_policy_share) / between_weight
+    elif total_weight > 0.0:
+        combat_policy = between_policy = 1.0 / total_weight
     else:
         combat_policy = between_policy = 0.0
-    combat_entropy = options.combat_entropy_weight / combat_choices if combat_choices else 0.0
-    between_entropy = options.between_combat_entropy_weight / between_choices if between_choices else 0.0
+    combat_entropy = options.combat_entropy_weight / combat_weight if combat_weight > 0.0 else 0.0
+    between_entropy = options.between_combat_entropy_weight / between_weight if between_weight > 0.0 else 0.0
     return PolicyScales(combat_policy, between_policy, combat_entropy, between_entropy)
 
 

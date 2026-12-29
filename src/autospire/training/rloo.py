@@ -354,13 +354,16 @@ def _accumulate_fork_rank_loss(
     *,
     weight: float,
     device: torch.device,
+    chunk_pairs: int = _FORK_RANK_CHUNK_PAIRS,
 ) -> bool:
-    """Apply bounded-memory pairwise counterfactual ranking BCE to post-fork sibling states (Critic-only)."""
+    """Apply memory-bounded pairwise counterfactual ranking BCE to post-fork sibling states (Critic-only)."""
     if weight <= 0.0 or not pairs:
         return False
     total_pairs = len(pairs)
-    for start in range(0, total_pairs, _FORK_RANK_CHUNK_PAIRS):
-        chunk = pairs[start:start + _FORK_RANK_CHUNK_PAIRS]
+    step_pairs = max(1, min(_FORK_RANK_CHUNK_PAIRS, chunk_pairs))
+    loss_accum = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, total_pairs, step_pairs):
+        chunk = pairs[start:start + step_pairs]
         steps: list[RecipeStep] = []
         private: list[CriticInputs] = []
         labels: list[float] = []
@@ -379,9 +382,10 @@ def _accumulate_fork_rank_loss(
         rank_loss = torch.nn.functional.binary_cross_entropy_with_logits(
             diff, target, reduction="sum",
         ) * (weight / total_pairs)
-        if not bool(torch.isfinite(rank_loss).item()):
-            raise RLOOError("Nonfinite Critic fork counterfactual ranking loss")
+        loss_accum = loss_accum + rank_loss.detach()
         rank_loss.backward()
+    if not bool(torch.isfinite(loss_accum).item()):
+        raise RLOOError("Nonfinite Critic fork counterfactual ranking loss")
     return True
 
 
@@ -498,6 +502,7 @@ def train_rloo(
                         if mb_pairs:
                             has_grads = _accumulate_fork_rank_loss(
                                 model, mb_pairs, weight=options.critic_fork_rank_weight, device=device,
+                                chunk_pairs=max(1, min(_FORK_RANK_CHUNK_PAIRS, width)),
                             ) or has_grads
                     if has_grads:
                         grad_stats = commit_gradient_step(

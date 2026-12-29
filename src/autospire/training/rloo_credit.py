@@ -36,14 +36,14 @@ class CriticReportSummary:
 
 def _summary(moments: Sequence[float]) -> CriticReportSummary:
     count, wins, loss, residual, squared_error = moments
-    if not count:
+    if count <= 0.0:
         return CriticReportSummary(0)
     ev = explained_variance_from_moments(
         wins * (count - wins) / count,
         max(0.0, squared_error - residual * residual / count),
-        int(count),
+        max(1, int(round(count))),
     )
-    return CriticReportSummary(int(count), loss / count, squared_error / count, ev)
+    return CriticReportSummary(int(round(count)), loss / count, squared_error / count, ev)
 
 
 def unpack_critic_report_stats(
@@ -67,7 +67,15 @@ class CriticReportHost:
 
 
 def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
-    metadata = np.empty((3, sum(len(block.positions) for block in blocks)), dtype=np.float32)
+    """Pack per-row Critic training & true-terminal calibration columns:
+
+    0: train_targets (V_rb on forked prefix/fork point, terminal_y elsewhere)
+    1: combat mask (0/1)
+    2: train_weights (visitation_weight / sqrt(L_eff); 0 on duplicate A'[0])
+    3: true_targets (strictly binary terminal outcome in {0, 1})
+    4: eval_weights (on-policy visitation weights excluding duplicate A'[0])
+    """
+    metadata = np.empty((5, sum(len(block.positions) for block in blocks)), dtype=np.float32)
     offset = 0
     for block in blocks:
         data = block.episode.critic
@@ -83,6 +91,11 @@ def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
             metadata[2, offset:end] = data.step_weights[pos]
         else:
             metadata[2, offset:end] = 1.0 / sqrt(max(1, len(block.episode.steps)))
+        metadata[3, offset:end] = data.terminal_y
+        if data.eval_weights is not None:
+            metadata[4, offset:end] = data.eval_weights[pos]
+        else:
+            metadata[4, offset:end] = 1.0
         offset = end
     return CriticReportHost(metadata)
 
@@ -90,16 +103,23 @@ def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
 def _critic_value_report(
     logits: torch.Tensor, metadata: torch.Tensor, minibatch_weight_sum: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Weight Critic BCE by 1/sqrt(episode_len) to reduce long-run dominance over Act 1."""
-    targets, combat, weights = metadata.unbind(0)
-    if logits.shape != targets.shape:
+    """Train Critic on weighted soft/binary targets; report true-terminal binary calibration."""
+    train_targets, combat, train_weights, true_targets, eval_weights = metadata.unbind(0)
+    if logits.shape != train_targets.shape:
         raise RLOOError("Expected a single Critic logit per settled step")
     logits = logits.float()
-    losses = F.binary_cross_entropy_with_logits(logits, targets, reduction="none")
-    residual = logits.detach().sigmoid() - targets
-    columns = torch.stack((torch.ones_like(targets), targets, losses.detach(), residual, residual.square()))
+    train_losses = F.binary_cross_entropy_with_logits(logits, train_targets, reduction="none")
+    true_losses = F.binary_cross_entropy_with_logits(logits.detach(), true_targets, reduction="none")
+    residual = logits.detach().sigmoid() - true_targets
+    columns = torch.stack((
+        eval_weights,
+        eval_weights * true_targets,
+        eval_weights * true_losses,
+        eval_weights * residual,
+        eval_weights * residual.square(),
+    ))
     stats = torch.cat(((columns * combat).sum(dim=1), (columns * (1 - combat)).sum(dim=1)))
-    return (losses * weights).sum() / minibatch_weight_sum, stats.unsqueeze(0)
+    return (train_losses * train_weights).sum() / minibatch_weight_sum, stats.unsqueeze(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +167,7 @@ class _RoundCredit:
         choices = np.empty(count, dtype=np.bool_)
         advantages = np.empty(count, dtype=np.float64)
         acts = np.full(count, -1, dtype=np.int32)
+        diag_keep = np.ones(count, dtype=np.bool_)
         has_acts = False
 
         ep_slices: dict[int, tuple[_Block, slice]] = {}
@@ -244,6 +265,8 @@ class _RoundCredit:
                     terminal_y=y_c, combat_lambda=options.combat_lambda,
                 )
                 adv_ep[0] = (1.0 - p0) * (y_c - y_p)
+                # Exclude duplicate fork-point state s_{t*} from Critic calibration diagnostics.
+                diag_keep[offset] = False
                 if len(steps) > 1:
                     suffix_between = ~steps.in_combat[1:]
                     if bool(suffix_between.any()):
@@ -264,10 +287,20 @@ class _RoundCredit:
             self.advantages[episode.index] = advantages[section]
             offset += len(steps)
 
-        self.diagnostics.add_arrays(
-            values=values, advantages=advantages, targets=terminal, in_combat=combat, choices=choices,
-            acts=acts if has_acts else None,
-        )
+        if bool(diag_keep.all()):
+            self.diagnostics.add_arrays(
+                values=values, advantages=advantages, targets=terminal, in_combat=combat, choices=choices,
+                acts=acts if has_acts else None,
+            )
+        elif bool(diag_keep.any()):
+            self.diagnostics.add_arrays(
+                values=values[diag_keep],
+                advantages=advantages[diag_keep],
+                targets=terminal[diag_keep],
+                in_combat=combat[diag_keep],
+                choices=choices[diag_keep],
+                acts=acts[diag_keep] if has_acts else None,
+            )
         chosen = advantages[choices]
         if chosen.size:
             self.mean_abs_advantage = float(np.abs(chosen).mean())

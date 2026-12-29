@@ -137,8 +137,9 @@ class CreditDiagnostics:
             self._between.add_batch(vals[between], target_arr[between], choices[between], advs[between])
         if acts is not None and acts.size == n:
             act_arr = np.asarray(acts, dtype=np.int32)
-            for idx, phase in enumerate(self._acts):
-                mask = (act_arr >= 2) if idx == 2 else (act_arr == idx)
+            # Native frames use 1-based act indices (1, 2, 3+); ignore <= 0 unknown sentinel.
+            for act_num, phase in enumerate(self._acts, 1):
+                mask = (act_arr >= 3) if act_num == 3 else (act_arr == act_num)
                 if bool(mask.any()):
                     phase.add_batch(vals[mask], target_arr[mask], choices[mask], advs[mask])
 

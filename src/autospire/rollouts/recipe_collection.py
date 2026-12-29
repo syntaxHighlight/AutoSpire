@@ -77,6 +77,7 @@ class RecipeGroupResult:
 class RecipeRoundResult:
     groups: tuple[RecipeGroupResult, ...]
     native_stats: JSONObject
+    fork_stats: JSONObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,24 +326,48 @@ class RecipeCollector:
                         write_summary(evidence, {"groups": partial})
             raise
         forks_by_parent: dict[str, list[RecipeEpisode]] = {}
+        fork_stats: JSONObject | None = None
         if fork_controller is not None:
-            for key in results.keys() - run_ids:
+            completed_forks = 0
+            failed_forks = 0
+            failure_reasons: Counter[str] = Counter()
+            returned_fork_keys = results.keys() - run_ids
+            for key in returned_fork_keys:
                 attempt, _ = results[key]
                 ep = attempt.run
+                stop = str(attempt.row.get("stop") or "unknown")
+                failure = attempt.row.get("failure")
                 if (
                     ep is not None
-                    and attempt.row.get("stop") == "terminal"
-                    and attempt.row.get("failure") is None
+                    and stop == "terminal"
+                    and failure is None
                     and native_score(ep.outcome) is not None
                     and ep.fork is not None
                 ):
+                    completed_forks += 1
                     forks_by_parent.setdefault(ep.fork.parent_run_id, []).append(ep)
+                else:
+                    failed_forks += 1
+                    reason = str(failure) if failure is not None else stop
+                    failure_reasons[reason] += 1
+            triggered = fork_controller.forked_count
+            missing = max(0, triggered - len(returned_fork_keys))
+            if missing:
+                failed_forks += missing
+                failure_reasons["missing"] += missing
+            fork_stats = {
+                "eligible_groups": fork_controller.eligible_count,
+                "triggered_forks": triggered,
+                "completed_forks": completed_forks,
+                "failed_forks": failed_forks,
+                "failure_reasons": dict(failure_reasons),
+            }
         groups = tuple(
             _group_result(plan, results, vocabulary, forks_by_parent.get(plan.slots[0].run_id, ()))
             for plan in plans
         )
         write_summary(evidence, {"groups": [group.manifest for group in groups]})
-        return RecipeRoundResult(groups, stats)
+        return RecipeRoundResult(groups, stats, fork_stats)
 
 
 def _group_result(

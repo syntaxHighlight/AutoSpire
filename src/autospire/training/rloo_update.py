@@ -86,7 +86,7 @@ def _build_policy_report_host(
     if total_choices == 0:
         return PolicyReportHost(0, 0, has_policy_signal, None)
 
-    num_rows = 5 if include_behavior else 4
+    num_rows = 6 if include_behavior else 5
     host = np.empty((num_rows, total_choices), dtype=np.float32)
     cursor = 0
     c_pol = np.float32(policy_scales.combat_policy)
@@ -101,19 +101,30 @@ def _build_policy_report_host(
             combat_mask = np.ones(m, dtype=np.bool_)
         else:
             combat_mask = episode.critic.step_arrays.in_combat[chosen_pos]
+        pg_w = (
+            np.ones(m, dtype=np.float32)
+            if episode.policy_grad_weights is None
+            else episode.policy_grad_weights[chosen_pos]
+        )
+        vis_w = (
+            np.ones(m, dtype=np.float32)
+            if episode.visitation_weights is None
+            else episode.visitation_weights[chosen_pos]
+        )
         host[0, cursor:end] = combat_mask
         if episode.policy_signal:
             host[1, cursor:end] = np.asarray(advantages_by_episode[episode.index])[chosen_pos]
-            host[2, cursor:end] = np.where(combat_mask, c_pol, b_pol)
-            host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
+            host[2, cursor:end] = np.where(combat_mask, c_pol, b_pol) * pg_w
+            host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent) * vis_w
         else:
             host[1:4, cursor:end] = 0.0
+        host[4, cursor:end] = vis_w
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
-                host[4, cursor:end] = b_logs[chosen_pos]
+                host[5, cursor:end] = b_logs[chosen_pos]
             else:
-                host[4, cursor:end] = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
+                host[5, cursor:end] = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
         cursor = end
 
     # Long lambda traces can underflow after normalization. Count actual FP32
@@ -148,37 +159,39 @@ def _batch_report(
     if metadata is not None:
         if options.policy_update_enabled:
             reports.policy_objective_decisions += prepared.active_count
-        combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
+        combat_mask, adv, p_scale, ent_scale, vis_weight = metadata[:5].unbind(0)
         between_mask = 1.0 - combat_mask
+        combat_w = combat_mask * vis_weight
+        between_w = between_mask * vis_weight
         probs = current.detach().clamp_max(0.0).exp()
-        combat_choice_count = combat_mask.sum()
-        between_choice_count = between_mask.sum()
-        combat_ent_sum = (ent.detach() * combat_mask).sum()
-        between_ent_sum = (ent.detach() * between_mask).sum()
-        combat_prob_sum = (probs * combat_mask).sum()
-        between_prob_sum = (probs * between_mask).sum()
+        combat_choice_count = combat_w.sum()
+        between_choice_count = between_w.sum()
+        combat_ent_sum = (ent.detach() * combat_w).sum()
+        between_ent_sum = (ent.detach() * between_w).sum()
+        combat_prob_sum = (probs * combat_w).sum()
+        between_prob_sum = (probs * between_w).sum()
         if losses.choice_counts is not None:
             k_counts = losses.choice_counts.to(device=device, dtype=torch.float32)
             multi_mask = (k_counts >= 2.0).float()
             norm_ent = torch.where(k_counts >= 2.0, ent.detach() / torch.log(k_counts.clamp_min(2.0)), zero)
-            combat_norm_ent_sum = (norm_ent * combat_mask * multi_mask).sum()
-            between_norm_ent_sum = (norm_ent * between_mask * multi_mask).sum()
-            combat_norm_count = (combat_mask * multi_mask).sum()
-            between_norm_count = (between_mask * multi_mask).sum()
+            combat_norm_ent_sum = (norm_ent * combat_w * multi_mask).sum()
+            between_norm_ent_sum = (norm_ent * between_w * multi_mask).sum()
+            combat_norm_count = (combat_w * multi_mask).sum()
+            between_norm_count = (between_w * multi_mask).sum()
 
         if prepared.has_policy_signal and options.policy_update_enabled:
             if off_policy:
-                behavior_logp = metadata[4]
+                behavior_logp = metadata[5]
                 eps = options.ppo_clip_eps
                 log_ratio = (current - behavior_logp).clamp(-20.0, 20.0)
                 ratio = log_ratio.exp()
                 clipped = ratio.clamp(1.0 - eps, 1.0 + eps)
                 surr = torch.minimum(ratio * adv, clipped * adv)
                 policy_loss = -(surr * p_scale).sum()
-                active_mask = (p_scale > 0).float()
-                approx_kl_sum = ((log_ratio.detach().expm1() - log_ratio.detach()) * active_mask).sum()
-                clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * active_mask).sum()
-                ppo_choice_count = active_mask.sum()
+                kl_weight = torch.where(p_scale > 0, vis_weight, zero)
+                approx_kl_sum = ((log_ratio.detach().expm1() - log_ratio.detach()) * kl_weight).sum()
+                clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_weight).sum()
+                ppo_choice_count = kl_weight.sum()
             else:
                 # The first on-policy ratio is exactly one, with gradient through the numerator.
                 ratio = (current - current.detach()).exp()
@@ -187,7 +200,7 @@ def _batch_report(
                 policy_loss = policy_loss - (ent * ent_scale).sum()
 
         if audit_behavior and not off_policy:
-            errors = (current.detach() - metadata[4]).abs()
+            errors = (current.detach() - metadata[5]).abs()
             errors = torch.where(torch.isfinite(errors), errors, float("inf"))
 
     total = policy_loss
