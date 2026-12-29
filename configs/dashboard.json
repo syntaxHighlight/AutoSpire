@@ -71,7 +71,8 @@
       ["critic_brier_score", "critic/brier_score"],
       ["critic_combat_brier_score", "critic/combat_brier_score"],
       ["critic_between_combat_brier_score", "critic/between_combat_brier_score"],
-      ["combat_exit_value_jump", "critic/combat_exit_value_jump"]
+      ["combat_exit_value_jump", "critic/combat_exit_value_jump"],
+      ["critic_fork_rank_accuracy", "critic/fork_rank_accuracy"]
     ],
     "signal": [
       ["combat_entropy", "signal/combat_entropy"],
@@ -83,7 +84,9 @@
       ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"],
       ["between_causal_beta", "signal/between_causal_beta"],
       ["between_control_variate_corr", "signal/between_control_variate_corr"],
-      ["effective_combat_lambda", "signal/effective_combat_lambda"]
+      ["effective_combat_lambda", "signal/effective_combat_lambda"],
+      ["fork_rate", "signal/fork_rate"],
+      ["fork_divergence_rate", "signal/fork_divergence_rate"]
     ],
     "bootstrap": [
       ["bootstrap_policy_kl", "bootstrap/policy_kl"],
@@ -173,6 +176,7 @@
     { "id": "cr_cbrier", "tab": "critic", "group": "calibration", "title": "战斗胜率 Brier 分数", "kind": "round", "key": "critic/combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_bbrier", "tab": "critic", "group": "calibration", "title": "局外胜率 Brier 分数", "kind": "round", "key": "critic/between_combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_exit_jump", "tab": "critic", "group": "calibration", "title": "跨战斗边界估值跃迁 (V战后 − V战末)", "kind": "round", "key": "critic/combat_exit_value_jump", "fmt": "num4" },
+    { "id": "cr_fork_rank", "tab": "critic", "group": "calibration", "title": "Critic 反事实排序准确率", "kind": "round", "key": "critic/fork_rank_accuracy", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "cr_act_ev", "tab": "critic", "group": "calibration", "title": "分幕 Critic 解释方差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_explained_variance", "fmt": "num3" },
     { "id": "cr_act_bias", "tab": "critic", "group": "calibration", "title": "分幕 Critic 预测偏差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_bias", "fmt": "num4" },
     { "id": "cr_act_brier", "tab": "critic", "group": "calibration", "title": "分幕 Critic Brier 分数", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_brier", "fmt": "num4", "y_bounds": [0, 1] },
@@ -197,6 +201,8 @@
     { "id": "sig_adv", "tab": "signal", "group": "advantage", "title": "策略优势绝对值均值 (|A|)", "kind": "round", "key": "signal/mean_abs_advantage", "fmt": "num4", "y_min": 0 },
     { "id": "sig_beta", "tab": "signal", "group": "advantage", "title": "局外同种子控制变量权重 β", "kind": "round", "key": "signal/between_causal_beta", "fmt": "num3", "y_bounds": [0, 1] },
     { "id": "sig_cv_corr", "tab": "signal", "group": "advantage", "title": "局外同种子控制变量相关性", "kind": "round", "key": "signal/between_control_variate_corr", "fmt": "num3", "y_bounds": [-1, 1] },
+    { "id": "sig_fork_rate", "tab": "signal", "group": "advantage", "title": "反事实分叉触发率", "kind": "round", "key": "signal/fork_rate", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "sig_fork_div", "tab": "signal", "group": "advantage", "title": "分叉终局胜负分化率", "kind": "round", "key": "signal/fork_divergence_rate", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "sig_tie", "tab": "signal", "group": "advantage", "title": "平局组占比", "kind": "round", "key": "signal/tied_groups", "fmt": "pct", "y_bounds": [0, 1] },
 
     { "id": "sys_dps", "tab": "sys", "group": "perf", "overview": true, "overview_group": "sys", "title": "决策吞吐 (dec/s)", "kind": "round", "key": "sys/throughput_dec_s", "fmt": "num1", "y_min": 0 },
@@ -311,6 +317,14 @@
     "forcePromotionWinRate": "高胜率强制升阶门槛",
     "minCriticEv": "Critic EV 门槛",
     "consecutivePasses": "连续达标次数",
+    "forking": "共享前缀反事实分叉",
+    "groupRate": "允许分叉组比例",
+    "sceneWeights": "分场景触发权重",
+    "combat_entry": "进战首回合",
+    "minEntropy": "最低策略熵阈值",
+    "minFloor": "最低分叉楼层",
+    "suffixCausalBeta": "分叉后缀局部控制变量 β",
+    "criticRankWeight": "Critic 反事实排序损失权重",
     "between_causal_beta": "局外同种子控制变量权重 β",
     "combat_entropy_weight": "战斗熵系数",
     "between_combat_entropy_weight": "局外熵系数",
@@ -402,7 +416,10 @@
     "bootstrap/critic_brier": "离线预热 Critic Brier 分数",
     "bootstrap/critic_ev": "离线预热 Critic 解释方差 (EV)",
     "critic/combat_exit_value_jump": "跨战斗边界估值跃迁 (V战后 − V战末)",
+    "critic/fork_rank_accuracy": "Critic 反事实排序准确率",
     "signal/between_control_variate_corr": "局外同种子控制变量相关性",
+    "signal/fork_rate": "反事实分叉触发率",
+    "signal/fork_divergence_rate": "分叉终局胜负分化率",
     "critic/critic_between_combat_decisions": "非战斗 Critic 决策数",
     "critic/critic_combat_decisions": "战斗 Critic 决策数",
     "critic/critic_decisions": "Critic 决策数",
