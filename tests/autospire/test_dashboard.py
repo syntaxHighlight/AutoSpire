@@ -982,16 +982,24 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
 
     cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     charts = {c["key"]: c for c in cfg["charts"] if "key" in c}
+    charts_by_id = {c["id"]: c for c in cfg["charts"]}
     for key in (
         "opt/actor_steps_performed", "opt/optimizer_steps_performed", "opt/kl_early_stop",
         "critic/brier_score", "critic/combat_brier_score", "critic/between_combat_brier_score",
-        "signal/effective_combat_lambda", "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
-        "bootstrap/between_combat_policy_kl",
+        "critic/combat_exit_value_jump", "signal/effective_combat_lambda",
+        "signal/between_control_variate_corr", "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
+        "bootstrap/between_combat_policy_kl", "bootstrap/critic_bce", "bootstrap/critic_brier",
+        "bootstrap/critic_ev",
     ):
         assert key in charts
+    for cid in ("cr_act_ev", "cr_act_bias", "cr_act_brier", "cr_act_count"):
+        assert charts_by_id[cid]["buckets"] == ["act1", "act2", "act3"]
     assert charts["eval/mean_win_rate"]["overview"] is True
-    assert not any("critic_q" in key or key == "bootstrap/critic_bce" for key in charts)
-    for key in ("between_causal_beta", "rollout_ascensions", "scene_experts", "init_from", "ppo_clip_eps"):
+    assert not any("critic_q" in key for key in charts)
+    for key in (
+        "between_causal_beta", "rollout_ascensions", "scene_experts", "init_from",
+        "ppo_clip_eps", "forcePromotionWinRate", "train_critic",
+    ):
         assert key in cfg["config_labels"]
 
 

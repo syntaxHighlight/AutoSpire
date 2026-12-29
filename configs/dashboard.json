@@ -70,7 +70,8 @@
       ["critic_between_combat_explained_variance", "critic/between_combat_explained_variance"],
       ["critic_brier_score", "critic/brier_score"],
       ["critic_combat_brier_score", "critic/combat_brier_score"],
-      ["critic_between_combat_brier_score", "critic/between_combat_brier_score"]
+      ["critic_between_combat_brier_score", "critic/between_combat_brier_score"],
+      ["combat_exit_value_jump", "critic/combat_exit_value_jump"]
     ],
     "signal": [
       ["combat_entropy", "signal/combat_entropy"],
@@ -81,12 +82,16 @@
       ["mean_abs_advantage", "signal/mean_abs_advantage"],
       ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"],
       ["between_causal_beta", "signal/between_causal_beta"],
+      ["between_control_variate_corr", "signal/between_control_variate_corr"],
       ["effective_combat_lambda", "signal/effective_combat_lambda"]
     ],
     "bootstrap": [
       ["bootstrap_policy_kl", "bootstrap/policy_kl"],
       ["bootstrap_combat_policy_kl", "bootstrap/combat_policy_kl"],
-      ["bootstrap_between_combat_policy_kl", "bootstrap/between_combat_policy_kl"]
+      ["bootstrap_between_combat_policy_kl", "bootstrap/between_combat_policy_kl"],
+      ["bootstrap_critic_bce", "bootstrap/critic_bce"],
+      ["bootstrap_critic_brier", "bootstrap/critic_brier"],
+      ["bootstrap_critic_ev", "bootstrap/critic_ev"]
     ],
     "gpu": ["utilization.gpu", "memory.used", "power.draw"],
     "namespace_rules": [
@@ -159,11 +164,19 @@
     { "id": "bs_policy_kl", "tab": "opt", "group": "bootstrap", "overview": true, "overview_group": "diag", "title": "离线预热策略 KL 散度", "kind": "round", "key": "bootstrap/policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
     { "id": "bs_combat_kl", "tab": "opt", "group": "bootstrap", "title": "离线预热战斗策略 KL 散度", "kind": "round", "key": "bootstrap/combat_policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
     { "id": "bs_between_kl", "tab": "opt", "group": "bootstrap", "title": "离线预热局外策略 KL 散度", "kind": "round", "key": "bootstrap/between_combat_policy_kl", "fmt": "num4", "y_min": 0, "smoothable": false },
+    { "id": "bs_critic_bce", "tab": "opt", "group": "bootstrap", "overview": true, "overview_group": "diag", "title": "离线预热 Critic 胜率对数损失 (BCE)", "kind": "round", "key": "bootstrap/critic_bce", "fmt": "num4", "y_min": 0, "smoothable": false },
+    { "id": "bs_critic_brier", "tab": "opt", "group": "bootstrap", "title": "离线预热 Critic Brier 分数", "kind": "round", "key": "bootstrap/critic_brier", "fmt": "num4", "y_bounds": [0, 1], "smoothable": false },
+    { "id": "bs_critic_ev", "tab": "opt", "group": "bootstrap", "overview": true, "overview_group": "diag", "title": "离线预热 Critic 解释方差 (EV)", "kind": "round", "key": "bootstrap/critic_ev", "fmt": "num3", "smoothable": false },
 
     { "id": "cr_ev", "tab": "critic", "group": "overall", "overview": true, "overview_group": "diag", "title": "Critic 解释方差 (真实终局)", "kind": "round", "key": "critic/explained_variance", "fmt": "num3" },
     { "id": "cr_brier", "tab": "critic", "group": "calibration", "overview": true, "overview_group": "diag", "title": "胜率 Brier 分数", "kind": "round", "key": "critic/brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_cbrier", "tab": "critic", "group": "calibration", "title": "战斗胜率 Brier 分数", "kind": "round", "key": "critic/combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_bbrier", "tab": "critic", "group": "calibration", "title": "局外胜率 Brier 分数", "kind": "round", "key": "critic/between_combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
+    { "id": "cr_exit_jump", "tab": "critic", "group": "calibration", "title": "跨战斗边界估值跃迁 (V战后 − V战末)", "kind": "round", "key": "critic/combat_exit_value_jump", "fmt": "num4" },
+    { "id": "cr_act_ev", "tab": "critic", "group": "calibration", "title": "分幕 Critic 解释方差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_explained_variance", "fmt": "num3" },
+    { "id": "cr_act_bias", "tab": "critic", "group": "calibration", "title": "分幕 Critic 预测偏差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_bias", "fmt": "num4" },
+    { "id": "cr_act_brier", "tab": "critic", "group": "calibration", "title": "分幕 Critic Brier 分数", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_brier", "fmt": "num4", "y_bounds": [0, 1] },
+    { "id": "cr_act_count", "tab": "critic", "group": "schedule", "title": "分幕 Critic 样本数", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_count", "fmt": "int", "y_min": 0 },
     { "id": "cr_loss", "tab": "critic", "group": "overall", "title": "胜率对数损失 (BCE)", "kind": "round", "key": "critic/value_loss", "fmt": "num4", "y_min": 0 },
     { "id": "cr_closs", "tab": "critic", "group": "overall", "title": "战斗胜率对数损失 (BCE)", "kind": "round", "key": "critic/combat_value_loss", "fmt": "num4", "y_min": 0 },
     { "id": "cr_bloss", "tab": "critic", "group": "overall", "title": "局外胜率对数损失 (BCE)", "kind": "round", "key": "critic/between_combat_value_loss", "fmt": "num4", "y_min": 0 },
@@ -183,6 +196,7 @@
     { "id": "sig_sd", "tab": "signal", "group": "advantage", "title": "组内得分标准差", "kind": "round", "key": "signal/within_group_sd", "fmt": "num4", "y_min": 0 },
     { "id": "sig_adv", "tab": "signal", "group": "advantage", "title": "策略优势绝对值均值 (|A|)", "kind": "round", "key": "signal/mean_abs_advantage", "fmt": "num4", "y_min": 0 },
     { "id": "sig_beta", "tab": "signal", "group": "advantage", "title": "局外同种子控制变量权重 β", "kind": "round", "key": "signal/between_causal_beta", "fmt": "num3", "y_bounds": [0, 1] },
+    { "id": "sig_cv_corr", "tab": "signal", "group": "advantage", "title": "局外同种子控制变量相关性", "kind": "round", "key": "signal/between_control_variate_corr", "fmt": "num3", "y_bounds": [-1, 1] },
     { "id": "sig_tie", "tab": "signal", "group": "advantage", "title": "平局组占比", "kind": "round", "key": "signal/tied_groups", "fmt": "pct", "y_bounds": [0, 1] },
 
     { "id": "sys_dps", "tab": "sys", "group": "perf", "overview": true, "overview_group": "sys", "title": "决策吞吐 (dec/s)", "kind": "round", "key": "sys/throughput_dec_s", "fmt": "num1", "y_min": 0 },
@@ -204,7 +218,7 @@
   "credit_charts": [
     ["signal", "advantage_rms", "分阶段策略优势均方根 (RMS)", "num4", false, "advantage"],
     ["signal", "decision_count", "分阶段决策数", "int", false, "volume"],
-    ["critic", "critic_count", "Critic 样本数", "int", false, "calibration"],
+    ["critic", "critic_count", "分域 Critic 样本数", "int", false, "schedule"],
     ["critic", "critic_prediction_mean", "胜率预测均值", "num4", false, "calibration"],
     ["critic", "critic_prediction_std", "胜率预测标准差", "num4", false, "calibration"],
     ["critic", "critic_target_mean", "终局胜负均值", "num4", false, "calibration"],
@@ -214,8 +228,8 @@
   ],
   "phase_labels": {
     "signal": { "combat": "战斗 GAE", "between_combat": "局外 RLOO" },
-    "credit": { "combat": "战斗 GAE", "between_combat": "局外 RLOO" },
-    "default": { "combat": "战斗", "between_combat": "非战斗" }
+    "credit": { "combat": "战斗 GAE", "between_combat": "局外 RLOO", "act1": "第一幕", "act2": "第二幕", "act3": "第三幕+" },
+    "default": { "combat": "战斗", "between_combat": "非战斗", "act1": "第一幕", "act2": "第二幕", "act3": "第三幕+" }
   },
   "character_labels": {
     "Ironclad": "铁甲战士",
@@ -237,8 +251,10 @@
     "epochs",
     "batch_decisions",
     "microbatch_decisions",
+    "train_critic",
     "optimizer",
     "learning_rate",
+    "critic_learning_rate_multiplier",
     "curriculum",
     "rollout_ascensions",
     "rollout_concurrency",
@@ -292,6 +308,7 @@
     "retentionFraction": "低阶复习占比",
     "frontierPreviewFraction": "下一阶预览占比",
     "promotionWinRate": "升阶胜率门槛",
+    "forcePromotionWinRate": "高胜率强制升阶门槛",
     "minCriticEv": "Critic EV 门槛",
     "consecutivePasses": "连续达标次数",
     "between_causal_beta": "局外同种子控制变量权重 β",
@@ -344,7 +361,8 @@
     "episodes": "语料对局总数",
     "decisions": "语料决策总数",
     "microbatch_decisions": "单微批决策数",
-    "batch_decisions": "单次更新累计决策数"
+    "batch_decisions": "单次更新累计决策数",
+    "train_critic": "离线预热训练 Critic"
   },
   "config_value_labels": {
     "constant": "恒定 (WSD)",
@@ -380,6 +398,11 @@
     "bootstrap/policy_kl": "离线预热策略 KL 散度",
     "bootstrap/combat_policy_kl": "离线预热战斗策略 KL 散度",
     "bootstrap/between_combat_policy_kl": "离线预热局外策略 KL 散度",
+    "bootstrap/critic_bce": "离线预热 Critic 胜率对数损失 (BCE)",
+    "bootstrap/critic_brier": "离线预热 Critic Brier 分数",
+    "bootstrap/critic_ev": "离线预热 Critic 解释方差 (EV)",
+    "critic/combat_exit_value_jump": "跨战斗边界估值跃迁 (V战后 − V战末)",
+    "signal/between_control_variate_corr": "局外同种子控制变量相关性",
     "critic/critic_between_combat_decisions": "非战斗 Critic 决策数",
     "critic/critic_combat_decisions": "战斗 Critic 决策数",
     "critic/critic_decisions": "Critic 决策数",

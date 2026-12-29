@@ -675,6 +675,12 @@ class RunCache:
         bs_kl = _metric_at("bootstrap/policy_kl")
         if bs_kl is not None:
             self.latest_kpi["bootstrap_policy_kl"] = bs_kl
+        bs_critic_bce = _metric_at("bootstrap/critic_bce")
+        if bs_critic_bce is not None:
+            self.latest_kpi["bootstrap_critic_bce"] = bs_critic_bce
+        bs_critic_ev = _metric_at("bootstrap/critic_ev")
+        if bs_critic_ev is not None:
+            self.latest_kpi["bootstrap_critic_ev"] = bs_critic_ev
 
     @staticmethod
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
@@ -925,7 +931,8 @@ class RunCache:
         values: dict[str, float | None] = {}
         for src, dst in _BOOTSTRAP_FIELDS:
             raw = src_map.get(src) if src in src_map else event.get(src)
-            values[dst] = _finite(raw)
+            if (val := _finite(raw)) is not None:
+                values[dst] = val
         for src, dst in _OPTIMIZATION_FIELDS:
             raw = src_map.get(src) if src in src_map else event.get(src)
             if (val := _finite(raw)) is not None:

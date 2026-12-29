@@ -2178,7 +2178,7 @@ function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state
     if (!data) continue;
     const baseColor = runColor(runId);
     if (spec.kind === 'credit') {
-      const buckets = ['combat', 'between_combat'];
+      const buckets = Array.isArray(spec.buckets) && spec.buckets.length ? spec.buckets : ['combat', 'between_combat'];
       const phases = PHASE_LABELS[spec.tab] || PHASE_LABELS.default || {};
       for (const bucket of buckets) {
         const ys = data.round_metrics?.[spec.kind + '/' + bucket + '/' + spec.field];
@@ -3464,21 +3464,20 @@ function expandChartGroupForSpec(spec) {
 
 function getEffectiveCharts() {
   const knownRoundKeys = new Set();
-  const knownCreditFields = new Set();
+  const knownCreditKeys = new Set();
   for (const c of CHARTS) {
     if (c.kind === 'round' && c.key) knownRoundKeys.add(c.key);
-    if (c.kind === 'credit' && c.field) knownCreditFields.add(c.field);
+    if (c.kind === 'credit' && c.field) {
+      const buckets = Array.isArray(c.buckets) && c.buckets.length ? c.buckets : ['combat', 'between_combat'];
+      for (const b of buckets) knownCreditKeys.add('credit/' + b + '/' + c.field);
+    }
   }
   const extraKeys = new Set();
   for (const runId of state.selected) {
     const data = state.seriesByRun[runId];
     if (!data || !data.round_metrics) continue;
     for (const [key, ys] of Object.entries(data.round_metrics)) {
-      if (knownRoundKeys.has(key)) continue;
-      if (key.startsWith('credit/')) {
-        const parts = key.split('/');
-        if (parts.length === 3 && knownCreditFields.has(parts[2])) continue;
-      }
+      if (knownRoundKeys.has(key) || knownCreditKeys.has(key)) continue;
       if (Array.isArray(ys) && ys.some(v => v !== null && Number.isFinite(v))) {
         extraKeys.add(key);
       }

@@ -1110,16 +1110,20 @@ test("V5 dashboard presents greedy evaluation, single-win Critic, fixed PPO and 
     "critic/brier_score",
     "critic/combat_brier_score",
     "critic/between_combat_brier_score",
+    "critic/combat_exit_value_jump",
     "signal/effective_combat_lambda",
+    "signal/between_control_variate_corr",
     "bootstrap/policy_kl",
     "bootstrap/combat_policy_kl",
     "bootstrap/between_combat_policy_kl",
+    "bootstrap/critic_bce",
+    "bootstrap/critic_brier",
+    "bootstrap/critic_ev",
   ]) {
     assert.ok(byKey[key], `Expected V5 chart spec for ${key}`);
     assert.ok(byKey[key].title && byKey[key].title.length >= 4, `Expected readable Chinese title for ${key}`);
   }
   for (const removed of [
-    "bootstrap/critic_bce",
     "distill/policy_kl",
     "distill/critic_bce",
     "distill/phase",
@@ -1532,4 +1536,36 @@ test("groupChartsForTab buckets charts by tab config, falls back to flat on sing
   ctx.applyGridLayout(false);
   assert.equal(ctx.document.getElementById("chartsGrid").classList.contains("cols-fixed"), false);
   assert.equal(cssProps.has("--grid-cols"), false);
+});
+
+test("buildChartSeries respects per-Act credit chart buckets and Chinese phase labels", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  ctx.__test.state.selected = ["r1"];
+  ctx.__test.state.seriesByRun = {
+    r1: {
+      round_steps: [1, 2],
+      round_metrics: {
+        "credit/act1/critic_explained_variance": [0.12, 0.25],
+        "credit/act2/critic_explained_variance": [0.30, 0.42],
+        "credit/act3/critic_explained_variance": [0.55, 0.61],
+        "credit/combat/critic_bias": [0.02, 0.01],
+        "credit/between_combat/critic_bias": [-0.01, 0.0],
+      },
+    },
+  };
+  const actSpec = DASHBOARD_CFG.charts.find((c) => c.id === "cr_act_ev");
+  assert.ok(actSpec);
+  const actSeries = ctx.buildChartSeries(actSpec);
+  assert.deepEqual(Array.from(actSeries, (s) => s.label), ["第一幕", "第二幕", "第三幕+"]);
+  assert.deepEqual(Array.from(actSeries[0].ys), [0.12, 0.25]);
+
+  const domainSeries = ctx.buildChartSeries({
+    id: "cr_bias", tab: "critic", kind: "credit", field: "critic_bias",
+  });
+  assert.deepEqual(Array.from(domainSeries, (s) => s.label), ["战斗", "非战斗"]);
+
+  // Ensure none of the known per-Act or domain credit keys leak into auto-discovered charts.
+  const effective = ctx.getEffectiveCharts();
+  assert.equal(effective.some((c) => String(c.id).startsWith("auto:credit/")), false);
 });
