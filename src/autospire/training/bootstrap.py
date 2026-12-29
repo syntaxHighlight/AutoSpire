@@ -103,6 +103,20 @@ class BootstrapConfig:
             raise ValueError("BootstrapConfig.epochs must be a positive integer")
         if not math.isfinite(self.combat_policy_share) or not (0.0 < self.combat_policy_share < 1.0):
             raise ValueError("BootstrapConfig.combat_policy_share must be in (0, 1)")
+        if not isinstance(self.train_critic, bool):
+            raise ValueError("BootstrapConfig.train_critic must be a boolean")
+        if self.max_grad_norm is not None and (
+            isinstance(self.max_grad_norm, bool)
+            or not math.isfinite(self.max_grad_norm)
+            or self.max_grad_norm <= 0.0
+        ):
+            raise ValueError("BootstrapConfig.max_grad_norm must be None or a positive finite number")
+        if self.critic_max_grad_norm is not None and (
+            isinstance(self.critic_max_grad_norm, bool)
+            or not math.isfinite(self.critic_max_grad_norm)
+            or self.critic_max_grad_norm <= 0.0
+        ):
+            raise ValueError("BootstrapConfig.critic_max_grad_norm must be None or a positive finite number")
         if type(self.microbatch_decisions) is not int or self.microbatch_decisions < 1:
             raise ValueError("BootstrapConfig.microbatch_decisions must be a positive integer")
         if type(self.batch_decisions) is not int or self.batch_decisions < 1:

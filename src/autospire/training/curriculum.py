@@ -30,6 +30,7 @@ class _Progress:
     passes: int = 0
     critic: CriticMoments = CriticMoments()
     preview: CriticMoments = CriticMoments()
+    preview_outcomes: _Window = ()
 
     @property
     def level(self) -> int:
@@ -50,7 +51,12 @@ class _Progress:
         level = group.target.ascension
         assert level is not None and 0 <= level <= self.level + 1
         if level > self.level:
-            return replace(self, preview=self.preview + group.critic)
+            preview_history = (*self.preview_outcomes, (group.wins, group.verified))[-_RECENT_GROUPS:]
+            return replace(
+                self,
+                preview=self.preview + group.critic,
+                preview_outcomes=preview_history,
+            )
         history = list(self.outcomes)
         history[level] = (*history[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
         critic = self.critic + group.critic if level == self.level else self.critic
@@ -87,8 +93,8 @@ class CurriculumState:
             verified = sum(count for _, count in window)
             return _smoothed_rate(window), verified
         if ascension == len(role.outcomes):
-            runs = role.preview.runs
-            return (1 + role.preview.wins) / (2 + runs), runs
+            verified = sum(count for _, count in role.preview_outcomes)
+            return _smoothed_rate(role.preview_outcomes), verified
         return None
 
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
@@ -170,6 +176,9 @@ class CurriculumState:
                     "outcomes": [
                         [{"wins": wins, "verified": verified} for wins, verified in window] for window in role.outcomes
                     ],
+                    "preview_outcomes": [
+                        {"wins": wins, "verified": verified} for wins, verified in role.preview_outcomes
+                    ],
                     "critic": role.critic.to_json(),
                     "preview": role.preview.to_json(),
                 }
@@ -236,6 +245,7 @@ def _advance_character(
         role.character,
         (*role.outcomes, ()) if promoted else role.outcomes,
         0 if promoted else passes,
+        preview_outcomes=() if promoted else role.preview_outcomes,
     )
     return next_role, {
         "character": role.character, "ascension": role.level, "next_ascension": next_role.level,
@@ -253,8 +263,10 @@ def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
     if len(steps) == 1:
         return dict(steps[0])
     first, last = steps[0], steps[-1]
-    cascade: list[JSONValue] = [
-        {
+    cascade: list[JSONValue] = []
+    for step in steps:
+        raw_reasons = step.get("reasons")
+        cascade.append({
             "ascension": step["ascension"],
             "next_ascension": step["next_ascension"],
             "wins": step["wins"],
@@ -263,12 +275,15 @@ def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
             "win_rate": step["win_rate"],
             "promoted": step["promoted"],
             "forced_by_win_rate": step["forced_by_win_rate"],
-        }
-        for step in steps
-    ]
+            "reasons": list(raw_reasons) if isinstance(raw_reasons, list) else [],
+        })
+    raw_last_reasons = last.get("reasons")
+    terminal_reasons: list[JSONValue] = list(raw_last_reasons) if isinstance(raw_last_reasons, list) else []
     return {
         "character": first["character"],
         "ascension": first["ascension"],
+        "source_ascension": first["ascension"],
+        "landing_ascension": last["next_ascension"],
         "next_ascension": last["next_ascension"],
         "wins": last["wins"],
         "verified_terminal_runs": last["verified_terminal_runs"],
@@ -284,9 +299,23 @@ def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
         "passed": True,
         "consecutive_passes": first["consecutive_passes"],
         "promoted": True,
-        "reasons": [],
+        "reasons": terminal_reasons,
         "cascade": cascade,
     }
+
+
+def _parse_outcome_window(raw_window: JSONValue, name: str) -> _Window:
+    if not isinstance(raw_window, list) or len(raw_window) > _RECENT_GROUPS:
+        raise ValueError(f"Invalid checkpoint curriculum history for {name}")
+    groups: list[tuple[int, int]] = []
+    for raw in raw_window:
+        counts = json_object(raw, "curriculum group")
+        wins = integer(counts, "wins", minimum=0)
+        verified = integer(counts, "verified", minimum=2)
+        if wins > verified:
+            raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {name}")
+        groups.append((wins, verified))
+    return tuple(groups)
 
 
 def _restore_character(name: str, data: JSONObject, settings: CurriculumConfig) -> _Progress:
@@ -300,21 +329,16 @@ def _restore_character(name: str, data: JSONObject, settings: CurriculumConfig) 
     windows = data.get("outcomes")
     if not isinstance(windows, list) or len(windows) != level + 1:
         raise ValueError(f"Expected checkpoint curriculum outcomes from A0 through A{level} for {name}")
-    outcomes: list[_Window] = []
-    for window in windows:
-        if not isinstance(window, list) or len(window) > _RECENT_GROUPS:
-            raise ValueError(f"Invalid checkpoint curriculum history for {name}")
-        groups: list[tuple[int, int]] = []
-        for raw in window:
-            counts = json_object(raw, "curriculum group")
-            wins = integer(counts, "wins", minimum=0)
-            verified = integer(counts, "verified", minimum=2)
-            if wins > verified:
-                raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {name}")
-            groups.append((wins, verified))
-        outcomes.append(tuple(groups))
+    outcomes = [_parse_outcome_window(window, name) for window in windows]
+    raw_preview_outcomes = data.get("preview_outcomes")
+    preview_outcomes = (
+        _parse_outcome_window(raw_preview_outcomes, name)
+        if raw_preview_outcomes is not None
+        else ()
+    )
     return _Progress(
         name, tuple(outcomes), passes,
         CriticMoments.from_json(json_object(data.get("critic"), "curriculum.critic")),
         CriticMoments.from_json(json_object(data.get("preview"), "curriculum.preview")),
+        preview_outcomes,
     )

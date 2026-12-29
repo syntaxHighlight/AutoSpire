@@ -183,7 +183,12 @@ def test_critic_uses_entire_current_period_and_preview_is_diagnostic_only() -> N
     state = CurriculumState.initial(config)
     preview = [_group(2)] * 8
     only_preview, rows = state.observe([_group(0), *preview]).advance([_report(1)])
-    assert only_preview == state.observe([_group(0)])
+    expected = state.observe([_group(0)])
+    assert only_preview.evaluation_targets() == expected.evaluation_targets()
+    assert only_preview._characters[0].outcomes == expected._characters[0].outcomes
+    assert only_preview._characters[0].critic == CriticMoments()
+    assert only_preview._characters[0].preview == CriticMoments()
+    assert len(only_preview._characters[0].preview_outcomes) == 8
     assert rows[0]["critic_runs"] == 0
     assert rows[0]["preview_runs"] == 32
     assert rows[0]["preview_ev"] == rows[0]["preview_bss"] == 1

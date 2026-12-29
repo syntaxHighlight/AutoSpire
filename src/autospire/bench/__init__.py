@@ -202,8 +202,15 @@ def run_benchmark(
         start_round = restored.completed_rounds
     if isinstance(evaluation := fields.get("evaluation"), dict):
         evaluation["everyRounds"] = start_round + args.rounds + 1
-    # Short throughput runs must include the Actor update, even with an eight-round calibration preset.
-    fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups, criticWarmupRounds=0)
+    # Throughput benchmarks measure fixed-workload training rounds without Round 0
+    # placement evaluation or variable-count counterfactual forking.
+    fields.update(
+        rounds=start_round + args.rounds,
+        groupsPerRound=args.groups,
+        criticWarmupRounds=0,
+        curriculum=None,
+        forking=None,
+    )
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))

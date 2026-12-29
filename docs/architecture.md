@@ -23,9 +23,9 @@ flowchart LR
         LEARNER --> HK
     end
 
-    subgraph Bootstrap["离线软标签预热 (仅 Actor)"]
+    subgraph Bootstrap["离线预热 (Actor 蒸馏 + Critic 预热)"]
         CORPUS["autospire-bootstrap-v2 语料"]
-        BS["autospire bootstrap (Rust 重放 + 完整动作分布 Forward-KL)"]
+        BS["autospire bootstrap (Rust 重放 + 动作分布 Forward-KL + 终局 Critic BCE)"]
         CORPUS --> BS
     end
 
@@ -61,7 +61,7 @@ flowchart TD
     IN["公开帧稀疏记录 (无状态马尔可夫 + 4 类场景 + 确定性后果特征)"] --> ENC["EntityRecipeEncoder (DualEmbeddingBag + Entity SwiGLU)"]
     ENC --> SCENE["SceneEncoder (1 层叶子折叠 + 有向关系绑定)"]
     SCENE --> TRUNK["Scene Transformer (12 层 · 宽 384 · 6 头)"]
-    TRUNK --> ACT["候选交互 → 同组均值 → 类别交互"]
+    TRUNK --> ACT["2 层候选交互 → 可学习分组池化 → 类别交互"]
     ACT --> JOINT["类别概率 × 类内条件概率"]
     TRUNK -->|"停止梯度"| CRIT["4 层 Dense Critic → 最终胜率"]
     PRIV["训练专用特权信息"] --> CRIT

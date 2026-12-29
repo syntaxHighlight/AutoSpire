@@ -296,7 +296,11 @@ class S3CheckpointStore:
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
         del reason
-        if checkpoint.completed_rounds == 0:
+        if (
+            checkpoint.completed_rounds == 0
+            and not checkpoint.evaluation_receipts
+            and not checkpoint.evaluated_openings
+        ):
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
         files = _remote_round_files(self.backend, self.prefix, checkpoint.completed_rounds)

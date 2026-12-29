@@ -58,7 +58,12 @@ def test_bce_gradients_and_phase_metrics_include_all_rows_across_microbatches() 
     rows = []
     for part in (slice(0, 1), slice(1, 5)):
         loss, stats = _critic_value_report(
-            logits[part], torch.stack((targets[part], domains[part], weights[part])), weight_sum,
+            logits[part],
+            torch.stack((
+                targets[part], domains[part], weights[part],
+                targets[part], torch.ones_like(targets[part]),
+            )),
+            weight_sum,
         )
         loss.backward()
         rows.append(stats)
@@ -74,7 +79,7 @@ def test_bce_gradients_and_phase_metrics_include_all_rows_across_microbatches() 
 
 def test_constant_targets_have_no_ev_and_extreme_logits_use_stable_bce() -> None:
     logits = torch.tensor([-1000.0, 1000.0], requires_grad=True)
-    loss, stats = _critic_value_report(logits, torch.ones(3, 2), 2.0)
+    loss, stats = _critic_value_report(logits, torch.ones(5, 2), 2.0)
     assert loss.item() == 500.0
     overall, combat, between = unpack_critic_report_stats(stats[0].tolist())
     assert overall == combat and overall.explained_variance is None
@@ -85,20 +90,21 @@ def test_constant_targets_have_no_ev_and_extreme_logits_use_stable_bce() -> None
 def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> None:
     stats = CreditDiagnostics()
     stats.add_arrays(
-        values=np.array([0.8, 0.6, 0.9]),
-        advantages=np.array([0.1, 0.2, 0.3]),
-        in_combat=np.array([True, False, False]),
-        choices=np.array([True, True, True]),
+        values=np.array([0.8, 0.6, 0.9, 0.5]),
+        advantages=np.array([0.1, 0.2, 0.3, 0.0]),
+        in_combat=np.array([True, False, False, False]),
+        choices=np.array([True, True, True, True]),
         targets=1.0,
-        acts=np.array([0, 1, 2]),
+        # Native 1-based acts: 1, 2, 3+ (0 or -1 unknown sentinel must be ignored).
+        acts=np.array([1, 2, 3, 0]),
     )
     stats.add_arrays(
-        values=np.array([0.2, 0.3]),
-        advantages=np.array([-0.1, -0.2]),
-        in_combat=np.array([True, False]),
-        choices=np.array([True, True]),
+        values=np.array([0.2, 0.3, 0.4]),
+        advantages=np.array([-0.1, -0.2, 0.0]),
+        in_combat=np.array([True, False, False]),
+        choices=np.array([True, True, True]),
         targets=0.0,
-        acts=np.array([0, 1]),
+        acts=np.array([1, 2, -1]),
     )
     stats.add_combat_exit_jumps(np.array([0.3, 0.05]))
     stats.add_between_control_variate(

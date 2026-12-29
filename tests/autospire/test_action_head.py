@@ -157,33 +157,52 @@ def test_score_static_clears_uninitialized_tail_before_group_pooling() -> None:
 def test_second_cross_attention_and_learned_group_pooling_activate_cleanly() -> None:
     torch.manual_seed(404)
     head = ActionHead(16, 2)
+    # Fix non-zero group scorer weights BEFORE baseline so group_pool_w sensitivity is isolated.
+    with torch.no_grad():
+        head.group_scorer_out_w[0].normal_(std=0.5)
     actions = torch.randn(4, 16)
     contexts = torch.randn(4, 16)
     scenes = torch.zeros(4, dtype=torch.long)
     groups = torch.tensor([0, 0, 1, 1])
 
-    # Cold start: group_pool_w == 0 and cross_attn2.out == 0 match baseline exactly.
+    # Cold start: group_pool_w == 0 gives exact uniform attention (equivalent to mean pooling).
     base = head.score(
         actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
         group_starts=(0, 2), compute_dtype=torch.float32,
     )
-    # Learned group pooling shifts group odds when group_pool_w != 0.
+    # Changing ONLY group_pool_w must shift group probabilities and receive non-zero gradient.
     with torch.no_grad():
-        head.group_pool_w[0].normal_(std=0.5)
-        head.group_scorer_out_w[0].normal_(std=0.5)
+        head.group_pool_w[0].normal_(std=0.8)
+    head.zero_grad(set_to_none=True)
     pooled = head.score(
         actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
         group_starts=(0, 2), compute_dtype=torch.float32,
     )
-    assert not torch.allclose(base, pooled)
+    assert not torch.allclose(base, pooled, atol=1e-5)
     torch.testing.assert_close(pooled.exp().sum(), torch.tensor(1.0))
+    (pooled[0] + pooled[1]).backward()
+    assert head.group_pool_w.grad is not None and head.group_pool_w.grad[0].abs().sum().item() > 0.0
 
-    # Enabling cross_attn2 mixes leaf candidates across groups.
+    # Enabling cross_attn2 mixes leaf candidates within each decision while keeping
+    # separate decisions in the same packed batch strictly isolated.
     with torch.no_grad():
-        head.cross_attn2.out.weight.normal_(std=0.2)
+        head.cross_attn2.out.weight.normal_(std=0.25)
     deep = head.score(
         actions, contexts, scenes, root_starts=(0, 4), action_groups=groups,
         group_starts=(0, 2), compute_dtype=torch.float32,
     )
-    assert not torch.allclose(pooled, deep)
+    assert not torch.allclose(pooled.detach(), deep, atol=1e-5)
     torch.testing.assert_close(deep.exp().sum(), torch.tensor(1.0))
+
+    actions_b = torch.randn(2, 16)
+    contexts_b = torch.randn(2, 16)
+    packed_a_b = head.score(
+        torch.cat((actions, actions_b), dim=0),
+        torch.cat((contexts, contexts_b), dim=0),
+        torch.zeros(6, dtype=torch.long),
+        root_starts=(0, 4, 6),
+        action_groups=torch.tensor([0, 0, 1, 1, 2, 2]),
+        group_starts=(0, 2, 3),
+        compute_dtype=torch.float32,
+    )
+    torch.testing.assert_close(packed_a_b[:4], deep, atol=1e-5, rtol=1e-5)

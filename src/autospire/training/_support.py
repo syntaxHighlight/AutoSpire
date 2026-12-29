@@ -214,7 +214,7 @@ def forward_packed_batch(
     *,
     include_owners: bool = False,
 ) -> PackedBatchForward:
-    """Score the full legal action distribution without building a Critic graph."""
+    """Score the full legal action distribution and optional detached Critic logits."""
     device = model.device
     assert (
         batch.scene is not None

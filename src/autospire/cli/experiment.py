@@ -605,7 +605,7 @@ def register(subparsers: Any) -> None:
 
     bootstrap = subparsers.add_parser(
         "bootstrap",
-        help="distill a V5 Actor from offline autospire-bootstrap-v2 datasets",
+        help="distill a V5 Actor and pretrain its privileged Critic from autospire-bootstrap-v2 datasets",
         allow_abbrev=False,
     )
     bootstrap.add_argument("experiment", help="experiment name or local directory")

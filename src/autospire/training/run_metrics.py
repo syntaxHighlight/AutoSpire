@@ -600,29 +600,29 @@ class RunCache:
         segment_config: dict[str, Any] = _extract_model_scale(
             raw_model_cfg if isinstance(raw_model_cfg, dict) else self.model_configuration
         )
+        def _sanitize_nested(val: Any, depth: int = 0) -> tuple[bool, Any]:
+            ok_s, clean_s = _sanitize_config_scalar(val)
+            if ok_s and clean_s is not None:
+                return True, clean_s
+            if isinstance(val, list):
+                clean_l = _sanitize_config_list(val)
+                return (clean_l is not None), clean_l
+            if depth < 2 and isinstance(val, dict) and val and all(isinstance(k, str) for k in val):
+                out_d: dict[str, Any] = {}
+                for k, v in val.items():
+                    ok_v, clean_v = _sanitize_nested(v, depth + 1)
+                    if not ok_v:
+                        return False, None
+                    out_d[k] = clean_v
+                return True, out_d
+            return False, None
+
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
-            ok, clean_scalar = _sanitize_config_scalar(value)
-            if ok and clean_scalar is not None:
-                segment_config[key] = clean_scalar
-            elif isinstance(value, list):
-                if (clean_list := _sanitize_config_list(value)) is not None:
-                    segment_config[key] = clean_list
-            elif isinstance(value, dict) and value and all(isinstance(k, str) for k in value):
-                sanitized_dict: dict[str, str | int | float | bool | list[str | int | float | bool]] = {}
-                valid_dict = True
-                for k, v in value.items():
-                    ok_v, clean_v = _sanitize_config_scalar(v)
-                    if ok_v and clean_v is not None:
-                        sanitized_dict[k] = clean_v
-                    elif isinstance(v, list) and (clean_v_list := _sanitize_config_list(v)) is not None:
-                        sanitized_dict[k] = clean_v_list
-                    else:
-                        valid_dict = False
-                        break
-                if valid_dict:
-                    segment_config[key] = sanitized_dict
+            ok_val, clean_val = _sanitize_nested(value, 0)
+            if ok_val:
+                segment_config[key] = clean_val
         if event.get("type") == "bootstrap_started" and "rounds" not in segment_config:
             epochs_val = segment_config.get("epochs")
             if type(epochs_val) is int and epochs_val > 0:

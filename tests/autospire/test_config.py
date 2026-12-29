@@ -210,7 +210,7 @@ def test_curriculum_preview_uses_part_of_frontier_share() -> None:
     assert settings is not None
     assert settings.to_json() == fields
     assert CurriculumConfig.from_json(settings.to_json()) == settings
-    # Omitting forcePromotionWinRate when promotionWinRate > 0.90 elevates it cleanly.
+    # Omitting forcePromotionWinRate when promotionWinRate > 0.85 elevates it cleanly.
     omitted = {k: v for k, v in fields.items() if k != "forcePromotionWinRate"}
     assert CurriculumConfig.from_json(omitted) == settings
     with pytest.raises(ValueError, match="forcePromotionWinRate"):

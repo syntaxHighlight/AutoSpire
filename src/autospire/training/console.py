@@ -549,8 +549,9 @@ class TrainingConsole:
                 self._evaluations.clear()
                 for row in cast(list[JSONObject], event["characters"]):
                     character = cast(str, row["character"])
+                    shown_ascension = row.get("landing_ascension", row["ascension"])
                     self._evaluations[character] = _Outcome.from_metrics(
-                        row, _opening(character, row["ascension"], short=True),
+                        row, _opening(character, shown_ascension, short=True),
                         valid_key="verified_terminal_runs", total_key="attempts", curriculum=True,
                     )
             case "rloo_stopping":

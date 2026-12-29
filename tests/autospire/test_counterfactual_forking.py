@@ -140,6 +140,100 @@ def test_ex_ante_fork_controller_auto_gates_by_round_ascension_and_curriculum_wi
     assert ctrl_a1.eligible_count == 1
     assert plans[4].slots[0].run_id in ctrl_a1._eligible
 
+    # P1-08-A: Missing win_rate_lookup when win-rate gates are set must not silently bypass gating.
+    ctrl_no_lookup = ExAnteForkController(cfg, plans, training_seed=7, round_index=5, win_rate_lookup=None)
+    assert ctrl_no_lookup.eligible_count == 0
+    bad_fields = read_config(ROOT / "configs/training/rloo-192x2-g4-v5.yaml")
+    bad_fields.update(curriculum=None, evaluation=None)
+    with pytest.raises(ValueError, match="requires curriculum"):
+        TrainingConfig.from_json(bad_fields)
+
+    # P1-08-B: Preview level uses recent 8-group sliding window (not cumulative cycle preview CriticMoments).
+    course2 = CurriculumState.initial(main_cfg)
+    # First 8 groups at preview A1 win 1/2 each, next 8 groups lose 0/2 -> recent 8 groups = 0/16 -> (1)/(18) = 5.56% < 15%.
+    course2 = course2.observe([
+        *[_obs("Ironclad", 1, 1, 2) for _ in range(8)],
+        *[_obs("Ironclad", 1, 0, 2) for _ in range(8)],
+    ])
+    restored = CurriculumState.from_json(main_cfg, course2.to_json())
+    rate_p, ver_p = restored.recent_win_rate("Ironclad", 1) or (1.0, 0)
+    assert ver_p == 16
+    assert rate_p == pytest.approx(1.0 / 18.0)
+    assert ExAnteForkController(cfg, [plans[4]], training_seed=7, round_index=5, win_rate_lookup=restored.recent_win_rate).eligible_count == 0
+
+
+def test_batch2_s3_round0_sync_dashboard_nested_forking_and_bootstrap_validation(tmp_path: Path) -> None:
+    from autospire.training.bootstrap import BootstrapConfig
+    from autospire.training.checkpoint import MANIFEST_NAME, CheckpointMetadata
+    from autospire.training.checkpoint_store import S3CheckpointStore
+    from autospire.training.run_metrics import RunCache
+
+    # P1-06: S3CheckpointStore skips blank Round 0, but syncs Round 0 with evaluation receipts/openings.
+    class _MemBackend:
+        def __init__(self) -> None:
+            self.uploads: list[str] = []
+
+        def target(self, key: str) -> str:
+            return f"s3://test/{key}"
+
+        def list_files(self, _prefix: str) -> list[str]:
+            return []
+
+        def list_prefixes(self, _prefix: str) -> list[str]:
+            return []
+
+        def upload_file(self, _local: Path, key: str) -> None:
+            self.uploads.append(key)
+
+        def upload_files(self, pairs: list[tuple[Path, str]]) -> None:
+            self.uploads.extend(key for _, key in pairs)
+
+        def upload_json(self, _payload: object, key: str) -> None:
+            self.uploads.append(key)
+
+        def delete_file(self, _key: str) -> None:
+            pass
+
+    ckpt_dir = tmp_path / "round-0"
+    ckpt_dir.mkdir()
+    for fname in (MANIFEST_NAME, "weights.safetensors", "optimizer.pt"):
+        (ckpt_dir / fname).write_bytes(b"{}")
+    backend = _MemBackend()
+    store = S3CheckpointStore(backend, "exp-r0", training=None, sync_training=False)  # type: ignore[arg-type]
+
+    blank = CheckpointMetadata(
+        directory=ckpt_dir, completed_rounds=0, model_configuration={}, vocabulary={},
+        optimizer_configuration={}, optimizer_updates=0, online_policy_id="s:0",
+        evaluated_openings=(), evaluation_receipts={},
+    )
+    assert store.sync(blank) is False
+    assert backend.uploads == []
+
+    placed = CheckpointMetadata(
+        directory=ckpt_dir, completed_rounds=0, model_configuration={}, vocabulary={},
+        optimizer_configuration={}, optimizer_updates=0, online_policy_id="s:0",
+        evaluated_openings=(("Ironclad", 0),), evaluation_receipts={"0:Ironclad:0": {"win_rate": 0.9}},
+    )
+    assert store.sync(placed) is True
+    assert any(k.endswith(f"/round-0/{MANIFEST_NAME}") for k in backend.uploads)
+
+    # P2-04: Dashboard RunCache preserves nested forking config (including sceneWeights) & tracks adjustments.
+    cache = RunCache("exp-fork", tmp_path)
+    fork_json = ForkingConfig(enabled=True, group_rate=0.5, min_win_rate=0.15, max_win_rate=0.78).to_json()
+    cache._ingest_started({"type": "rloo_started", "completed_rounds": 0, "rounds": 100, "forking": fork_json})
+    assert "forking" in cache.config
+    assert cache.config["forking"]["sceneWeights"]["meta"] == pytest.approx(0.14)
+    cache._ingest_started({"type": "rloo_started", "completed_rounds": 10, "rounds": 100, "forking": {"enabled": False}})
+    assert len(cache.adjustments) == 2
+    assert any(c["key"] == "forking" for c in cache.adjustments[-1]["changes"])
+
+    # P2-07: BootstrapConfig strictly validates critic_max_grad_norm and train_critic.
+    for bad_norm in (-0.5, 0.0, float("inf"), float("nan"), True):
+        with pytest.raises(ValueError, match="critic_max_grad_norm"):
+            BootstrapConfig(critic_max_grad_norm=bad_norm)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="train_critic"):
+        BootstrapConfig(train_critic=1)  # type: ignore[arg-type]
+
 
 def test_sample_counterfactual_alternatives_is_distinct_unmasked_and_exact_entropy() -> None:
     # Batch of 3 decisions: 1-action forced, 3-action skewed, 4-action uniform.
@@ -200,7 +294,7 @@ def test_sample_counterfactual_alternatives_is_distinct_unmasked_and_exact_entro
 def test_prepare_episodes_rejects_invalid_unmatched_or_duplicate_forks() -> None:
     ci = lambda n: tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(n))  # noqa: E731
     cc = lambda n: tuple(CriticCreditStep(False) for _ in range(n))  # noqa: E731
-    parent = Rollout((_Step(True, "p0"), _Step(True, "p1")), 1.0, (-0.5, -0.5), ci(2), cc(2), run_id="A")
+    parent = Rollout((_Step(True, "p0"), _Step(True, "p1")), 1.0, (log(0.5), log(0.5)), ci(2), cc(2), run_id="A")
     peer = Rollout((_Step(True, "b0"),), 0.0, (-0.5,), ci(1), cc(1), run_id="B")
 
     unmatched = Rollout(
@@ -266,10 +360,11 @@ def test_rloo_prepare_and_credit_assigns_four_segments_and_zero_child_step0_crit
 
     # Parent A (3 between-combat steps, Y_A=1), Peer B (2 steps, Y_B=0),
     # Child A' forked at t*=1 with p0=0.6 (2 steps: t* and t*+1, Y_A'=0).
+    p0_log = log(0.6)
     parent = Rollout(
         (_Step(True, "p0"), _Step(True, "p1"), _Step(True, "p2")),
         1.0,
-        (-0.5, -0.5, -0.5),
+        (-0.5, p0_log, -0.5),
         critic_inputs=_ci(3),
         critic_credit=(CriticCreditStep(False), CriticCreditStep(False), CriticCreditStep(False)),
         character="Ironclad",
@@ -289,7 +384,7 @@ def test_rloo_prepare_and_credit_assigns_four_segments_and_zero_child_step0_crit
     child = Rollout(
         (_Step(True, "c0"), _Step(True, "c1")),
         0.0,
-        (-0.9, -0.5),
+        (log(0.4), -0.5),
         critic_inputs=_ci(2),
         critic_credit=(CriticCreditStep(False), CriticCreditStep(False)),
         character="Ironclad",
@@ -303,15 +398,22 @@ def test_rloo_prepare_and_credit_assigns_four_segments_and_zero_child_step0_crit
     assert tied == 0 and decisions == 7
     ep_a, ep_b, ep_c = episodes
     assert ep_a.critic is not None and ep_b.critic is not None and ep_c.critic is not None
+    # Explicit Y-tree sampling distribution contract.
+    assert ep_a.policy_grad_weights is not None and ep_a.visitation_weights is not None
+    assert ep_a.policy_grad_weights.tolist() == pytest.approx([1.0, 0.5, 0.6])
+    assert ep_a.visitation_weights.tolist() == pytest.approx([1.0, 0.6, 0.6])
+    assert ep_c.policy_grad_weights is not None and ep_c.visitation_weights is not None
+    assert ep_c.policy_grad_weights.tolist() == pytest.approx([0.5, 0.4])
+    assert ep_c.visitation_weights.tolist() == pytest.approx([0.4, 0.4])
 
     # Rao-Blackwellized V_rb = 0.6 * 1 + 0.4 * 0 = 0.6.
     assert ep_a.critic.step_targets is not None
     assert ep_a.critic.step_targets.tolist() == pytest.approx([0.6, 0.6, 1.0])
     assert ep_b.critic.mean_other_y == pytest.approx(0.6)
-    # Child step 0 is identical to parent[t*]; Critic weight must be 0 to avoid double-counting.
+    # Child step 0 is identical to parent[t*]; Critic training & eval weights must be 0.
     assert ep_c.critic.step_weights is not None
-    assert ep_c.critic.step_weights.tolist() == pytest.approx([0.0, 1.0 / sqrt(3)])
-    assert ep_c.critic.weight_sum == pytest.approx(1.0 / sqrt(3))
+    assert ep_c.critic.step_weights.tolist() == pytest.approx([0.0, 0.4 / sqrt(3)])
+    assert ep_c.critic.weight_sum == pytest.approx(0.4 / sqrt(3))
 
     report = _build_critic_report_host((
         Block(ep_a, (0, 1, 2)),
@@ -319,8 +421,10 @@ def test_rloo_prepare_and_credit_assigns_four_segments_and_zero_child_step0_crit
     ))
     assert report.metadata[0].tolist() == pytest.approx([0.6, 0.6, 1.0, 0.0, 0.0])
     assert report.metadata[2].tolist() == pytest.approx([
-        1.0 / sqrt(3), 1.0 / sqrt(3), 1.0 / sqrt(3), 0.0, 1.0 / sqrt(3),
+        1.0 / sqrt(3), 1.0 / sqrt(3), 0.6 / sqrt(3), 0.0, 0.4 / sqrt(3),
     ])
+    assert report.metadata[3].tolist() == pytest.approx([1.0, 1.0, 1.0, 0.0, 0.0])
+    assert report.metadata[4].tolist() == pytest.approx([1.0, 1.0, 0.6, 0.0, 0.4])
 
     v_a = np.array([0.4, 0.5, 0.75], dtype=np.float64)
     v_b = np.array([0.4, 0.3], dtype=np.float64)
@@ -360,6 +464,157 @@ def test_rloo_prepare_and_credit_assigns_four_segments_and_zero_child_step0_crit
     # Curriculum observations exclude forked child while preserving alignment.
     obs, = collect_observations(((parent, peer, child),), probs)  # type: ignore[arg-type]
     assert obs.verified == 2 and obs.wins == 1 and obs.critic.runs == 2
+
+
+def test_full_ytree_enumeration_proves_unbiased_suffix_gradient_kl_and_critic_ev() -> None:
+    """End-to-end mathematical regression covering Astra P0-01, P1-01, P1-02, P1-09, P2-01, P2-02."""
+    from math import exp as mexp
+
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.forking import ExAnteForkController
+    from autospire.rollouts.qualification import GroupPlan
+    from autospire.training.rloo_credit import _critic_value_report, unpack_critic_report_stats
+    from autospire.training.rloo_math import TrainingBatchLosses, compute_policy_scales
+    from autospire.training.rloo_update import _batch_report, _build_policy_report_host, _Reports
+
+    # 1. P0-01: Binary fork (0.9, 0.1), each branch has a downstream binary decision with
+    #    P(Y_A=1)=sigmoid(theta), P(Y_B=1)=sigmoid(-theta). At theta=0, true suffix gradient
+    #    d/dtheta [0.9 * sigmoid(theta) + 0.1 * sigmoid(-theta)] = 0.9*0.25 - 0.1*0.25 = 0.20.
+    pi_fork = (0.9, 0.1)
+    options = RLOOOptions(
+        between_causal_beta=0.0,
+        fork_suffix_causal_beta=0.35,
+        combat_entropy_weight=0.0,
+        between_combat_entropy_weight=0.0,
+    )
+    ci2 = tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(2))
+    cc2 = (CriticCreditStep(False), CriticCreditStep(False))
+
+    expected_suffix_grad = 0.0
+    for a0 in (0, 1):
+        a1 = 1 - a0
+        p0 = pi_fork[a0]
+        p1 = pi_fork[a1]
+        for y0 in (0.0, 1.0):
+            for y1 in (0.0, 1.0):
+                joint_prob = p0 * 0.5 * 0.5  # theta=0 -> P(Y=1)=0.5 on both branches
+                # Parent took a0 -> suffix action wins iff y0==1 (or loses); peer B has same outcome y0.
+                parent = Rollout(
+                    (_Step(True, "f"), _Step(True, "s0")),
+                    y0, (log(p0), log(0.5)), ci2, cc2, run_id="A",
+                )
+                peer = Rollout(
+                    (_Step(True, "f"), _Step(True, "sb")),
+                    y0, (log(p0), log(0.5)), ci2, cc2, run_id="B",
+                )
+                child = Rollout(
+                    (_Step(True, "f"), _Step(True, "s1")),
+                    y1, (log(p1), log(0.5)), ci2, cc2, run_id="A-FORK-0",
+                    fork=ForkMetadata(parent_run_id="A", fork_step=0, fork_p0=p0),
+                )
+                episodes, _, _ = prepare_episodes(((parent, peer, child),), options, debug_validation=True)
+                blocks = tuple(Block(ep, (0, 1)) for ep in episodes)
+                credit = _RoundCredit()
+                credit.add(blocks, np.full(6, 0.5, dtype=np.float64), options)
+                # Use raw unnormalized advantages (no finite-sample RMS distortion) to verify exact gradient.
+                scales = compute_policy_scales(episodes, options)
+                host = _build_policy_report_host(
+                    blocks, advantages_by_episode=credit.advantages, policy_scales=scales, include_behavior=True,
+                )
+                theta = torch.zeros((), dtype=torch.float32, requires_grad=True)
+                # Branch 0 suffix logp = log sigmoid(+theta) if y==1 else log sigmoid(-theta);
+                # Branch 1 suffix logp = log sigmoid(-theta) if y==1 else log sigmoid(+theta).
+                lp_s0 = torch.nn.functional.logsigmoid(theta if (a0 == 0) == (y0 == 1.0) else -theta)
+                lp_s1 = torch.nn.functional.logsigmoid(theta if (a1 == 0) == (y1 == 1.0) else -theta)
+                zero_lp = torch.tensor(0.0, dtype=torch.float32)
+                logps = torch.stack((zero_lp, lp_s0, zero_lp, zero_lp, zero_lp, lp_s1))
+                losses = TrainingBatchLosses(logps, torch.zeros_like(logps))
+                total, _, _ = _batch_report(
+                    losses, options, reports=_Reports(), debug_validation=True,
+                    audit_behavior=False, off_policy=False, prepared=host, uploaded=None,
+                )
+                # Scale back by total on-policy weight denominator (4.0 decisions) to get total tree gradient.
+                grad_theta, = torch.autograd.grad(-total * 4.0, theta)
+                expected_suffix_grad += joint_prob * float(grad_theta.item())
+    assert expected_suffix_grad == pytest.approx(0.20, abs=1e-5)
+
+    # 2. P1-01: Weighted PPO KL on (0.9, 0.1) -> (0.85, 0.15) equals exact true KL 0.010896 (< 0.02).
+    ci1 = (CriticInputs("0", None, None, None, None, None),)
+    cc1 = (CriticCreditStep(False),)
+    p_kl = Rollout((_Step(True, "f"),), 1.0, (log(0.9),), ci1, cc1, run_id="A")
+    b_kl = Rollout((_Step(True, "f"),), 0.0, (log(0.9),), ci1, cc1, run_id="B")
+    c_kl = Rollout(
+        (_Step(True, "f"),), 0.0, (log(0.1),), ci1, cc1, run_id="A-FORK-0",
+        fork=ForkMetadata(parent_run_id="A", fork_step=0, fork_p0=0.9),
+    )
+    eps_kl, _, _ = prepare_episodes(((p_kl, b_kl, c_kl),), options, debug_validation=True)
+    # Evaluate KL on the forked pair (parent + child) only.
+    fork_pair_blocks = (Block(eps_kl[0], (0,)), Block(eps_kl[2], (0,)))
+    adv_kl = {0: np.array([1.0], dtype=np.float32), 2: np.array([-1.0], dtype=np.float32)}
+    host_kl = _build_policy_report_host(
+        fork_pair_blocks,
+        advantages_by_episode=adv_kl,
+        policy_scales=compute_policy_scales(eps_kl, options),
+        include_behavior=True,
+    )
+    new_lps = torch.tensor([log(0.85), log(0.15)], dtype=torch.float32)
+    _, row_kl, _ = _batch_report(
+        TrainingBatchLosses(new_lps, torch.zeros_like(new_lps)),
+        options, reports=_Reports(), debug_validation=True,
+        audit_behavior=False, off_policy=True, prepared=host_kl, uploaded=None,
+    )
+    approx_kl = float(row_kl[0, 8].item() / row_kl[0, 10].item())
+    # Schulman k3 estimator: exp(log r) - 1 - log r with r = pi_new / pi_old -> E_{old}[r - 1 - log r] = KL(old||new).
+    true_kl = 0.9 * (0.85 / 0.9 - 1.0 - log(0.85 / 0.9)) + 0.1 * (0.15 / 0.1 - 1.0 - log(0.15 / 0.1))
+    assert approx_kl == pytest.approx(true_kl, abs=1e-5)
+    assert approx_kl < 0.02
+
+    # 3. P1-02: State-level Ex-ante trigger on pi=(0.5, 0.49995, 0.00005), only action 2 wins -> E[V_hat] == 0.00005.
+    probs_tri = torch.tensor([0.5, 0.49995, 0.00005], dtype=torch.float64)
+    lp_tri = probs_tri.log().to(torch.float32)
+    starts_tri = torch.tensor([0, 3], dtype=torch.long)
+    exp_v_hat = 0.0
+    for a0 in range(3):
+        p0 = float(probs_tri[a0].item())
+        alt_o, _, _ = sample_counterfactual_alternatives(
+            lp_tri, starts_tri, torch.tensor([a0], dtype=torch.int32),
+            torch.tensor([0.25], dtype=torch.float32), max_choices=3,
+        )
+        assert alt_o.item() >= 0 and alt_o.item() != a0
+        y_a0 = 1.0 if a0 == 2 else 0.0
+        # Exact conditional expectation of Y_a1 given a1 != a0.
+        exp_y_a1 = (0.00005 / (1.0 - p0)) if a0 != 2 else 0.0
+        exp_v_hat += p0 * (p0 * y_a0 + (1.0 - p0) * exp_y_a1)
+    assert exp_v_hat == pytest.approx(0.00005, abs=1e-12)
+
+    # 4. P1-09: Constant 0.5 Critic predictor gets EV == 0.0 and Brier == 0.25 despite soft V_rb & zero-weight A'[0].
+    crit_host = _build_critic_report_host((Block(eps_kl[0], (0,)), Block(eps_kl[1], (0,)), Block(eps_kl[2], (0,))))
+    zero_logits = torch.zeros(3, dtype=torch.float32)
+    _, c_stats = _critic_value_report(zero_logits, torch.from_numpy(crit_host.metadata), 2.0)
+    overall, _, _ = unpack_critic_report_stats(c_stats[0].tolist())
+    assert overall.count == 2  # A'[0] excluded!
+    assert overall.brier_score == pytest.approx(0.25)
+    assert overall.explained_variance == pytest.approx(0.0, abs=1e-6)
+
+    # 5. P2-01 & P2-02: Deterministic fork eligibility independent of random UUIDs, and FP64 tail precision.
+    fork_cfg = ForkingConfig(enabled=True, group_rate=0.5)
+    elig_results = []
+    for _ in range(16):
+        plan = GroupPlan.create(EffectiveStart(seed="DET-SEED", character="Ironclad", ascension=0), policy_id="p:1", group_size=2, policy_seed=42)
+        ctrl = ExAnteForkController(fork_cfg, [plan], training_seed=999)
+        elig_results.append(ctrl.eligible_count)
+    assert len(set(elig_results)) == 1
+
+    # Tail mass 5e-7 must be reachable with signed uniform near 1.0 (no 1-1e-6 clamp).
+    lp_tail = torch.tensor([log(0.5), log(0.4999995), log(0.0000005)], dtype=torch.float32)
+    alt_tail, _, _ = sample_counterfactual_alternatives(
+        lp_tail, torch.tensor([0, 3], dtype=torch.long),
+        torch.tensor([0], dtype=torch.int32),
+        torch.tensor([0.5 - 1e-7], dtype=torch.float32),
+        max_choices=3,
+    )
+    assert alt_tail.item() == 2
+    assert mexp(float(lp_tail[2].item())) > 0.0
 
 
 def test_native_end_to_end_forked_online_training_passes_behavior_audit_and_rank_loss(
@@ -450,12 +705,13 @@ def test_train_rloo_executes_critic_fork_rank_loss_on_divergent_pair() -> None:
     ci = lambda n: tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(n))  # noqa: E731
     cc = lambda n: tuple(CriticCreditStep(False) for _ in range(n))  # noqa: E731
 
+    p0_a = float(torch.tensor(lp_a[1]).exp().item())
     group = (
         Rollout(steps_a, 1.0, lp_a, ci(3), cc(3), character="Ironclad", ascension=0, run_id="A"),  # type: ignore[arg-type]
         Rollout(steps_b, 0.0, lp_b, ci(2), cc(2), character="Ironclad", ascension=0, run_id="B"),  # type: ignore[arg-type]
         Rollout(
             steps_c, 0.0, lp_c, ci(2), cc(2), character="Ironclad", ascension=0, run_id="A-FORK-1",
-            fork=ForkMetadata(parent_run_id="A", fork_step=1, fork_p0=0.55),
+            fork=ForkMetadata(parent_run_id="A", fork_step=1, fork_p0=p0_a),
         ),  # type: ignore[arg-type]
     )
     before = {k: v.detach().clone() for k, v in model.named_parameters()}
@@ -487,7 +743,7 @@ def test_train_rloo_executes_critic_fork_rank_loss_on_divergent_pair() -> None:
         Rollout(steps_b, 1.0, lp_b, ci(2), cc(2), character="Ironclad", ascension=0, run_id="B2"),  # type: ignore[arg-type]
         Rollout(
             steps_c, 1.0, lp_c, ci(2), cc(2), character="Ironclad", ascension=0, run_id="A2-FORK-1",
-            fork=ForkMetadata(parent_run_id="A2", fork_step=1, fork_p0=0.45),
+            fork=ForkMetadata(parent_run_id="A2", fork_step=1, fork_p0=p0_a),
         ),  # type: ignore[arg-type]
     )
     metrics_mb = train_rloo(
@@ -508,3 +764,222 @@ def test_train_rloo_executes_critic_fork_rank_loss_on_divergent_pair() -> None:
     assert sum(o.verified for o in metrics_mb.curriculum_observations) == 4
     assert sum(o.wins for o in metrics_mb.curriculum_observations) == 2
     assert all(o.verified == 2 for o in metrics_mb.curriculum_observations)
+
+
+def test_ranking_loss_gradient_sensitivity_chunking_and_kl_rejection() -> None:
+    """P2-13: Verifies ranking actually alters Critic parameters, chunks match unchunked grads, and KL stops it."""
+    from copy import deepcopy
+
+    from autospire.config import ModelConfig, OptimizerConfig
+    from autospire.recipes import RecipeAction
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training._support import memory_active
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training.rloo import _accumulate_fork_rank_loss, train_rloo
+    from autospire.training.rloo_credit import ForkRankPair
+    from tests.autospire.conftest import native_decision, native_step
+
+    torch.manual_seed(29)
+    cfg = ModelConfig.from_json({
+        "width": 16, "heads": 2, "sceneLayers": "A", "precision": "float32", "critic": {"layers": 1},
+    })
+    base_model = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    base_state = deepcopy(base_model.state_dict())
+
+    def _mk_step(idx: int, cmd: int) -> object:
+        d = native_decision(
+            f"rk-{idx}", [[idx % 8]], sections=(("hand", 1),), in_combat=0,
+            actions=(RecipeAction("leave_room", 0, ()), RecipeAction("end_turn", 1, ())),
+        )
+        return native_step(d, native_decision(f"rk-after-{idx}", [[(idx + 1) % 8]]), command_ordinal=cmd)
+
+    steps_a = (_mk_step(0, 0), _mk_step(1, 0), _mk_step(2, 0))
+    steps_b = (_mk_step(0, 1), _mk_step(3, 0))
+    steps_c = (_mk_step(1, 1), _mk_step(4, 0))
+    with torch.no_grad():
+        lp_a = tuple(base_model.training_batch_losses([(steps_a, (0, 1, 2), (True, True, True))]).log_probs.tolist())  # type: ignore[arg-type]
+        lp_b = tuple(base_model.training_batch_losses([(steps_b, (0, 1), (True, True))]).log_probs.tolist())  # type: ignore[arg-type]
+        lp_c = tuple(base_model.training_batch_losses([(steps_c, (0, 1), (True, True))]).log_probs.tolist())  # type: ignore[arg-type]
+    ci = lambda n: tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(n))  # noqa: E731
+    cc = lambda n: tuple(CriticCreditStep(False) for _ in range(n))  # noqa: E731
+    p0_a = float(torch.tensor(lp_a[1]).exp().item())
+    group = (
+        Rollout(steps_a, 1.0, lp_a, ci(3), cc(3), character="Ironclad", ascension=0, run_id="A"),  # type: ignore[arg-type]
+        Rollout(steps_b, 0.0, lp_b, ci(2), cc(2), character="Ironclad", ascension=0, run_id="B"),  # type: ignore[arg-type]
+        Rollout(
+            steps_c, 0.0, lp_c, ci(2), cc(2), character="Ironclad", ascension=0, run_id="A-FORK-1",
+            fork=ForkMetadata(parent_run_id="A", fork_step=1, fork_p0=p0_a),
+        ),  # type: ignore[arg-type]
+    )
+
+    # 1. Identical init with weight=0 vs weight=0.5 MUST produce strictly different Critic weights.
+    m0 = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    m0.load_state_dict(deepcopy(base_state))
+    opt0 = make_optimizer(m0, OptimizerConfig(learning_rate=1e-3))
+    train_rloo(
+        m0, opt0, (group,),
+        options=RLOOOptions(policy_update_enabled=False, update_minibatches=1, critic_fork_rank_weight=0.0),
+        training_memory_budget_bytes=memory_active() + (256 << 20),
+    )
+    m1 = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    m1.load_state_dict(deepcopy(base_state))
+    opt1 = make_optimizer(m1, OptimizerConfig(learning_rate=1e-3))
+    train_rloo(
+        m1, opt1, (group,),
+        options=RLOOOptions(policy_update_enabled=False, update_minibatches=1, critic_fork_rank_weight=0.5),
+        training_memory_budget_bytes=memory_active() + (256 << 20),
+    )
+    critic_deltas = [
+        (p1 - p0).abs().max().item()
+        for (k, p1), (_, p0) in zip(m1.named_parameters(), m0.named_parameters(), strict=True)
+        if k.startswith("critic.")
+    ]
+    assert max(critic_deltas) > 1e-5
+
+    # 2. Multi-chunk (>= 10 pairs > 8) exact gradient equivalence vs unchunked reference.
+    pairs = [
+        ForkRankPair(
+            parent_episode_index=i,
+            parent_step=_mk_step(i, 0),  # type: ignore[arg-type]
+            parent_critic=CriticInputs(f"p-{i}", None, None, None, None, None),
+            child_step=_mk_step(i + 10, 1),  # type: ignore[arg-type]
+            child_critic=CriticInputs(f"c-{i}", None, None, None, None, None),
+            parent_won=1.0 if i % 2 == 0 else 0.0,
+        )
+        for i in range(10)
+    ]
+    m_chunk = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    m_chunk.load_state_dict(deepcopy(base_state))
+    m_chunk.zero_grad(set_to_none=True)
+    _accumulate_fork_rank_loss(m_chunk, pairs, weight=0.25, device=torch.device("cpu"), chunk_pairs=4)
+
+    m_full = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    m_full.load_state_dict(deepcopy(base_state))
+    m_full.zero_grad(set_to_none=True)
+    _accumulate_fork_rank_loss(m_full, pairs, weight=0.25, device=torch.device("cpu"), chunk_pairs=16)
+
+    checked_grads = 0
+    for (k, pc), (_, pf) in zip(m_chunk.named_parameters(), m_full.named_parameters(), strict=True):
+        if k.startswith("critic."):
+            assert (pc.grad is None) == (pf.grad is None), k
+            if pc.grad is not None and pf.grad is not None:
+                torch.testing.assert_close(pc.grad, pf.grad, atol=1e-5, rtol=1e-5)
+                checked_grads += 1
+    assert checked_grads > 0
+
+    # 3. KL early-stop rejects the minibatch and commits NEITHER Actor NOR Critic/ranking gradients.
+    m_kl = recipe_policy(16, cfg, critic_move_count=8, device=torch.device("cpu"))
+    m_kl.load_state_dict(deepcopy(base_state))
+    opt_kl = make_optimizer(m_kl, OptimizerConfig(learning_rate=1e-3))
+    stale_group = (
+        Rollout(steps_a, 1.0, tuple(v - 1.5 for v in lp_a), ci(3), cc(3), character="Ironclad", ascension=0, run_id="A"),  # type: ignore[arg-type]
+        Rollout(steps_b, 0.0, tuple(v - 1.5 for v in lp_b), ci(2), cc(2), character="Ironclad", ascension=0, run_id="B"),  # type: ignore[arg-type]
+        Rollout(
+            steps_c, 0.0, tuple(v - 1.5 for v in lp_c), ci(2), cc(2), character="Ironclad", ascension=0, run_id="A-FORK-1",
+            fork=ForkMetadata(parent_run_id="A", fork_step=1, fork_p0=float(torch.tensor(lp_a[1] - 1.5).exp().item())),
+        ),  # type: ignore[arg-type]
+    )
+    metrics_kl = train_rloo(
+        m_kl, opt_kl, (stale_group,),
+        options=RLOOOptions(update_minibatches=1, target_kl=1e-4, critic_fork_rank_weight=0.5),
+        training_memory_budget_bytes=memory_active() + (256 << 20),
+        off_policy=True,
+    )
+    assert metrics_kl.kl_early_stop is True
+    assert metrics_kl.did_update is False
+    for k, p in m_kl.named_parameters():
+        torch.testing.assert_close(p, base_state[k])
+
+
+def test_actor_graph_include_alternatives_key_isolation_and_lazy_alt_buffer() -> None:
+    """P2-14: Graph keys isolate normal vs alternative graphs and lazily populate alt_results."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from autospire.torch_model.actor_graph import (
+        ACTOR_GRAPH_BUCKETS,
+        ActorGraphs,
+        StaticRoot,
+        _Captured,
+    )
+    from autospire.torch_model.sampling_policy import SamplingPolicy
+    from autospire.torch_model.scene_encoder import PreparedScene
+
+    policy = SamplingPolicy(
+        table_size=16, width=8, operations=OPERATIONS, roles=ROLES, compute_dtype=torch.float32, heads=1,
+    )
+    graphs = ActorGraphs(policy, host_slots=2)
+    bucket = ACTOR_GRAPH_BUCKETS[0]
+    k_plain = graphs._graph_key(bucket, include_alternatives=False)
+    k_alt = graphs._graph_key(bucket, include_alternatives=True)
+    assert k_plain != k_alt
+
+    class _NoopEvent:
+        def record(self) -> None:
+            pass
+
+        def synchronize(self) -> None:
+            pass
+
+    class _NoopGraph:
+        def replay(self) -> None:
+            pass
+
+    plain_draws = torch.tensor([[1.0, 2.0, 0.0, 0.0], [-0.5, -0.25, 0.0, 0.0]], dtype=torch.float32)
+    alt_draws = torch.tensor([
+        [1.0, 2.0, 0.0, 0.0],
+        [-0.5, -0.25, 0.0, 0.0],
+        [0.0, 3.0, 0.0, 0.0],
+        [-0.8, -0.9, 0.0, 0.0],
+        [0.65, 0.40, 0.0, 0.0],
+    ], dtype=torch.float32)
+    visible_out = torch.zeros((6, 8), dtype=torch.float32)
+    policy.scene._cuda_graphs.put(
+        k_plain,
+        _Captured(cast(Any, _NoopGraph()), torch.zeros(4, dtype=torch.int32), (plain_draws, visible_out)),
+    )
+    policy.scene._cuda_graphs.put(
+        k_alt,
+        _Captured(cast(Any, _NoopGraph()), torch.zeros(4, dtype=torch.int32), (alt_draws, visible_out)),
+    )
+
+    alt_buf = torch.zeros((5, 4), dtype=torch.float32)
+    host = SimpleNamespace(
+        inputs=torch.tensor([1, 2, 3, 4], dtype=torch.int32),
+        results=torch.zeros((2, 4), dtype=torch.float32),
+        alt_results=None,
+        done=_NoopEvent(),
+        views=(),
+        busy=True,
+    )
+
+    def _ensure_alt() -> torch.Tensor:
+        if host.alt_results is None:
+            host.alt_results = alt_buf
+        return host.alt_results
+
+    host.ensure_alt_results = _ensure_alt
+    plan = StaticRoot(
+        spec=bucket, scene=PreparedScene((0, 4), None, [], None, [], None, None),
+        host=cast(Any, host), layout=(), backbone_end=7,
+    )
+
+    # Normal -> Fork -> Normal transition keeps buffers strictly isolated.
+    f1 = graphs.launch_native(plan, 2, read_logps=True, include_alternatives=False)
+    assert f1 is not None and host.alt_results is None
+    ords1, lps1 = graphs.finish_native(f1)
+    assert ords1 == [1, 2] and lps1 == pytest.approx([-0.5, -0.25])
+
+    host.busy = True
+    f2 = graphs.launch_native(plan, 2, read_logps=True, include_alternatives=True)
+    assert f2 is not None and host.alt_results is alt_buf
+    ords2, lps2, alt_ords, alt_lps, ents = graphs.finish_native_alternatives(f2)
+    assert ords2 == [1, 2] and alt_ords == [0, 3]
+    assert alt_lps == pytest.approx([-0.8, -0.9]) and ents == pytest.approx([0.65, 0.40])
+
+    host.busy = True
+    f3 = graphs.launch_native(plan, 2, read_logps=True, include_alternatives=False)
+    assert f3 is not None
+    ords3, lps3 = graphs.finish_native(f3)
+    assert ords3 == [1, 2] and lps3 == pytest.approx([-0.5, -0.25])

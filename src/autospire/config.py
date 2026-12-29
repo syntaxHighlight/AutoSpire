@@ -1036,6 +1036,13 @@ class TrainingConfig:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
             raise ValueError("curriculum requires a configured greedy evaluation")
+        if (
+            self.forking is not None
+            and self.forking.enabled
+            and self.curriculum is None
+            and (self.forking.min_win_rate is not None or self.forking.max_win_rate is not None)
+        ):
+            raise ValueError("forking win-rate gating (minWinRate/maxWinRate) requires curriculum")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
