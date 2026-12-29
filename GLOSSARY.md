@@ -32,6 +32,9 @@ _Avoid_: 将模型输入视图或模型预测当作实际观察，或使用隐�
 同一玩家同一牌区内，按公开牌面及实例状态相同归并的一组牌，记录共同描述与实际张数。公开顺序和当前可选择的具体实例分别表达。
 _Avoid_: 将牌组内外名称相同的牌直接合并，或把分组当成可提交的动作目标。
 
+**运行记忆（`run_memory`）**
+由当前公开观察提供的跨房间状态。训练时按药水来源、允许商店的问号房、禁止商店的问号房、其他运行状态组织为至多四条记录。战斗中默认隐藏。上一回合的意图等战斗记录归入独立的 `memory` 区块。
+
 **地图静态更新**
 当前 Act 首次可见地图，或可见拓扑及已知静态节点信息发生变化；访问状态和当前所在节点变化不属于静态更新。Rust 端按 `map_identity` 缓存静态拓扑与反向 DP，切房仅差分更新动态访问态。
 
@@ -73,8 +76,11 @@ _Avoid_: 将定义身份、分组下标或共享资料身份当作原生执行�
 **决策内行号**
 某一决策修订中配方行的位置，供关系和动作参数定位。
 
+**动作分组**
+仅在当前决策内有效。每个合法完整动作属于一个类别，同一类中的每个候选仍保留原生序号。类别可由操作、地图目的地的公开房型或商品种类决定。无明确层次时使用单组。
+
 **动作评分**
-策略经共享条件化 `ActionHead`（单套 `CrossActionAttention` + 场景条件调制 + 4 路轻量线性输出头），用当前场景的摘要与相关实体的主干输出，为引擎发布的每个合法候选计算分数。采样和训练重算使用相同的候选域。
+分层动作头分别估计类别概率和类内条件概率。两者的乘积是完整动作的联合概率。贪心在全部合法动作上比较联合概率，采样、蒸馏与 PPO 使用相同分布。
 
 **动作角色**
 对象在当前动作中承担的含义，如来源或目标。同一对象可以在不同动作中承担不同角色。
@@ -84,17 +90,17 @@ _Avoid_: 将定义身份、分组下标或共享资料身份当作原生执行�
 
 ## 模型、训练与信用分配
 
-**`StaticMoEBranch`（统一静态路由 MoE 分支）**
-V4 在全部 Actor 主干层与 Critic 主干层使用的统一 3D 静态路由专家分支。`Shared` FFN 走独立整批 GEMM + SwiGLU，角色专家（6）与场景专家（4）共用同一套 3D 权重张量 `[E, ...]` 并由引擎提供的角色与 `scene_kind` 确定性路由（Learner 前反向走 `F.grouped_mm`，Actor CUDA Graph 走 Triton grouped kernel），禁止静默降级至拆分拼接路径。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
+**`StaticMoEBranch`（静态路由专家分支）**
+按角色或场景选择前馈网络的专家。V5 默认 Actor 前四层使用角色专家，后四层使用场景专家。中间四层和 Critic 采用共享前馈网络。
 
-**`autospire-bootstrap-v1`（离线软标签预热语料）**
-架构无关的紧凑离线软标签语料契约，头部记录 `format_version`、`sim_version`、`rng_mode="exact"` 与源检查点溯源，按局保存 `(seed, character, ascension, outcome, cleared_act3_first_boss)` 及每步 `chosen_ordinal`（`uint16`）、`action_counts`（`uint16`）、扁平化教师全合法动作 `log_probs`（`float16`）与 4 头 `q_probs`（`float16[N, 4]`）。消费时由 `autospire bootstrap` 经 Rust 确定性重放生成原生帧并严格校验动作数与序号匹配，用于跨代架构热启策略与 4 头 Critic 后以 `--init-from` 接力在线 RL。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
+**`autospire-bootstrap-v2`（离线蒸馏语料）**
+记录教师来源及轮次、模拟器和随机模式、开局身份、真实结局、动作数、选中序号与全体合法动作的联合对数概率。重放用于监督 Actor。Critic 在学生自己的在线轨迹上校准。
 
 **采样期异步 Critic 估值**
-V4 在线训练中替代双槽 `VisibleRound` 与 Learner Phase A 的冻结价值计算机制。Actor 采出公开 `action_ordinal` 并立即回传 Rust 推进下一步后，在独立 CUDA 流上异步将 `context.detach()` 与当前帧特权列攒批（默认最多 32 个 Actor 批 / 2048 步，或轮末排空），复用 Learner 同款 4 头特权 Critic 一次性算出每步 `q1..q4` 随轨迹回传，保证严格同版本的 `Critic(θ_{r-1}) ∘ Policy(θ_{r-1})` 1-step lag 目标；评估（`eval`）与实机观战（`play`）永不启用该路径。参见 [V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
+采样时用同版本的公开主干表示和仅训练可见的特权信息，预测每个决策的最终获胜概率。估值随轨迹传给 Learner，在本轮优势计算中保持冻结。评估和实机推理只用 Actor。
 
-**整局信用分配（Route B）**
-同种子组内，局外决策按本局与其他合格局的终局进度差结合 RLOO 控制变量基线分配优势，战斗决策只在同场战斗内递推 GAE（支持 `combatTerminalMix` 混入无自举终局残差）。两者共用一个 4 条件 Boss 头（`q1..q4`）、单 MLP + 2 路域输出头的特权 Critic（由采样期异步 Critic 估值提供冻结预测），参见[训练指南](docs/training-guide.md)、[训练与信用分配决策](docs/adr/0003-rloo-combat-gae-and-privileged-critic.md)与[V4 架构减法决策](docs/adr/0005-v4-simplified-architecture.md)。
+**整局信用分配**
+终局胜利得 1，失败得 0。局外使用同种子其余合格局的平均胜负和开局估值构造 RLOO 控制变量。战斗仅在同场战斗内递推 GAE。详见 [V5 训练决策](docs/adr/0006-v5-rloo-and-value-design.md)。
 
 **完整在线局**
 从初始决策到确认原生胜利或死亡的连续在线轨迹。主动弃局、截断及未确认执行结果单独记录。

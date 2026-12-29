@@ -35,7 +35,7 @@ autospire train R1 --storage s3://autospire --dashboard-storage none
   autospire train R1 --storage s3://autospire
   autospire resume R1 --storage s3://autospire
   autospire eval R1 --storage s3://autospire --count 32 --greedy
-  autospire bench online autodl-route-b-01 --storage s3://autospire --rounds 10 --fixed-openings --gpu-telemetry
+  autospire bench online autodl-route-b-01 --storage s3://autospire --rounds 10 --gpu-telemetry
   ```
 - **Colab** 使用 S3 时跳过 Google Drive 授权。控制端通过临时文件传递上面列出的四项 S3 设置，VM 在 Git 检出前读完并清理文件，最终运行 `autospire` 时才将设置加入进程环境。只选择可信的会话和 `--ref`。详见[跨机续训](colab.md#持久化与跨机续训)。
   ```sh
@@ -63,7 +63,8 @@ autospire train R1 --storage s3://autospire --dashboard-storage none
 
 ### 对象存储目录布局与同步频率
 
-- 远端检查点跳过 `round-0` 初始随机权重上传，周期同步默认每 64 轮一次（`checkpointEveryRounds: 64`），滚动保留最近 2 份完整副本，并每 1024 轮永久归档一份里程碑检查点（`checkpointArchiveEveryRounds: 1024`）。课程晋级、训练结束和中断保存可立即同步。评估和续训共用恢复时选定的完整轮次与配置，独立评估不改写检查点。
+- 评估面板区分课程胜率与固定面板胜率。课程表列出各角色进阶、有效终局数、采样期 Critic EV 与 BSS、升阶状态及预览统计。比较跨轮策略强度时需保持评估进阶一致。
+- 远端检查点跳过 `round-0` 初始随机权重上传，周期同步默认每 64 轮一次（`checkpointEveryRounds: 64`），滚动保留最近 2 份完整副本，并每 1024 轮永久归档一份里程碑检查点（`checkpointArchiveEveryRounds: 1024`）。角色升阶、训练结束和中断保存可立即同步。评估和续训共用恢复时选定的完整轮次与配置，独立评估不改写检查点。
 - 在线面板快照由后台线程默认按每 32 轮（`dashboardEveryRounds: 32`）或 180 秒上限节流推送一次（启动、评估与检查点同步时立即刷新）。
 
 | 前缀 | 内容 |

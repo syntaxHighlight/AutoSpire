@@ -1,23 +1,24 @@
 # 训练与运维指南
 
-本指南面向 AutoSpire V4 的日常在线训练、离线软标签预热（Bootstrap）、续训、评估、基准测试与实机观战操作，涵盖硬件档位选择、完整 CLI 速查、YAML 配置参考、检查点与存储策略以及训练诊断指标解读。
+V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍和 V4 证据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)，牌堆和运行记忆的输入变更见 [ADR-0007](adr/0007-direct-pile-groups.md)。
+
+**首轮训练只采用 [默认入口](../configs/autospire.yaml) 的一套配置。** 用已有教师语料蒸馏 12 层、宽 384 的 Actor，随后从 A8 开始，前 8 轮冻结 Actor 校准 Critic，再按每轮 96 组 × 4 局联合训练。规模基准中的 D 只用于对照。首个完整评测周期看固定难度、角色等权的整局贪心胜率，各角色另看 Critic EV、BSS 和历史进阶胜率。课程面板用于升阶，跨轮比较时保持评测难度和种子不变。
+
+**已知数值风险**　在 L4（SM89）联合训练复测中，默认模型的三轮联合训练完成；另载入第 79 轮基准权重后，同版本行为对数概率核对仍有 1/2,340 个动作超过 0.005（最大 0.008485），触发严格调试校验（详情见[关键问题与教训](lessons-learned.md)）。本次保留 0.005 阈值，尚未验证长训稳定性和策略收益。
 
 相关文档：[系统架构](architecture.md) · [本机与 Colab 训练](colab.md) · [Docker 与服务器部署](docker.md) · [R2 存储与在线面板](r2-dashboard.md) · [性能剖析](profiling.md) · [关键问题与教训](lessons-learned.md) · [RLOO + 战斗 GAE 与特权 Critic 决策](adr/0003-rloo-combat-gae-and-privileged-critic.md) · [V4 架构减法与离线 Bootstrap 决策](adr/0005-v4-simplified-architecture.md)
 
 ---
 
-## 硬件档位对比
+## 首次运行
 
-默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml) 指向 **Colab G4 V4 精悍主力档位**（`scene-l8-d256-v4.yaml` + `rloo-64x4-g4-v4.yaml`），`autospire bootstrap` 默认使用 `scene-l8-d256-v4.yaml` 消费架构无关的 `autospire-bootstrap-v1` 离线软标签语料。V4 主线采用单一现行契约，已彻底移除旧 V2 3 头教师兼容、`SuccessorHead`/`PCGrad` 与在线双模型 `autospire distill`。在线 RL 配置继承 [`configs/training/base.yaml`](../configs/training/base.yaml)（`groupSize: 4`、`rolloutBatchSize: 64`、六角色 `Ironclad / Silent / Defect / Regent / Necrobinder / Fool`、WSD `constant` 学习率 + 32 步预热、每 128 轮 256 种子贪心评估）。
+1. 在仓库根目录运行 `uv sync --locked`，再运行 `python3 vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"` 更新原生扩展。V5 需要配套的场景词表、动作分组和特权帧。
+2. 使用新实验名。V4 权重、优化器与旧版离线语料不能直接使用。两类专家都位于前四层的旧模型也不能直接加载到新布局。没有现行教师时可以从随机初始化开始，但要先检查胜利样本是否足够。
+3. 默认配置为 [12 层 Actor](../configs/models/scene-l12-d384-v5.yaml) 和 [每轮 96 组的训练计划](../configs/training/rloo-96x4-g4-v5.yaml)。按当前词表计算，完整模型约 52.69M 参数，单次路由约激活 37.35M。旧版显存与吞吐数据无法预测本版开销。建议在目标 GPU 上先用短基准检查峰值显存、吞吐和静态桶命中率。
 
-| 工作流 / 档位 | 模型配置 | 架构（层 / 宽 / 头 / MoE / 动作头 / Critic） | MoE 宽（共享 / 角色 / 场景） | 训练配置 / 默认参数 | 规模 | 并发 / 工作量上限 | 基础学习率 / Critic 倍率 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Colab G4 V4 精悍主力**（默认在线 RL） | [`scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml) | `[A-H]`（8 层）· `256` · `4` 头 · 统一 3D `StaticMoEBranch` + 共享条件化 `ActionHead`（4 路轻量输出头）+ 3 层单 MLP 双域 4 头 Critic | `256` / `384` / `256` | [`rloo-64x4-g4-v4.yaml`](../configs/training/rloo-64x4-g4-v4.yaml) | `8192` 轮 · 每轮 `256` 局（`64×4`）· `ppoEpochs: 1` | `256` / `131072` | `0.0009`（双环自适应 LR） / `1.0` |
-| **V4 离线软标签预热**（Bootstrap） | [`scene-l8-d256-v4.yaml`](../configs/models/scene-l8-d256-v4.yaml) | 同上（消费 `autospire-bootstrap-v1` 离线语料，经 Rust 确定性重放热启策略与 4 头 Critic） | `256` / `384` / `256` | `autospire bootstrap` CLI 参数 | 默认 `2` epochs · `batch=4096` / `microbatch=512` | Rust 满核重放 | `0.001`（cosine 退火） / `1.0` |
+**已有教师语料**　V2 R8192 的 12,000 局、7,271,181 步已转换为 `autospire-bootstrap-v2`，可用 `uv run autospire bootstrap v5-bs --dataset v2-r8192-a0a9-12000-actor --epochs 2 --storage s3://autospire` 蒸馏 Actor。新目录保留所有合法动作的联合对数概率，移除旧价值头标签。S3 中 [ADR-0005](adr/0005-v4-simplified-architecture.md) 提及的旧目录已清理。转换时校验全部 50 个分片，按角色与进阶抽样重放 60 局共 36,100 步。原档不含逐项候选身份，无法单靠重放核对所有未选动作的顺序。语料只覆盖 A0–A9。
 
-> **说明**：V4 模型 `scene-l8-d256-v4.yaml`（不含词表总参约 **35.1M** / 激活参约 **12.4M**；含完整词表约 **36.4M** / **13.7M**）采用统一 `StaticMoEBranch`（`Shared` 独立整批 GEMM + 角色/场景共享 3D 静态路由，Learner 走 `F.grouped_mm`、Actor CUDA Graph 走 Triton grouped kernel）、共享条件化 `ActionHead` + 4 路轻量线性输出头、单 MLP + 2 路域输出头 Critic、`liger-kernel` 融合 SwiGLU/RMSNorm 与 CUDA BF16 + Pinned Slab + Fail-Fast 单栈；采样期通过独立 CUDA 流异步攒批 Critic 估值直接产出每步 `q1..q4`，彻底取消 `VisibleRound` 与 Phase A。
-
----
+**冷启动风险**　默认 A8 起步面向已蒸馏的 Actor。若从随机初始化开始，可在训练 YAML 中将 `curriculum.initialAscension` 降至 0。采用纯胜负奖励时，随机策略可能长时间没有胜利。默认 8 轮校准共计划 3,072 局。若各角色全部零胜，Critic 只见过负标签，局外 RLOO 也缺少同组胜负差异。此时应先检查分角色有效终局数、胜场和估值分布，再决定是否继续长跑。校准损失下降本身不能说明策略已经学会通关。`bench online` 跳过校准，不能用来验证冷启动效果。
 
 ## CLI 速查表
 
@@ -25,14 +26,14 @@
 
 | 任务 | 常用命令 | 说明 |
 | --- | --- | --- |
-| **新训（V4 默认）** | `uv run autospire train R1 --gpu local --model configs/models/scene-l8-d256-v4.yaml --training configs/training/rloo-64x4-g4-v4.yaml` | 启动新在线 RL 实验；拒绝覆盖已有检查点。支持 `--init-curriculum-ascension {0..10}` 指定初始课程前沿、`--critic-warmup-rounds` 覆盖 Critic 校准预热轮数，加 `--debug-validation` 开启逐决策 logP 核对与全量参数有限性校验。 |
-| **导出离线 Bootstrap 语料** | `uv run autospire export-bootstrap v4-corpus --teacher <ckpt-or-exp> --storage s3://autospire` | 从冻结检查点导出架构无关的 `autospire-bootstrap-v1` 分片（支持 `--character`、`--min-ascension` / `--max-ascension`、`--episodes-per-pair`、`--shard-size`、`--greedy`），默认自动对第 0 分片做 Rust 确定性重放核对并上传至 `s3://.../bootstrap/<name>`。 |
-| **离线软标签预热（Bootstrap）** | `uv run autospire bootstrap v4-bs --dataset v2-r8192-a0a9-12000 --epochs 2 --init-curriculum-ascension 4 --storage s3://autospire` | 默认使用 `scene-l8-d256-v4.yaml`；可重复传入 `--dataset` 合并多个 S3 或本地语料，支持 `--lr`（默认 `0.001`）、`--combat-policy-share`（默认 `0.65`）、`--microbatch-decisions`（默认 `512`）、`--batch-decisions`（默认 `4096`）、`--report-every-shards`（默认 `5`，每 5 分片上报一次窗口指标，`0` 表示仅每 epoch 末上报）、`--init-curriculum-ascension`、`--debug-validation`、`--note` 与 `--dashboard-storage`，产出带 `experimentKind: "bootstrap"` 的 `autospire-checkpoint-v6`。 |
-| **从预热检查点接力 RL** | `uv run autospire train v4-rl --model configs/models/scene-l8-d256-v4.yaml --training configs/training/rloo-64x4-g4-v4.yaml --init-from v4-bs --storage s3://autospire` | 仅只读载入 `--init-from` 的模型权重与继承课程进阶，以全新 RL 优化器从第 0 轮起跑（不可与 `resume` 或已有检查点目录混用）；未显式配置 `criticWarmupRounds` 时 CLI 默认自动启用 `8` 轮 Critic 校准预热（`--critic-warmup-rounds` 可覆盖）。 |
+| **新训** | `uv run autospire train R1 --gpu local` | 默认前 8 轮只校准 Critic，随后联合训练。可用 `--critic-warmup-rounds` 覆盖。 |
+| **导出离线语料** | `uv run autospire export-bootstrap v5-corpus --teacher R1 --storage s3://autospire` | 需要可加载的教师。使用 `autospire-bootstrap-v2`，记录来源、轮次、终局和完整合法动作的联合对数概率。 |
+| **蒸馏 Actor** | `uv run autospire bootstrap v5-bs --dataset v5-corpus --epochs 2 --storage s3://autospire` | 可重复指定 `--dataset`。只更新公开策略，不蒸馏 Critic。 |
+| **接力 RL** | `uv run autospire train v5-rl --init-from v5-bs --storage s3://autospire` | 只读加载模型权重，从第 0 轮启用新优化器，按在线配置校准 Critic。 |
 | **续训 / 延长轮数** | `uv run autospire resume R1 --gpu local --rounds 8192` | 复用已保存的 `model.json` / `training.json` 与最新完整检查点；`--rounds` 可拉长目标总轮数，`--training` 可替换训练配置并记录调整日志。 |
 | **Colab 远端训练 / 预热** | `uv run --no-default-groups autospire train R1 --gpu G4,A100,L4 --max-retries 6 --request-timeout 60` | 按优先级抢占 Colab GPU；`train` / `resume` / `bootstrap` / `export-bootstrap` / `eval` 均支持 `--gpu` / `-s` 远端分发。详见 [本机与 Colab 训练](colab.md)。 |
-| **独立评估** | `uv run autospire eval R1 --count 32 --greedy --ascension 0` | 读取最新完整检查点，仅运行公开策略评估全部训练角色（可重复 `--character Ironclad` 指定子集），结果写入独立输出目录，不修改检查点与课程状态。 |
-| **在线基准测试** | `uv run autospire bench online bench-01 --rounds 8 --warmup 3 --gpu-telemetry` | 测量端到端在线吞吐与显存；支持 `--checkpoint`、`--timeline`、`--nvtx`、`--cpu-profile`、`--memory-snapshot`。详见 [性能剖析](profiling.md)。 |
+| **独立评估** | `uv run autospire eval R1 --count 32` | 默认按固定对照难度贪心评估，独立于当前课程进度。可用 `--ascension 10` 统一进阶，`--no-greedy` 改用采样，或重复 `--character` 限定角色。结果独立保存。 |
+| **在线基准测试** | `uv run autospire bench online bench-01 --rounds 8 --warmup 3 --gpu-telemetry` | 跳过 Critic 单独校准，测量联合训练的端到端吞吐与显存；支持 `--checkpoint`、`--timeline`、`--nvtx`、`--cpu-profile`、`--memory-snapshot`。详见 [性能剖析](profiling.md)。 |
 | **实机推理与观战** | `uv run autospire play R1 --host 127.0.0.1 --port 8765` | 启动本地 HTTP 推理与人类观战面板（暂停/单步/调速/Top-K 候选展示），配合 `tools/sts2-bridge/Sts2Bridge.LiveMod` 使用。 |
 | **本地训练面板** | `uv run --no-default-groups autospire dashboard --open --host 127.0.0.1 --port 7860` | 按偏移量增量直读 `events.jsonl` 并渲染 ECharts 图表（支持 RL 与 Bootstrap 实验）；可用 `--dir` 指向单个或多个实验目录。 |
 | **存储管理** | `uv run --no-default-groups autospire storage ls`<br>`uv run --no-default-groups autospire storage watch R1 --storage s3://autospire`<br>`uv run --no-default-groups autospire storage rm R1` | 列出、实时监控或清理本地 / S3 / R2 实验产物。详见 [R2 存储与在线面板](r2-dashboard.md)。 |
@@ -57,48 +58,54 @@
 
 ## 模型与训练 YAML 配置参考
 
-支持配置的命令可通过 `--config PATH` 替换默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml)，或通过 `--model PATH`、`--training PATH` 独立覆盖。
+默认入口为 [configs/autospire.yaml](../configs/autospire.yaml)。用 `--config` 指定入口文件，或用 `--model` 和 `--training` 分别指定模型和训练配置。
 
-### 模型配置（`configs/models/scene-l8-d256-v4.yaml`）
+### 模型
 
-| 字段 | 默认值（V4 主力） | 含义 |
+| 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `width` / `heads` | `256` / `4` | 公共场景 Transformer 特征宽度与注意力头数（每头 64 维匹配 Triton `PackedSceneAttention` `BLOCK_D=64`）。 |
-| `sceneLayers` | `"[A-H]"` | 8 层独立策略主干（V4 已移除后继块语法与 `SuccessorHead`）。 |
-| `precision` | `bfloat16` | 统一两层混合精度：FP32 主权重/状态/Loss/Head/RMSNorm + BF16 激活与矩阵计算（CUDA 训练强制 BF16 + Pinned Slab + Fail-Fast 单栈）。 |
-| `characterExperts` | `layers: "[A-H]"`、`sharedWidth: 256`、`expertWidth: 384`、6 角色 | 全 8 层 Actor + 3 层 Critic 启用统一 `StaticMoEBranch`：独立 `Shared(256)` 整批 GEMM 叠加 3D 角色专家 `[6, ...]`。 |
-| `sceneExperts` | `layers: "[A-H]"`、`expertWidth: 256`、`scenes: [combat, card_select, map, meta]` | 全 8 层 Actor + 3 层 Critic 叠加 3D 场景专家 `[4, ...]`（活跃前馈宽 `256+384+256=896`），由引擎 `scene_kind` 确定性路由。 |
-| `noncombatMapDepth` | `5` | 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数；`0` 表示隐藏。 |
-| `logitSoftcap` | `24.0` | 在共享条件化 `ActionHead` 4 路轻量输出头的 `log_softmax` 前施加 $C\tanh(z/C)$，采样与训练对称生效，防止策略过度尖锐。 |
-| `critic` | `layers: 3`、`readoutLayers: 1` | 特权 Critic 深度与共享读出 MLP 层数；V4 固定接 2 路轻量域输出头（`combat` / `between`），每路输出 `6 角色 × 4 条件 Boss 头`。 |
+| `width` / `heads` / `sceneLayers` | 384 / 6 / `[A-L]` | 12 层公开场景主干，每头宽 64。 |
+| `characterExperts` / `sceneExperts` | `[A-D]` / `[I-L]` | 前 4 层共享 640、角色专家 512，中间 4 层全共享 1152，后 4 层共享 896、场景专家 256。 |
+| `noncombatMapDepth` | 5 | 局外保留的前方可达地图跳数。 |
+| `logitSoftcap` | 24 | 类别和类内分数分别限幅并归一化，采样、贪心、蒸馏、PPO 都使用联合概率。 |
+| `critic` | 4 层 / 1 层读出 | 特权分支输出一个最终胜率。对公开主干和共享实体嵌入停止梯度。 |
+| `precision` | bfloat16 | CUDA 训练使用 BF16、锁页内存与融合算子。主权重、损失归约保留 FP32。 |
 
-### 训练配置（`configs/training/base.yaml` 与 `rloo-64x4-g4-v4.yaml`）
+### 在线训练
 
-| 字段 | 默认值（`base.yaml` / `rloo-64x4-g4-v4.yaml`） | 含义 |
+| 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `rounds` / `groupsPerRound` / `groupSize` | `8192` / `64` / `4` | 总训练轮数、每轮同种子组数、每组局数。每组至少 2 局合格才参与局外 RLOO 更新。 |
-| `ppoEpochs` / `targetKl` | `1` / `0.02` | 每轮在同批数据上的重算 epoch 数与（多 epoch 时的）KL 早停阈值。 |
-| `rolloutConcurrency` / `rolloutBatchSize` / `rolloutBatchWorkLimit` | `256` / `64` / `131072` | Rust 原生采集并发局数、Actor 凑批目标宽度与单批工作量上限。 |
-| `trainingMemoryBudgetMiB` | 省略（CUDA 取 `max(总显存 85% - 1 GiB, 总显存 - 8 GiB)`，CPU 取 `12288`） | 联合前反向的设备活跃显存规划上限，可由环境变量 `AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 覆盖。 |
-| `learningRate` / `learningRateSchedule` / `warmupUpdates` / `weightDecay` | `0.0009` / `constant` / `32` / `0.01` | Moonlight Muon（仅作用于 Actor 场景主干 Transformer 隐藏层 `scene.blocks.*`，原生支持 3D `StaticMoEBranch`）+ 伴随 AdamW（覆盖输入编码器、动作头及全部 Critic 参数，其中 Critic 3D 专家按活跃切片稀疏更新）的基础学习率、调度策略、预热步数与解耦权重衰减。 |
-| `adaptiveLr` | `true`（亦支持对象细调） | 双环自适应学习率：内环跟踪 `approx_kl` EMA（默认目标 `0.004`）微调 `lr_scale`，外环按留出评估平台（`patience=3`）逐级降温 `lr_cap` 与 `desiredKl`，课程晋升自动重置。 |
-| `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `1.0` / `1.2` / `1.5` / `0.5` | Critic 学习率倍率（Critic 全量走 AdamW）、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数（RL 4 头 Critic 损失已按活跃头数归一化）。 |
-| `criticWarmupRounds` | `0`（`--init-from` 时 CLI 默认 `8`） | 在线 RL 开局的 Critic 校准预热轮数：预热轮内冻结 Actor 参数更新并临时阻断 Critic 梯度回传主干（`criticTrunkGradScale = 0`），同时跳过 `adaptiveLr` 与 `adaptiveEntropy` 统计更新，仅让 Critic 适应策略在线分布并预热 AdamW 矩，随后无缝解冻联合训练。 |
-| `combatPolicyShare` / `adaptiveEntropy` | `0.65` / `{combatTarget: [0.40, 0.22], betweenCombatTarget: [0.35, 0.20]}` | 战斗与局外策略损失占比，以及分阶段 SAC 风格目标熵对偶控制；目标支持单值或 `[start, min]` 区间（联动 `adaptiveLr` 降温进度平滑收紧）。 |
-| `criticLambda` / `combatLambda` / `combatTerminalMix` | `null` / `null` / `0.15` | 宏观步 TD($\lambda$) 与战斗内 GAE $\lambda$；省略时默认固定 `0.985`，显式设 `null` 时按 `(角色, 进阶)` 严格使用上一轮已提交的单幕非战斗步数与单场战斗步数 EMA 因果自适应计算（范围 `[0.92, 0.995]`）；`combatTerminalMix` 控制战斗内混入无自举终局残差的比例 $\alpha \in [0, 1]$。 |
-| `pureVictory` | `false` | 设为 `true` 切入纯通关终局回报模式（`floor_scale = 0`，仅按最终胜利打分），关闭时使用平稳里程碑权重（A0–A9 `(0.03, 0.07, 0.90)` / A10 `(0.03, 0.07, 0.18, 0.72)`，`floor_scale = 0.02`）。 |
-| `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10`, `promotionWinRate: 0.6`, `roleExplorationFraction: 0.25` / 每 `128` 轮 `256` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶（连续 2 次 256 种子合并胜率 ≥ 60% 且单次 ≥ 55%）与角色自适应抽样配置；评估中触发 `decisionBudget` 步数耗尽计作败局（真正引擎异常或超时仍严格拦截）。 |
+| `rounds` / `groupsPerRound` / `groupSize` | 2048 / 96 / 4 | 每轮 384 局。同组共享开局并独立采样动作，至少两局合格才能计算留一基线。 |
+| `rolloutCharacters` / `rolloutAscensions` | 每角色 16 组 | 角色等额轮转。独立评估和关闭课程时按固定难度运行，Defect 和 Regent 为 A10，其余四角色为 A9。 |
+| `rolloutConcurrency` / `rolloutBatchSize` / `rolloutBatchWorkLimit` | 256 / 64 / 131072 | 并发局数、采样目标批宽、单批工作量上限。 |
+| `engine.decisionBudget` | 1500 | 超预算或引擎失败的局没有胜负标签。 |
+| `criticWarmupRounds` / `learningRate` / `warmupUpdates` | 8 / 0.00009 / 32 | 前 8 轮冻结 Actor。两个分支从各自首次更新开始预热，之后学习率固定。 |
+| `ppoEpochs` / `updateMinibatches` / `ppoClipEps` / `targetKl` | 1 / 4 / 0.2 / 0.02 | 每轮一次遍历，分四个小批更新。滞后策略的首批也检查 KL，超限时停止且不提交该批。 |
+| `combatPolicyShare` / `combatLambda` / `betweenCausalBeta` | 0.65 / 0.985 / 0.25 | 战斗内单场 GAE，局外 RLOO 修正。优势统一按整轮 RMS 缩放。 |
+| `combatEntropyWeight` / `betweenCombatEntropyWeight` | 0.0025 / 0.006 | 战斗与局外各自的固定原始熵系数。 |
+| `evaluation` | 每 64 轮，每角色 256 个种子 | 按角色当前进阶进行贪心留出评估，并判断是否晋级。 |
 
----
+### 课程与升阶
+
+默认从 A8 开始，最高 A10。每个角色独立计算下列比例，单轮会有取整及抽样波动。将 `curriculum` 设为 `null` 可关闭课程，训练使用 `rolloutAscensions`。
+
+| `curriculum` 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `initialAscension` / `maxAscension` | 8 / 10 | 默认 YAML 适配教师预热。自行配置空对象时起点为 A0。 |
+| `frontierMinFraction` / `retentionFraction` | 0.70 / 0.10 | 当前进阶预留 70%，历史进阶从 A0 起均匀轮转 10%。余下 20% 按各级近期胜率 p 的 4p(1−p) 加权，包含当前进阶。 |
+| `frontierPreviewFraction` | 0.10 | 当前进阶最近 8 个合格组累计至少 16 局、平滑胜率 ≥ 35% 时，从当前名额中抽约一成训练下一进阶。达到上限后不再预览。 |
+| `promotionWinRate` / `minCriticEv` / `consecutivePasses` | 0.55 / 0.15 / 2 | 连续两期完整评估胜率 ≥ 55%，且两期各自的当前进阶 Critic EV ≥ 0.15、BSS > 0，才升一级。 |
+
+看 `rloo_curriculum.characters` 里的 `reasons`、`critic_runs`、`critic_ev`、`critic_bss` 和 `consecutive_passes` 判断停留原因。EV 和 BSS 使用本周期冻结的训练采样预测，每局等权。BSS 的基准是该角色在该进阶本周期的常数胜率。缺少胜局或败局时两项均为空，本期不达标。下一进阶的 `preview_*` 只作诊断。公式与决策依据见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)。
 
 ## 检查点、存储与跨机恢复
 
-### 检查点格式与校验（`autospire-checkpoint-v6`）
+### 检查点格式与校验（`autospire-checkpoint-v7`）
 
-- **发布时机**：第 0 轮初始化、周期性检查点（`--checkpoint-every-rounds` 或配置 `checkpointEveryRounds`，默认每 `64` 轮）、S3 里程碑归档（`--checkpoint-archive-every-rounds` 或配置 `checkpointArchiveEveryRounds`，默认每 `1024` 轮，设为 `0` 关闭）、评估触发课程晋升、离线 Bootstrap 完成，以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`（待上传归档在确认前持续受保护）；S3/R2 远端除滚动保留最近 2 份完整检查点外，持久化并永久保留已标记永久归档资格的里程碑检查点（不会因后续修改归档间隔而被撤销）。
-- **格式契约**：检查点格式升级为 **`autospire-checkpoint-v6`**，仅服务 V4 单一契约（统一 3D `StaticMoEBranch`、共享条件化 `ActionHead`、单 MLP 双域 4 头 Critic，不兼容历史 V2/V3 检查点；跨代成果统一经 `autospire-bootstrap-v1` 语料传递）。`checkpoint.json` 以明文记录不可变 `trainingConfiguration`、模型结构、优化器类型、词表身份（含嵌入 `symbols` / `moves`）、显式 `archived` 标志、`evaluated_openings`、`experimentKind`（离线预热检查点标为 `"bootstrap"`，禁止 `autospire resume` 续训，仅供 `autospire train --init-from` 接力 RL）以及 `adaptiveEntropyState`、`adaptiveScheduleState`（含因果步数 EMA）和 `adaptiveLrState`。续训与发布阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、3D 专家与共享参数的 AdamW 矩、稀疏活跃专家步数、Muon 动量以及所有张量的形状、dtype 与数值有限性。`autospire export-bootstrap --teacher`、`autospire train --init-from` 与 `autospire play` 仅只读读取 `checkpoint.json` 与 `model.pt`，不依赖 `optimizer.pt`。
+- 保存模型、优化器、Actor 和 Critic 各自的实际更新步数与评估回执。恢复时保持各分支的预热进度。启用课程时同时保存各角色进阶、近期胜负、周期内的预测误差统计与连续达标次数。升阶后立即保存，恢复时不会用同一面板重复晋级。
+- **发布时机**：第 0 轮初始化、周期性检查点（`--checkpoint-every-rounds` 或配置 `checkpointEveryRounds`，默认每 `64` 轮）、S3 里程碑归档（`--checkpoint-archive-every-rounds` 或配置 `checkpointArchiveEveryRounds`，默认每 `1024` 轮，设为 `0` 关闭）、离线 Bootstrap 完成，以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`（待上传归档在确认前持续受保护）；S3/R2 远端除滚动保留最近 2 份完整检查点外，持久化并永久保留已标记永久归档资格的里程碑检查点（不会因后续修改归档间隔而被撤销）。
 - 周期保存通过连续 pinned buffer 合并大块 D2H 将主权重与优化器状态复制到独立 CPU 快照，再交给后台写盘；归档轮一经入队即受保护，仅在远端上传确认成功后才解除，损坏或资格未知的目录一律保留现场不清理。自动选轮按用途区分：**续训与评估**要求 `model.pt`、`optimizer.pt` 与 `checkpoint.json` 三件齐全；**只读加载**（`--teacher` / `--init-from` / 观战）本地与 S3 统一仅要求 `model.pt` 与 `checkpoint.json` 两件齐全。恢复时优先采用选中清单内绑定的 `trainingConfiguration`。
-- **评估断点续跑**：若评估中途失败或被中断，已完成的角色摘要会随 `evaluation_receipts` 写入清单；恢复后自动校验策略、轮次、角色、进阶、随机数实现与留出种子，仅补齐缺失角色后再推进课程状态。
+- **评估断点续跑**：若评估中途失败或被中断，已完成的角色摘要会随 `evaluation_receipts` 写入清单；恢复后自动校验策略、轮次、角色、进阶、随机数实现与留出种子，仅补齐缺失角色并重算面板摘要。
 
 ### 三类存储参数的区别
 
@@ -116,9 +123,10 @@
 
 每次训练采集将组证据原子写入 `rollouts/attempt-*/groups.json`，其中 `groups` 数组按计划顺序排列。`rloo_group.path` 指向这份文件，事件中的 `group` 从 1 开始编号。若中断时已收到部分对局结果，清单只保留已完成组，未完成组为 `null`。在线基准仅接受无失败、无重试且组、槽位与步数一致的完整清单。
 
-- **`rloo_group`**：记录同种子组的合格局数、胜场、平均楼层、原生进度（`mean_native_progress`，各幕按权重 `1.0 / 1.5 / 2.0` 对 `楼层数 + 10 × Boss 胜场` 求和后除以 `115`，A10 为 `137`）与训练回报（`mean_return`，平稳里程碑或 `pureVictory` 回报）。整轮批处理、CUDA Graph 命中与采样期异步 Critic 攒批统计查看 `metrics.json` 中的 `onlineRecipeBatching`。
-- **`credit_diagnostics` 与 4 头 Critic**：分别统计战斗与局外在归一化前的 `advantage_rms` 与 Critic 价值预测质量；`by_progress` 按决策前进度分桶统计，解释方差以整局回报 $Y_i$ 为基准，并汇报逐桶经验最优控制变量权重 `optimal_beta`。4 头 Critic 额外汇报三幕第二首领指标 `critic_q4_loss` / `critic_q4_ev` / `critic_q4_mc_ev`（仅在 A10 激活）以及步数自适应产生的 `effective_critic_lambda` / `effective_combat_lambda`。
-- **自适应优化与离线 Bootstrap 指标**：启用双环自适应学习率与动态熵地板时，每轮摘要记录 `lr_scale`、`lr_cap`、`desired_kl` 与实时目标熵 `combat_entropy_target` / `between_combat_entropy_target`；`autospire bootstrap` 实时发出 `bootstrap_started` / `bootstrap_epoch_committed` / `bootstrap_completed` 面板事件，记录 `bootstrap_policy_kl`、`bootstrap_combat_policy_kl`、`bootstrap_between_combat_policy_kl`、`bootstrap_critic_bce`、`learning_rate`、`replay_seconds` 与 `update_seconds`，并在终端与 Dashboard 自动展示对应曲线。
+- **评估胜率**见 `rloo_evaluation_summary.mean_win_rate`。带有 `panel=curriculum` 的曲线会随升阶改变难度，跨轮主指标使用独立固定面板。先按角色计算贪心整局胜率，再等权平均。任一角色缺少真实终局时主指标留空，查分角色结果与失败数。不同难度、采样方式或角色子集的面板应分开比较。
+- **奖励与进度**分开记录。`rloo_group` 中胜利得 1，失败得 0。楼层、Boss 和 `mean_native_progress` 只用于诊断。
+- **价值拟合**看 `critic_value_loss`（终局 BCE）、`critic_brier_score`、`critic_explained_variance` 及各自的 `critic_combat_*` 和 `critic_between_combat_*` 分项。长局贡献更多决策，应结合留出集胜率判断。用 `credit_diagnostics` 查看优势分布。
+- **更新稳定性**看 `approx_kl`、`clip_fraction`、`kl_early_stop` 和 `optimizer_steps_performed`。校准期间 `actor_steps_performed` 应为零。若联合训练频繁首批早停，先检查采样版本和行为概率一致性。
 - **梯度裁剪指标**：分别通过 `actor_gradient_norm` / `actor_gradient_clip_scale` 与 `critic_gradient_norm` / `critic_gradient_clip_scale` 报告主干/策略与 Critic 头的裁剪前范数及缩放系数。
 - **`max_behavior_log_probability_error`**：开启 `train --debug-validation` 后，按训练批次重算每步动作的 logP 并与在线采样记录逐一核对（默认内置容差 `0.005`），同时启用每步全量参数与优化器状态有限性检查，用于快速定位采样路径与训练路径的数值漂移。
 - **GPU 遥测（`summary.gpu` 与 `gpu-summary.json`）**：在 CUDA 环境下（Colab 或设置 `AUTOSPIRE_REVISION` 时默认开启），按设备 UUID 采样利用率、功耗与显存；`AUTOSPIRE_GPU_TELEMETRY=0` 可关闭，`=1` 强制要求监控可用。

@@ -31,7 +31,7 @@ uv run --no-default-groups autospire train R1 --gpu L4
 uv run --no-default-groups autospire train R2 --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60
 
 # 指定项目配置和单项覆盖
-uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l8-d256-v4.yaml
+uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l12-d384-v5.yaml
 ```
 
 - 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
@@ -55,7 +55,7 @@ uv run --no-default-groups autospire eval R1 --gpu L4 --count 32 --character Iro
 | Colab 默认 Drive | `MyDrive/AutoSpire/<实验名>/checkpoints/` | `MyDrive/AutoSpire/<实验名>/runs/<运行编号>/` |
 | S3 或 R2 | `<存储根>/experiments/<实验名>/checkpoints/` | `<存储根>/experiments/<实验名>/runs/` 和 `eval/` |
 
-本地默认原地加载最新检查点。Colab 使用 VM 本地磁盘训练，发布检查点时单向同步到所选存储，最后写入 `checkpoint.json`，保留最近两份完整副本。续训复制最新完整副本到新工作目录，自动加载保存的模型和训练配置。评估完成后整份结果复制到独立目录，不推进课程。训练事件结束时归档，强制回收 VM 可能丢失最后一段日志和最近一次检查点之后的进度。
+本地默认原地加载最新检查点。Colab 使用 VM 本地磁盘训练，发布检查点时单向同步到所选存储，最后写入 `checkpoint.json`，保留最近两份完整副本。续训复制最新完整副本到新工作目录，自动加载保存的模型和训练配置。评估完成后整份结果复制到独立目录，不改动训练状态。训练事件结束时归档，强制回收 VM 可能丢失最后一段日志和最近一次检查点之后的进度。
 
 本机和 Drive 的同名实验默认独立。跨机续训时确保只有一个写入会话，且上一台机器已经完成同步。在子命令上传入 `--storage` 可覆盖环境或 `.env` 中的 `AUTOSPIRE_STORAGE`。目录路径由实际执行命令的机器解析。新 VM 使用目录时会挂载 Drive，复用会话须先确认已挂载。训练、续训、评估和清理都使用同一个根目录，删除前可用 `storage ls` 核对。
 
@@ -79,7 +79,7 @@ uv run --no-default-groups autospire resume R1 --gpu L4 --storage s3://autospire
 uv run --no-default-groups autospire dashboard --open
 
 # 标准基准参数直接传给 autospire bench，摘要归档到 Drive 或 R2 的 bench/<输出名>/
-uv run --no-default-groups autospire bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry --gpu L4
+uv run --no-default-groups autospire bench online trial-01 --rounds 10 --gpu-telemetry --gpu L4
 ```
 
 在线基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
@@ -88,7 +88,7 @@ uv run --no-default-groups autospire bench online trial-01 --rounds 10 --fixed-o
 
 ```sh
 # 轮询申请并在基准结束后保留会话
-uv run --no-default-groups autospire bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry --gpu G4,A100 --keep-session
+uv run --no-default-groups autospire bench online trial-02 --rounds 10 --gpu-telemetry --gpu G4,A100 --keep-session
 
 # 使用终端打印的会话名继续复用，用完后手动释放
 uv run --no-default-groups autospire train R1 --session <会话名>

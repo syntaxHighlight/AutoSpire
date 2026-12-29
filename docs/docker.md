@@ -32,7 +32,7 @@ python -c "import torch; x = torch.ones((32, 32), dtype=torch.bfloat16, device='
 ```sh
 # 测整局训练稳态吞吐
 autospire bench online autodl-route-b-01 --storage /root/autodl-tmp/AutoSpire \
-  --rounds 10 --fixed-openings --gpu-telemetry
+  --rounds 10 --gpu-telemetry
 
 # 正式训练 / 续训 / 评估（加 --dashboard-storage s3://autospire 可在存本地检查点的同时实时推送 R2 在线面板）
 tmux new -s train

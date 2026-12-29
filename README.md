@@ -5,9 +5,9 @@
 ```mermaid
 flowchart LR
     Sim["Rust 原生模拟器<br/>(vendor/spire-sim · 6 角色)"] -->|"零 JSON 稀疏张量"| Actor["BF16 CUDA Graph Actor<br/>(无状态纯马尔可夫策略 + 异步攒批 Critic 估值)"]
-    Actor -->|"整轮轨迹 + logP + 4 头 q1..q4"| Learner["同步 RLOO + 战斗 GAE<br/>(统一 StaticMoEBranch · 4 头特权 Critic · Muon)"]
-    Learner -->|"autospire-checkpoint-v6"| Store["本地 / R2 / S3 存储<br/>(Dashboard & 跨机续训)"]
-    Bootstrap["离线软标签预热<br/>(autospire-bootstrap-v1)"] -->|"--init-from 热启"| Store
+    Actor -->|"整轮轨迹 + logP + 采样时胜率"| Learner["局外 RLOO + 战斗 GAE<br/>(分层动作头 · 单胜率 Critic · Muon)"]
+    Learner -->|"autospire-checkpoint-v7"| Store["本地 / R2 / S3 存储<br/>(Dashboard & 跨机续训)"]
+    Bootstrap["离线软标签预热<br/>(autospire-bootstrap-v2)"] -->|"--init-from 热启"| Store
     Store -->|"最新权重"| Play["autospire play<br/>(实机推理与观战服务)"]
     Play <-->|"HTTP / JSONL"| Mod["tools/sts2-bridge<br/>(LiveMod & 无头对拍)"]
 ```
@@ -16,16 +16,16 @@ flowchart LR
 
 | 文档 | 内容 |
 | --- | --- |
-| [系统架构](docs/architecture.md) | V4 统一 `StaticMoEBranch`、共享条件化 `ActionHead`、采样期异步 Critic 估值、Rust 零 JSON 边界与 CUDA BF16 Fail-Fast 单栈 |
-| [训练与运维指南](docs/training-guide.md) | V4 默认档位、`export-bootstrap` / `bootstrap` 离线预热与 `--init-from` 接力、完整 CLI 速查、YAML 配置与诊断指标解读 |
+| [系统架构](docs/architecture.md) | V5 前四层角色专家、后四层场景专家、分层动作头、采样期异步 Critic 估值、Rust 零 JSON 边界与 CUDA BF16 Fail-Fast 单栈 |
+| [训练与运维指南](docs/training-guide.md) | 分角色课程、升阶条件、`export-bootstrap` / `bootstrap` 离线预热与 `--init-from` 接力、完整 CLI 速查、YAML 配置与诊断指标解读 |
 | [长期训练实验记录](docs/experiments.md) | 主线长跑实验的版本边界（`v0.114.0 -> v0.115.0`）、阶段评估与续训记录 |
 | [关键问题与工程教训](docs/lessons-learned.md) | 演进过程中沉淀的游戏边界、模型架构、CUDA 性能与运维教训 |
 | [本机与 Colab 训练](docs/colab.md) | Colab GPU 抢占、跨机恢复与远端训练工作流 |
 | [Docker 与服务器部署](docs/docker.md) | 独立 GPU 服务器容器化部署与环境配置 |
 | [R2 存储与在线面板](docs/r2-dashboard.md) | S3/R2 检查点同步、实时监控与在线 Dashboard 部署 |
 | [性能剖析](docs/profiling.md) | `bench online` 吞吐基准、NVTX、CUDA 显存快照与 CPU 采样 |
-| [架构决策记录（ADR）](docs/adr/) | 关键算法与系统边界的长期设计决策（含 [ADR-0005 V4 简化架构](docs/adr/0005-v4-simplified-architecture.md)） |
-| [领域术语表](GLOSSARY.md) | 场景观察、嵌入配方、`StaticMoEBranch`、`autospire-bootstrap-v1` 与采样期异步 Critic 估值术语 |
+| [架构决策记录（ADR）](docs/adr/) | 关键算法与系统边界的长期设计决策（含 [ADR-0006 V5 训练设计](docs/adr/0006-v5-rloo-and-value-design.md)） |
+| [领域术语表](GLOSSARY.md) | 场景观察、嵌入配方、`StaticMoEBranch`、`autospire-bootstrap-v2` 与采样期异步 Critic 估值术语 |
 | [原版 DLL 桥接](tools/sts2-bridge/README.md) | 零 NuGet / 零 Protobuf 的 `sts2.dll` 静态目录导出、无头对拍与实机观战 Mod |
 
 ## 快速开始
@@ -36,18 +36,20 @@ flowchart LR
 # 同步锁定依赖（锁定 CPython 3.14t）
 uv sync --locked
 
-# 查看 V4 模型参数量（scene-l8-d256-v4：不含词表总参 ~35.1M / 激活参 ~12.4M）与结构 JSON
+# 更新原生扩展，查看 V5 模型参数量与结构 JSON
+python3 vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"
 uv run --project . --locked autospire model-info
 uv run --project . --locked autospire preview
 
-# 本机训练与续训（默认 V4 主力档位：scene-l8-d256-v4.yaml + rloo-64x4-g4-v4.yaml）
+# V5 使用新检查点和语料。请使用新实验名，V4 权重无法直接续训。
+# 本机训练与续训（默认 V5 档位：scene-l12-d384-v5.yaml + rloo-96x4-g4-v5.yaml）
 uv run autospire train R1 --gpu local
 uv run autospire resume R1 --gpu local --rounds 8192
 
-# 离线软标签预热（autospire-bootstrap-v1）并无缝接力在线 RL
-uv run autospire export-bootstrap v4-corpus --teacher <ckpt-or-exp> --storage s3://autospire
-uv run autospire bootstrap v4-bs --dataset v4-corpus --epochs 2 --init-curriculum-ascension 4 --storage s3://autospire
-uv run autospire train v4-rl --init-from v4-bs --storage s3://autospire
+# 已有 V5 教师时，可先蒸馏 Actor，再在线校准 Critic 和联合训练
+uv run autospire export-bootstrap v5-corpus --teacher R1 --storage s3://autospire
+uv run autospire bootstrap v5-bs --dataset v5-corpus --epochs 2 --storage s3://autospire
+uv run autospire train v5-rl --init-from v5-bs --storage s3://autospire
 
 # 申请 Colab GPU 训练（配置 .env 后自动走 S3/R2）
 uv run --no-default-groups autospire train R1 --gpu G4,A100,L4 --max-retries 6 --request-timeout 60
