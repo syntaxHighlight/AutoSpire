@@ -46,9 +46,12 @@ obj/
 *.swo
 *~
 
-# Agents
+# Agents & local working notes
 .agents/*
 .wrangler/
+/issues/
+/reports/
+/specs/
 
 # Generated dashboard worker asset (synced from src/autospire/training/dashboard_ui.html)
 /deploy/dashboard-worker/public/
