@@ -293,29 +293,32 @@ def reflect_model_graph(
                 acc += int(p.numel())
         return acc
 
-    raw_items: list[tuple[str, str, int, list[tuple[str, JSONValue]]]] = []
+    raw_items: list[tuple[str, str, int, list[tuple[str, JSONValue]], list[tuple[str, str, str, int]]]] = []
     root_params = list(module.named_parameters(recurse=False))
     if root_params:
         r_count = sum(int(p.numel()) for _, p in root_params)
         r_attrs: list[tuple[str, JSONValue]] = [
             ("parameters", [f"{n}: {tuple(p.shape)}" for n, p in root_params]),
         ]
-        raw_items.append(("root_parameters", "Root Parameters", r_count, r_attrs))
+        raw_items.append(("root_parameters", "Root Parameters", r_count, r_attrs, []))
 
     for child_name, child_mod in module.named_children():
         c_count = _param_count(child_mod)
         sub_summaries: list[JSONValue] = []
+        sub_specs: list[tuple[str, str, str, int]] = []
         for sn, sm in child_mod.named_children():
             sc = _param_count(sm)
-            sub_summaries.append(f"{sn}: {_describe_submodule(sm)} ({sc:,})")
+            desc = _describe_submodule(sm)
+            sub_summaries.append(f"{sn}: {desc} ({sc:,})")
+            sub_specs.append((sn, type(sm).__name__, desc, sc))
         attrs: list[tuple[str, JSONValue]] = [("class", type(child_mod).__name__)]
         if sub_summaries:
             attrs.append(("submodules", sub_summaries))
         else:
             attrs.append(("shape", _describe_submodule(child_mod)))
-        raw_items.append((child_name, type(child_mod).__name__, c_count, attrs))
+        raw_items.append((child_name, type(child_mod).__name__, c_count, attrs, sub_specs))
 
-    present = {name for name, _, _, _ in raw_items}
+    present = {name for name, _, _, _, _ in raw_items}
     in_map: dict[str, list[str]] = {name: [] for name in present}
     out_map: dict[str, list[str]] = {name: [] for name in present}
     for src, dst, tensor in _DEFAULT_REFLECT_EDGES:
@@ -340,16 +343,32 @@ def reflect_model_graph(
             outputs.append(_port("win_logit"))
 
     nodes: list[JSONValue] = []
-    for name, kind, count, attrs in raw_items:
+    for name, kind, count, attrs, sub_specs in raw_items:
         share = f"{count / total_params:.2%}" if total_params > 0 else "0.00%"
         full_attrs = dict(attrs)
         full_attrs.update(descriptions.get(name, {}))
         full_attrs["parameter_count"] = f"{count:,}"
         full_attrs["parameter_share"] = share
+        node_in = tuple(in_map.get(name, ()))
+        node_out = tuple(out_map.get(name, ()))
+        subnodes: list[JSONValue] | None = None
+        if len(sub_specs) >= 2:
+            subnodes = []
+            for idx, (sn, s_kind, s_desc, s_count) in enumerate(sub_specs):
+                s_in = node_in if idx == 0 else (f"{name}:{sub_specs[idx - 1][0]}->{sn}",)
+                s_out = node_out if idx == len(sub_specs) - 1 else (f"{name}:{sn}->{sub_specs[idx + 1][0]}",)
+                s_share = f"{s_count / total_params:.2%}" if total_params > 0 else "0.00%"
+                subnodes.append(_node(
+                    sn, s_kind, s_in, s_out,
+                    shape=s_desc,
+                    parameter_count=f"{s_count:,}",
+                    parameter_share=s_share,
+                ))
         nodes.append(_node(
             name, kind,
-            tuple(in_map.get(name, ())),
-            tuple(out_map.get(name, ())),
+            node_in,
+            node_out,
+            subnodes,
             **full_attrs,
         ))
 

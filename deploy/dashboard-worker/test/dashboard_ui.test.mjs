@@ -1592,3 +1592,100 @@ test("buildChartSeries respects per-Act credit chart buckets and Chinese phase l
   });
   assert.match(cellHtml, /高速升至 A2 \(A0→A2\)/);
 });
+
+test("reflected model graphs translate all labels, synthesize compound subnodes, and group config/signal sections", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  const { state } = ctx.__test;
+
+  // Legacy reflected model JSON (no explicit subnodes, only submodules attr) must still expose expandable compound groups.
+  const legacyReflectedDoc = {
+    format: "autospire-architecture-v1",
+    metadata: [{ name: "Trainable parameters", value: "1,000,000" }],
+    modules: [{
+      inputs: [],
+      outputs: [{ name: "action_scores" }],
+      nodes: [
+        {
+          name: "entities",
+          type: { name: "EntityRecipeEncoder" },
+          inputs: [],
+          outputs: [{ name: "entities->scene_encoder:entity_tokens" }],
+          attributes: [
+            { name: "submodules", value: ["embedding: Embedding(4799×256) (800,000)", "entity_ffn_in: FrozenLinear(256→512) (131,072)"] },
+            { name: "parameter_count", value: "931,072" },
+            { name: "parameter_share", value: "93.11%" },
+          ],
+        },
+        {
+          name: "operation_embeddings",
+          type: { name: "Embedding" },
+          inputs: [],
+          outputs: [{ name: "operation_embeddings->action_head:op_emb" }],
+          attributes: [{ name: "shape", value: "Embedding(19×256)" }],
+        },
+        {
+          name: "action_head",
+          type: { name: "ActionHead" },
+          inputs: [{ name: "operation_embeddings->action_head:op_emb" }],
+          outputs: [{ name: "action_scores" }],
+          attributes: [{ name: "readout", value: "SwiGLU MLP: 1 × 768" }],
+        },
+      ],
+    }],
+  };
+
+  const collapsed = ctx.layoutModelGraph(legacyReflectedDoc, new Set());
+  assert.deepEqual(Array.from(collapsed.expandableNames), ["entities"]);
+  assert.equal(collapsed.nodes[0].hasSubnodes, true);
+
+  const expanded = ctx.layoutModelGraph(legacyReflectedDoc, new Set(["entities"]));
+  assert.equal(expanded.groups.length, 1);
+  assert.equal(expanded.groups[0].name, "entities");
+  assert.equal(expanded.groups[0].memberIndices.length, 2);
+
+  // All reflected node, type, port, and submodule strings translate cleanly to Chinese.
+  assert.equal(ctx.modelNodeTitle("entities"), "实体编码器");
+  assert.equal(ctx.modelNodeTitle("root_parameters"), "根共享参数");
+  assert.equal(ctx.modelNodeTitle("operation_embeddings"), "动作操作嵌入");
+  assert.equal(ctx.modelTypeTitle("EntityRecipeEncoder"), "实体配方编码器");
+  assert.equal(ctx.modelTypeTitle("TransformerStack"), "场景 Transformer");
+  assert.equal(ctx.modelTypeTitle("CriticHead"), "特权 Critic 头");
+  assert.equal(ctx.modelPortLabel("operation_embeddings->action_head:op_emb"), "操作嵌入");
+  assert.equal(
+    ctx.localizeModelValue("submodules", "entity_ffn_in: FrozenLinear(256→512) (131,072)"),
+    "实体前馈升维：冻结缓冲线性层(256→512) (131,072)",
+  );
+  assert.equal(ctx.localizeModelValue("readout", "SwiGLU MLP: 1 × 768"), "SwiGLU 多层感知机：1 × 768");
+
+  // Config values & keys (including forking.enabled and mode=train/resume) translate cleanly and render semantic groups.
+  assert.equal(ctx.formatConfigValue({ enabled: true, groupRate: 0.5 }), "启用 是 / 允许分叉组比例 0.5");
+  assert.equal(ctx.formatConfigValue("resume"), "断点续训");
+  state.runs = [{
+    id: "r1",
+    name: "r1",
+    config: {
+      mode: "resume",
+      learning_rate: 9e-5,
+      forking: { enabled: true, groupRate: 0.5 },
+      groups_per_round: 192,
+      group_size: 2,
+    },
+  }];
+  state.selected = ["r1"];
+  state.lastCfgSig = "";
+  ctx.renderConfigPanel();
+  const cfgHtml = ctx.document.getElementById("cfgGrid").innerHTML;
+  assert.match(cfgHtml, /cfg-group-head/);
+  assert.match(cfgHtml, /课程与反事实分叉/);
+  assert.match(cfgHtml, /启用 是/);
+
+  // Signal tab exposes dedicated counterfactual forking group alongside entropy, advantage, and volume.
+  const sigSpecs = DASHBOARD_CFG.charts.filter((c) => c.tab === "signal");
+  const sigGrouped = ctx.groupChartsForTab(
+    "signal",
+    sigSpecs.map((spec) => ({ spec, series: [{ label: "r1", xs: [1], ys: [0.5], color: "--c-run-0" }] })),
+  );
+  assert.equal(sigGrouped.grouped, true);
+  assert.deepEqual(Array.from(sigGrouped.groups, (g) => g.id), ["entropy", "advantage", "forking", "volume"]);
+});

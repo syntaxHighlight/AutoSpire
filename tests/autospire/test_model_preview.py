@@ -331,3 +331,22 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_criti
     assert critic_node["readout_out_features"] == 1
     assert critic_node["draw_next_turn_embedding"] is True
     assert not any("expert" in key for key in critic_node)
+
+
+def test_reflect_model_graph_emits_expandable_subnodes_for_compound_modules() -> None:
+    from autospire.config import ModelConfig
+    from autospire.representation.preview import reflect_model_graph
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    cfg = ModelConfig.from_json({
+        "width": 32, "heads": 2, "sceneLayers": "AB", "precision": "float32",
+        "critic": {"layers": 1, "readoutLayers": 1},
+    })
+    model = recipe_policy(64, cfg, critic_move_count=16)
+    doc = json.loads(reflect_model_graph(model, "subnodes-test"))
+    by_name = {n["name"]: n for n in doc["modules"][0]["nodes"]}
+    for compound in ("entities", "scene_encoder", "scene", "action_head", "critic"):
+        subnodes = by_name[compound].get("subnodes")
+        assert isinstance(subnodes, list) and len(subnodes) >= 2, f"{compound} missing subnodes"
+        assert subnodes[0]["inputs"] == by_name[compound]["inputs"]
+        assert subnodes[-1]["outputs"] == by_name[compound]["outputs"]

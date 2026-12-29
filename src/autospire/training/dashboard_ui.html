@@ -664,6 +664,19 @@ html, body {
 .side-refresh-btn:hover { color: var(--text); background: var(--bg-hover); }
 
 .cfg-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: 11.5px; }
+.cfg-group-head {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--bg-inset);
+  border-left: 2px solid var(--accent);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.cfg-group-head:first-child { margin-top: 2px; }
 .cfg-k, .cfg-v { padding: 4px 0; border-bottom: 1px solid var(--border-subtle); }
 .cfg-k { color: var(--muted); white-space: nowrap; }
 .cfg-v {
@@ -961,17 +974,21 @@ html, body {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-elev);
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
   user-select: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
+.chart-group-head:hover { background: var(--bg-hover); border-color: var(--border); border-left-color: var(--accent); }
 .chart-group-head:hover .chart-group-title { color: var(--accent); }
-.chart-group-head:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; border-radius: 6px; }
+.chart-group-head:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; border-radius: 8px; }
 .chart-group-chevron {
   width: 14px;
   height: 14px;
@@ -985,9 +1002,9 @@ html, body {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  background: var(--bg-soft);
-  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 7px;
   line-height: 18px;
@@ -1078,6 +1095,18 @@ html, body {
 .changelog-snap summary { font-size: 11.5px; font-weight: 600; color: var(--muted); cursor: pointer; user-select: none; }
 .changelog-snap summary:hover { color: var(--text); }
 .changelog-snap-grid { margin-top: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; font-size: 11.5px; }
+.changelog-snap-group {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--bg-inset);
+  border-left: 2px solid var(--accent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+.changelog-snap-group:first-child { margin-top: 0; }
 .changelog-snap-row { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border-subtle); padding: 4px 0; }
 .changelog-snap-row span { color: var(--muted); white-space: nowrap; }
 .changelog-snap-row strong { color: var(--text); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1719,6 +1748,7 @@ let FORMAT_RULES = [];
 let CONFIG_LABELS = {};
 let CONFIG_VALUE_LABELS = {};
 let CONFIG_HIDDEN = new Set();
+let CONFIG_GROUPS = [];
 let CONFIG_LAYOUT = [];
 let CONFIG_SIDEBAR_EXCLUDE = new Set();
 let METRIC_LABELS = {};
@@ -1738,6 +1768,7 @@ function applyDashboardConfig(cfg) {
   CONFIG_LABELS = cfg.config_labels || {};
   CONFIG_VALUE_LABELS = cfg.config_value_labels || {};
   CONFIG_HIDDEN = new Set(Array.isArray(cfg.config_hidden) ? cfg.config_hidden : []);
+  CONFIG_GROUPS = Array.isArray(cfg.config_groups) ? cfg.config_groups : [];
   CONFIG_LAYOUT = Array.isArray(cfg.config_layout) ? cfg.config_layout : [];
   CONFIG_SIDEBAR_EXCLUDE = new Set(Array.isArray(cfg.config_sidebar_exclude) ? cfg.config_sidebar_exclude : []);
   METRIC_LABELS = cfg.metric_labels || {};
@@ -2551,28 +2582,44 @@ function renderConfigPanel() {
   const c = primary.config;
   const ms = formatModelScale(c);
   const rows = [];
-  if (ms.detail) rows.push(['模型结构', ms.detail]);
-  if (ms.params) rows.push(['参数量 (活跃/总)', ms.params]);
+  if (ms.detail) rows.push({ key: '_model_detail', group: 'model', label: '模型结构', value: ms.detail });
+  if (ms.params) rows.push({ key: '_model_params', group: 'model', label: '参数量 (活跃/总)', value: ms.params });
 
+  const keyToGroup = new Map();
+  for (const grp of CONFIG_GROUPS) {
+    if (!grp || !grp.id || !Array.isArray(grp.keys)) continue;
+    for (const k of grp.keys) keyToGroup.set(k, grp.id);
+  }
   const consumedKeys = new Set(CONFIG_SIDEBAR_EXCLUDE);
   for (const item of CONFIG_LAYOUT) {
     if (typeof item === 'string') {
       consumedKeys.add(item);
       if (c[item] !== undefined && c[item] !== null) {
-        rows.push([CONFIG_LABELS[item] || item, formatConfigValue(c[item])]);
+        rows.push({ key: item, group: keyToGroup.get(item) || 'other', label: CONFIG_LABELS[item] || item, value: formatConfigValue(c[item]) });
       }
     } else if (item && Array.isArray(item.keys) && item.keys.length >= 2) {
       for (const k of item.keys) consumedKeys.add(k);
       const vals = item.keys.map(k => c[k]);
       if (vals.some(v => v !== undefined && v !== null)) {
         const sep = item.sep || '/';
-        rows.push([item.label || item.keys.join(` ${sep} `), vals.map(v => (v != null ? formatConfigValue(v) : '—')).join(` ${sep} `)]);
+        const gid = keyToGroup.get(item.keys[0]) || 'other';
+        rows.push({
+          key: item.keys.join('+'),
+          group: gid,
+          label: item.label || item.keys.join(` ${sep} `),
+          value: vals.map(v => (v != null ? formatConfigValue(v) : '—')).join(` ${sep} `),
+        });
       }
     } else if (item && item.key && item.mode === 'count') {
       consumedKeys.add(item.key);
       const raw = c[item.key];
       if (raw !== undefined && raw !== null) {
-        rows.push([item.label || CONFIG_LABELS[item.key] || item.key, Array.isArray(raw) ? raw.length : 1]);
+        rows.push({
+          key: item.key,
+          group: keyToGroup.get(item.key) || 'other',
+          label: item.label || CONFIG_LABELS[item.key] || item.key,
+          value: String(Array.isArray(raw) ? raw.length : 1),
+        });
       }
     }
   }
@@ -2580,9 +2627,28 @@ function renderConfigPanel() {
     if (consumedKeys.has(key) || CONFIG_HIDDEN.has(key)) continue;
     const val = c[key];
     if (val === undefined || val === null) continue;
-    rows.push([CONFIG_LABELS[key] || key, formatConfigValue(val)]);
+    rows.push({ key, group: keyToGroup.get(key) || 'other', label: CONFIG_LABELS[key] || key, value: formatConfigValue(val) });
   }
-  grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
+  const groupDefs = [
+    { id: 'model', label: '模型规模' },
+    ...CONFIG_GROUPS,
+    { id: 'other', label: '其他参数' },
+  ];
+  const buckets = new Map(groupDefs.map(g => [g.id, { label: g.label, items: [] }]));
+  for (const r of rows) {
+    if (!buckets.has(r.group)) buckets.set(r.group, { label: r.group, items: [] });
+    buckets.get(r.group).items.push(r);
+  }
+  const activeGroups = Array.from(buckets.values()).filter(g => g.items.length > 0);
+  const useGroupHeaders = CONFIG_GROUPS.length > 0 && activeGroups.length >= 2;
+  if (useGroupHeaders) {
+    grid.innerHTML = activeGroups.map(g => (
+      `<div class="cfg-group-head">${esc(g.label)}</div>`
+      + g.items.map(r => `<div class="cfg-k">${esc(r.label)}</div><div class="cfg-v" title="${esc(r.value)}">${esc(r.value)}</div>`).join('')
+    )).join('');
+  } else {
+    grid.innerHTML = rows.map(r => `<div class="cfg-k">${esc(r.label)}</div><div class="cfg-v" title="${esc(r.value)}">${esc(r.value)}</div>`).join('');
+  }
   panel.scrollTop = prevTop;
   syncSidePanelTabs();
   syncCfgAutoHeight();
@@ -3845,15 +3911,62 @@ async function loadSidebarCheckpoints(force = false) {
   }
 }
 
+function inferReflectedSubnodes(n, totalParams) {
+  const explicit = Array.isArray(n.subnodes) ? n.subnodes : [];
+  if (explicit.length > 0) return explicit;
+  const attrs = Array.isArray(n.attributes) ? n.attributes : [];
+  const subAttr = attrs.find(a => a && a.name === 'submodules' && Array.isArray(a.value));
+  if (!subAttr || subAttr.value.length < 2) return [];
+  const rawIn = Array.isArray(n.inputs) ? n.inputs : [];
+  const rawOut = Array.isArray(n.outputs) ? n.outputs : [];
+  const parsed = subAttr.value.map((entry) => {
+    const text = String(entry || '').trim();
+    const m = text.match(/^([^:]+):\s*(.+?)\s*\(([\d,]+)\)\s*$/);
+    if (!m) {
+      const colon = text.indexOf(':');
+      const sName = colon > 0 ? text.slice(0, colon).trim() : text;
+      const desc = colon > 0 ? text.slice(colon + 1).trim() : 'Module';
+      return { name: sName, kind: desc.split('(')[0].trim() || 'Module', shape: desc, countStr: '', countNum: 0 };
+    }
+    const sName = m[1].trim();
+    const desc = m[2].trim();
+    const countStr = m[3].trim();
+    const countNum = parseInt(countStr.replace(/,/g, ''), 10) || 0;
+    return { name: sName, kind: desc.split('(')[0].trim() || 'Module', shape: desc, countStr, countNum };
+  });
+  return parsed.map((item, idx) => {
+    const sIn = idx === 0 ? rawIn : [{ name: `${n.name}:${parsed[idx - 1].name}->${item.name}` }];
+    const sOut = idx === parsed.length - 1 ? rawOut : [{ name: `${n.name}:${item.name}->${parsed[idx + 1].name}` }];
+    const share = totalParams > 0 && item.countNum > 0 ? `${((item.countNum / totalParams) * 100).toFixed(2)}%` : '';
+    const subAttrs = [{ name: 'shape', value: item.shape }];
+    if (item.countStr) subAttrs.push({ name: 'parameter_count', value: item.countStr });
+    if (share) subAttrs.push({ name: 'parameter_share', value: share });
+    return {
+      name: item.name,
+      type: { name: item.kind },
+      inputs: sIn,
+      outputs: sOut,
+      attributes: subAttrs,
+    };
+  });
+}
+
 function layoutModelGraph(doc, expandedNames = null) {
   const mod = (Array.isArray(doc?.modules) && doc.modules[0]) || (Array.isArray(doc?.graphs) && doc.graphs[0]) || {};
   const rawNodes = Array.isArray(mod.nodes) ? mod.nodes : [];
+  const metaList = Array.isArray(doc?.metadata) ? doc.metadata : [];
+  const totalMeta = metaList.find(m => m && /trainable parameters/i.test(String(m.name || '')));
+  const totalParams = totalMeta ? (parseInt(String(totalMeta.value || '').replace(/,/g, ''), 10) || 0) : 0;
   const expanded = expandedNames && typeof expandedNames.has === 'function'
     ? expandedNames
     : new Set(Array.isArray(expandedNames) ? expandedNames : []);
   const producerByTensor = new Map();
   const nodes = [];
   const groups = [];
+  const subnodesByName = new Map();
+  for (const n of rawNodes) {
+    subnodesByName.set(n.name, inferReflectedSubnodes(n, totalParams));
+  }
 
   const pushNode = (n, extra = {}) => {
     const idx = nodes.length;
@@ -3862,7 +3975,7 @@ function layoutModelGraph(doc, expandedNames = null) {
     const attrs = Array.isArray(n.attributes) ? n.attributes : [];
     const attrMap = Object.fromEntries(attrs.map(a => [a.name, a.value]));
     for (const out of outputs) producerByTensor.set(out, idx);
-    const subnodes = Array.isArray(n.subnodes) ? n.subnodes : [];
+    const subnodes = extra.groupId ? [] : (subnodesByName.get(n.name) || []);
     nodes.push({
       idx,
       name: n.name || `Node ${idx}`,
@@ -3882,7 +3995,7 @@ function layoutModelGraph(doc, expandedNames = null) {
   };
 
   for (const n of rawNodes) {
-    const subnodes = Array.isArray(n.subnodes) ? n.subnodes : [];
+    const subnodes = subnodesByName.get(n.name) || [];
     if (subnodes.length > 0 && expanded.has(n.name)) {
       const groupId = `group:${n.name}`;
       const memberIndices = [];
@@ -3934,7 +4047,7 @@ function layoutModelGraph(doc, expandedNames = null) {
     layers[node.depth].push(node);
   }
   const expandableNames = rawNodes
-    .filter(n => Array.isArray(n.subnodes) && n.subnodes.length > 0)
+    .filter(n => (subnodesByName.get(n.name) || []).length > 0)
     .map(n => n.name);
   return {
     metadata: Array.isArray(doc?.metadata) ? doc.metadata : [],
@@ -4140,6 +4253,34 @@ function syncModelHighlights(host, graph) {
   }
 }
 
+function localizeModelValue(attrName, value) {
+  if (typeof value !== 'string') return String(localizeToken(value ?? ''));
+  const direct = localizeToken(value);
+  if (direct !== value) return String(direct);
+  if (attrName === 'submodules' || attrName === 'parameters') {
+    const colon = value.indexOf(':');
+    if (colon > 0) {
+      const rawKey = value.slice(0, colon).trim();
+      const rest = value.slice(colon + 1).trim();
+      const keyLabel = MODEL_NODE_LABELS[rawKey] || rawKey;
+      const typeMatch = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)(.*)$/);
+      const localizedRest = typeMatch && MODEL_TYPE_LABELS[typeMatch[1]]
+        ? `${MODEL_TYPE_LABELS[typeMatch[1]]}${typeMatch[2]}`
+        : rest;
+      return `${keyLabel}：${localizedRest}`;
+    }
+  }
+  if (attrName === 'shape') {
+    const typeMatch = value.match(/^([A-Za-z_][A-Za-z0-9_]*)(.*)$/);
+    if (typeMatch && MODEL_TYPE_LABELS[typeMatch[1]]) {
+      return `${MODEL_TYPE_LABELS[typeMatch[1]]}${typeMatch[2]}`;
+    }
+  }
+  const mlpMatch = value.match(/^SwiGLU MLP:\s*(.+)$/);
+  if (mlpMatch) return `SwiGLU 多层感知机：${mlpMatch[1]}`;
+  return value;
+}
+
 function renderModelInspector(graph) {
   const insp = document.getElementById('modelInspector');
   if (!insp || !graph) return;
@@ -4155,13 +4296,13 @@ function renderModelInspector(graph) {
     const label = MODEL_ATTR_LABELS[a.name] || a.name;
     const v = a.value;
     if (Array.isArray(v)) {
-      const items = v.map(item => String(localizeToken(item)));
+      const items = v.map(item => localizeModelValue(a.name, item));
       if (items.length <= 2 && items.join('、').length <= 22) {
         return `<div class="attr-row"><span class="attr-k">${esc(label)}</span><span class="attr-v">${esc(items.join('、'))}</span></div>`;
       }
       return `<div class="attr-row stacked"><span class="attr-k">${esc(label)}</span><div class="attr-chips">${items.map(it => `<span class="attr-chip">${esc(it)}</span>`).join('')}</div></div>`;
     }
-    const text = (v && typeof v === 'object') ? formatConfigValue(v) : String(localizeToken(v ?? ''));
+    const text = (v && typeof v === 'object') ? formatConfigValue(v) : localizeModelValue(a.name, v ?? '');
     const stacked = text.length > 26;
     return `<div class="attr-row${stacked ? ' stacked' : ''}"><span class="attr-k">${esc(label)}</span><span class="attr-v">${esc(text)}</span></div>`;
   }).join('');
@@ -4302,7 +4443,7 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
     nextSelected = graph.nodes.findIndex(n => n.name === focusName || n.parentName === focusName);
   }
   if (nextSelected < 0) {
-    nextSelected = graph.nodes.findIndex(n => n.kind.includes('Scene Transformer'));
+    nextSelected = graph.nodes.findIndex(n => n.name === 'scene' || n.kind.includes('Scene Transformer') || n.kind === 'TransformerStack');
   }
   _selectedModelNode = nextSelected >= 0 ? nextSelected : 0;
 
@@ -4709,15 +4850,43 @@ function renderChangelogTab() {
 
       const cfgObj = (entry.config && typeof entry.config === 'object') ? entry.config : {};
       const snapKeys = Object.keys(cfgObj).filter(k => !CONFIG_HIDDEN.has(k)).sort();
+      let snapBodyHtml = '';
+      if (snapKeys.length) {
+        const keyToGroup = new Map();
+        for (const grp of CONFIG_GROUPS) {
+          if (!grp || !grp.id || !Array.isArray(grp.keys)) continue;
+          for (const k of grp.keys) keyToGroup.set(k, grp.id);
+        }
+        const gDefs = [...CONFIG_GROUPS, { id: 'other', label: '其他参数' }];
+        const gBuckets = new Map(gDefs.map(g => [g.id, { label: g.label, keys: [] }]));
+        for (const k of snapKeys) {
+          const gid = keyToGroup.get(k) || 'other';
+          if (!gBuckets.has(gid)) gBuckets.set(gid, { label: gid, keys: [] });
+          gBuckets.get(gid).keys.push(k);
+        }
+        const activeSnapGroups = Array.from(gBuckets.values()).filter(g => g.keys.length > 0);
+        if (CONFIG_GROUPS.length > 0 && activeSnapGroups.length >= 2) {
+          snapBodyHtml = activeSnapGroups.map(g => (
+            `<div class="changelog-snap-group">${esc(g.label)}</div>`
+            + g.keys.map(k => {
+              const label = CONFIG_LABELS[k] || k;
+              const val = formatChangelogVal(cfgObj[k]);
+              return `<div class="changelog-snap-row"><span>${esc(label)}</span><strong title="${esc(val)}">${esc(val)}</strong></div>`;
+            }).join('')
+          )).join('');
+        } else {
+          snapBodyHtml = snapKeys.map(k => {
+            const label = CONFIG_LABELS[k] || k;
+            const val = formatChangelogVal(cfgObj[k]);
+            return `<div class="changelog-snap-row"><span>${esc(label)}</span><strong title="${esc(val)}">${esc(val)}</strong></div>`;
+          }).join('');
+        }
+      }
       const snapHtml = snapKeys.length
         ? `<details class="changelog-snap"${isStart && entries.length === 1 ? ' open' : ''}>
             <summary>参数快照 (${snapKeys.length})</summary>
             <div class="changelog-snap-grid">
-              ${snapKeys.map(k => {
-                const label = CONFIG_LABELS[k] || k;
-                const val = formatChangelogVal(cfgObj[k]);
-                return `<div class="changelog-snap-row"><span>${esc(label)}</span><strong title="${esc(val)}">${esc(val)}</strong></div>`;
-              }).join('')}
+              ${snapBodyHtml}
             </div>
           </details>`
         : '';
