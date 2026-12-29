@@ -10,6 +10,15 @@ import triton.language as tl  # type: ignore
 
 
 @triton.jit
+def _swiglu_grad(gate, up, dy):
+    sig = tl.sigmoid(gate)
+    # Match the two BF16 intermediates in silu(gate) * up and its product rule.
+    silu = (gate * sig).to(tl.bfloat16).to(tl.float32)
+    product = (dy * up).to(tl.bfloat16).to(tl.float32)
+    return product * sig * (1. + gate * (1. - sig)), dy * silu
+
+
+@triton.jit
 def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr):
     rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     cols = tl.program_id(1) * COLS + tl.arange(0, COLS)
@@ -20,16 +29,14 @@ def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.co
     idx = rows64[:, None] * D + cols64[None, :]
     gate = tl.load(X + src, mask, 0.).to(tl.float32)
     up = tl.load(X + src + D, mask, 0.).to(tl.float32)
-    sig = tl.sigmoid(gate)
-    # Keep both BF16 roundings from silu(gate) * up and its product rule.
-    silu = (gate * sig).to(tl.bfloat16).to(tl.float32)
     if DX is None:
+        silu = (gate * tl.sigmoid(gate)).to(tl.bfloat16).to(tl.float32)
         tl.store(Y + idx, silu * up, mask)
     else:
         dy = tl.load(Y + idx, mask, 0.).to(tl.float32)
-        product = (dy * up).to(tl.bfloat16).to(tl.float32)
-        tl.store(DX + src, product * sig * (1. + gate * (1. - sig)), mask)
-        tl.store(DX + src + D, dy * silu, mask)
+        dgate, dup = _swiglu_grad(gate, up, dy)
+        tl.store(DX + src, dgate, mask)
+        tl.store(DX + src + D, dup, mask)
 
 
 def _swiglu_config(width: int, *, backward: bool) -> tuple[int, int, int]:
@@ -226,6 +233,7 @@ def _grouped_linear_swiglu_tile(
     K: tl.constexpr, D: tl.constexpr,
     stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+    Projected=None,
 ):
     gate = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
     up = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
@@ -249,9 +257,90 @@ def _grouped_linear_swiglu_tile(
         up = tl.dot(a, bu, up)
     g = gate.to(tl.bfloat16)
     u = up.to(tl.bfloat16)
+    if Projected is not None:
+        idx = offs_m64[:, None] * (2 * D) + offs_n64[None, :]
+        mask = m_mask[:, None] & n_mask[None, :]
+        tl.store(Projected + idx, g, mask)
+        tl.store(Projected + idx + D, u, mask)
     gv = g.to(tl.float32)
     silu = (gv * tl.sigmoid(gv)).to(tl.bfloat16)
     return silu * u
+
+
+# The row count only masks the tail. Its alignment need not trigger a second
+# compilation in the middle of an update when the packed batch size changes.
+@triton.jit(do_not_specialize_on_alignment=("M",))
+def _ffn_swiglu_kernel(
+    X, W, Projected, Out, M, D: tl.constexpr, H: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, BACKWARD: tl.constexpr,
+):
+    # Adjacent CTAs reuse the same input rows across the hidden dimension.
+    rows = tl.program_id(1) * BM + tl.arange(0, BM)
+    cols = tl.program_id(0) * BN + tl.arange(0, BN)
+    valid = rows < M
+    mask = valid[:, None] & (cols[None, :] < H)
+    expert = tl.full((), 0, tl.int32)
+    if BACKWARD:
+        # Consume dY @ W_out directly. Round dHidden just as a separate BF16 mm would.
+        acc = _grouped_linear_tile(
+            X, W, expert, rows, cols, valid, D, H, D, 1, 0, H, 1, BM, BN, BK,
+        )
+        idx = rows.to(tl.int64)[:, None] * (2 * H) + cols[None, :]
+        gate = tl.load(Projected + idx, mask, 0.).to(tl.float32)
+        up = tl.load(Projected + idx + H, mask, 0.).to(tl.float32)
+        dgate, dup = _swiglu_grad(gate, up, acc.to(tl.bfloat16).to(tl.float32))
+        tl.store(Out + idx, dgate, mask)
+        tl.store(Out + idx + H, dup, mask)
+    else:
+        hidden = _grouped_linear_swiglu_tile(
+            X, W, expert, rows, cols, valid, D, H, D, 1, 0, 1, D, BM, BN, BK, Projected,
+        )
+        idx = rows.to(tl.int64)[:, None] * H + cols[None, :]
+        tl.store(Out + idx, hidden, mask)
+
+
+def _ffn_projection(
+    x: torch.Tensor, weight: torch.Tensor, projected: torch.Tensor | None, out: torch.Tensor,
+    *, backward: bool, warps: int = 4,
+) -> None:
+    m, d = x.shape
+    h = weight.size(1) if backward else out.size(1)
+    grid = (triton.cdiv(h, 64), triton.cdiv(m, 64))
+    _ffn_swiglu_kernel[grid](
+        x, weight, projected, out, m, d, h, 64, 64, 32, backward,
+        num_warps=warps, num_stages=3,
+    )
+
+
+class _SharedSwiGLUFFN(torch.autograd.Function):
+    """Save the gate/up projection only for backward, never reread it in forward."""
+
+    @staticmethod
+    def forward(ctx: Any, x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
+        m = len(x)
+        h = wo.size(1)
+        projected = x.new_empty((m, 2 * h)) if ctx is not None else None
+        hidden = x.new_empty((m, h))
+        _ffn_projection(x, wi, projected, hidden, backward=False, warps=2 if ctx is not None else 4)
+        if ctx is not None:
+            ctx.save_for_backward(x, wi, wo, projected, hidden)
+        return torch.mm(hidden, wo.mT)
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, ...]:
+        (grad,) = grad_outputs
+        x, wi, wo, projected, hidden = ctx.saved_tensors
+        need_x, need_wi, need_wo = ctx.needs_input_grad
+        # Preserve linear's reduction order for strided cotangents. Only the
+        # fused input VJP requires a contiguous row-major operand.
+        dwo = torch.mm(grad.mT, hidden) if need_wo else None
+        if not (need_x or need_wi):
+            return None, None, dwo
+        dprojected = torch.empty_like(projected)
+        _ffn_projection(grad.contiguous(), wo, projected, dprojected, backward=True)
+        dx = torch.mm(dprojected, wi) if need_x else None
+        dwi = torch.mm(dprojected.mT, x) if need_wi else None
+        return dx, dwi, dwo
 
 
 def triton_grouped_linear_swiglu(

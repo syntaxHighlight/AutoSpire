@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Sequence
 from functools import lru_cache
+from itertools import pairwise
 from typing import Any
 
 import torch
@@ -109,6 +110,71 @@ def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
         return swiglu(projected)
     gate, up = projected.chunk(2, dim=-1)
     return F.silu(gate) * up
+
+
+def shared_swiglu_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
+    """Bias-free shared FFN. Fuse SwiGLU with the adjacent matrix products on SM89."""
+    training = torch.is_grad_enabled() and (x.requires_grad or wi.requires_grad or wo.requires_grad)
+    if (
+        x.is_cuda and x.device == wi.device == wo.device
+        and x.dtype == wi.dtype == wo.dtype == torch.bfloat16
+        and x.ndim == wi.ndim == wo.ndim == 2 and x.size(0) >= (2048 if training else 1024)
+        and x.size(1) in (256, 384) and wo.size(1) > 0 and wo.size(1) % 64 == 0
+        and wi.shape == (2 * wo.size(1), x.size(1)) and wo.size(0) == x.size(1)
+        and x.is_contiguous() and wi.is_contiguous() and wo.is_contiguous()
+        and use_scene_kernels(x.device) and torch.cuda.get_device_capability(x.device) == (8, 9)
+    ):
+        from ._triton_cuda import _SharedSwiGLUFFN
+
+        if training:
+            return _SharedSwiGLUFFN.apply(x, wi, wo)
+        return _SharedSwiGLUFFN.forward(None, x, wi, wo)
+    return F.linear(liger_swiglu(F.linear(x, wi)), wo)
+
+
+def _use_host_slices(device: torch.device) -> bool:
+    return torch.cuda.get_device_capability(device) == (8, 9)
+
+
+def grouped_mm_offsets(starts: Sequence[int], device: torch.device) -> torch.Tensor | None:
+    """Upload routing boundaries only for devices that consume them on the GPU."""
+    if device.type != "cuda" or _use_host_slices(device):
+        return None
+    return torch.tensor(starts[1:], dtype=torch.int32, device=device)
+
+
+class _SlicedMM(torch.autograd.Function):
+    """Use host-known expert slices on SM89 without reading offsets back from CUDA."""
+
+    @staticmethod
+    def forward(ctx: Any, x: torch.Tensor, weights: torch.Tensor, sizes: tuple[int, ...]) -> torch.Tensor:
+        ctx.save_for_backward(x, weights)
+        ctx.sizes = sizes
+        out = x.new_empty((len(x), weights.size(2)))
+        for rows, weight, target in zip(x.split(sizes), weights.unbind(), out.split(sizes), strict=True):
+            if len(rows):
+                torch.mm(rows, weight, out=target)
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, torch.Tensor | None, None]:
+        (grad,) = grad_outputs
+        x, weights = ctx.saved_tensors
+        sizes = ctx.sizes
+        dx = torch.empty_like(x) if ctx.needs_input_grad[0] else None
+        dw = torch.empty_like(weights) if ctx.needs_input_grad[1] else None
+        grads = grad.contiguous().split(sizes)
+        if dx is not None:
+            for dy, weight, target in zip(grads, weights.unbind(), dx.split(sizes), strict=True):
+                if len(dy):
+                    torch.mm(dy, weight.mT, out=target)
+        if dw is not None:
+            for rows, dy, target in zip(x.split(sizes), grads, dw.unbind(), strict=True):
+                if len(rows):
+                    torch.mm(rows.mT, dy, out=target)
+                else:
+                    target.zero_()
+        return dx, dw, None
 
 
 class _ContiguousGrad(torch.autograd.Function):
@@ -251,10 +317,9 @@ def grouped_moe_ffn(
 ) -> torch.Tensor:
     """Unified static-routing MoE SwiGLU FFN over contiguous expert slices.
 
-    On CUDA BF16, runs PyTorch native ``F.grouped_mm`` with ``grad_out`` contiguity protection
-    (fail-fast if alignment/dtype constraints are violated). On CPU, runs the per-expert
-    ``torch.mm`` loop. On SM89, ``F.grouped_mm`` performs an internal CPU copy incompatible with
-    CUDA Graph capture, so Actor CUDA Graphs keep ``kernels._triton_cuda.triton_grouped_linear*``.
+    On SM89, route CUDA BF16 by host-known slices. Other CUDA devices use
+    native grouped_mm with contiguous upstream gradients. CPU uses per-expert
+    torch.mm. The Actor's static graph uses its separate Triton implementation.
 
     Args:
         x: Packed activations ``[M, W]`` sorted by expert; rows ``[starts[-1]:M]`` are treated
@@ -293,18 +358,20 @@ def grouped_moe_ffn(
             )
         _validate_grouped_mm_3d_layout("w_in_t", w_in_t, alignment)
         _validate_grouped_mm_3d_layout("w_out_t", w_out_t, alignment)
-        offs_dev = offs if offs is not None else torch.tensor(starts[1:], dtype=torch.int32, device=x.device)
-
         if active == 0:
             return _zero_moe_output(x, w_in_t, w_out_t)
 
-        # Slice to active rows before F.grouped_mm: torch._grouped_mm leaves rows beyond
-        # offs[-1] uninitialized in torch.empty_strided(), and slicing also skips SwiGLU on
-        # inactive tail padding rows.
+        # Native grouped_mm on SM89 synchronizes to copy the boundaries to the CPU
+        # on every forward and backward. The same boundaries are already in starts.
         x_active = x[:active].contiguous()
-        pre = _safe_grouped_mm(x_active, w_in_t, offs_dev)
-        act = liger_swiglu(pre)
-        y_active = _safe_grouped_mm(act, w_out_t, offs_dev)
+        if _use_host_slices(x.device):
+            sizes = tuple(b - a for a, b in pairwise(starts))
+            pre = _SlicedMM.apply(x_active, w_in_t, sizes)
+            y_active = _SlicedMM.apply(liger_swiglu(pre), w_out_t, sizes)
+        else:
+            offs_dev = offs if offs is not None else torch.tensor(starts[1:], dtype=torch.int32, device=x.device)
+            pre = _safe_grouped_mm(x_active, w_in_t, offs_dev)
+            y_active = _safe_grouped_mm(liger_swiglu(pre), w_out_t, offs_dev)
         return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))
 
     if active == 0:

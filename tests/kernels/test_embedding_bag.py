@@ -35,7 +35,7 @@ def test_static_entity_encoder_matches_projected_recipes(device: str, weighted: 
 
 
 @_CUDA
-def test_embedding_graph_refreshes_terms_boundaries_and_frozen_weight() -> None:
+def test_embedding_graph_refreshes_terms_boundaries_and_weights() -> None:
     model = EntityRecipeEncoder(13, 32, torch.bfloat16, numeric_symbol_ids=(2, 7)).cuda()
     with torch.inference_mode():
         model.publish_compute_weights()
@@ -53,19 +53,36 @@ def test_embedding_graph_refreshes_terms_boundaries_and_frozen_weight() -> None:
         coefficients.mul_(0.5)
         offsets.copy_(torch.tensor([0, 0, 2, 4], device="cuda"))
         graph.replay()
-        weight = model.embedding.weight.bfloat16()
+        weight = model.embedding.weight
         is_num = model.numeric_mask[indices].to(weight.dtype)
-        coeffs_bf16 = coefficients.bfloat16()
         disc = F.embedding_bag(
             indices, weight, offsets, mode="sum", include_last_offset=True,
-            per_sample_weights=coeffs_bf16 * (1.0 - is_num),
+            per_sample_weights=coefficients * (1.0 - is_num),
         )
         num = F.embedding_bag(
             indices, weight, offsets, mode="sum", include_last_offset=True,
-            per_sample_weights=coeffs_bf16 * is_num,
+            per_sample_weights=coefficients * is_num,
         )
-        expected = model._apply_entity_ffn(model._combine_and_normalize(disc, num))
+        expected = model._apply_entity_ffn(model._combine_and_normalize(disc.bfloat16(), num.bfloat16()))
         torch.testing.assert_close(actual, expected)
         offsets.zero_()
         graph.replay()
         assert torch.count_nonzero(actual) == 0
+
+
+@_CUDA
+def test_frozen_cuda_bags_round_after_weighted_sum_like_training() -> None:
+    torch.manual_seed(1241)
+    model = EntityRecipeEncoder(17, 64, torch.bfloat16, numeric_symbol_ids=(1, 7)).cuda()
+    indices = np.array([1, 2, 2, 7, 8, 9, 4, 7, 1, 6], dtype=np.int64)
+    offsets = np.array([0, 3, 3, 6, 10], dtype=np.int64)
+    weights = np.array([1.003, 2.01, -1.99, 0.09, 1.1, 1.33, -0.6, 1.27, 0.9, 0.42], dtype=np.float32)
+    batch = PreparedRecipeBatch((4,), indices, offsets, weights)
+    expected = model.encode_prepared(batch)
+    assert expected.requires_grad
+    with torch.inference_mode():
+        model.publish_compute_weights()
+        eager = model.encode_prepared(batch)
+        static = model.encode_static(*(torch.tensor(a, device="cuda") for a in (indices, offsets, weights)))
+    torch.testing.assert_close(eager, expected, rtol=0, atol=0)
+    torch.testing.assert_close(static, expected, rtol=0, atol=0)

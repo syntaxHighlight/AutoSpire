@@ -145,6 +145,29 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
         assert torch.all(actual[starts[-1]:] == 0).item()
 
 
+@_CUDA
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_single_tile_self_vjp_matches_separate_query_and_key_tiles(dtype: torch.dtype) -> None:
+    from kernels._triton_attention import prepare_tiled_attention, prepare_tiled_self_attention
+
+    torch.manual_seed(741)
+    starts = tuple(accumulate((0, 1, 31, 32, 0, 33, 64, 65, 0, 11), initial=0))
+    active = starts[-1]
+    packed = torch.randn((active + 7, 3, 6, 64), device="cuda", dtype=dtype)
+    packed[active:] = torch.nan
+    packed.requires_grad_()
+    attend = prepare_tiled_self_attention(starts, device=packed.device)()
+    reference = prepare_tiled_attention(starts, starts, device=packed.device)()
+    output = attend(packed)
+    separate = reference(*packed.unbind(1))
+    dy = torch.randn((len(packed), 6, 128), device="cuda", dtype=dtype)[..., ::2]
+    (actual,) = torch.autograd.grad(output, packed, dy)
+    (expected,) = torch.autograd.grad(separate, packed, dy)
+    assert torch.equal(output, separate)
+    assert torch.equal(actual, expected)
+    assert torch.count_nonzero(actual[active:]) == 0
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_triton_self_attention_saves_projection_and_writes_packed_vjp(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,17 +323,17 @@ def test_cpu_packed_scene_attention_qk_norm_contract_and_nan_tail_safety(dtype: 
     qkv_nan[active:] = float("nan")
     qkv_nan.requires_grad_()
     out_act = attend(qkv_nan, q_norm, k_norm)
-    tol = dict(atol=2e-6, rtol=1e-5) if dtype == torch.float32 else dict(atol=2e-2, rtol=2e-2)
+    atol, rtol = (2e-6, 1e-5) if dtype == torch.float32 else (2e-2, 2e-2)
     assert torch.isfinite(out_act).all().item()
     assert torch.all(out_act[active:] == 0).item()
-    torch.testing.assert_close(out_act[:active], out_ref, **tol)
+    torch.testing.assert_close(out_act[:active], out_ref, atol=atol, rtol=rtol)
 
     cotangent = torch.randn_like(out_act)
     g_ref = torch.autograd.grad(out_ref, (qkv_ref, qn_ref.weight, kn_ref.weight), cotangent[:active])
     g_act = torch.autograd.grad(out_act, (qkv_nan, q_norm.weight, k_norm.weight), cotangent)
     assert torch.isfinite(g_act[0]).all().item()
     assert torch.all(g_act[0][active:] == 0).item()
-    torch.testing.assert_close(g_act[0][:active], g_ref[0], **tol)
+    torch.testing.assert_close(g_act[0][:active], g_ref[0], atol=atol, rtol=rtol)
     for ga, gr in zip(g_act[1:], g_ref[1:], strict=True):
         assert torch.isfinite(ga).all().item()
         torch.testing.assert_close(ga, gr, atol=1e-4 if dtype == torch.float32 else 2e-2, rtol=1e-4 if dtype == torch.float32 else 2e-2)
@@ -321,7 +344,7 @@ def test_cpu_packed_scene_attention_qk_norm_contract_and_nan_tail_safety(dtype: 
         qkv_snap = qkv_ro.clone()
         out_inf = attend(qkv_ro, q_norm, k_norm)
         assert torch.equal(qkv_ro, qkv_snap)
-        torch.testing.assert_close(out_inf[:active], out_ref, **tol)
+        torch.testing.assert_close(out_inf[:active], out_ref, atol=atol, rtol=rtol)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
@@ -567,7 +590,7 @@ def test_triton_readout_selects_short_query_tile_for_short_queries(
     cases = [
         # Critic readout: q_len = 1 per scene -> _SHORT_QUERY_TILE
         ((0, 1, 2, 2, 3, 4), triton_attn._SHORT_QUERY_TILE),
-        # Cold-pool readout: q_len = 4 per scene -> _SHORT_QUERY_TILE
+        # Short queries: q_len = 4 per scene -> _SHORT_QUERY_TILE
         ((0, 4, 8, 8, 12, 16), triton_attn._SHORT_QUERY_TILE),
         # Boundary max_q = 16 -> _SHORT_QUERY_TILE
         ((0, 0, 16, 16, 20, 21), triton_attn._SHORT_QUERY_TILE),
@@ -703,3 +726,32 @@ def test_cuda_triton_short_query_readout_fwd_and_bwd_matches_reference(
     assert torch.all(grads[0][query_starts[-1]:] == 0).item()
     assert torch.all(grads[1][key_starts[-1]:] == 0).item()
     assert torch.all(grads[2][key_starts[-1]:] == 0).item()
+
+
+@_CUDA
+def test_static_scene_attention_rebuilds_tiles_on_each_graph_replay() -> None:
+    from kernels._triton_attention import _bind_static_self_attention, prepare_tiled_self_attention
+    from kernels.torch_device import cuda_graph_capture
+
+    device = _GPU_DEVICE
+    layouts = (
+        (0, 0, 31, 63, 96, 161),
+        (0, 128, 128, 161, 161, 161),
+        (0, 1, 2, 3, 4, 192),
+        (0, 0, 0, 0, 0, 0),
+    )
+    with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
+        offsets = torch.tensor(layouts[0], device=device, dtype=torch.int32)
+        qkv = _pattern((192, 3, 4, 64), 19, device=device)
+        _bind_static_self_attention(offsets, len(qkv))(qkv)
+        graph = torch.cuda.CUDAGraph()
+        with cuda_graph_capture(), torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
+            actual = _bind_static_self_attention(offsets, len(qkv))(qkv)
+        for starts in layouts:
+            offsets.copy_(torch.tensor(starts, device=device, dtype=torch.int32))
+            qkv.copy_(_pattern(tuple(qkv.shape), 29, device=device))
+            qkv[starts[-1]:].fill_(float("nan"))
+            graph.replay()
+            expected = prepare_tiled_self_attention(starts, device=device)()(qkv)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            assert torch.count_nonzero(actual[starts[-1]:]) == 0

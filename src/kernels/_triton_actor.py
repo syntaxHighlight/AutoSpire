@@ -174,98 +174,6 @@ def scatter_silu(
 
 
 @triton.jit
-def _weighted_scatter_add_fwd(
-    Src, Dst, Weights, Out,
-    D: tl.constexpr, BLOCK: tl.constexpr,
-):
-    row = tl.program_id(0).to(tl.int64)
-    w = tl.load(Weights + row).to(tl.float32)
-    if w == 0.0:
-        return
-    dst = tl.load(Dst + row).to(tl.int64)
-    d = tl.arange(0, BLOCK)
-    mask = d < D
-    val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
-    tl.atomic_add(Out + dst * D + d, val * w, mask=mask, sem="relaxed")
-
-
-@triton.jit
-def _weighted_scatter_add_bwd(
-    Src, Dst, Weights, GradOut, DSrc, DWeights,
-    D: tl.constexpr, BLOCK: tl.constexpr,
-):
-    row = tl.program_id(0).to(tl.int64)
-    w = tl.load(Weights + row).to(tl.float32)
-    d = tl.arange(0, BLOCK)
-    mask = d < D
-    if w == 0.0:
-        if DSrc is not None:
-            tl.store(DSrc + row * D + d, tl.zeros((BLOCK,), dtype=tl.float32), mask)
-        if DWeights is not None:
-            dst = tl.load(Dst + row).to(tl.int64)
-            go = tl.load(GradOut + dst * D + d, mask, 0.0).to(tl.float32)
-            val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
-            tl.store(DWeights + row, tl.sum(go * val, axis=0))
-        return
-    dst = tl.load(Dst + row).to(tl.int64)
-    go = tl.load(GradOut + dst * D + d, mask, 0.0).to(tl.float32)
-    if DSrc is not None:
-        tl.store(DSrc + row * D + d, go * w, mask)
-    if DWeights is not None:
-        val = tl.load(Src + row * D + d, mask, 0.0).to(tl.float32)
-        tl.store(DWeights + row, tl.sum(go * val, axis=0))
-
-
-class _WeightedScatterAdd(torch.autograd.Function):
-    @staticmethod
-    def forward(
-        ctx: Any, src: torch.Tensor, dst_indices: torch.Tensor, weights: torch.Tensor, out_rows: int,
-    ) -> torch.Tensor:
-        if ctx is not None:
-            ctx.save_for_backward(src, dst_indices, weights)
-        rows, width = src.shape
-        out = torch.zeros((out_rows, width), dtype=torch.float32, device=src.device)
-        if rows and width:
-            _weighted_scatter_add_fwd[(rows,)](
-                src, dst_indices, weights, out, width, triton.next_power_of_2(width),
-                num_warps=1 if width <= 256 else 4,
-            )
-        return out
-
-    @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, None, torch.Tensor | None, None]:
-        (grad_out,) = grad_outputs
-        src, dst_indices, weights = ctx.saved_tensors
-        dsrc = torch.empty_like(src) if ctx.needs_input_grad[0] else None
-        dw = _edge_grad(ctx, 2, weights)
-        rows, width = src.shape
-        if rows and width and (dsrc is not None or dw is not None):
-            _weighted_scatter_add_bwd[(rows,)](
-                src, dst_indices, weights, grad_out.contiguous(), dsrc, dw,
-                width, triton.next_power_of_2(width),
-                num_warps=1 if width <= 256 else 4,
-            )
-        return dsrc, None, dw, None
-
-
-def weighted_scatter_add(
-    src: torch.Tensor, dst_indices: torch.Tensor, weights: torch.Tensor, out_rows: int,
-) -> torch.Tensor:
-    """CUDA-Graph-safe weighted scatter-add skipping zero-weight rows before atomic_add."""
-    if src.ndim != 2:
-        raise ValueError(f"weighted_scatter_add expects 2D src, got {tuple(src.shape)}")
-    if src.dtype not in (torch.float32, torch.bfloat16):
-        raise ValueError(f"weighted_scatter_add requires float32 or bfloat16 src, got {src.dtype}")
-    return _dispatch(
-        _WeightedScatterAdd,
-        src.contiguous(),
-        dst_indices.contiguous(),
-        weights.contiguous(),
-        out_rows,
-    )
-
-
-@triton.jit
 def _owner_scatter_add_inplace(
     Out, Rows, Tags, Slots, Pos,
     TagPerm, TagEmb, TagWeight, RelScale, RelBias, PosWeight,
@@ -453,84 +361,67 @@ def root_pairs(
 
 
 @triton.jit
-def _static_log_softmax_sample(
-    Scores, Uniforms, Starts, Ordinals, Selected,
+def _static_sample_roots(
+    LogP, Uniforms, Starts, Ordinals, Selected,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
     start = tl.load(Starts + row)
     stop = tl.load(Starts + row + 1)
     seg_len = stop - start
-    if seg_len <= 1:
-        tl.store(Ordinals + row, 0)
-        tl.store(Selected + row, 0.0)
+    if seg_len <= 0:
+        tl.store(Ordinals + row, -1)
+        tl.store(Selected + row, -float("inf"))
         return
+    u = tl.load(Uniforms + row).to(tl.float64)
+    valid = tl.full((), 1, dtype=tl.int32)
+    if u < -0.5:
+        best = -float("inf")
+        index = 0
+        for base in range(0, seg_len, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            lp = tl.load(LogP + start + col, col < seg_len, -float("inf"))
+            value, offset = tl.max(lp, axis=0, return_indices=True, return_indices_tie_break_left=True)
+            index = tl.where(value > best, base + offset, index)
+            best = tl.maximum(best, value)
+            valid &= tl.min((lp <= 0.0).to(tl.int32), axis=0)
+    else:
+        # Match root_cdf: scale only the threshold by actual FP32 probability mass.
+        total = tl.full((), 0.0, dtype=tl.float64)
+        for base in range(0, seg_len, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            lp = tl.load(LogP + start + col, col < seg_len, -float("inf"))
+            total += tl.sum(tl.exp(lp).to(tl.float64), axis=0)
+            valid &= tl.min((lp <= 0.0).to(tl.int32), axis=0)
+        threshold = tl.where(u < 0.0, u + 1.0, u) * total
+        running = tl.full((), 0.0, dtype=tl.float64)
+        count = 0
+        for base in range(0, seg_len, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            lp = tl.load(LogP + start + col, col < seg_len, -float("inf"))
+            mass = tl.exp(lp).to(tl.float64)
+            cdf = running + tl.cumsum(mass, axis=0)
+            count += tl.sum(((col < seg_len) & (cdf <= threshold)).to(tl.int32), axis=0)
+            running += tl.sum(mass, axis=0)
+        index = tl.minimum(count, seg_len - 1)
 
-    u_f32 = tl.load(Uniforms + row)
-
-    # Pass 1: max score and leftmost argmax (for greedy and log-softmax stability).
-    best_val = -float("inf")
-    best_idx = 0
-    for base in range(0, seg_len, BLOCK):
-        col = base + tl.arange(0, BLOCK)
-        mask = col < seg_len
-        s = tl.load(Scores + start + col, mask=mask, other=-float("inf"))
-        val, off = tl.max(s, axis=0, return_indices=True, return_indices_tie_break_left=True)
-        best_idx = tl.where(val > best_val, base + off, best_idx)
-        best_val = tl.maximum(best_val, val)
-
-    # Pass 2: FP64 sum_exp for both log-sum-exp and exact FP64 CDF total mass (eliminates Pass 3a).
-    sum_exp = tl.full((), 0.0, dtype=tl.float64)
-    for base in range(0, seg_len, BLOCK):
-        col = base + tl.arange(0, BLOCK)
-        mask = col < seg_len
-        s = tl.load(Scores + start + col, mask=mask, other=-float("inf"))
-        p64 = tl.where(mask, tl.exp(s - best_val).to(tl.float64), 0.0)
-        sum_exp += tl.sum(p64, axis=0)
-    lse = best_val + tl.log(sum_exp.to(tl.float32))
-
-    if u_f32 < -0.5:
-        # Summary-only replays transfer only ordinals. Never let a non-finite
-        # or positive logp produce a valid action in that mode.
-        greedy_logp = best_val - lse
-        valid = (greedy_logp > -float("inf")) & (greedy_logp <= 0.0)
-        tl.store(Ordinals + row, tl.where(valid, best_idx, -1))
-        tl.store(Selected + row, greedy_logp)
-        return
-
-    u64 = u_f32.to(tl.float64)
-    u64 = tl.where((u64 < 0.0) & (u64 >= -0.5), u64 + 1.0, u64)
-    threshold = u64 * sum_exp
-
-    # Pass 3: FP64 prefix-sum CDF count matching _draw_roots (exp(s - best_val) scales both sides identically).
-    running = tl.full((), 0.0, dtype=tl.float64)
-    count = 0
-    for base in range(0, seg_len, BLOCK):
-        col = base + tl.arange(0, BLOCK)
-        mask = col < seg_len
-        s = tl.load(Scores + start + col, mask=mask, other=-float("inf"))
-        p64 = tl.where(mask, tl.exp(s - best_val).to(tl.float64), 0.0)
-        cdf_tile = running + tl.cumsum(p64, axis=0)
-        count += tl.sum(tl.where(mask, (cdf_tile <= threshold).to(tl.int32), 0), axis=0)
-        running += tl.sum(p64, axis=0)
-
-    index = tl.minimum(count, seg_len - 1)
-    sel_logp = tl.load(Scores + start + index) - lse
-    valid = (sel_logp > -float("inf")) & (sel_logp <= 0.0)
-    tl.store(Ordinals + row, tl.where(valid, index, -1))
-    tl.store(Selected + row, sel_logp)
+    # Summary-only replay reads only ordinals. Mark invalid draws on-device.
+    selected = tl.load(LogP + start + index)
+    valid_draw = (valid != 0) & (selected > -float("inf")) & (selected <= 0.0)
+    tl.store(Ordinals + row, tl.where(valid_draw, index, -1))
+    tl.store(Selected + row, selected)
 
 
-def static_log_softmax_sample(
-    scores: torch.Tensor, uniforms: torch.Tensor, starts: torch.Tensor,
+def static_sample_roots(
+    logp: torch.Tensor, uniforms: torch.Tensor, starts: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """CUDA-Graph-safe O(seg_len) fused segment log_softmax + FP64 strict-CDF sampling."""
+    """Draw directly from joint leaf log probabilities, preserving the selected logp."""
     rows = uniforms.numel()
-    ordinals = torch.empty(rows, device=scores.device, dtype=torch.long)
-    selected = scores.new_empty(rows)
+    ordinals = torch.empty(rows, device=logp.device, dtype=torch.long)
+    selected = logp.new_empty(rows)
     if rows > 0:
-        _static_log_softmax_sample[(rows,)](
-            scores.contiguous(), uniforms.contiguous(), starts.contiguous(), ordinals, selected,
+        _static_sample_roots[(rows,)](
+            logp.contiguous(), uniforms.contiguous(), starts.contiguous(), ordinals, selected,
             BLOCK=128,
         )
     return ordinals, selected

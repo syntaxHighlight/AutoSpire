@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from itertools import accumulate
 from typing import Any
 
 import pytest
@@ -19,6 +20,105 @@ from kernels.v4_ops import (
 )
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+
+
+@pytest.mark.parametrize("rows", [0, 13])
+def test_shared_ffn_fallback_preserves_projection_and_gradients(rows: int) -> None:
+    torch.manual_seed(116)
+    x, wi, wo = (
+        torch.randn(shape, dtype=torch.bfloat16, requires_grad=True)
+        for shape in ((rows, 16), (74, 16), (16, 37))
+    )
+    expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
+    actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    dy = torch.randn_like(actual)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, (x, wi, wo), dy), torch.autograd.grad(expected, (x, wi, wo), dy),
+        rtol=0, atol=0,
+    )
+
+
+@_CUDA
+@pytest.mark.parametrize("width,hidden", [(384, 640), (384, 896), (384, 1152), (256, 384), (256, 640), (256, 768)])
+def test_sm89_shared_ffn_preserves_bf16_rounding_and_vjp(
+    width: int, hidden: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("SM89 training path")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    torch.manual_seed(117)
+    rows = 4099
+    x, wi, wo = (
+        (torch.randn(shape, device="cuda", dtype=torch.bfloat16) * 0.125).requires_grad_()
+        for shape in ((rows, width), (2 * hidden, width), (width, hidden))
+    )
+    expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
+    monkeypatch.setattr(v4_ops, "liger_swiglu", lambda *_: pytest.fail("unfused shared SwiGLU"))
+    with torch.inference_mode():
+        assert torch.equal(v4_ops.shared_swiglu_ffn(x, wi, wo), expected)
+    actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
+    assert torch.equal(actual, expected)
+    dy = torch.randn(width, rows, device="cuda", dtype=x.dtype).mT
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, (x, wi, wo), dy), torch.autograd.grad(expected, (x, wi, wo), dy),
+        rtol=0, atol=0,
+    )
+
+
+@_CUDA
+@pytest.mark.parametrize("width,hidden", [(384, 512), (384, 256), (256, 384), (256, 128)])
+@pytest.mark.parametrize("first", [1, 33])
+def test_sm89_expert_ffn_preserves_sliced_rounding_and_vjp(
+    width: int, hidden: int, first: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("SM89 training path")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    torch.manual_seed(257)
+    sizes = (0, first, 4070 - first, 0, 12413, 0)
+    starts = tuple(accumulate(sizes, initial=0))
+    active = starts[-1]
+    x, wi, wo = (
+        (torch.randn(shape, device="cuda", dtype=torch.bfloat16) * 0.125).requires_grad_()
+        for shape in ((active + 7, width), (len(sizes), 2 * hidden, width), (len(sizes), width, hidden))
+    )
+    with torch.no_grad():
+        x[active:] = torch.nan
+    projected = v4_ops._SlicedMM.apply(x[:active], wi.mT, sizes)
+    expected = F.pad(v4_ops._SlicedMM.apply(liger_swiglu(projected), wo.mT, sizes), (0, 0, 0, 7))
+    actual = grouped_moe_ffn(x, wi.mT, wo.mT, starts)
+    assert torch.equal(actual, expected)
+    dy = torch.randn(width, len(x), device="cuda", dtype=x.dtype).mT
+    inputs = (x, wi, wo)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, inputs, dy), torch.autograd.grad(expected, inputs, dy), rtol=0, atol=0,
+    )
+
+
+@_CUDA
+def test_sm89_frozen_ffn_replays_with_fresh_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("SM89 inference path")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    torch.manual_seed(171)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream), torch.inference_mode():
+        x, wi, wo = (
+            torch.randn(shape, dtype=torch.bfloat16, device="cuda") * 0.125
+            for shape in ((1024, 384), (2304, 384), (384, 1152))
+        )
+        monkeypatch.setattr(v4_ops, "liger_swiglu", lambda *_: pytest.fail("unfused Actor SwiGLU"))
+        v4_ops.shared_swiglu_ffn(x, wi, wo)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
+        for _ in range(2):
+            x.normal_()
+            expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
+            graph.replay()
+            assert torch.equal(actual, expected)
 
 
 def _reference_moe_ffn(
@@ -150,6 +250,23 @@ def test_grouped_moe_ffn_broadcast_grad_col_major_and_preuploaded_offs(device: s
     torch.testing.assert_close(x.grad, x_ref.grad, atol=atol, rtol=rtol)
     torch.testing.assert_close(wi_raw.grad, wi_ref.grad, atol=atol, rtol=rtol)
     torch.testing.assert_close(wo_raw.grad, wo_ref.grad, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("grad_x,grad_w", [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_host_sliced_mm_preserves_gradients_with_empty_experts(
+    grad_x: bool, grad_w: bool, transpose: bool,
+) -> None:
+    torch.manual_seed(94)
+    x = torch.randn(7, 8, requires_grad=grad_x)
+    weights = torch.randn(5, 12, 8).mT if transpose else torch.randn(5, 8, 12)
+    weights.requires_grad_(grad_w)
+    actual = v4_ops._SlicedMM.apply(x, weights, (0, 2, 0, 5, 0))
+    expected = torch.cat((x[:2] @ weights[1], x[2:] @ weights[3]))
+    torch.testing.assert_close(actual, expected)
+    params = [p for p in (x, weights) if p.requires_grad]
+    grad = torch.arange(12, dtype=x.dtype).expand_as(expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, params, grad), torch.autograd.grad(expected, params, grad))
 
 
 def test_safe_grouped_mm_guards_broadcast_grad_on_meta() -> None:

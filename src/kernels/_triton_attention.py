@@ -47,6 +47,8 @@ def _triton_scene_attn_fwd(
     k_end = tl.load(K_OFFSETS + scene + 1)
     q_end = tl.load(Q_OFFSETS + scene + 1)
     q_start = tl.load(TILE_START + tile_id)
+    if q_start >= q_end:
+        return
 
     offs_m = q_start + tl.arange(0, BLOCK_M)
     offs_m64 = offs_m.to(tl.int64)
@@ -86,7 +88,12 @@ def _triton_scene_attn_fwd(
         tl.store(LSE + offs_m64 * stride_lt + head_id * stride_lh, lse_val, mask=q_mask)
 
 
-@triton.jit
+# These four packed metadata views change alignment with every scene count.
+# The kernels only load scalar indices from them.
+_SCALAR_INDICES = ("Q_OFFSETS", "K_OFFSETS", "TILE_SCENE", "TILE_START")
+
+
+@triton.jit(do_not_specialize_on_alignment=_SCALAR_INDICES)
 def _triton_scene_attn_bwd_dq(
     Q, K, V, DO, OUT, LSE, DELTA, DQ,
     Q_OFFSETS, K_OFFSETS, TILE_SCENE, TILE_START,
@@ -102,6 +109,7 @@ def _triton_scene_attn_bwd_dq(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    DK=None, DV=None,
 ):
     tile_id = tl.program_id(0)
     head_id = tl.program_id(1).to(tl.int64)
@@ -140,9 +148,18 @@ def _triton_scene_attn_bwd_dq(
                     mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         qk = tl.dot(q, tl.trans(k)) * sm_scale
         dp = tl.dot(do, tl.trans(v))
-        p = tl.where(k_mask[None, :], tl.exp(qk - lse[:, None]), 0.0)
+        p = tl.where(q_mask[:, None] & k_mask[None, :], tl.exp(qk - lse[:, None]), 0.0)
         ds = p * (dp - delta[:, None]) * sm_scale
         dq += tl.dot(ds.to(k.dtype), k)
+        if DK is not None:  # noqa: SIM102 - specialize away absent pointers before the device branch
+            # For a single square self tile this CTA owns all three gradients.
+            # Reuse p and ds while they are still in registers.
+            if k_end - k_begin <= BLOCK_N:
+                dv = tl.dot(tl.trans(p.to(do.dtype)), do)
+                dk = tl.dot(tl.trans(ds.to(q.dtype)), q)
+                idx = offs_n64[:, None] * stride_dqt + head_id * stride_dqh + offs_d64[None, :] * stride_dqd
+                tl.store(DK + idx, dk, mask=k_mask[:, None] & d_mask[None, :])
+                tl.store(DV + idx, dv, mask=k_mask[:, None] & d_mask[None, :])
 
     tl.store(
         DQ + offs_m64[:, None] * stride_dqt + head_id * stride_dqh + offs_d64[None, :] * stride_dqd,
@@ -151,7 +168,7 @@ def _triton_scene_attn_bwd_dq(
     )
 
 
-@triton.jit
+@triton.jit(do_not_specialize_on_alignment=_SCALAR_INDICES)
 def _triton_scene_attn_bwd_dkv(
     Q, K, V, DO, LSE, DELTA, DK, DV,
     Q_OFFSETS, K_OFFSETS, TILE_SCENE, TILE_START,
@@ -167,6 +184,7 @@ def _triton_scene_attn_bwd_dkv(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    SKIP_SINGLE: tl.constexpr = False,
 ):
     tile_id = tl.program_id(0)
     head_id = tl.program_id(1).to(tl.int64)
@@ -174,6 +192,9 @@ def _triton_scene_attn_bwd_dkv(
     q_begin = tl.load(Q_OFFSETS + scene)
     q_end = tl.load(Q_OFFSETS + scene + 1)
     k_end = tl.load(K_OFFSETS + scene + 1)
+    if SKIP_SINGLE:  # noqa: SIM102 - compile-time specialization around a device branch
+        if q_end - q_begin <= BLOCK_M:
+            return
     k_start = tl.load(TILE_START + tile_id)
 
     offs_n = k_start + tl.arange(0, BLOCK_N)
@@ -288,7 +309,7 @@ def _tiled_backward(
     out: torch.Tensor, lse: torch.Tensor, dq: torch.Tensor, dk: torch.Tensor, dv: torch.Tensor,
     q_offsets: torch.Tensor, k_offsets: torch.Tensor,
     q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
-    tile: AttentionTile,
+    tile: AttentionTile, *, packed_self: bool = False,
 ) -> None:
     do = _unit_inner_stride(grad_output.to(q.dtype))
     _, heads, head_dim = q.shape
@@ -296,13 +317,15 @@ def _tiled_backward(
     block_d = _next_pow2_ge16(head_dim)
     sm_scale = head_dim ** -0.5
     strides = (*q.stride(), *k.stride(), *v.stride(), *do.stride())
+    # Only packed self-attention guarantees identical offsets and dQ/dK/dV strides.
+    single = packed_self and head_dim == 64 and tile.rows == tile.columns == 32
     if q_scene.numel():
         _triton_scene_attn_bwd_dq[(q_scene.numel(), heads)](
             q, k, v, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
             *strides, *out.stride(), *lse.stride(), *dq.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
             num_warps=tile.warps, num_stages=tile.stages,
-            BLOCK_D=block_d,
+            BLOCK_D=block_d, DK=dk if single else None, DV=dv if single else None,
         )
     if k_scene.numel():
         dkv_warps = max(tile.warps, 8) if tile.rows >= 64 and tile.columns >= 64 and block_d >= 64 else tile.warps
@@ -311,7 +334,7 @@ def _tiled_backward(
             *strides, *lse.stride(), *dk.stride(), *dv.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
             num_warps=dkv_warps, num_stages=tile.stages,
-            BLOCK_D=block_d,
+            BLOCK_D=block_d, SKIP_SINGLE=single,
         )
 
 
@@ -337,12 +360,11 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
     def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, None, None, None, None, None, None, None]:
         (grad_output,) = grad_outputs
         qkv, out, lse, offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
-        # The two launches own disjoint columns of each projected row. Keep the
-        # views inside this autograd node so the linear VJP receives one buffer.
+        # Keep the views inside this autograd node so the linear VJP receives one buffer.
         dqkv = torch.zeros_like(qkv) if ctx.padded else torch.empty_like(qkv)
         _tiled_backward(
             *qkv.unbind(1), grad_output, out, lse, *dqkv.unbind(1),
-            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile,
+            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile, packed_self=True,
         )
         return dqkv, None, None, None, None, None, None, None
 
@@ -394,7 +416,7 @@ class _TritonSceneAttentionQKNormFn(torch.autograd.Function):
         dqkv = torch.zeros_like(qkv) if ctx.padded else torch.empty_like(qkv)
         _tiled_backward(
             qk[:, 0], qk[:, 1], qkv[:, 2], grad_output, out, lse, *dqkv.unbind(1),
-            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile,
+            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile, packed_self=True,
         )
         dqw, dkw = qk_rms_norm_inplace_bwd(qkv, q_weight, k_weight, dqkv, q_eps, k_eps, active=ctx.active)
         return dqkv, dqw, dkw, None, None, None, None, None, None, None, None, None
@@ -450,6 +472,31 @@ def _build_tile_table(starts: tuple[int, ...], block: int) -> tuple[NDArray_i32,
     local_tile = np.arange(total_tiles, dtype=np.int32) - tile_base
     tile_start = starts_arr[tile_scene] + local_tile * block
     return tile_scene, tile_start
+
+
+def _bind_static_self_attention(
+    offsets: torch.Tensor, capacity: int,
+) -> Callable[[torch.Tensor], torch.Tensor]:
+    """Build the learner's tile order once per Actor replay from live CUDA offsets."""
+    block = _LEARNER_TILE.rows
+    sizes = (offsets.diff() + block - 1) // block
+    ends = sizes.cumsum(0, dtype=torch.int32)
+    # Sum of floor((length + block - 1) / block) cannot exceed this bound.
+    # Spare tiles start past the final scene and are masked by its end offset.
+    limit = (capacity + len(sizes) * (block - 1)) // block
+    ids = torch.arange(limit, device=offsets.device, dtype=torch.int32)
+    scene = torch.searchsorted(ends, ids, right=True, out_int32=True).clamp_max_(len(sizes) - 1)
+    local = ids - (ends - sizes).index_select(0, scene)
+    start = offsets.index_select(0, scene) + local * block
+
+    def attend(qkv: torch.Tensor) -> torch.Tensor:
+        out, _ = _tiled_forward(
+            *qkv.unbind(1), offsets, offsets, scene, start, _LEARNER_TILE,
+            tile_count=limit, padded=True, store_lse=False,
+        )
+        return out
+
+    return attend
 
 
 def prepare_tiled_self_attention(
