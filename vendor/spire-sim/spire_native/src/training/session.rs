@@ -351,6 +351,65 @@ pub(super) unsafe fn training_advance(
     deliver(result, out)
 }
 
+pub(super) unsafe fn training_fork_advance(
+    handle: *mut SimHandle,
+    v: *const Vocabulary,
+    character: *const c_char,
+    seed: *const c_char,
+    ascension: u8,
+    privileged: bool,
+    before: *const View,
+    prefix: *const usize,
+    prefix_len: usize,
+    route: usize,
+    cancel: *const AtomicBool,
+    timeout_ms: u64,
+    out: *mut View,
+) -> bool {
+    let _guard = ClearActiveGuard;
+    let fork_run = || -> Result<View, String> {
+        let character = CStr::from_ptr(character)
+            .to_str()
+            .map_err(|e| e.to_string())?;
+        let seed = CStr::from_ptr(seed).to_str().map_err(|e| e.to_string())?;
+        let old = &*(*before).owner;
+        if route >= old.frame.operations.len() {
+            return Err("Illegal native fork route".into());
+        }
+        let prefix_slice: &[usize] = if prefix_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(prefix, prefix_len)
+        };
+        let engine = &mut (*handle).engine;
+        let mut chain = Settlement::new(Some(old), cancel.as_ref(), timeout_ms);
+        let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
+        let mut first = true;
+        let frame = chain
+            .run(&*v, Some(route), |index| {
+                if first {
+                    first = false;
+                    engine.privileged = privileged;
+                    engine.replay_prefix_and_step(
+                        character,
+                        seed,
+                        ascension,
+                        prefix_slice,
+                        index.unwrap(),
+                        old.frame.operations.len(),
+                        cancel.as_ref(),
+                        deadline,
+                    )
+                } else {
+                    engine.step_training(index.unwrap())
+                }
+            })
+            .map_err(|e| format!("Fork advance after {} native steps: {e}", chain.native_steps))?;
+        Ok(chain.publish_with_policy(frame, engine, (*v).scene_policy()))
+    };
+    deliver(fork_run(), out)
+}
+
 pub(super) unsafe fn training_drop_frame(view: *mut View) {
     drop(Arc::from_raw((*view).owner));
 }

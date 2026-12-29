@@ -10,8 +10,8 @@ use crate::training::{
     frame::Frame,
     inspect_entity, install,
     rollout::{
-        root_uniform_f32, BatchedStart, CompletedSlot, Config as RolloutConfig, NativeActorBatch,
-        Rollout,
+        root_uniform_f32, BatchedStart, CompletedSlot, Config as RolloutConfig, ForkSpec,
+        NativeActorBatch, Rollout,
     },
     routes::{
         build_routes, select_rows_raw, ActionRoutesData, OperandColumns, Symbols as RouteSymbols,
@@ -1057,6 +1057,42 @@ impl PyRollout {
         self.inner.rollout_id()
     }
 
+    #[pyo3(signature = (rollout_id, forks))]
+    #[allow(clippy::type_complexity)]
+    fn fork_batch(
+        &self,
+        rollout_id: u64,
+        forks: Vec<(usize, u64, String, usize, u64, i32, f64, f64)>,
+    ) -> PyResult<Vec<usize>> {
+        let specs: Vec<ForkSpec> = forks
+            .into_iter()
+            .map(
+                |(
+                    parent_slot,
+                    parent_visible_key,
+                    child_run_id,
+                    child_group_slot,
+                    child_policy_seed,
+                    alt_ordinal,
+                    alt_logp,
+                    fork_p0,
+                )| ForkSpec {
+                    parent_slot,
+                    parent_visible_key,
+                    child_run_id,
+                    child_group_slot,
+                    child_policy_seed,
+                    alt_ordinal,
+                    alt_logp,
+                    fork_p0,
+                },
+            )
+            .collect();
+        self.inner
+            .fork_batch(rollout_id, &specs)
+            .map_err(PyRuntimeError::new_err)
+    }
+
     #[pyo3(signature = (rollout_id, slots, visible_keys, ordinals, logps, errors))]
     fn submit_batch(
         &self,
@@ -1233,6 +1269,21 @@ impl PyActorBatch {
     #[getter]
     fn acts(&self) -> Vec<u32> {
         self.inner.items.iter().map(|it| it.view.act).collect()
+    }
+
+    #[getter]
+    fn floors(&self) -> Vec<u32> {
+        self.inner.items.iter().map(|it| it.view.floor).collect()
+    }
+
+    #[getter]
+    fn positions(&self) -> Vec<usize> {
+        self.inner.items.iter().map(|it| it.position).collect()
+    }
+
+    #[getter]
+    fn is_combat_entries(&self) -> Vec<bool> {
+        self.inner.items.iter().map(|it| it.is_combat_entry).collect()
     }
 
     #[getter]
@@ -1916,6 +1967,37 @@ impl PyCompletedSlot {
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
             .wall_ms)
+    }
+
+    #[getter]
+    fn fork_parent_run_id(&self) -> PyResult<Option<String>> {
+        Ok(self
+            .inner
+            .lock()
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
+            .fork_parent_run_id
+            .clone())
+    }
+
+    #[getter]
+    fn fork_step(&self) -> PyResult<Option<usize>> {
+        Ok(self
+            .inner
+            .lock()
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
+            .fork_step)
+    }
+
+    #[getter]
+    fn fork_p0(&self) -> PyResult<Option<f64>> {
+        Ok(self
+            .inner
+            .lock()
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
+            .fork_p0)
     }
 
     #[getter]

@@ -170,6 +170,53 @@ class NativeRollout:
                 if self._closed and not self._active:
                     self._lifetime.notify_all()
 
+    def fork_batch(
+        self,
+        batch: ActorBatch | LeasedBatchSlots,
+        forks: Sequence[tuple[int, str, int, int, int, float, float]],
+    ) -> list[int]:
+        """Clone leased parent slots at their current decision and launch counterfactual suffixes.
+
+        Each tuple in ``forks`` is ``(batch_index, child_run_id, child_group_slot,
+        child_policy_seed, alt_ordinal, alt_logp, fork_p0)``.
+        """
+        if not forks:
+            return []
+        bound = batch._slots if isinstance(batch, ActorBatch) else batch
+        if bound._run is not self:
+            raise EngineError("Foreign rollout batch")
+        if tuple(bound) != bound._bound_slots:
+            raise EngineError("Tampered rollout batch slots")
+        raw_specs: list[tuple[int, int, str, int, int, int, float, float]] = []
+        for idx, child_run_id, child_group_slot, child_policy_seed, alt_ordinal, alt_logp, fork_p0 in forks:
+            raw_specs.append((
+                bound._bound_slots[idx],
+                bound._visible_keys[idx],
+                child_run_id,
+                int(child_group_slot),
+                int(child_policy_seed),
+                int(alt_ordinal),
+                float(alt_logp),
+                float(fork_p0),
+            ))
+        with self._lifetime:
+            if self._closed:
+                raise EngineError("Native rollout closed")
+            self._active += 1
+        try:
+            try:
+                child_ids = list(self._raw.fork_batch(bound._rollout_id, raw_specs))
+            except RuntimeError as exc:
+                raise EngineError(str(exc)) from exc
+            with self._lifetime:
+                self._remaining += len(child_ids)
+            return child_ids
+        finally:
+            with self._lifetime:
+                self._active -= 1
+                if self._closed and not self._active:
+                    self._lifetime.notify_all()
+
     def submit_batch(
         self,
         batch: ActorBatch | LeasedBatchSlots | Sequence[int],

@@ -37,6 +37,9 @@ pub struct Job {
     pub(super) before_layout: *const super::scene::Layout,
     pub(super) out_opening: *mut Option<Arc<super::scene::CompiledLayout>>,
     pub(super) out_settled: *mut Option<Box<super::settle::SettledNative>>,
+    pub(super) is_fork_start: bool,
+    pub(super) fork_prefix: *const usize,
+    pub(super) fork_prefix_len: usize,
 }
 
 // SAFETY: The caller lends one training-only handle and unique output/error
@@ -190,6 +193,22 @@ impl Job {
                 self.seed,
                 self.ascension,
                 self.privileged,
+                self.cancel,
+                self.timeout_ms,
+                self.out,
+            )
+        } else if self.is_fork_start {
+            session::training_fork_advance(
+                self.handle,
+                self.v,
+                self.character,
+                self.seed,
+                self.ascension,
+                self.privileged,
+                self.before,
+                self.fork_prefix,
+                self.fork_prefix_len,
+                self.route,
                 self.cancel,
                 self.timeout_ms,
                 self.out,
@@ -619,6 +638,9 @@ mod tests {
                 before_layout: std::ptr::null(),
                 out_opening: std::ptr::null_mut(),
                 out_settled: std::ptr::null_mut(),
+                is_fork_start: false,
+                fork_prefix: std::ptr::null(),
+                fork_prefix_len: 0,
             }
         }
     }

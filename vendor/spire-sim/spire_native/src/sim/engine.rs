@@ -869,6 +869,128 @@ impl NativeTrainingEngine {
         self.training_observation(progress)
     }
 
+    fn advance_forced_silent(&mut self) -> Result<Arc<Vec<Candidate>>, String> {
+        loop {
+            let campaign = self.current.as_ref().ok_or("No active campaign")?;
+            if campaign.game.run_state.at_second_boss_point() {
+                self.cleared_act3_first_boss = true;
+            }
+            if campaign.game.phase() == sts2_core::Phase::RunOver {
+                return Err("Fork prefix terminated before fork step".into());
+            }
+            let versions = campaign.training_versions(false);
+            if self.deck_ver != Some(versions.deck) {
+                let snapshot = deck(&campaign.training_deck())?;
+                self.deck_cache = Some(snapshot);
+                self.deck_static = None;
+                self.deck_ver = Some(versions.deck);
+            }
+            let deck = self.deck_cache.as_ref().unwrap();
+            let offset = deck.deck_refs.len();
+            let mut decision = campaign.training_decision(offset)?;
+            let piles = if decision.legal.len() == 1
+                && decision.bindings.hand.is_empty()
+                && decision.bindings.selection.is_none()
+            {
+                TypedCombatPiles::default()
+            } else {
+                crate::sim::public_cards::training_piles_typed(
+                    crate::sim::campaign::cards_public::training_piles(&campaign.game),
+                    offset,
+                    &mut decision.bindings.hand,
+                )?
+            };
+            let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
+            let active_combat = in_combat
+                .then_some(campaign.game.combat.as_ref())
+                .flatten();
+            let (candidates, _, _) =
+                training_candidates(&decision, deck, &piles, active_combat)?;
+            let candidates = Arc::new(candidates);
+            if automatic(&candidates) {
+                self.decisions += 1;
+                let progress = self
+                    .current
+                    .as_mut()
+                    .ok_or("No active campaign")?
+                    .advance_training(0)?;
+                if progress.boss_act == Some(3) {
+                    self.cleared_act3_first_boss = true;
+                }
+                self.version += 1;
+                continue;
+            }
+            self.training_candidates = Some(Arc::clone(&candidates));
+            return Ok(candidates);
+        }
+    }
+
+    pub(crate) fn replay_prefix_and_step(
+        &mut self,
+        character: &str,
+        seed: &str,
+        ascension: u8,
+        prefix: &[usize],
+        route: usize,
+        expected_actions: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<TrainingStep, String> {
+        self.training_candidates = None;
+        self.deck_ver = None;
+        self.deck_cache = None;
+        self.deck_static = None;
+        self.map_topo_ver = None;
+        self.map_topo = None;
+        self.map_ver = None;
+        self.map_static = None;
+        self.future_ver = None;
+        let ch = if character.starts_with("CHARACTER.") {
+            character.to_owned()
+        } else {
+            format!("CHARACTER.{}", character.to_uppercase())
+        };
+        self.current = Some(Campaign::reset_training(&ch, seed, ascension)?);
+        self.new_episode(None, ascension);
+        for &ord in prefix {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err("fork prefix replay cancelled".into());
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Err("fork prefix replay timed out".into());
+            }
+            let candidates = self.advance_forced_silent()?;
+            if ord >= candidates.len() {
+                return Err(format!(
+                    "Fork prefix action {ord} out of range (len={})",
+                    candidates.len()
+                ));
+            }
+            self.training_candidates = None;
+            let progress = self
+                .current
+                .as_mut()
+                .ok_or("No active campaign")?
+                .advance_training(ord)?;
+            if progress.boss_act == Some(3) {
+                self.cleared_act3_first_boss = true;
+            }
+            self.version += 1;
+        }
+        let candidates = self.advance_forced_silent()?;
+        if candidates.len() != expected_actions || route >= candidates.len() {
+            return Err(format!(
+                "Fork state candidate mismatch (got {}, expected {}, route {})",
+                candidates.len(),
+                expected_actions,
+                route
+            ));
+        }
+        // Force training_observation() to materialize deck_static on the first post-fork frame.
+        self.deck_ver = None;
+        self.step_training(route)
+    }
+
     pub(crate) fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
         if progress.boss_act == Some(3) || campaign.game.run_state.at_second_boss_point() {
@@ -890,7 +1012,7 @@ impl NativeTrainingEngine {
         }
 
         let versions = campaign.training_versions(self.privileged);
-        if self.deck_ver != Some(versions.deck) {
+        if self.deck_ver != Some(versions.deck) || self.deck_static.is_none() {
             let snapshot = deck(&campaign.training_deck())?;
             self.deck_static = Some(build_static_deck(&snapshot));
             self.deck_cache = Some(snapshot);
