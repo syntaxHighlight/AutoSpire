@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from math import sqrt
 from typing import cast
 
 import torch
@@ -123,7 +124,7 @@ def _accumulate_batches(
     off_policy: bool,
     advantages_by_episode: Mapping[int, AdvantageSequence],
     policy_scales: PolicyScales,
-    minibatch_steps: int,
+    minibatch_critic_weight_sum: float,
     device: torch.device,
     calibrator: MemoryCalibrator | None,
     cached_prepared: list[PreparedTrainingBatch | None] | None,
@@ -213,8 +214,9 @@ def _accumulate_batches(
                 sample_memory_peak()
             did_bwd, batch_error = _differentiate_device_batch(
                 batch, options, model,
-                minibatch_steps=minibatch_steps, reports=reports, debug_validation=debug_validation,
-                audit_behavior=audit_behavior, off_policy=off_policy, prepared_batch=prepared_batch,
+                minibatch_critic_weight_sum=minibatch_critic_weight_sum, reports=reports,
+                debug_validation=debug_validation, audit_behavior=audit_behavior,
+                off_policy=off_policy, prepared_batch=prepared_batch,
             )
             if sample_mem and calibrator is not None:
                 calibrator.observe(
@@ -330,6 +332,8 @@ def _metrics_from_moments(
         between_combat_mean_prob=between_prob_sum / between_choice_sum if between_choice_sum > 0 else None,
         approx_kl=approx_kl_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         clip_fraction=clipped_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
+        combat_exit_value_jump=credit.diagnostics.combat_exit_value_jump,
+        between_control_variate_corr=credit.diagnostics.between_control_variate_corr,
         credit_diagnostics=credit.diagnostics.summary(),
         mean_abs_advantage=credit.mean_abs_advantage,
         nonzero_advantage_fraction=credit.nonzero_advantage_fraction,
@@ -423,7 +427,8 @@ def train_rloo(
                         model, plan.shared_batches, options=options, debug_validation=debug_validation,
                         audit_behavior=debug_validation and not lagged and policy_decisions > 0,
                         off_policy=lagged, advantages_by_episode=advantages, policy_scales=mb_scales[index],
-                        minibatch_steps=sum(len(ep.steps) for ep in mb_eps), device=device,
+                        minibatch_critic_weight_sum=sum(sqrt(len(ep.steps)) for ep in mb_eps if ep.steps) or 1.0,
+                        device=device,
                         calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
                     )
                     if error is not None and first_behavior_error is None:

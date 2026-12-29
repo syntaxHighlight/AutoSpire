@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from math import sqrt
 
 import numpy as np
 import torch
@@ -65,7 +66,7 @@ class CriticReportHost:
 
 
 def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
-    metadata = np.empty((2, sum(len(block.positions) for block in blocks)), dtype=np.float32)
+    metadata = np.empty((3, sum(len(block.positions) for block in blocks)), dtype=np.float32)
     offset = 0
     for block in blocks:
         data = block.episode.critic
@@ -73,15 +74,16 @@ def _build_critic_report_host(blocks: Sequence[_Block]) -> CriticReportHost:
         end = offset + len(block.positions)
         metadata[0, offset:end] = data.terminal_y
         metadata[1, offset:end] = data.step_arrays.in_combat[np.asarray(block.positions, dtype=np.intp)]
+        metadata[2, offset:end] = 1.0 / sqrt(max(1, len(block.episode.steps)))
         offset = end
     return CriticReportHost(metadata)
 
 
 def _critic_value_report(
-    logits: torch.Tensor, metadata: torch.Tensor, minibatch_steps: int,
+    logits: torch.Tensor, metadata: torch.Tensor, minibatch_weight_sum: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Average over the entire minibatch, including forced steps and every battle."""
-    targets, combat = metadata.unbind(0)
+    """Weight Critic BCE by 1/sqrt(episode_len) to reduce long-run dominance over Act 1."""
+    targets, combat, weights = metadata.unbind(0)
     if logits.shape != targets.shape:
         raise RLOOError("Expected a single Critic logit per settled step")
     logits = logits.float()
@@ -89,7 +91,7 @@ def _critic_value_report(
     residual = logits.detach().sigmoid() - targets
     columns = torch.stack((torch.ones_like(targets), targets, losses.detach(), residual, residual.square()))
     stats = torch.cat(((columns * combat).sum(dim=1), (columns * (1 - combat)).sum(dim=1)))
-    return losses.sum() / minibatch_steps, stats.unsqueeze(0)
+    return (losses * weights).sum() / minibatch_weight_sum, stats.unsqueeze(0)
 
 
 @dataclass(slots=True)
@@ -111,6 +113,8 @@ class _RoundCredit:
         combat = np.empty(count, dtype=np.bool_)
         choices = np.empty(count, dtype=np.bool_)
         advantages = np.empty(count, dtype=np.float64)
+        acts = np.full(count, -1, dtype=np.int32)
+        has_acts = False
         offset = 0
         for block in blocks:
             episode = block.episode
@@ -118,19 +122,35 @@ class _RoundCredit:
             assert data is not None
             steps = data.step_arrays
             section = slice(offset, offset + len(steps))
+            v_ep = values[section]
             terminal[section] = data.terminal_y
             combat[section] = steps.in_combat
             choices[section] = episode.choice_mask
+            for local_idx, step in enumerate(episode.steps):
+                frame = getattr(step.decision, "native_frame", None)
+                if frame is not None:
+                    acts[offset + local_idx] = int(frame.act)
+                    has_acts = True
             advantages[section] = policy_advantages_numpy(
-                steps.in_combat, steps.battle, values[section],
+                steps.in_combat, steps.battle, v_ep,
                 terminal_y=data.terminal_y, mean_other_y=data.mean_other_y,
                 combat_lambda=options.combat_lambda, between_causal_beta=options.between_causal_beta,
             )
+            if len(steps) > 1:
+                exits = steps.in_combat[:-1] & (~steps.in_combat[1:])
+                if bool(exits.any()):
+                    self.diagnostics.add_combat_exit_jumps(v_ep[1:][exits] - v_ep[:-1][exits])
+            between_choices = (~steps.in_combat) & episode.choice_mask
+            if bool(between_choices.any()) and len(steps) > 0:
+                residuals = data.terminal_y - v_ep[between_choices]
+                controls = np.full(residuals.shape, data.mean_other_y - v_ep[0], dtype=np.float64)
+                self.diagnostics.add_between_control_variate(residuals, controls)
             self.advantages[episode.index] = advantages[section]
             offset += len(steps)
 
         self.diagnostics.add_arrays(
             values=values, advantages=advantages, targets=terminal, in_combat=combat, choices=choices,
+            acts=acts if has_acts else None,
         )
         chosen = advantages[choices]
         if chosen.size:

@@ -183,15 +183,24 @@ def _advance_character(
 
     critic = role.critic
     ev, bss = critic.ev, critic.bss
-    if critic.runs == 0:
-        reasons.append("missing_critic")
-    elif ev is None or bss is None:
-        reasons.append("single_class")
-    else:
-        if ev < settings.min_critic_ev:
-            reasons.append("critic_ev")
-        if bss <= 0:
-            reasons.append("critic_bss")
+    forced_by_win_rate = (
+        role.level < settings.max_ascension
+        and complete
+        and report is not None
+        and report.get("greedy") is True
+        and win_rate is not None
+        and win_rate >= settings.force_promotion_win_rate
+    )
+    if not forced_by_win_rate:
+        if critic.runs == 0:
+            reasons.append("missing_critic")
+        elif ev is None or bss is None:
+            reasons.append("single_class")
+        else:
+            if ev < settings.min_critic_ev:
+                reasons.append("critic_ev")
+            if bss <= 0:
+                reasons.append("critic_bss")
 
     passes = 0 if reasons else role.passes + 1
     promoted = passes == settings.consecutive_passes
@@ -205,6 +214,7 @@ def _advance_character(
         "wins": wins, "verified_terminal_runs": verified, "attempts": attempts, "win_rate": win_rate,
         "critic_runs": critic.runs, "critic_ev": ev, "critic_bss": bss,
         "preview_runs": role.preview.runs, "preview_ev": role.preview.ev, "preview_bss": role.preview.bss,
+        "forced_by_win_rate": forced_by_win_rate,
         "passed": not reasons, "consecutive_passes": passes, "promoted": promoted, "reasons": reasons,
     }
 

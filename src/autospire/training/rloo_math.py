@@ -149,6 +149,8 @@ class RLOOMetrics:
     optimizer_steps_performed: int = 0
     actor_steps_performed: int = 0
     kl_early_stop: bool = False
+    combat_exit_value_jump: float | None = None
+    between_control_variate_corr: float | None = None
     curriculum_observations: tuple[CurriculumObservation, ...] = ()
     credit_diagnostics: JSONObject = field(default_factory=dict)
 
@@ -204,6 +206,8 @@ class RLOOMetrics:
             ("effective_combat_lambda", self.effective_combat_lambda),
             ("approx_kl", self.approx_kl),
             ("clip_fraction", self.clip_fraction),
+            ("combat_exit_value_jump", self.combat_exit_value_jump),
+            ("between_control_variate_corr", self.between_control_variate_corr),
         ):
             if value is not None:
                 result[key] = value
@@ -326,10 +330,10 @@ def build_policy_advantage_arrays[Step: RLOOStep](
     episodes: Sequence[PreparedEpisode[Step]],
     raw_advantages: Mapping[int, AdvantageSequence],
 ) -> dict[int, NDArray[np.float32]]:
-    """One uncentered RMS over the round, pooling every real choice including zero credit."""
-    base: dict[int, NDArray[np.float64]] = {}
-    sum_sq = 0.0
-    count = 0
+    """Per-domain uncentered RMS over the round so combat GAE and between-combat MC stay balanced."""
+    base: dict[int, tuple[NDArray[np.float64], NDArray[np.bool_] | None]] = {}
+    combat_sum_sq = between_sum_sq = 0.0
+    combat_count = between_count = 0
     for episode in episodes:
         if not episode.policy_signal:
             continue
@@ -337,12 +341,33 @@ def build_policy_advantage_arrays[Step: RLOOStep](
         if advantages is None or len(advantages) != len(episode.steps):
             raise RLOOError("Expected one policy advantage per settled step")
         values = np.asarray(advantages, dtype=np.float64)
-        base[episode.index] = values
-        chosen = values[episode.choice_mask]
-        sum_sq += float(np.dot(chosen, chosen))
-        count += chosen.size
-    scale = sqrt(sum_sq / count) if sum_sq else 1.0
-    return {index: (values / scale).astype(np.float32) for index, values in base.items()}
+        in_combat = None if episode.critic is None else episode.critic.step_arrays.in_combat
+        base[episode.index] = (values, in_combat)
+        if in_combat is None:
+            chosen = values[episode.choice_mask]
+            combat_sum_sq += float(np.dot(chosen, chosen))
+            combat_count += chosen.size
+        else:
+            c_mask = episode.choice_mask & in_combat
+            b_mask = episode.choice_mask & (~in_combat)
+            if bool(c_mask.any()):
+                chosen_c = values[c_mask]
+                combat_sum_sq += float(np.dot(chosen_c, chosen_c))
+                combat_count += chosen_c.size
+            if bool(b_mask.any()):
+                chosen_b = values[b_mask]
+                between_sum_sq += float(np.dot(chosen_b, chosen_b))
+                between_count += chosen_b.size
+    combat_scale = sqrt(combat_sum_sq / combat_count) if combat_sum_sq else 1.0
+    between_scale = sqrt(between_sum_sq / between_count) if between_sum_sq else 1.0
+    normalized: dict[int, NDArray[np.float32]] = {}
+    for index, (values, in_combat) in base.items():
+        if in_combat is None:
+            normalized[index] = (values / combat_scale).astype(np.float32)
+        else:
+            scales = np.where(in_combat, combat_scale, between_scale)
+            normalized[index] = (values / scales).astype(np.float32)
+    return normalized
 
 
 def compute_policy_scales[Step: RLOOStep](

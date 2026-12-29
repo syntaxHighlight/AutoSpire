@@ -101,10 +101,31 @@ def test_promotion_is_per_character_requires_two_full_periods_and_resets_critic(
     assert rows[0]["ascension"] == 8 and rows[0]["next_ascension"] == 9
     assert rows[0]["consecutive_passes"] == 2 and rows[1]["consecutive_passes"] == 1
     assert rows[0]["critic_runs"] == 4
-    third, rows = second.advance([_report(9), _report(8, 20, "Silent")])
+    third, rows = second.advance([_report(9, 12), _report(8, 12, "Silent")])
     assert third.evaluation_targets() == second.evaluation_targets()
     assert [row["reasons"] for row in rows] == [["missing_critic"], ["missing_critic"]]
     assert [row["consecutive_passes"] for row in rows] == [0, 0]
+
+
+def test_high_win_rate_forces_promotion_despite_critic_gate() -> None:
+    config = _configuration(initialAscension=8, consecutivePasses=1, forcePromotionWinRate=0.90)
+    state = CurriculumState.initial(config)
+    # 85% (17/20) without Critic still fails Critic gate.
+    blocked, rows = state.advance([_report(8, 17)])
+    assert blocked.evaluation_targets() == (RunTarget("Ironclad", 8),)
+    assert rows[0]["reasons"] == ["missing_critic"]
+    assert rows[0]["forced_by_win_rate"] is False
+    # 90% (18/20) with complete greedy eval bypasses missing/weak Critic gate.
+    promoted, rows = state.advance([_report(8, 18)])
+    assert promoted.evaluation_targets() == (RunTarget("Ironclad", 9),)
+    assert rows[0]["promoted"] is True
+    assert rows[0]["forced_by_win_rate"] is True
+    assert rows[0]["reasons"] == []
+    # Incomplete eval cannot force promotion even at 100% win rate.
+    incomplete, rows = state.advance([_report(8, 19, verified_terminal_runs=19)])
+    assert incomplete.evaluation_targets() == (RunTarget("Ironclad", 8),)
+    assert rows[0]["reasons"] == ["incomplete_evaluation", "missing_critic"]
+    assert rows[0]["forced_by_win_rate"] is False
 
 
 @pytest.mark.parametrize(("groups", "reports", "reason"), [

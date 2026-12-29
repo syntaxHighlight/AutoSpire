@@ -203,7 +203,7 @@ def _batch_report(
 def _differentiate_device_batch(
     batch: _ActorBatch, options: RLOOOptions, model: RecipePolicy,
     *,
-    minibatch_steps: int,
+    minibatch_critic_weight_sum: float,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
     prepared_batch: PreparedTrainingBatch,
 ) -> tuple[bool, float | None]:
@@ -228,7 +228,7 @@ def _differentiate_device_batch(
                 raise RLOOError("Expected a single Critic logit per settled step")
             assert isinstance(prepared_batch.critic_report, CriticReportHost)
             metadata = prepared_batch.critic_report.bind(logits.device, uploaded)
-            value_loss, stats = rloo_credit._critic_value_report(logits, metadata, minibatch_steps)
+            value_loss, stats = rloo_credit._critic_value_report(logits, metadata, minibatch_critic_weight_sum)
             reports.critic.append(stats)
             total = total + value_loss
             if debug_validation and not bool(torch.isfinite(stats).all().item()):

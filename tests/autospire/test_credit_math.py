@@ -66,7 +66,8 @@ def test_zero_advantage_choices_remain_in_denominators_and_all_zero_round_is_fin
     assert ties == 1 and decisions == 6
     raw = {e.index: (e.advantage, 0.0, 0.0) for e in episodes}
     advantages = build_policy_advantage_arrays(episodes, raw)
-    assert float(advantages[0][0]) == pytest.approx(-sqrt(3))
+    # Per-domain RMS: between-combat choices are [-1, +1, 0, 0] -> rms = sqrt(2/4) = 1/sqrt(2).
+    assert float(advantages[0][0]) == pytest.approx(-sqrt(2))
     scales = compute_policy_scales(episodes, options)
     assert scales.combat_policy == pytest.approx(0.65 / 2)
     assert scales.between_policy == pytest.approx(0.35 / 4)
@@ -86,7 +87,7 @@ def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
             prepare_episodes((group,), options, debug_validation=False)
 
 
-def test_round_rms_pools_all_characters_and_domains_excluding_forced_steps() -> None:
+def test_round_rms_normalizes_each_domain_across_characters_excluding_forced_steps() -> None:
     options = RLOOOptions()
     groups = tuple(
         tuple(replace(_run(y), character=character) for y in (1.0, 0.0))
@@ -98,9 +99,10 @@ def test_round_rms_pools_all_characters_and_domains_excluding_forced_steps() -> 
         2: (0.4, 20.0, 0.5), 3: (0.6, -20.0, -0.7),
     }
     scaled = build_policy_advantage_arrays(episodes, raw)
-    rms = sqrt(1.4 / 8)
-    assert scaled[0][2] == pytest.approx(-0.1 / rms)
-    assert scaled[3][0] == pytest.approx(0.6 / rms)
+    between_rms = sqrt(0.56 / 4)
+    combat_rms = sqrt(0.84 / 4)
+    assert scaled[0][2] == pytest.approx(-0.1 / combat_rms)
+    assert scaled[3][0] == pytest.approx(0.6 / between_rms)
 
 
 def test_partial_progress_is_not_a_terminal_label() -> None:

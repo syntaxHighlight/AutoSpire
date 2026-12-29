@@ -53,12 +53,16 @@ def test_bce_gradients_and_phase_metrics_include_all_rows_across_microbatches() 
     logits = probabilities.logit().requires_grad_()
     targets = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0])
     domains = torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0])
+    weights = torch.tensor([1.0, 1.0, 0.5, 0.5, 0.5])
+    weight_sum = float(weights.sum().item())
     rows = []
     for part in (slice(0, 1), slice(1, 5)):
-        loss, stats = _critic_value_report(logits[part], torch.stack((targets[part], domains[part])), 5)
+        loss, stats = _critic_value_report(
+            logits[part], torch.stack((targets[part], domains[part], weights[part])), weight_sum,
+        )
         loss.backward()
         rows.append(stats)
-    torch.testing.assert_close(logits.grad, (probabilities - targets) / 5)
+    torch.testing.assert_close(logits.grad, (probabilities - targets) * weights / weight_sum)
     overall, combat, between = unpack_critic_report_stats(torch.cat(rows).sum(0).tolist())
     assert (overall.count, combat.count, between.count) == (5, 2, 3)
     for record, part in ((overall, slice(None)), (combat, slice(0, 2)), (between, slice(2, 5))):
@@ -70,9 +74,47 @@ def test_bce_gradients_and_phase_metrics_include_all_rows_across_microbatches() 
 
 def test_constant_targets_have_no_ev_and_extreme_logits_use_stable_bce() -> None:
     logits = torch.tensor([-1000.0, 1000.0], requires_grad=True)
-    loss, stats = _critic_value_report(logits, torch.ones(2, 2), 2)
+    loss, stats = _critic_value_report(logits, torch.ones(3, 2), 2.0)
     assert loss.item() == 500.0
     overall, combat, between = unpack_critic_report_stats(stats[0].tolist())
     assert overall == combat and overall.explained_variance is None
     assert overall.brier_score == 0.5
     assert between.value_loss is between.brier_score is between.explained_variance is None
+
+
+def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> None:
+    stats = CreditDiagnostics()
+    stats.add_arrays(
+        values=np.array([0.8, 0.6, 0.9]),
+        advantages=np.array([0.1, 0.2, 0.3]),
+        in_combat=np.array([True, False, False]),
+        choices=np.array([True, True, True]),
+        targets=1.0,
+        acts=np.array([0, 1, 2]),
+    )
+    stats.add_arrays(
+        values=np.array([0.2, 0.3]),
+        advantages=np.array([-0.1, -0.2]),
+        in_combat=np.array([True, False]),
+        choices=np.array([True, True]),
+        targets=0.0,
+        acts=np.array([0, 1]),
+    )
+    stats.add_combat_exit_jumps(np.array([0.3, 0.05]))
+    stats.add_between_control_variate(
+        np.array([0.2, -0.2, 0.4, -0.4]),
+        np.array([0.5, -0.5, 1.0, -1.0]),
+    )
+    summary = stats.summary()
+    act1 = summary["act1"]
+    act2 = summary["act2"]
+    act3 = summary["act3"]
+    assert isinstance(act1, dict) and isinstance(act2, dict) and isinstance(act3, dict)
+    assert act1["critic_count"] == 2
+    assert act1["critic_brier"] == pytest.approx((0.2**2 + 0.2**2) / 2)
+    assert act1["critic_explained_variance"] == pytest.approx(1 - 0.04 / 0.25)
+    assert act2["critic_count"] == 2
+    assert act3["critic_count"] == 1
+    assert act3["critic_explained_variance"] is None
+    assert stats.combat_exit_value_jump == pytest.approx((0.3 + 0.05) / 2)
+    assert stats.between_control_variate_corr == pytest.approx(1.0)

@@ -59,7 +59,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/rloo-96x4-g4-v5.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-192x2-g4-v5.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -146,7 +146,7 @@ def test_project_model_is_l12_d384_v5_with_separate_character_and_scene_layers()
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/rloo-96x4-g4-v5.yaml")
+    training_fields = read_config(_CONFIGS / "training/rloo-192x2-g4-v5.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -155,7 +155,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/rloo-96x4-g4-v5.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-192x2-g4-v5.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -185,7 +185,7 @@ def test_curriculum_is_optional_and_independent_of_fixed_ascensions() -> None:
     assert enabled.curriculum.to_json() == {
         "initialAscension": 0, "maxAscension": 10,
         "frontierMinFraction": 0.70, "retentionFraction": 0.10, "frontierPreviewFraction": 0.10,
-        "promotionWinRate": 0.55, "minCriticEv": 0.15, "consecutivePasses": 2,
+        "promotionWinRate": 0.55, "forcePromotionWinRate": 0.90, "minCriticEv": 0.15, "consecutivePasses": 2,
     }
     for disabled in (fields, {**fields, "curriculum": None, "evaluation": None}):
         fixed = TrainingConfig.from_json(disabled)
@@ -204,12 +204,17 @@ def test_curriculum_preview_uses_part_of_frontier_share() -> None:
     fields: JSONObject = {
         "initialAscension": 3, "maxAscension": 8,
         "frontierMinFraction": 0.7, "retentionFraction": 0.3, "frontierPreviewFraction": 0.5,
-        "promotionWinRate": 1.0, "minCriticEv": 0.0, "consecutivePasses": 1,
+        "promotionWinRate": 1.0, "forcePromotionWinRate": 1.0, "minCriticEv": 0.0, "consecutivePasses": 1,
     }
     settings = TrainingConfig.from_json(_base_training_fields(curriculum=fields)).curriculum
     assert settings is not None
     assert settings.to_json() == fields
     assert CurriculumConfig.from_json(settings.to_json()) == settings
+    # Omitting forcePromotionWinRate when promotionWinRate > 0.90 elevates it cleanly.
+    omitted = {k: v for k, v in fields.items() if k != "forcePromotionWinRate"}
+    assert CurriculumConfig.from_json(omitted) == settings
+    with pytest.raises(ValueError, match="forcePromotionWinRate"):
+        CurriculumConfig.from_json({"promotionWinRate": 0.6, "forcePromotionWinRate": 0.5})
     assert CurriculumConfig.from_json({
         "frontierMinFraction": 1, "retentionFraction": 0, "frontierPreviewFraction": 0,
     }).frontier_min_fraction == 1
@@ -354,7 +359,7 @@ def test_default_project_config_passes_rl_validation() -> None:
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l12-d384-v5.yaml"
-    assert defaults["training"].name == "rloo-96x4-g4-v5.yaml"
+    assert defaults["training"].name == "rloo-192x2-g4-v5.yaml"
 
     model = ModelConfig.from_json(read_config(defaults["model"]))
     training = TrainingConfig.from_json(read_config(defaults["training"]))
@@ -390,7 +395,7 @@ def test_training_defaults_to_moonlight_muon() -> None:
 def test_project_preset_collects_full_groups_and_uses_v5_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert paths["model"].name == "scene-l12-d384-v5.yaml"
-    assert paths["training"].name == "rloo-96x4-g4-v5.yaml"
+    assert paths["training"].name == "rloo-192x2-g4-v5.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -400,7 +405,7 @@ def test_project_preset_collects_full_groups_and_uses_v5_defaults() -> None:
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
     assert config.rounds == 2048
-    assert config.groups_per_round == 96 and config.group_size == 4
+    assert config.groups_per_round == 192 and config.group_size == 2
     assert config.rollout_ascensions == {
         "Ironclad": 9, "Silent": 9, "Defect": 10, "Regent": 10, "Necrobinder": 9, "Fool": 9,
     }
@@ -410,7 +415,7 @@ def test_project_preset_collects_full_groups_and_uses_v5_defaults() -> None:
     assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.02)
     assert config.optimizer.learning_rate == pytest.approx(0.00009)
-    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(1.0)
+    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.0)
     assert config.checkpoint_archive_every_rounds == 1024
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
@@ -418,7 +423,7 @@ def test_project_preset_collects_full_groups_and_uses_v5_defaults() -> None:
     assert config.optimizer.min_learning_rate_ratio is None
     assert config.rloo_options.critic_warmup_rounds == 8
     assert config.rloo_options.combat_lambda == pytest.approx(0.985)
-    assert config.rloo_options.between_causal_beta == pytest.approx(0.25)
+    assert config.rloo_options.between_causal_beta == pytest.approx(0.20)
     assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
@@ -552,7 +557,7 @@ def test_fixed_credit_settings_are_configurable() -> None:
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "rloo-96x4-g4-v5.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "rloo-192x2-g4-v5.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
     assert cfg.rollout_concurrency == 320  # 384 planned, 64 reserved

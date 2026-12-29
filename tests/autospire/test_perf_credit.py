@@ -162,7 +162,7 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
             rloo._accumulate_batches(
                 model, split_plan.shared_batches, options=options, debug_validation=False,
                 audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
-                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_steps=4,
+                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_weight_sum=4.0,
                 device=model.device, calibrator=None, cached_prepared=None, host_executor=pool,
             )
 

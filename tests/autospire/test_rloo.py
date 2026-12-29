@@ -493,7 +493,9 @@ def test_noncontiguous_report_keeps_domain_and_terminal_label_in_request_order()
     group = _make_group(model, (1.0, 0.0), actions=((1, 0, 1, 0), (0, 1)), in_combat=(True, False, True, False))
     episodes, _, _ = rloo._prepare((group,), RLOOOptions(), debug_validation=False)
     report = rloo_credit._build_critic_report_host((Block(episodes[0], (3, 0, 2)), Block(episodes[1], (1,))))
-    assert report.metadata.tolist() == [[1, 1, 1, 0], [0, 1, 1, 0]]
+    assert report.metadata[0].tolist() == [1, 1, 1, 0]
+    assert report.metadata[1].tolist() == [0, 1, 1, 0]
+    assert report.metadata[2].tolist() == pytest.approx([0.5, 0.5, 0.5, 1.0 / (2.0 ** 0.5)])
 
 
 def test_frozen_actor_calibration_advances_only_critic_clock() -> None:

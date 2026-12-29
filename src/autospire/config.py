@@ -719,6 +719,7 @@ class CurriculumConfig:
     retention_fraction: float = _codec_field("real", default=0.10)
     frontier_preview_fraction: float = _codec_field("real", default=0.10)
     promotion_win_rate: float = _codec_field("real", default=0.55)
+    force_promotion_win_rate: float = _codec_field("real", default=0.90)
     min_critic_ev: float = _codec_field("real", default=0.15)
     consecutive_passes: int = _codec_field("int", default=2)
 
@@ -731,6 +732,11 @@ class CurriculumConfig:
             raise ValueError("curriculum.consecutivePasses must be a positive integer")
         if isinstance(self.promotion_win_rate, bool) or not 0 < self.promotion_win_rate <= 1:
             raise ValueError("curriculum.promotionWinRate must be in (0, 1]")
+        if (
+            isinstance(self.force_promotion_win_rate, bool)
+            or not self.promotion_win_rate <= self.force_promotion_win_rate <= 1
+        ):
+            raise ValueError("curriculum.forcePromotionWinRate must be in [promotionWinRate, 1]")
         if isinstance(self.min_critic_ev, bool) or not 0 <= self.min_critic_ev <= 1:
             raise ValueError("curriculum.minCriticEv must be in [0, 1]")
         if isinstance(self.frontier_min_fraction, bool) or not 0 < self.frontier_min_fraction <= 1:
@@ -745,6 +751,10 @@ class CurriculumConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CurriculumConfig:
+        if "forcePromotionWinRate" not in fields:
+            promo = fields.get("promotionWinRate")
+            if isinstance(promo, (int, float)) and not isinstance(promo, bool) and promo > 0.90:
+                fields = {**fields, "forcePromotionWinRate": float(promo)}
         return _decode_dataclass(cls, fields, reject_unknown=True, label="curriculum")
 
     def to_json(self) -> JSONObject:

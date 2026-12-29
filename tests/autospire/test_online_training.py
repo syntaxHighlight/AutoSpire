@@ -921,7 +921,8 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
     async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
         assert target is not None and target.ascension is not None
         evaluations.append(target.ascension)
-        episode = RecipeEpisode(run_id, (), (), _VICTORY, None, target.ascension, policy_id)
+        outcome = _VICTORY if seed == "EV1" else _DEFEAT
+        episode = RecipeEpisode(run_id, (), (), outcome, None, target.ascension, policy_id)
         return _Attempt({"seed": seed, "stop": "terminal"}, episode)
 
     _install_stub_collector(
@@ -932,7 +933,10 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
     def train_until(rounds: int) -> None:
         config = TrainingConfig.from_json(_base_fields(
             rounds=rounds, groupsPerRound=1, rolloutCharacters=["Ironclad"],
-            curriculum={"initialAscension": 8, "frontierMinFraction": 1, "retentionFraction": 0},
+            curriculum={
+                "initialAscension": 8, "frontierMinFraction": 1, "retentionFraction": 0,
+                "promotionWinRate": 0.5,
+            },
             evaluation={"everyRounds": 1, "seeds": ["EV1", "EV2"]},
         ))
         asyncio.run(train_configured_online(model, config, experiment, emit=events.append))
@@ -1834,7 +1838,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
     fields.update(
         criticWarmupRounds=0, trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], rolloutAscensions={"Ironclad": 9, "Silent": 9},
@@ -1894,7 +1898,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, criticWarmupRounds=1, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
@@ -1977,7 +1981,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-96x4-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
     fields.update(
         rounds=3,
         criticWarmupRounds=0,
