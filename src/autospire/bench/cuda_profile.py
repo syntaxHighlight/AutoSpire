@@ -601,8 +601,6 @@ def _bench_cmd(args: argparse.Namespace, run_dir: Path) -> list[str]:
         cmd.extend(["--cuda-profile-end-round", str(args.cuda_profile_end_round)])
     if args.groups is not None:
         cmd.extend(["--groups", str(args.groups)])
-    if args.fixed_openings:
-        cmd.append("--fixed-openings")
     if args.extra:
         cmd.extend(args.extra)
     return cmd
@@ -701,7 +699,6 @@ def _add_common_bench_args(parser: argparse.ArgumentParser, *, default_range: st
     parser.add_argument("--cuda-profile-round", type=int, default=None)
     parser.add_argument("--cuda-profile-end-round", type=int, default=None)
     parser.add_argument("--groups", type=int, default=None)
-    parser.add_argument("--fixed-openings", action="store_true")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
 

@@ -60,4 +60,3 @@ def add_bench_arguments(
     )
     parser.add_argument("--memory-snapshot", action="store_true", help="record CUDA memory snapshot on last warmup update")
     parser.add_argument("--cpu-profile", action="store_true", help="sample all Python threads at 500 Hz during round warmup+1")
-    parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")

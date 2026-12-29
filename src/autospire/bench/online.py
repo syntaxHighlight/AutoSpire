@@ -109,7 +109,7 @@ def _slots(
 
 def _round(
     experiment: Path, config: Row, event: Row, behavior_policy: str, behavior_updates: int,
-    learner_before: int, ppo_epochs: int, seen: set[str], openings: dict[str, tuple[str, int]],
+    learner_before: int, max_updates: int, seen: set[str], openings: dict[str, tuple[str, int]],
 ) -> Row:
     # The event path may be relative to the training command's working directory.
     source = Path(string(event, "metrics"))
@@ -130,7 +130,7 @@ def _round(
     decisions = integer(event, "committed_policy_decisions", minimum=0)
     after_updates = integer(event, "optimizer_updates", minimum=0)
     delta = after_updates - learner_before
-    valid_delta = (delta == 0) if not updated else (1 <= delta <= ppo_epochs)
+    valid_delta = (delta == 0) if not updated else (1 <= delta <= max_updates)
     if (not valid_delta or active > eligible or decisions != (active if updated else 0)):
         raise ValueError(f"Inconsistent committed decisions or update in {path}")
     slots = _slots(path.parent, config, index, behavior_policy, seen, openings)
@@ -166,7 +166,10 @@ def _round(
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_return",
             "actor_gradient_norm", "actor_gradient_clip_scale", "critic_gradient_norm", "critic_gradient_clip_scale",
         )},
-        **({"memory_calibrator": summary["memory_calibrator"]} if "memory_calibrator" in summary else {}),
+        **{key: summary[key] for key in (
+            "cpu_utilization", "qualification_seconds", "optimizer_steps_performed",
+            "actor_steps_performed", "kl_early_stop", "approx_kl", "memory_calibrator",
+        ) if key in summary},
     }
 
 
@@ -247,6 +250,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         initial_updates = integer(config, "optimizer_updates", minimum=0)
         async_lag = 1
         ppo_epochs = integer(config, "ppo_epochs") if "ppo_epochs" in config else 1
+        minibatches = integer(config, "update_minibatches") if "update_minibatches" in config else 1
         policy_history: list[tuple[str, int]] = [(string(config, "policy_id"), initial_updates)]
         learner_updates = initial_updates
         seen: set[str] = set()
@@ -260,7 +264,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
                 behavior_policy, behavior_updates = policy_history[max(0, k - async_lag)]
             row = _round(
                 experiment, config, event, behavior_policy, behavior_updates,
-                learner_updates, ppo_epochs, seen, openings,
+                learner_updates, ppo_epochs * minibatches, seen, openings,
             )
             elapsed = real(event, "elapsed_seconds")
             interval = row["commit_interval_seconds"]

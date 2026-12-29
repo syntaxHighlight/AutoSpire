@@ -81,8 +81,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
         from autospire.bench.cuda_profile import main as profile_main
 
         return profile_main(raw_argv[2:], prog="autospire bench profile")
-    parser = build_parser()
-    args = parser.parse_args(raw_argv)
+    if raw_argv[:2] == ["bench", "scale"]:
+        parser, args = bench.parse_scale(raw_argv[2:])
+    else:
+        parser = build_parser()
+        args = parser.parse_args(raw_argv)
     if (dispatched := _dispatch_if_requested(args, raw_argv, parser)) is not None:
         return dispatched
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")

@@ -11,7 +11,7 @@ from autospire.bench.online import format_ab_summary, format_run_summary, summar
 from autospire.training import online as training_online
 
 
-@pytest.mark.parametrize(("args", "groups"), [([], 64), (["--groups", "24"], 24)])
+@pytest.mark.parametrize(("args", "groups"), [([], 96), (["--groups", "24"], 24)])
 def test_full_episode_benchmark_options_reach_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
 ) -> None:
@@ -25,7 +25,8 @@ def test_full_episode_benchmark_options_reach_training(
         assert config.fields["rolloutConcurrency"] == groups * 4
         assert "onlineMaximumInFlight" not in config.fields
         assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
-        assert config.curriculum is not None and config.curriculum.role_exploration_fraction is None
+        assert config.rloo_options.critic_warmup_rounds == 0
+        assert config.rollout_ascensions["Defect"] == 10 and config.rollout_ascensions["Silent"] == 9
         assert len(config.rollout_characters) == 6 and "Fool" in config.rollout_characters
         assert model.character_experts is not None and model.character_experts.characters == config.rollout_characters
         assert config.evaluation is not None and config.evaluation.every_rounds == 51
@@ -34,7 +35,7 @@ def test_full_episode_benchmark_options_reach_training(
     monkeypatch.chdir(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(sys, "argv", [
         "bench_gpu.py", "online", str(tmp_path / "run"), "--seed", "7",
-        "--rounds", "50", *args, "--concurrency", str(groups * 4), "--batch", "32", "--fixed-openings",
+        "--rounds", "50", *args, "--concurrency", str(groups * 4), "--batch", "32",
     ])
     monkeypatch.setattr(training_online, "train_configured_online", inspect)
     with pytest.raises(Configured):
@@ -444,6 +445,7 @@ def test_autospire_bench_inherits_project_defaults(
     monkeypatch.chdir(tmp_path)
 
     json_object(fields["evaluation"], "evaluation")["everyRounds"] = 51
+    fields["criticWarmupRounds"] = 0
     preset = TrainingConfig.from_json(fields)
     preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
 
@@ -489,15 +491,18 @@ def test_autospire_bench_summarize_ab(tmp_path: Path, capsys: pytest.CaptureFixt
     assert "A/B Comparison (old -> new)" in out and "+10.0%" in out
 
 
-def test_summarize_online_supports_async_pipeline_and_multi_epoch(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("epochs", "minibatches"), [(2, 1), (1, 2)])
+def test_summarize_online_supports_async_pipeline_and_multiple_updates(
+    tmp_path: Path, epochs: int, minibatches: int,
+) -> None:
     events: list[dict[str, object]] = [{
         "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "groups_per_round": 1, "group_size": 2,
         "training_seed": "10", "policy_id": "policy:0", "optimizer_updates": 0,
-        "async_pipeline_lag": 1, "ppo_epochs": 2,
+        "async_pipeline_lag": 1, "ppo_epochs": epochs, "update_minibatches": minibatches,
     }]
     elapsed = 0.0
     for n in (1, 2, 3):
-        # With async_pipeline_lag=1 and ppo_epochs=2:
+        # Two updates per round with one round of lag.
         # Round 1 uses policy:0 (0), updates 0->2
         # Round 2 uses policy:0 (0), updates 2->4
         # Round 3 uses policy:2 (2), updates 4->6

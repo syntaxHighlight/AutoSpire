@@ -202,9 +202,8 @@ def run_benchmark(
         start_round = restored.completed_rounds
     if isinstance(evaluation := fields.get("evaluation"), dict):
         evaluation["everyRounds"] = start_round + args.rounds + 1
-    if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
-        curriculum["roleExplorationFraction"] = None
-    fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups)
+    # Short throughput runs must include the Actor update, even with an eight-round calibration preset.
+    fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups, criticWarmupRounds=0)
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
