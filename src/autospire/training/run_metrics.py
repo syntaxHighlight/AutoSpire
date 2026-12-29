@@ -299,7 +299,8 @@ def _downsample_round_indices(
 
 _CURRICULUM_FIELDS = (
     "next_ascension", "attempts", "win_rate", "critic_runs", "critic_ev", "critic_bss", "preview_runs",
-    "preview_ev", "preview_bss", "passed", "consecutive_passes", "promoted", "reasons",
+    "preview_ev", "preview_bss", "forced_by_win_rate", "passed", "consecutive_passes", "promoted", "reasons",
+    "cascade",
 )
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
 _CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "boss2_wins", "known", "mean_floors", "max_floors", "progress", "ascension")

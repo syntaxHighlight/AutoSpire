@@ -2717,7 +2717,11 @@ function renderBenchTable() {
 function curriculumCells(entry) {
   const gate = entry.curriculum;
   if (!gate) return '<td colspan="7">等待升阶判定</td>';
-  const status = gate.promoted ? `升至 A${gate.next_ascension}`
+  const cascade = Array.isArray(gate.cascade) && gate.cascade.length > 1
+    ? ` (A${gate.cascade[0].ascension}→A${gate.next_ascension})`
+    : '';
+  const status = gate.promoted
+    ? (gate.forced_by_win_rate ? `高速升至 A${gate.next_ascension}${cascade}` : `升至 A${gate.next_ascension}`)
     : gate.passed ? `连续达标 ${gate.consecutive_passes} 次`
     : formatConfigValue(gate.reasons);
   const preview = gate.preview_runs

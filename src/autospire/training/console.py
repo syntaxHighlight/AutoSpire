@@ -76,6 +76,8 @@ def _opening(character: str | None, ascension: JSONValue, *, short: bool = False
 
 def _promotion_status(row: JSONObject) -> str:
     if row["promoted"]:
+        if row.get("forced_by_win_rate"):
+            return f"高速升至 A{row['next_ascension']}"
         return f"升至 A{row['next_ascension']}"
     if row["passed"]:
         return f"连续达标 {row['consecutive_passes']} 次"

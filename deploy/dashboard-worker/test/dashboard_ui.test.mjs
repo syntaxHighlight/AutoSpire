@@ -1568,4 +1568,27 @@ test("buildChartSeries respects per-Act credit chart buckets and Chinese phase l
   // Ensure none of the known per-Act or domain credit keys leak into auto-discovered charts.
   const effective = ctx.getEffectiveCharts();
   assert.equal(effective.some((c) => String(c.id).startsWith("auto:credit/")), false);
+
+  // Forced cascading promotion renders A0->A2 badge cleanly in curriculumCells.
+  const cellHtml = ctx.curriculumCells({
+    wins: 180,
+    valid_runs: 256,
+    curriculum: {
+      promoted: true,
+      forced_by_win_rate: true,
+      next_ascension: 2,
+      attempts: 256,
+      win_rate: 180 / 256,
+      critic_runs: 0,
+      critic_ev: null,
+      critic_bss: null,
+      preview_runs: 0,
+      cascade: [
+        { ascension: 0, next_ascension: 1, win_rate: 0.92, promoted: true },
+        { ascension: 1, next_ascension: 2, win_rate: 0.88, promoted: true },
+        { ascension: 2, next_ascension: 2, win_rate: 180 / 256, promoted: false },
+      ],
+    },
+  });
+  assert.match(cellHtml, /高速升至 A2 \(A0→A2\)/);
 });
