@@ -90,10 +90,12 @@ ACTOR_GRAPH_BUCKETS: tuple[StaticActorBucketSpec, ...] = (
     default_actor_bucket(24),
     default_actor_bucket(32),
     default_actor_bucket(48),
-    # Full-width (batch=64) sub-buckets decouple compact backbone token counts
-    # from raw late-game entity/fold rows, avoiding 8192-row bucket-128 jumps.
+    # Full-width (batch=64 and batch=128) sub-buckets decouple compact backbone token counts
+    # from raw late-game entity/fold rows, avoiding wasted Transformer padding.
     StaticActorBucketSpec(batch=64, backbone_cap=2048, scene_rows=6144, terms=65536),
     StaticActorBucketSpec(batch=64, backbone_cap=3072, scene_rows=9216, terms=98304),
     default_actor_bucket(64),
+    StaticActorBucketSpec(batch=128, backbone_cap=4096, scene_rows=12288, terms=131072),
+    StaticActorBucketSpec(batch=128, backbone_cap=6144, scene_rows=18432, terms=196608),
     default_actor_bucket(DENSE_ACTION_BUCKET),
 )

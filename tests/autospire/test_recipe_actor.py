@@ -264,9 +264,9 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert seen_buckets == ["4@128", "8@256", "16@512", "8@256", "64@3072"]
     # Large raw scenes can stay in the compact batch. A longer backbone promotes by actual span.
     seen_buckets.clear()
-    for span in (1536, 1537, 2049, 3073, 4097):
+    for span in (1536, 1537, 2049, 3073, 4097, 6145):
         assert graphs.prepare(fake_root_n(size=40_000, span=span, row_count=5100, count=48)) is sentinel
-    assert seen_buckets == ["48@1536", "64@2048", "64@3072", "64", "128"]
+    assert seen_buckets == ["48@1536", "64@2048", "64@3072", "64", "128@6144", "128"]
     seen_buckets.clear()
     # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
     tried: list[str] = []
@@ -279,7 +279,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
     assert tried == ["4@128", "8@256"]
 
-    # Dense batch exceeding bucket 64@3072 span (3184) tries 64 before falling back to 128.
+    # Dense batch exceeding bucket 64@3072 span (3184) tries 64 before falling back to 128@4096.
     tried.clear()
 
     def dense_columns(root, parts, bucket):
@@ -289,7 +289,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     monkeypatch.setattr(graphs, "_prepare_bucket", dense_columns)
     dense = fake_root_n(size=40_000, span=3184, row_count=3851, count=56)
     assert graphs.prepare(dense) is sentinel
-    assert tried == ["64", "128"]
+    assert tried == ["64", "128@4096"]
 
     # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
     monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, bucket: (

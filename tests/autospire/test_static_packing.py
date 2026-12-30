@@ -383,7 +383,8 @@ def test_compact_actor_promotes_without_truncating_context(monkeypatch: pytest.M
 
 def test_actor_graph_dense_buckets() -> None:
     assert tuple(b.label for b in ACTOR_GRAPH_BUCKETS) == (
-        "4@128", "8@256", "16@512", "24@768", "32@1024", "48@1536", "64@2048", "64@3072", "64", "128",
+        "4@128", "8@256", "16@512", "24@768", "32@1024", "48@1536",
+        "64@2048", "64@3072", "64", "128@4096", "128@6144", "128",
     )
 
 
