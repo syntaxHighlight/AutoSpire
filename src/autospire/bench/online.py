@@ -76,7 +76,7 @@ def _slots(
             raise ValueError(f"Incomplete group {i} in {directory}")
         group = manifest["group"]
         lanes = manifest["lanes"]
-        if (manifest["model"]["policy_id"] != policy or len(group["slots"]) != integer(config, "group_size", minimum=2)
+        if (manifest["model"]["policy_id"] != policy or len(group["slots"]) != integer(config, "group_size", minimum=1)
                 or len(lanes) != len(group["slots"])):
             raise ValueError(f"Inconsistent group evidence in {directory}")
         if group["retried_slots"] or group["retry_reasons"] or group["failures"]:
@@ -389,7 +389,7 @@ def format_ab_summary(
         )
     base_config = json_object(base_bench.get("configuration"), "base configuration")
     cand_config = json_object(cand_bench.get("configuration"), "candidate configuration")
-    for field, minimum in (("groups_per_round", 1), ("group_size", 2)):
+    for field, minimum in (("groups_per_round", 1), ("group_size", 1)):
         if integer(base_config, field, minimum=minimum) != integer(cand_config, field, minimum=minimum):
             raise ValueError(f"A/B {field} mismatch: base={base_config[field]} != cand={cand_config[field]}")
     for field, minimum in (("warmup_rounds", 0), ("measured_rounds", 1), ("drain_rounds", 0)):

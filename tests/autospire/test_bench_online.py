@@ -740,3 +740,75 @@ def test_summarize_online_supports_sync_lag_zero(tmp_path: Path) -> None:
     assert result["measured_rounds"] == 1
     assert result["committed_policy_decisions"] == 18
     assert result["commit_interval_seconds"] == 3.5
+
+
+def test_summarize_online_and_ab_support_group_size_one(tmp_path: Path) -> None:
+    events: list[dict[str, object]] = [{
+        "type": "rloo_started", "completed_rounds": 0, "rounds": 2, "groups_per_round": 2, "group_size": 1,
+        "training_seed": "10", "policy_id": "policy:0", "optimizer_updates": 0,
+        "async_pipeline_lag": 1, "ppo_epochs": 1, "update_minibatches": 1,
+    }]
+    elapsed = 0.0
+    for n in (1, 2):
+        behavior = "policy:0"
+        summary = dict(
+            planned_runs=2, valid_runs=2, terminal_runs=2, budget_exhausted=0,
+            capture_seconds=2.0, update_seconds=1.5, did_update=True,
+            policy_decision_count=10, policy_objective_decision_count=10,
+            device_batch_count=1, max_episode_batch_width=2, estimated_peak_active_bytes=100,
+            critic_explained_variance=0.2, policy_loss=-0.1, critic_value_loss=1.0,
+            mean_return=0.1, actor_gradient_norm=1.0, actor_gradient_clip_scale=1.0,
+            critic_gradient_norm=1.0, critic_gradient_clip_scale=1.0,
+        )
+        actor = {
+            "batch_triggers": {"native": 5}, "requests": 10, "batches": 5,
+            "batch_widths": {"2": 5},
+            "sample_service_ms": 1, "host_prepare_service_ms": 1,
+            "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
+            "graph_buckets": {}, "resident_eager_batches": 0,
+        }
+        directory = tmp_path / "rollouts" / f"attempt-{n}"
+        directory.mkdir(parents=True)
+        groups = []
+        for g in (1, 2):
+            run_id = f"r{n}-g{g}-0"
+            groups.append({
+                "model": {"policy_id": behavior},
+                "lanes": [{
+                    "run_id": run_id, "seed": f"GRP-A-{n}-{g}", "character": "Ironclad", "ascension": 0,
+                    "stop": "terminal", "failure": None, "counts": {"trusted_successors": 6, "substantive": 5},
+                }],
+                "group": {
+                    "slots": [{"stop": "terminal", "failure_code": None, "steps": 6, "policy_decisions": 5, "group_slot": 0, "run_id": run_id}],
+                    "retried_slots": 0, "failures": {}, "retry_reasons": {},
+                },
+            })
+        (directory / "groups.json").write_text(json.dumps({"groups": groups}))
+        metrics = directory / "metrics.json"
+        metrics.write_text(json.dumps({
+            "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": 0,
+            "learnerOptimizerUpdatesBefore": n - 1, "captureAndQualificationWallSeconds": 2.0,
+            "updateWallSeconds": 1.5, "summary": summary, "onlineRecipeBatching": actor,
+        }))
+        interval = 3.5
+        elapsed += interval
+        events.extend([
+            {"type": "rloo_round_started", "round": n},
+            {"type": "rloo_update_started", "round": n},
+            {
+                "type": "rloo_round_committed", "round": n, "summary": summary,
+                "behavior_policy_id": behavior, "behavior_optimizer_updates": 0,
+                "optimizer_updates": n, "policy_id": f"policy:{n}",
+                "metrics": str(metrics), "committed_policy_decisions": 10,
+                "commit_interval_seconds": interval, "round_wall_seconds": 3.5,
+                "elapsed_seconds": elapsed, "committed_policy_decisions_per_second": 10 / interval,
+                "checkpoint_wall_seconds": 0.0, "round_peak_device_active_bytes": 80,
+            },
+        ])
+    events.append({"type": "rloo_checkpoint_saved", "reason": "final", "round": 2, "policy_id": "policy:2"})
+    _write(tmp_path, events)
+    bench = summarize_online(tmp_path, warmup=1, drain=0)
+    assert bench["configuration"]["group_size"] == 1
+    assert bench["measured_rounds"] == 1
+    report = format_ab_summary("base", bench, "cand", bench)
+    assert "A/B Comparison (base -> cand)" in report
