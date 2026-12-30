@@ -850,6 +850,78 @@ impl Drop for RolloutState {
     }
 }
 
+/// Select ready-queue positions for the next Actor batch, grouping slots by
+/// `character_slot` so each GPU forward touches as few character MoE experts
+/// as possible without starving old slots.
+///
+/// `ready` remains in FIFO arrival order; callers pop only the returned indices.
+/// When `prioritize_oldest` is true (oldest ready slot reached `wait`), the
+/// oldest slot's character cohort is emitted first (with `ready[0]` at index 0),
+/// guaranteeing bounded wait. Otherwise cohorts are ordered by descending ready
+/// count, tie-broken by earliest FIFO arrival.
+fn select_character_grouped_batch(
+    ready: &VecDeque<usize>,
+    slots: &[Box<Slot>],
+    max_width: usize,
+    work_limit: usize,
+    prioritize_oldest: bool,
+) -> (Vec<usize>, usize, bool) {
+    let n = ready.len();
+    if n == 0 || max_width == 0 {
+        return (Vec::new(), 0, false);
+    }
+
+    // Collect distinct character buckets: (character_slot, count, first_ready_pos).
+    // Typically <= 6 characters, so a linear scan avoids hashing overhead.
+    let mut groups: Vec<(Option<u8>, usize, usize)> = Vec::with_capacity(8);
+    for (pos, &slot_id) in ready.iter().enumerate() {
+        let ch = slots[slot_id].character_slot;
+        if let Some(entry) = groups.iter_mut().find(|(c, _, _)| *c == ch) {
+            entry.1 += 1;
+        } else {
+            groups.push((ch, 1, pos));
+        }
+    }
+
+    if groups.len() > 1 {
+        let oldest_char = slots[ready[0]].character_slot;
+        groups.sort_by(|a, b| {
+            if prioritize_oldest {
+                let a_oldest = a.0 == oldest_char;
+                let b_oldest = b.0 == oldest_char;
+                if a_oldest != b_oldest {
+                    return b_oldest.cmp(&a_oldest);
+                }
+            }
+            b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2))
+        });
+    }
+
+    let mut selected = Vec::with_capacity(n.min(max_width));
+    let mut total_work = 0usize;
+    let mut hit_work_limit = false;
+
+    'outer: for &(target_char, _, _) in &groups {
+        for (pos, &slot_id) in ready.iter().enumerate() {
+            if slots[slot_id].character_slot != target_char {
+                continue;
+            }
+            let (w, _, _, _, _) = slots[slot_id].work_estimate();
+            if !selected.is_empty() && work_limit > 0 && total_work + w > work_limit {
+                hit_work_limit = true;
+                break 'outer;
+            }
+            total_work += w;
+            selected.push(pos);
+            if selected.len() >= max_width || (work_limit > 0 && total_work >= work_limit) {
+                break 'outer;
+            }
+        }
+    }
+
+    (selected, total_work, hit_work_limit)
+}
+
 impl Rollout {
     #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn rollout_id(&self) -> u64 {
@@ -1105,41 +1177,51 @@ impl Rollout {
             }
 
             if active_len > 0 {
-                let mut total_work = 0usize;
-                let mut emit_count = 0usize;
-                let mut hit_work_limit = false;
-                for &id in &state.ready {
-                    let (w, _, _, _, _) = state.slots[id].work_estimate();
-                    if emit_count > 0 && work_limit > 0 && total_work + w > work_limit {
-                        hit_work_limit = true;
-                        break;
-                    }
-                    total_work += w;
-                    emit_count += 1;
-                    if emit_count >= max_width || (work_limit > 0 && total_work >= work_limit) {
-                        break;
-                    }
-                }
                 let oldest_elapsed = state.slots[state.ready[0]]
                     .ready_at
                     .map_or(Duration::ZERO, |t| t.elapsed());
+                let prioritize_oldest = oldest_elapsed >= wait;
+                let (selected_positions, total_work, hit_work_limit) =
+                    select_character_grouped_batch(
+                        &state.ready,
+                        &state.slots,
+                        max_width,
+                        work_limit,
+                        prioritize_oldest,
+                    );
+                let emit_count = selected_positions.len();
                 let should_emit = emit_count >= max_width
                     || emit_count >= min_batch
                     || hit_work_limit
                     || (work_limit > 0 && total_work >= work_limit)
                     || state.running == 0
-                    || oldest_elapsed >= wait;
+                    || prioritize_oldest;
 
                 if should_emit {
+                    // Extract selected slots in character-grouped order while keeping
+                    // unselected slots in `state.ready` in their original FIFO order.
+                    let mut taken = vec![false; active_len];
+                    let mut batch_slot_ids = Vec::with_capacity(emit_count);
+                    for &pos in &selected_positions {
+                        taken[pos] = true;
+                        batch_slot_ids.push(state.ready[pos]);
+                    }
+                    let mut remaining = VecDeque::with_capacity(active_len.saturating_sub(emit_count));
+                    for (pos, id) in state.ready.drain(..).enumerate() {
+                        if !taken[pos] {
+                            remaining.push_back(id);
+                        }
+                    }
+                    state.ready = remaining;
+
                     let mut items = Vec::with_capacity(emit_count);
                     let mut batch_work = 0usize;
                     let mut total_rows = 0usize;
                     let mut total_terms = 0usize;
                     let mut scene_span = 0usize;
 
-                    for _ in 0..emit_count {
+                    for id in batch_slot_ids {
                         let s = &mut *state;
-                        let id = s.ready.pop_front().unwrap();
                         let visible_key = s.next_visible_key;
                         s.next_visible_key += 1;
                         let slot = &mut s.slots[id];
@@ -2048,5 +2130,87 @@ mod tests {
         assert_eq!(bud_completed[0].failure.as_deref(), Some("budget"));
         assert!(bud_completed[0].steps.is_empty(), "budget failure must clear steps immediately");
         bud_run.close();
+    }
+
+    #[test]
+    fn take_batch_groups_by_character_and_avoids_starving_oldest() {
+        let vocab = default_test_vocab();
+        let starts = vec![
+            batched_start("Ironclad", "cg-0", "r0", 0),
+            batched_start("Silent", "cg-1", "r1", 1),
+            batched_start("Silent", "cg-2", "r2", 2),
+            batched_start("Defect", "cg-3", "r3", 3),
+            batched_start("Silent", "cg-4", "r4", 4),
+            batched_start("Ironclad", "cg-5", "r5", 5),
+        ];
+        let cfg = Config {
+            workers: 2,
+            capacity: 6,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 5000,
+            max_steps: 10,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+
+        // Drain all 6 initial completions into `state.ready`.
+        let mut done_buf = Vec::<pool::Done>::with_capacity(6);
+        let pool = run.state.lock().pool.clone().unwrap();
+        while run.state.lock().ready.len() < 6 {
+            let count = unsafe { pool::take(&pool, done_buf.as_mut_ptr(), 6, Wait::First) };
+            assert!(count > 0);
+            unsafe { done_buf.set_len(count) };
+            run.state.lock().accept(&mut done_buf).unwrap();
+        }
+
+        // Case 1: Fresh queue (`oldest_elapsed < wait`) in deterministic interleaved order
+        // [r0(I), r1(S), r2(S), r3(D), r4(S), r5(I)]. Largest cohort is Silent (3),
+        // followed by Ironclad (2), then Defect (1). Requesting max_width=4 should emit
+        // all 3 Silent slots contiguously (in FIFO order r1, r2, r4) + r0(I), leaving
+        // [r3(D), r5(I)] in original FIFO order.
+        {
+            let mut state = run.state.lock();
+            state.ready = (0..6).collect();
+            let now = Instant::now();
+            for s in &mut state.slots {
+                s.ready_at = Some(now);
+            }
+        }
+        let out = run.take_batch(4, 4, 1 << 20, 5000).unwrap();
+        let batch = out.batch.expect("expected character-grouped batch");
+        let run_ids: Vec<&str> = batch.items.iter().map(|it| it.run_id.as_str()).collect();
+        assert_eq!(run_ids, vec!["r1", "r2", "r4", "r0"]);
+        {
+            let state = run.state.lock();
+            let rem_ids: Vec<&str> = state
+                .ready
+                .iter()
+                .map(|&id| state.slots[id].run_id.as_str())
+                .collect();
+            assert_eq!(rem_ids, vec!["r3", "r5"]);
+        }
+
+        // Case 2: Oldest slot exceeded `wait` (`prioritize_oldest = true`).
+        // Re-populate ready queue [r3(D), r0(I), r1(S), r2(S), r4(S), r5(I)] where r3(D)
+        // is stale. Requesting max_width=3 must emit r3(D) first so it cannot starve,
+        // then fill with the largest remaining cohort Silent (r1, r2).
+        {
+            let mut state = run.state.lock();
+            for s in &mut state.slots {
+                s.leased = false;
+                s.ready_at = Some(Instant::now());
+            }
+            state.leased = 0;
+            state.slots[3].ready_at = Some(Instant::now() - Duration::from_secs(10));
+            state.ready = VecDeque::from(vec![3, 0, 1, 2, 4, 5]);
+        }
+        let out2 = run.take_batch(3, 3, 1 << 20, 10).unwrap();
+        let batch2 = out2.batch.expect("expected starvation-free batch");
+        let run_ids2: Vec<&str> = batch2.items.iter().map(|it| it.run_id.as_str()).collect();
+        assert_eq!(run_ids2, vec!["r3", "r1", "r2"]);
+
+        run.close();
     }
 }
