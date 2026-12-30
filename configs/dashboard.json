@@ -277,7 +277,7 @@
     {
       "id": "opt",
       "label": "优化与信用分配",
-      "keys": ["optimizer", "learning_rate", "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "weight_decay", "critic_learning_rate_multiplier", "max_grad_norm", "critic_max_grad_norm", "critic_warmup_rounds", "ppo_epochs", "update_minibatches", "ppo_clip_eps", "target_kl", "gamma", "gae_lambda", "monte_carlo_mix", "advantage_std_floor", "combat_entropy_weight", "between_combat_entropy_weight", "between_entropy_ceiling", "ema_decay", "logit_softcap"]
+      "keys": ["optimizer", "learning_rate", "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "adaptive_kl_target", "adaptive_kl_min_learning_rate", "adaptive_kl_max_learning_rate", "adaptive_kl_factor", "weight_decay", "critic_learning_rate_multiplier", "max_grad_norm", "critic_max_grad_norm", "critic_warmup_rounds", "ppo_epochs", "update_minibatches", "ppo_clip_eps", "target_kl", "gamma", "gae_lambda", "monte_carlo_mix", "advantage_std_floor", "combat_entropy_weight", "between_combat_entropy_weight", "between_entropy_ceiling", "ema_decay", "logit_softcap"]
     },
     {
       "id": "curriculum",
@@ -427,6 +427,10 @@
     "warmup_updates": "预热步数",
     "decay_updates": "衰减步数",
     "min_learning_rate_ratio": "最低学习率比例",
+    "adaptive_kl_target": "自适应 KL 目标",
+    "adaptive_kl_min_learning_rate": "自适应学习率下限",
+    "adaptive_kl_max_learning_rate": "自适应学习率上限",
+    "adaptive_kl_factor": "自适应调步倍率",
     "completed_rounds": "起始轮次",
     "checkpoint_every_rounds": "检查点保存间隔（轮）",
     "checkpoint_archive_every_rounds": "里程碑归档间隔（轮）",
@@ -450,6 +454,7 @@
     "constant": "恒定 (WSD)",
     "cosine": "余弦",
     "cosine_restarts": "周期余弦",
+    "adaptive_kl": "KL 自适应",
     "linear": "线性",
     "balancedByPhase": "分阶段均衡",
     "bfloat16": "BF16",

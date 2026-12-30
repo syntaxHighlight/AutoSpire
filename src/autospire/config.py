@@ -15,7 +15,7 @@ from typing import Any, Literal, TypeGuard, cast
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
 type Precision = Literal["float32", "bfloat16"]
-type LearningRateSchedule = Literal["constant", "linear", "cosine", "cosine_restarts"]
+type LearningRateSchedule = Literal["constant", "linear", "cosine", "cosine_restarts", "adaptive_kl"]
 
 PROJECT_CONFIG = Path("configs/autospire.yaml")
 DEFAULT_MAX_GRAD_NORM = 1.2
@@ -643,6 +643,10 @@ class OptimizerConfig:
     warmup_updates: int = 0
     decay_updates: int | None = None
     min_learning_rate_ratio: float | None = None
+    adaptive_kl_target: float | None = None
+    adaptive_kl_min_learning_rate: float | None = None
+    adaptive_kl_max_learning_rate: float | None = None
+    adaptive_kl_factor: float | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -660,22 +664,63 @@ class OptimizerConfig:
             or self.learning_rate * self.critic_learning_rate_multiplier > _FLOAT32_MAX
         ):
             raise ValueError("criticLearningRateMultiplier must be positive")
-        if self.learning_rate_schedule not in ("constant", "linear", "cosine", "cosine_restarts"):
-            raise ValueError("learningRateSchedule must be constant, linear, cosine or cosine_restarts")
+        if self.learning_rate_schedule not in ("constant", "linear", "cosine", "cosine_restarts", "adaptive_kl"):
+            raise ValueError("learningRateSchedule must be constant, linear, cosine, cosine_restarts or adaptive_kl")
         if type(self.warmup_updates) is not int or self.warmup_updates < 0:
             raise ValueError("warmupUpdates must be a nonnegative integer")
-        if self.learning_rate_schedule == "constant":
+        adaptive_fields = (
+            self.adaptive_kl_target,
+            self.adaptive_kl_min_learning_rate,
+            self.adaptive_kl_max_learning_rate,
+            self.adaptive_kl_factor,
+        )
+        if self.learning_rate_schedule == "adaptive_kl":
             if self.decay_updates is not None or self.min_learning_rate_ratio is not None:
-                raise ValueError(
-                    "decayUpdates and minLearningRateRatio require a linear, cosine or cosine_restarts learningRateSchedule"
-                )
+                raise ValueError("decayUpdates and minLearningRateRatio are not used with adaptive_kl")
+            target = 0.006 if self.adaptive_kl_target is None else self.adaptive_kl_target
+            if isinstance(target, bool) or not isfinite(target) or target <= 0:
+                raise ValueError("adaptiveKlTarget must be positive")
+            min_lr = (
+                self.learning_rate * 0.25
+                if self.adaptive_kl_min_learning_rate is None
+                else self.adaptive_kl_min_learning_rate
+            )
+            if isinstance(min_lr, bool) or not isfinite(min_lr) or not 0 < min_lr <= self.learning_rate:
+                raise ValueError("adaptiveKlMinLearningRate must be in (0, learningRate]")
+            max_lr = (
+                min(_FLOAT32_MAX / max(1.0, self.critic_learning_rate_multiplier), self.learning_rate * 2.0)
+                if self.adaptive_kl_max_learning_rate is None
+                else self.adaptive_kl_max_learning_rate
+            )
+            if (
+                isinstance(max_lr, bool)
+                or not isfinite(max_lr)
+                or not self.learning_rate <= max_lr <= _FLOAT32_MAX
+                or max_lr * self.critic_learning_rate_multiplier > _FLOAT32_MAX
+            ):
+                raise ValueError("adaptiveKlMaxLearningRate must be >= learningRate and finite")
+            factor = 1.15 if self.adaptive_kl_factor is None else self.adaptive_kl_factor
+            if isinstance(factor, bool) or not isfinite(factor) or not 1.0 < factor <= 2.0:
+                raise ValueError("adaptiveKlFactor must be in (1, 2]")
+            object.__setattr__(self, "adaptive_kl_target", float(target))
+            object.__setattr__(self, "adaptive_kl_min_learning_rate", float(min_lr))
+            object.__setattr__(self, "adaptive_kl_max_learning_rate", float(max_lr))
+            object.__setattr__(self, "adaptive_kl_factor", float(factor))
         else:
-            if type(self.decay_updates) is not int or self.decay_updates < 1:
-                raise ValueError("decayUpdates must be an integer of at least 1")
-            floor = 0.0 if self.min_learning_rate_ratio is None else self.min_learning_rate_ratio
-            if isinstance(floor, bool) or not isfinite(floor) or not 0 <= floor <= 1:
-                raise ValueError("minLearningRateRatio must be in [0, 1]")
-            object.__setattr__(self, "min_learning_rate_ratio", float(floor))
+            if any(v is not None for v in adaptive_fields):
+                raise ValueError("adaptiveKl* settings require an adaptive_kl learningRateSchedule")
+            if self.learning_rate_schedule == "constant":
+                if self.decay_updates is not None or self.min_learning_rate_ratio is not None:
+                    raise ValueError(
+                        "decayUpdates and minLearningRateRatio require a linear, cosine or cosine_restarts learningRateSchedule"
+                    )
+            else:
+                if type(self.decay_updates) is not int or self.decay_updates < 1:
+                    raise ValueError("decayUpdates must be an integer of at least 1")
+                floor = 0.0 if self.min_learning_rate_ratio is None else self.min_learning_rate_ratio
+                if isinstance(floor, bool) or not isfinite(floor) or not 0 <= floor <= 1:
+                    raise ValueError("minLearningRateRatio must be in [0, 1]")
+                object.__setattr__(self, "min_learning_rate_ratio", float(floor))
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> OptimizerConfig:
@@ -690,6 +735,14 @@ class OptimizerConfig:
             warmup_updates=integer(fields, "warmupUpdates", 0, minimum=0),
             decay_updates=decay_updates,
             min_learning_rate_ratio=min_ratio,
+            adaptive_kl_target=real(fields, "adaptiveKlTarget") if fields.get("adaptiveKlTarget") is not None else None,
+            adaptive_kl_min_learning_rate=(
+                real(fields, "adaptiveKlMinLearningRate") if fields.get("adaptiveKlMinLearningRate") is not None else None
+            ),
+            adaptive_kl_max_learning_rate=(
+                real(fields, "adaptiveKlMaxLearningRate") if fields.get("adaptiveKlMaxLearningRate") is not None else None
+            ),
+            adaptive_kl_factor=real(fields, "adaptiveKlFactor") if fields.get("adaptiveKlFactor") is not None else None,
         )
 
     def to_json(self) -> JSONObject:
@@ -699,7 +752,18 @@ class OptimizerConfig:
         }
         if self.critic_learning_rate_multiplier != 1.0:
             result["criticLearningRateMultiplier"] = self.critic_learning_rate_multiplier
-        if self.learning_rate_schedule != "constant":
+        if self.learning_rate_schedule == "adaptive_kl":
+            assert self.adaptive_kl_target is not None
+            assert self.adaptive_kl_min_learning_rate is not None
+            assert self.adaptive_kl_max_learning_rate is not None
+            assert self.adaptive_kl_factor is not None
+            result.update(
+                adaptiveKlTarget=self.adaptive_kl_target,
+                adaptiveKlMinLearningRate=self.adaptive_kl_min_learning_rate,
+                adaptiveKlMaxLearningRate=self.adaptive_kl_max_learning_rate,
+                adaptiveKlFactor=self.adaptive_kl_factor,
+            )
+        elif self.learning_rate_schedule != "constant":
             assert self.decay_updates is not None
             assert self.min_learning_rate_ratio is not None
             result.update(decayUpdates=self.decay_updates, minLearningRateRatio=self.min_learning_rate_ratio)
@@ -895,6 +959,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
     "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
+    "adaptiveKlTarget", "adaptiveKlMinLearningRate", "adaptiveKlMaxLearningRate", "adaptiveKlFactor",
     "gamma", "gaeLambda", "monteCarloMix", "advantageStdFloor",
     "combatEntropyWeight", "betweenCombatEntropyWeight", "betweenEntropyCeiling",
     "emaDecay",

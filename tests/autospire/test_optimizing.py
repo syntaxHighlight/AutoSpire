@@ -923,3 +923,62 @@ def test_invalid_branch_steps_are_rejected_before_loading(key: str, value: torch
     with pytest.raises(OptimizerConfigError):
         opt.load_state_tensors({**state, key: value}, training_checkpoint=True)
     torch.testing.assert_close(opt.state_tensors(training_checkpoint=True), state, rtol=0, atol=0)
+
+
+def test_adaptive_kl_adjusts_clamps_and_round_trips_checkpoint() -> None:
+    def _actor_critic_model() -> nn.Module:
+        m = nn.Module()
+        m.scene = nn.Linear(4, 4)
+        m.critic = nn.Linear(4, 1)
+        return m
+
+    model = _actor_critic_model()
+    config: JSONObject = {
+        "learningRate": 0.00005,
+        "criticLearningRateMultiplier": 1.5,
+        "learningRateSchedule": "adaptive_kl",
+        "warmupUpdates": 2,
+        "adaptiveKlTarget": 0.006,
+        "adaptiveKlMinLearningRate": 0.000015,
+        "adaptiveKlMaxLearningRate": 0.00008,
+        "adaptiveKlFactor": 1.25,
+    }
+    optimizer = make_optimizer(model, config)
+    assert isinstance(optimizer, MoonlightOptimizer)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.000025)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.00005)
+    assert optimizer.critic_learning_rate == pytest.approx(0.000075)
+
+    # Deadband [0.003, 0.009]: no change
+    assert optimizer.observe_kl(0.006) == pytest.approx(0.00005)
+    # Low KL: scale up and clamp at max_lr
+    assert optimizer.observe_kl(0.002) == pytest.approx(0.0000625)
+    assert optimizer.observe_kl(0.001) == pytest.approx(0.000078125)
+    assert optimizer.observe_kl(0.001) == pytest.approx(0.00008)
+    # High KL: scale down by factor
+    assert optimizer.observe_kl(0.010) == pytest.approx(0.00008 / 1.25)
+    # KL early stop: scale down by factor^2
+    assert optimizer.observe_kl(0.020, kl_early_stop=True) == pytest.approx((0.00008 / 1.25) / (1.25 * 1.25))
+
+    # Checkpoint round-trip preserves adapted LR
+    saved = optimizer.state_tensors()
+    assert "optimizer.adaptive_lr" in saved
+    restored = make_optimizer(_actor_critic_model(), config)
+    restored.load_state_tensors(saved)
+    assert restored.learning_rate == pytest.approx(optimizer.learning_rate)
+    assert restored.critic_learning_rate == pytest.approx(optimizer.critic_learning_rate)
+
+    # Switching a non-adaptive checkpoint into adaptive_kl initializes cleanly at base_lr
+    del saved["optimizer.adaptive_lr"]
+    switched = make_optimizer(_actor_critic_model(), config)
+    switched.load_state_tensors(saved)
+    assert switched.learning_rate == pytest.approx(0.00005)
+
+    # Switching an adaptive_kl checkpoint into constant ignores optimizer.adaptive_lr cleanly
+    const_opt = make_optimizer(_actor_critic_model(), _optimizer_settings({"learningRate": 0.0001, "learningRateSchedule": "constant"}))
+    const_opt.load_state_tensors(optimizer.state_tensors())
+    assert const_opt.learning_rate == pytest.approx(0.0001)

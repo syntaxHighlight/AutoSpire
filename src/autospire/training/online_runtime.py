@@ -273,6 +273,12 @@ class _RoundExecutor:
             raise
         seconds = perf_counter() - started
         rates = optimizer_learning_rates(self.optimizer) if metrics.did_update else {}
+        if (
+            metrics.did_update
+            and (metrics.actor_steps_performed > 0 or metrics.kl_early_stop)
+            and hasattr(self.optimizer, "observe_kl")
+        ):
+            self.optimizer.observe_kl(metrics.approx_kl, kl_early_stop=metrics.kl_early_stop)
         return _RoundUpdate(metrics, seconds, self.model.scene_compile_metrics(), rates)
 
 

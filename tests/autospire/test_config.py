@@ -424,13 +424,17 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.rollout.work_limit == 131_072
     assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.015)
-    assert config.optimizer.learning_rate == pytest.approx(0.0001)
+    assert config.optimizer.learning_rate == pytest.approx(0.00005)
     assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(1.5)
     assert config.checkpoint_archive_every_rounds == 1024
-    assert config.optimizer.learning_rate_schedule == "cosine_restarts"
+    assert config.optimizer.learning_rate_schedule == "adaptive_kl"
     assert config.optimizer.warmup_updates == 32
-    assert config.optimizer.decay_updates == 4096
-    assert config.optimizer.min_learning_rate_ratio == pytest.approx(0.2)
+    assert config.optimizer.decay_updates is None
+    assert config.optimizer.min_learning_rate_ratio is None
+    assert config.optimizer.adaptive_kl_target == pytest.approx(0.006)
+    assert config.optimizer.adaptive_kl_min_learning_rate == pytest.approx(0.000015)
+    assert config.optimizer.adaptive_kl_max_learning_rate == pytest.approx(0.00008)
+    assert config.optimizer.adaptive_kl_factor == pytest.approx(1.15)
     assert config.rloo_options.critic_warmup_rounds == 0
     assert config.rloo_options.gamma == pytest.approx(1.0)
     assert config.rloo_options.gae_lambda == pytest.approx(0.99)
@@ -499,6 +503,12 @@ def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, 
     ({"learningRateSchedule": "cosine_restarts"}, "decayUpdates"),
     ({"learningRateSchedule": "linear", "decayUpdates": 3, "minLearningRateRatio": 1.1}, "minLearningRateRatio"),
     ({"learningRateSchedule": "constant", "decayUpdates": 3}, "decayUpdates"),
+    ({"learningRateSchedule": "adaptive_kl", "decayUpdates": 3}, "decayUpdates"),
+    ({"learningRateSchedule": "constant", "adaptiveKlTarget": 0.006}, "adaptiveKl"),
+    ({"learningRateSchedule": "adaptive_kl", "adaptiveKlTarget": 0}, "adaptiveKlTarget"),
+    ({"learningRateSchedule": "adaptive_kl", "adaptiveKlFactor": 1.0}, "adaptiveKlFactor"),
+    ({"learningRateSchedule": "adaptive_kl", "learningRate": 0.001, "adaptiveKlMinLearningRate": 0.002}, "adaptiveKlMinLearningRate"),
+    ({"learningRateSchedule": "adaptive_kl", "learningRate": 0.001, "adaptiveKlMaxLearningRate": 0.0005}, "adaptiveKlMaxLearningRate"),
     ({"warmupUpdates": -2}, "warmupUpdates"),
 ])
 def test_training_rejects_invalid_optimizer_settings(override: JSONObject, error: str) -> None:

@@ -45,14 +45,16 @@ rolloutConcurrency: 256
 rolloutBatchSize: 64
 rolloutBatchWorkLimit: 131072
 
-# 从零起步无需冻结 Actor 预热 Critic；按每 4096 步周期余弦平滑退火与回暖（下限 0.2x）。
+# 从零起步无需冻结 Actor 预热 Critic；采用 KL 自适应学习率（目标 KL=0.006，按轮 1.15x 温和调节，兼容长程自动升阶）。
 criticWarmupRounds: 0
-learningRate: 0.0001
+learningRate: 0.00005
 criticLearningRateMultiplier: 1.5
-learningRateSchedule: cosine_restarts
+learningRateSchedule: adaptive_kl
 warmupUpdates: 32
-decayUpdates: 4096
-minLearningRateRatio: 0.2
+adaptiveKlTarget: 0.006
+adaptiveKlMinLearningRate: 0.000015
+adaptiveKlMaxLearningRate: 0.00008
+adaptiveKlFactor: 1.15
 
 ppoEpochs: 1
 updateMinibatches: 4
