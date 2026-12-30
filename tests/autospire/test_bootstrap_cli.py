@@ -461,7 +461,7 @@ def test_resume_rejects_bootstrap_checkpoint_even_with_training_override(
         training_configuration=BootstrapConfig(epochs=2).to_json(),
     )
     (ckpt_dir / "model.json").write_text(json.dumps(model_cfg.to_json()), encoding="utf-8")
-    override_training = Path("configs/training/ppo-192x2-g4-v6.yaml")
+    override_training = Path("configs/training/ppo-256x1-g4-v6.yaml")
 
     assert main(["resume", str(exp_dir)]) != 0
     err1 = capsys.readouterr().err

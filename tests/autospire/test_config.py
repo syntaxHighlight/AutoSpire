@@ -59,7 +59,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/ppo-192x2-g4-v6.yaml")
+    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -155,7 +155,7 @@ def test_project_model_is_l12_d512_v6_with_hl_gauss_critic_and_experts() -> None
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/ppo-192x2-g4-v6.yaml")
+    training_fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -164,7 +164,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/ppo-192x2-g4-v6.yaml")
+    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -370,7 +370,7 @@ def test_default_project_config_passes_rl_validation() -> None:
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert defaults["model"].name == "scene-l12-d512-v6.yaml"
-    assert defaults["training"].name == "ppo-192x2-g4-v6.yaml"
+    assert defaults["training"].name == "ppo-256x1-g4-v6.yaml"
 
     model = ModelConfig.from_json(read_config(defaults["model"]))
     training = TrainingConfig.from_json(read_config(defaults["training"]))
@@ -407,7 +407,7 @@ def test_training_defaults_to_moonlight_muon() -> None:
 def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
     assert paths["model"].name == "scene-l12-d512-v6.yaml"
-    assert paths["training"].name == "ppo-192x2-g4-v6.yaml"
+    assert paths["training"].name == "ppo-256x1-g4-v6.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -417,7 +417,7 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
     assert config.rounds == 2048
-    assert config.groups_per_round == 192 and config.group_size == 2
+    assert config.groups_per_round == 256 and config.group_size == 1
     assert config.rollout_ascensions == {name: 10 for name in _ALL_CHARACTERS}
     assert config.rollout.concurrency == 256
     assert config.rollout.batch_size == 64
@@ -583,10 +583,10 @@ def test_fixed_credit_settings_are_configurable() -> None:
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "ppo-192x2-g4-v6.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "ppo-256x1-g4-v6.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
-    assert cfg.rollout_concurrency == 320  # 384 planned, 64 reserved
+    assert cfg.rollout_concurrency == 192  # 256 planned, 64 reserved
     assert cfg.rloo_options.ppo_epochs == 1
     assert cfg.rloo_options.target_kl == pytest.approx(0.015)
 

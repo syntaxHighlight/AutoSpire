@@ -1,7 +1,7 @@
-# V6 从零起步统一 PPO + 连续 GAE + HL-Gauss Critic + 通关主导里程碑塑形 + EMA 评测 + 平滑课程。
+# V6 从零起步统一 PPO（256×1 独立种子）+ 连续 GAE + HL-Gauss Critic + 通关主导里程碑塑形 + EMA 评测 + 平滑课程。
 rounds: 2048
-groupsPerRound: 192
-groupSize: 2
+groupsPerRound: 256
+groupSize: 1
 trainingSeed: 20261230
 checkpointEveryRounds: 64
 checkpointArchiveEveryRounds: 1024
