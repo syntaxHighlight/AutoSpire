@@ -37,6 +37,7 @@ from .static_actions import (
 )
 from .static_buckets import (
     ACTOR_GRAPH_BUCKETS,
+    DENSE_ACTION_BUCKET,
     StaticActorBucketSpec,
     default_action_bucket,
     default_scene_bucket,
@@ -484,9 +485,8 @@ class InFlight:
     context_ready: torch.cuda.Event | None = None
 
 
-# Keep the normal map budget at 64 roots. The dense bucket (128) is allocated
-# only when a dense batch overflows the regular static columns.
-_MAX_REGULAR_BATCH = 64
+# Allow static CUDA Graph packing up to the largest configured actor bucket (128).
+_MAX_REGULAR_BATCH = DENSE_ACTION_BUCKET
 
 
 class _BucketOverflow:

@@ -261,7 +261,10 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert graphs.prepare(fake_root_n(size=500, span=16, row_count=600, count=4)) is sentinel
     # Late-game 64-slot batch with dense raw rows (8500) and compact span (2600) hits 64@3072, not 128.
     assert graphs.prepare(fake_root_n(size=75_000, span=2600, row_count=8500, count=64)) is sentinel
-    assert seen_buckets == ["4@128", "8@256", "16@512", "8@256", "64@3072"]
+    # Wide 96/128-slot batches route directly into compact 128@4096 / 128@6144 buckets instead of eager fallback.
+    assert graphs.prepare(fake_root_n(size=100_000, span=3800, row_count=10_000, count=96)) is sentinel
+    assert graphs.prepare(fake_root_n(size=150_000, span=5600, row_count=15_000, count=128)) is sentinel
+    assert seen_buckets == ["4@128", "8@256", "16@512", "8@256", "64@3072", "128@4096", "128@6144"]
     # Large raw scenes can stay in the compact batch. A longer backbone promotes by actual span.
     seen_buckets.clear()
     for span in (1536, 1537, 2049, 3073, 4097, 6145):
