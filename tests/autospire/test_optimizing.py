@@ -95,6 +95,18 @@ def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
     ("constant", {"warmupUpdates": 3}, [1 / 3, 2 / 3, 1, 1, 1, 1]),
     ("linear", {"warmupUpdates": 2, "decayUpdates": 2, "minLearningRateRatio": 0.2}, [0.5, 1, 1, 0.6, 0.2, 0.2]),
     ("cosine", {"decayUpdates": 3, "minLearningRateRatio": 0.2}, [1, 0.8, 0.4, 0.2, 0.2]),
+    ("cosine_restarts", {"decayUpdates": 3, "minLearningRateRatio": 0.2}, [1, 0.8, 0.4, 1, 0.8, 0.4, 1]),
+    (
+        "cosine_restarts",
+        {"warmupUpdates": 2, "decayUpdates": 6, "minLearningRateRatio": 0.2},
+        [
+            0.5, 1.0,  # initial warmup
+            1.0, 0.2 + 0.4 * (1 + (3**0.5) / 2), 0.8, 0.6, 0.4, 0.2 + 0.4 * (1 - (3**0.5) / 2),  # cycle 0
+            0.2, 0.6,  # cycle 1 smooth linear ramp (floor -> peak)
+            1.0, 0.2 + 0.4 * (1 + (2**0.5) / 2), 0.6, 0.2 + 0.4 * (1 - (2**0.5) / 2),  # cycle 1 cosine decay
+            0.2,  # cycle 2 trough
+        ],
+    ),
 ])
 def test_learning_rate_schedule_uses_completed_updates(
     schedule: str, settings: JSONObject, ratios: list[float],

@@ -427,7 +427,7 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.optimizer.learning_rate == pytest.approx(0.0001)
     assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(1.5)
     assert config.checkpoint_archive_every_rounds == 1024
-    assert config.optimizer.learning_rate_schedule == "cosine"
+    assert config.optimizer.learning_rate_schedule == "cosine_restarts"
     assert config.optimizer.warmup_updates == 32
     assert config.optimizer.decay_updates == 4096
     assert config.optimizer.min_learning_rate_ratio == pytest.approx(0.2)
@@ -496,6 +496,7 @@ def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, 
     ({"weightDecay": -0.01}, "weightDecay"),
     ({"criticLearningRateMultiplier": 0}, "criticLearningRateMultiplier"),
     ({"learningRateSchedule": "cosine"}, "decayUpdates"),
+    ({"learningRateSchedule": "cosine_restarts"}, "decayUpdates"),
     ({"learningRateSchedule": "linear", "decayUpdates": 3, "minLearningRateRatio": 1.1}, "minLearningRateRatio"),
     ({"learningRateSchedule": "constant", "decayUpdates": 3}, "decayUpdates"),
     ({"warmupUpdates": -2}, "warmupUpdates"),

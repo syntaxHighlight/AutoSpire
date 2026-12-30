@@ -45,11 +45,11 @@ rolloutConcurrency: 256
 rolloutBatchSize: 64
 rolloutBatchWorkLimit: 131072
 
-# 从零起步无需冻结 Actor 预热 Critic；按余弦退火衰减至 0.2x。
+# 从零起步无需冻结 Actor 预热 Critic；按每 4096 步周期余弦平滑退火与回暖（下限 0.2x）。
 criticWarmupRounds: 0
 learningRate: 0.0001
 criticLearningRateMultiplier: 1.5
-learningRateSchedule: cosine
+learningRateSchedule: cosine_restarts
 warmupUpdates: 32
 decayUpdates: 4096
 minLearningRateRatio: 0.2

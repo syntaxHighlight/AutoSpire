@@ -449,6 +449,7 @@
   "config_value_labels": {
     "constant": "恒定 (WSD)",
     "cosine": "余弦",
+    "cosine_restarts": "周期余弦",
     "linear": "线性",
     "balancedByPhase": "分阶段均衡",
     "bfloat16": "BF16",

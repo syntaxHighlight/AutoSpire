@@ -15,7 +15,7 @@ from typing import Any, Literal, TypeGuard, cast
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
 type Precision = Literal["float32", "bfloat16"]
-type LearningRateSchedule = Literal["constant", "linear", "cosine"]
+type LearningRateSchedule = Literal["constant", "linear", "cosine", "cosine_restarts"]
 
 PROJECT_CONFIG = Path("configs/autospire.yaml")
 DEFAULT_MAX_GRAD_NORM = 1.2
@@ -660,13 +660,15 @@ class OptimizerConfig:
             or self.learning_rate * self.critic_learning_rate_multiplier > _FLOAT32_MAX
         ):
             raise ValueError("criticLearningRateMultiplier must be positive")
-        if self.learning_rate_schedule not in ("constant", "linear", "cosine"):
-            raise ValueError("learningRateSchedule must be constant, linear or cosine")
+        if self.learning_rate_schedule not in ("constant", "linear", "cosine", "cosine_restarts"):
+            raise ValueError("learningRateSchedule must be constant, linear, cosine or cosine_restarts")
         if type(self.warmup_updates) is not int or self.warmup_updates < 0:
             raise ValueError("warmupUpdates must be a nonnegative integer")
         if self.learning_rate_schedule == "constant":
             if self.decay_updates is not None or self.min_learning_rate_ratio is not None:
-                raise ValueError("decayUpdates and minLearningRateRatio require a linear or cosine learningRateSchedule")
+                raise ValueError(
+                    "decayUpdates and minLearningRateRatio require a linear, cosine or cosine_restarts learningRateSchedule"
+                )
         else:
             if type(self.decay_updates) is not int or self.decay_updates < 1:
                 raise ValueError("decayUpdates must be an integer of at least 1")

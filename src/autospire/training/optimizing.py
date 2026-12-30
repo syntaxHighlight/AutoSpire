@@ -105,6 +105,15 @@ def _schedule_ratio(config: OptimizerConfig) -> _Schedule | None:
     floor = config.min_learning_rate_ratio
 
     def decay_ratio(elapsed: int) -> float:
+        if name == "cosine_restarts":
+            if elapsed < decay:
+                return floor + 0.5 * (1.0 - floor) * (1.0 + cos(pi * elapsed / decay))
+            pos = elapsed % decay
+            ramp = min(warmup, decay - 1)
+            if ramp > 0 and pos < ramp:
+                return floor + (1.0 - floor) * (pos / ramp)
+            cosine_span = max(1, decay - ramp)
+            return floor + 0.5 * (1.0 - floor) * (1.0 + cos(pi * (pos - ramp) / cosine_span))
         clamped = min(elapsed, decay)
         if name == "linear":
             return floor + (1.0 - floor) * ((decay - clamped) / decay)
