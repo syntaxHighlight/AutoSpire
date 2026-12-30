@@ -35,6 +35,7 @@ LEARNING_RATE_SCHEDULE_FIELDS = (
     ("adaptiveKlMinLearningRate", "adaptive_kl_min_learning_rate"),
     ("adaptiveKlMaxLearningRate", "adaptive_kl_max_learning_rate"),
     ("adaptiveKlFactor", "adaptive_kl_factor"),
+    ("adaptiveKlEmaDecay", "adaptive_kl_ema_decay"),
 )
 type _Schedule = Callable[[int], float]
 type ExpertKey = tuple[str, str, str]
@@ -311,11 +312,12 @@ class MoonlightOptimizer:
         betas: tuple[float, float],
         eps: float,
         critic_lr_multiplier: float = 1.0,
-        adaptive_kl: tuple[float, float, float, float] | None = None,
+        adaptive_kl: tuple[float, float, float, float, float] | None = None,
     ) -> None:
         self._base_lr = float(base_lr)
         self._adaptive_kl = adaptive_kl
         self._adaptive_lr = float(base_lr)
+        self._adaptive_kl_ema: float | None = None
         self._critic_lr_multiplier = float(critic_lr_multiplier)
         self._ratio = ratio
         self.step_count = 0
@@ -411,18 +413,24 @@ class MoonlightOptimizer:
         return base if self._ratio is None else base * self._ratio(completed_updates)
 
     def observe_kl(self, approx_kl: float | None, *, kl_early_stop: bool = False) -> float | None:
-        """Adjust adaptive_kl base learning rate from the round's measured approx_kl."""
+        """Adjust adaptive_kl base learning rate using EMA-smoothed approx_kl with phase-lead guards."""
         if self._adaptive_kl is None:
             return None
-        target, min_lr, max_lr, factor = self._adaptive_kl
+        target, min_lr, max_lr, factor, ema_decay = self._adaptive_kl
         if approx_kl is None or not isfinite(approx_kl):
             return self._adaptive_lr
+        raw_kl = float(approx_kl)
+        if self._adaptive_kl_ema is None or ema_decay == 0.0:
+            self._adaptive_kl_ema = raw_kl
+        else:
+            self._adaptive_kl_ema = ema_decay * self._adaptive_kl_ema + (1.0 - ema_decay) * raw_kl
+        smoothed_kl = self._adaptive_kl_ema
         lr = self._adaptive_lr
         if kl_early_stop:
             lr = max(min_lr, lr / (factor * factor))
-        elif approx_kl > 1.5 * target:
+        elif smoothed_kl > 1.5 * target and raw_kl > target:
             lr = max(min_lr, lr / factor)
-        elif approx_kl < 0.5 * target:
+        elif smoothed_kl < 0.5 * target and raw_kl < target:
             lr = min(max_lr, lr * factor)
         if lr != self._adaptive_lr:
             self._adaptive_lr = lr
@@ -641,6 +649,8 @@ class MoonlightOptimizer:
         }
         if self._adaptive_kl is not None:
             tensors["optimizer.adaptive_lr"] = torch.tensor(self._adaptive_lr, dtype=torch.float64)
+            if self._adaptive_kl_ema is not None:
+                tensors["optimizer.adaptive_kl_ema"] = torch.tensor(self._adaptive_kl_ema, dtype=torch.float64)
         if self.muon is not None:
             for param, state in self.muon.state.items():
                 name = self._param_to_name[id(param)]
@@ -690,6 +700,7 @@ class MoonlightOptimizer:
         remaining = dict(tensors)
         del remaining["optimizer.step"], remaining["optimizer.actor_step"], remaining["optimizer.critic_step"]
         remaining.pop("optimizer.adaptive_lr", None)
+        remaining.pop("optimizer.adaptive_kl_ema", None)
         active: set[ExpertKey] = set()
         restored_expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
         if self._expert_keys:
@@ -815,6 +826,7 @@ class MoonlightOptimizer:
         self.critic_step_count = critic_step
         self._expert_steps = restored_expert_steps
         if self._adaptive_kl is not None:
+            _, min_lr, max_lr, _, _ = self._adaptive_kl
             saved_lr = tensors.get("optimizer.adaptive_lr")
             if saved_lr is not None:
                 if saved_lr.ndim != 0 or not saved_lr.is_floating_point():
@@ -822,10 +834,19 @@ class MoonlightOptimizer:
                 val = float(saved_lr.item())
                 if not isfinite(val) or val <= 0:
                     raise OptimizerConfigError(f"Invalid optimizer.adaptive_lr={val}")
-                _, min_lr, max_lr, _ = self._adaptive_kl
                 self._adaptive_lr = min(max_lr, max(min_lr, val))
             else:
                 self._adaptive_lr = self._base_lr
+            saved_ema = tensors.get("optimizer.adaptive_kl_ema")
+            if saved_ema is not None:
+                if saved_ema.ndim != 0 or not saved_ema.is_floating_point():
+                    raise OptimizerConfigError("Expected optimizer.adaptive_kl_ema to be a scalar floating tensor")
+                ema_val = float(saved_ema.item())
+                if not isfinite(ema_val) or ema_val < 0:
+                    raise OptimizerConfigError(f"Invalid optimizer.adaptive_kl_ema={ema_val}")
+                self._adaptive_kl_ema = ema_val
+            else:
+                self._adaptive_kl_ema = None
         for target, param, slots in groups:
             if isinstance(target, dict):
                 target[param] = slots
@@ -859,17 +880,19 @@ def make_optimizer(model: nn.Module, config: OptimizerConfig | JSONObject) -> Mo
             raise OptimizerConfigError(str(error)) from error
     ratio = _schedule_ratio(cfg)
     names = muon_parameter_names(model)
-    adaptive_kl: tuple[float, float, float, float] | None = None
+    adaptive_kl: tuple[float, float, float, float, float] | None = None
     if cfg.learning_rate_schedule == "adaptive_kl":
         assert cfg.adaptive_kl_target is not None
         assert cfg.adaptive_kl_min_learning_rate is not None
         assert cfg.adaptive_kl_max_learning_rate is not None
         assert cfg.adaptive_kl_factor is not None
+        assert cfg.adaptive_kl_ema_decay is not None
         adaptive_kl = (
             cfg.adaptive_kl_target,
             cfg.adaptive_kl_min_learning_rate,
             cfg.adaptive_kl_max_learning_rate,
             cfg.adaptive_kl_factor,
+            cfg.adaptive_kl_ema_decay,
         )
     return MoonlightOptimizer(
         model,

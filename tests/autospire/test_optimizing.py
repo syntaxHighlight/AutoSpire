@@ -942,6 +942,7 @@ def test_adaptive_kl_adjusts_clamps_and_round_trips_checkpoint() -> None:
         "adaptiveKlMinLearningRate": 0.000015,
         "adaptiveKlMaxLearningRate": 0.00008,
         "adaptiveKlFactor": 1.25,
+        "adaptiveKlEmaDecay": 0.0,
     }
     optimizer = make_optimizer(model, config)
     assert isinstance(optimizer, MoonlightOptimizer)
@@ -964,21 +965,36 @@ def test_adaptive_kl_adjusts_clamps_and_round_trips_checkpoint() -> None:
     # KL early stop: scale down by factor^2
     assert optimizer.observe_kl(0.020, kl_early_stop=True) == pytest.approx((0.00008 / 1.25) / (1.25 * 1.25))
 
-    # Checkpoint round-trip preserves adapted LR
+    # Checkpoint round-trip preserves adapted LR and EMA
     saved = optimizer.state_tensors()
-    assert "optimizer.adaptive_lr" in saved
+    assert "optimizer.adaptive_lr" in saved and "optimizer.adaptive_kl_ema" in saved
     restored = make_optimizer(_actor_critic_model(), config)
     restored.load_state_tensors(saved)
     assert restored.learning_rate == pytest.approx(optimizer.learning_rate)
     assert restored.critic_learning_rate == pytest.approx(optimizer.critic_learning_rate)
 
+    # EMA smoothing prevents a single post-early-stop low-KL trough from falsely ramping LR back up
+    ema_cfg: JSONObject = {**config, "adaptiveKlTarget": 0.004, "adaptiveKlFactor": 1.1, "adaptiveKlEmaDecay": 0.85}
+    ema_opt = make_optimizer(_actor_critic_model(), ema_cfg)
+    ema_opt.observe_kl(0.005)  # seeds EMA at 0.005
+    after_stop = ema_opt.observe_kl(0.020, kl_early_stop=True)
+    assert after_stop == pytest.approx(0.00005 / (1.1 * 1.1))
+    # Single zero-lag trough (0.0008) keeps EMA above 0.5*target and raw_kl < target prevents extra cut
+    assert ema_opt.observe_kl(0.0008) == pytest.approx(after_stop)
+    ema_saved = ema_opt.state_tensors()
+    assert ema_saved["optimizer.adaptive_kl_ema"].item() == pytest.approx(0.85 * (0.85 * 0.005 + 0.15 * 0.020) + 0.15 * 0.0008)
+    ema_restored = make_optimizer(_actor_critic_model(), ema_cfg)
+    ema_restored.load_state_tensors(ema_saved)
+    assert ema_restored._adaptive_kl_ema == pytest.approx(ema_opt._adaptive_kl_ema)
+
     # Switching a non-adaptive checkpoint into adaptive_kl initializes cleanly at base_lr
     del saved["optimizer.adaptive_lr"]
+    del saved["optimizer.adaptive_kl_ema"]
     switched = make_optimizer(_actor_critic_model(), config)
     switched.load_state_tensors(saved)
     assert switched.learning_rate == pytest.approx(0.00005)
 
-    # Switching an adaptive_kl checkpoint into constant ignores optimizer.adaptive_lr cleanly
+    # Switching an adaptive_kl checkpoint into constant ignores adaptive tensors cleanly
     const_opt = make_optimizer(_actor_critic_model(), _optimizer_settings({"learningRate": 0.0001, "learningRateSchedule": "constant"}))
     const_opt.load_state_tensors(optimizer.state_tensors())
     assert const_opt.learning_rate == pytest.approx(0.0001)

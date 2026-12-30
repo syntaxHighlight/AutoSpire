@@ -647,6 +647,7 @@ class OptimizerConfig:
     adaptive_kl_min_learning_rate: float | None = None
     adaptive_kl_max_learning_rate: float | None = None
     adaptive_kl_factor: float | None = None
+    adaptive_kl_ema_decay: float | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -673,11 +674,12 @@ class OptimizerConfig:
             self.adaptive_kl_min_learning_rate,
             self.adaptive_kl_max_learning_rate,
             self.adaptive_kl_factor,
+            self.adaptive_kl_ema_decay,
         )
         if self.learning_rate_schedule == "adaptive_kl":
             if self.decay_updates is not None or self.min_learning_rate_ratio is not None:
                 raise ValueError("decayUpdates and minLearningRateRatio are not used with adaptive_kl")
-            target = 0.006 if self.adaptive_kl_target is None else self.adaptive_kl_target
+            target = 0.0035 if self.adaptive_kl_target is None else self.adaptive_kl_target
             if isinstance(target, bool) or not isfinite(target) or target <= 0:
                 raise ValueError("adaptiveKlTarget must be positive")
             min_lr = (
@@ -699,13 +701,17 @@ class OptimizerConfig:
                 or max_lr * self.critic_learning_rate_multiplier > _FLOAT32_MAX
             ):
                 raise ValueError("adaptiveKlMaxLearningRate must be >= learningRate and finite")
-            factor = 1.15 if self.adaptive_kl_factor is None else self.adaptive_kl_factor
+            factor = 1.08 if self.adaptive_kl_factor is None else self.adaptive_kl_factor
             if isinstance(factor, bool) or not isfinite(factor) or not 1.0 < factor <= 2.0:
                 raise ValueError("adaptiveKlFactor must be in (1, 2]")
+            ema_decay = 0.85 if self.adaptive_kl_ema_decay is None else self.adaptive_kl_ema_decay
+            if isinstance(ema_decay, bool) or not isfinite(ema_decay) or not 0.0 <= ema_decay < 1.0:
+                raise ValueError("adaptiveKlEmaDecay must be in [0, 1)")
             object.__setattr__(self, "adaptive_kl_target", float(target))
             object.__setattr__(self, "adaptive_kl_min_learning_rate", float(min_lr))
             object.__setattr__(self, "adaptive_kl_max_learning_rate", float(max_lr))
             object.__setattr__(self, "adaptive_kl_factor", float(factor))
+            object.__setattr__(self, "adaptive_kl_ema_decay", float(ema_decay))
         else:
             if any(v is not None for v in adaptive_fields):
                 raise ValueError("adaptiveKl* settings require an adaptive_kl learningRateSchedule")
@@ -743,6 +749,9 @@ class OptimizerConfig:
                 real(fields, "adaptiveKlMaxLearningRate") if fields.get("adaptiveKlMaxLearningRate") is not None else None
             ),
             adaptive_kl_factor=real(fields, "adaptiveKlFactor") if fields.get("adaptiveKlFactor") is not None else None,
+            adaptive_kl_ema_decay=(
+                real(fields, "adaptiveKlEmaDecay") if fields.get("adaptiveKlEmaDecay") is not None else None
+            ),
         )
 
     def to_json(self) -> JSONObject:
@@ -757,11 +766,13 @@ class OptimizerConfig:
             assert self.adaptive_kl_min_learning_rate is not None
             assert self.adaptive_kl_max_learning_rate is not None
             assert self.adaptive_kl_factor is not None
+            assert self.adaptive_kl_ema_decay is not None
             result.update(
                 adaptiveKlTarget=self.adaptive_kl_target,
                 adaptiveKlMinLearningRate=self.adaptive_kl_min_learning_rate,
                 adaptiveKlMaxLearningRate=self.adaptive_kl_max_learning_rate,
                 adaptiveKlFactor=self.adaptive_kl_factor,
+                adaptiveKlEmaDecay=self.adaptive_kl_ema_decay,
             )
         elif self.learning_rate_schedule != "constant":
             assert self.decay_updates is not None
@@ -960,6 +971,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "adaptiveKlTarget", "adaptiveKlMinLearningRate", "adaptiveKlMaxLearningRate", "adaptiveKlFactor",
+    "adaptiveKlEmaDecay",
     "gamma", "gaeLambda", "monteCarloMix", "advantageStdFloor",
     "combatEntropyWeight", "betweenCombatEntropyWeight", "betweenEntropyCeiling",
     "emaDecay",

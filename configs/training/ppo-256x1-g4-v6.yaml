@@ -45,16 +45,17 @@ rolloutConcurrency: 256
 rolloutBatchSize: 64
 rolloutBatchWorkLimit: 131072
 
-# 从零起步无需冻结 Actor 预热 Critic；采用 KL 自适应学习率（目标 KL=0.006，按轮 1.15x 温和调节，兼容长程自动升阶）。
+# 从零起步无需冻结 Actor 预热 Critic；采用 EMA 平滑 KL 自适应学习率（目标 KL=0.0035，beta=0.85，按轮 1.08x 温和调节）。
 criticWarmupRounds: 0
-learningRate: 0.00005
+learningRate: 0.00004
 criticLearningRateMultiplier: 1.5
 learningRateSchedule: adaptive_kl
 warmupUpdates: 32
-adaptiveKlTarget: 0.006
+adaptiveKlTarget: 0.0035
 adaptiveKlMinLearningRate: 0.000015
-adaptiveKlMaxLearningRate: 0.00008
-adaptiveKlFactor: 1.15
+adaptiveKlMaxLearningRate: 0.00007
+adaptiveKlFactor: 1.08
+adaptiveKlEmaDecay: 0.85
 
 ppoEpochs: 1
 updateMinibatches: 4
