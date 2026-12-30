@@ -55,7 +55,7 @@ decayUpdates: 4096
 minLearningRateRatio: 0.2
 
 ppoEpochs: 1
-updateMinibatches: 2
+updateMinibatches: 4
 ppoClipEps: 0.2
 targetKl: 0.015
 gamma: 1.0

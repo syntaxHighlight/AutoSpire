@@ -438,7 +438,7 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.rloo_options.advantage_std_floor == pytest.approx(0.1)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
-    assert config.rloo_options.update_minibatches == 2
+    assert config.rloo_options.update_minibatches == 4
     assert config.rloo_options.ppo_clip_eps == pytest.approx(0.2)
     assert config.rloo_options.combat_entropy_weight == pytest.approx(0.01)
     assert config.rloo_options.between_combat_entropy_weight == pytest.approx(0.01)
