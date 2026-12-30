@@ -187,6 +187,8 @@ def run_benchmark(
 
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch)
+    if args.lag is not None:
+        fields["asyncPipelineLag"] = args.lag
     archive = args.archive / root.name if args.archive and args.archive.resolve() != root.resolve().parent else None
     if archive and archive.exists():
         parser.error(f"archive already exists: {archive}. Choose a new output name.")

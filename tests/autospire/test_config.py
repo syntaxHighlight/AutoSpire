@@ -670,3 +670,16 @@ def test_rloo_options_explicit_null_disables_target_kl_and_max_grad_norm() -> No
     roundtripped = RLOOOptions.from_config(serialized)
     assert roundtripped.target_kl is None
     assert roundtripped.max_grad_norm is None
+
+
+def test_async_pipeline_lag_validation_and_l8_d384_preset() -> None:
+    assert TrainingConfig.from_json(_base_training_fields()).async_pipeline_lag == 1
+    assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=0)).async_pipeline_lag == 0
+    assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=1)).async_pipeline_lag == 1
+    for bad in (-1, 2, True, 0.5):
+        with pytest.raises(ValueError, match="asyncPipelineLag"):
+            TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=bad))
+    l8_d384 = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v6.yaml"))
+    assert (l8_d384.width, l8_d384.heads, l8_d384.scene_layers) == (384, 6, 8)
+    assert l8_d384.character_experts is not None and l8_d384.character_experts.layers == "AB"
+    assert l8_d384.scene_experts is not None and l8_d384.scene_experts.layers == "GH"

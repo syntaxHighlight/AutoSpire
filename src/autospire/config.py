@@ -889,7 +889,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
-    "trainingMemoryBudgetMiB",
+    "asyncPipelineLag", "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
     "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
@@ -998,6 +998,7 @@ class TrainingConfig:
     curriculum: CurriculumConfig | None = None
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
+    async_pipeline_lag: int = 1
 
     def __post_init__(self) -> None:
         if type(self.rounds) is not int or self.rounds < 1:
@@ -1008,6 +1009,8 @@ class TrainingConfig:
             raise ValueError("groupSize must be an integer of at least 1")
         if type(self.training_seed) is not int or not 0 <= self.training_seed < 2**64:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
+        if type(self.async_pipeline_lag) is not int or self.async_pipeline_lag not in (0, 1):
+            raise ValueError("asyncPipelineLag must be 0 or 1")
         if not self.rloo_options.behavior_log_probability_tolerance:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
@@ -1025,6 +1028,7 @@ class TrainingConfig:
         training_seed = integer(fields, "trainingSeed", minimum=0)
         checkpoint_every_rounds = _optional_integer(fields, "checkpointEveryRounds", minimum=0)
         checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
+        async_pipeline_lag = integer(fields, "asyncPipelineLag", 1, minimum=0)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
         memory_budget_mib = _training_budget_mib(fields)
@@ -1066,6 +1070,7 @@ class TrainingConfig:
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+            async_pipeline_lag=async_pipeline_lag,
         )
 
     @property

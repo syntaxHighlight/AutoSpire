@@ -642,6 +642,7 @@ async def train_configured_online(
                     batch = await finalized
                     return await commit(round_idx, state, batch)
 
+                async_lag = configuration.async_pipeline_lag
                 try:
                     await evaluate()
                     last_commit = perf_counter()
@@ -657,10 +658,27 @@ async def train_configured_online(
                             await install(training_state, perm_round=round_index)
                             actor_behavior = training_state
                         # Launch pure-CPU qualification/planning immediately after capture so it overlaps with
-                        # both an in-flight prior Learner update (Learner-bound) and the next capture (Capture-bound).
+                        # both an in-flight prior Learner update (lag=1) and commit preparation.
                         raw = await capture_rollouts(round_index, actor_behavior)
                         finalizing = asyncio.create_task(finalize_capture(raw))
                         del raw
+                        if async_lag == 0:
+                            committing = asyncio.create_task(
+                                _commit_after_finalize(round_index, training_state, finalizing),
+                            )
+                            del finalizing
+                            await drain_commit()
+                            if round_index < rounds:
+                                if _evaluation_due(configuration, round_index):
+                                    await drain_releasing()
+                                    await evaluate()
+                                    cpu_sampler.sample()
+                                if collect_between_rounds and round_index % _GC_INTERVAL == 0:
+                                    await drain_releasing()
+                                    gc.collect()
+                                await install(training_state, perm_round=round_index + 1)
+                                actor_behavior = training_state
+                            continue
                         try:
                             await drain_commit()
                             if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:

@@ -287,7 +287,7 @@
     {
       "id": "rollout",
       "label": "采样、架构与资源",
-      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "rollout_characters", "scene_experts", "character_experts", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
+      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "async_pipeline_lag", "rollout_characters", "scene_experts", "character_experts", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
     }
   ],
   "config_layout": [
@@ -341,6 +341,7 @@
     "groups_per_round": "每轮组数",
     "group_size": "每组局数",
     "rollout_concurrency": "对局采集并发数",
+    "async_pipeline_lag": "流水线滞后 (Lag)",
     "training_seed": "训练种子",
     "character": "默认角色",
     "ascension": "默认进阶",

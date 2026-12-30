@@ -2671,3 +2671,34 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     assert optimizer2["optimizer.actor_step"].item() == 1
     assert optimizer2["optimizer.critic_step"].item() == 2
     assert json_object(r2_commit["summary"], "summary")["learning_rate"] == pytest.approx(real(base, "learningRate") / 32)
+
+
+def test_online_training_async_pipeline_lag_zero_is_strictly_on_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.online import train_configured_online
+
+    exp = tmp_path / "lag-zero"
+
+    async def eval_attempt(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
+        asc = 0 if target is None or target.ascension is None else target.ascension
+        return _Attempt({"seed": seed, "stop": "terminal"}, RecipeEpisode(run_id, (), (), _VICTORY, None, asc, policy_id))
+
+    _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints", eval_attempt=eval_attempt)
+    model_cfg = _default_model_config()
+    cfg = TrainingConfig.from_json(_base_fields(
+        rounds=3,
+        asyncPipelineLag=0,
+        evaluation={"everyRounds": 1, "seeds": ["EV1"]},
+    ))
+    events: list[JSONValue] = []
+    asyncio.run(train_configured_online(model_cfg, cfg, exp, emit=events.append))
+
+    started = _events_of_type(events, "rloo_started")[0]
+    assert started["async_pipeline_lag"] == 0
+    commits = _events_of_type(events, "rloo_round_committed")
+    assert len(commits) == 3
+    assert [c["behavior_optimizer_updates"] for c in commits] == [0, 1, 2]
+    assert [c["optimizer_updates"] for c in commits] == [1, 2, 3]
+    eval_rounds = [e["round"] for e in _events_of_type(events, "rloo_evaluation_summary")]
+    assert eval_rounds == [1, 2, 3]

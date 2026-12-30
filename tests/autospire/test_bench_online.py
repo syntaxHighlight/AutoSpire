@@ -673,3 +673,70 @@ def test_ab_summary_validates_segment_rounds_after_checkpoint_resume(tmp_path: P
         format_ab_summary("base", bench, "cand", {**bench, "configuration": {**bench["configuration"], "group_size": 4}})
     with pytest.raises(ValueError, match="opening"):
         format_ab_summary("base", bench, "cand", {**bench, "opening_sha256": "other"})
+
+
+def test_summarize_online_supports_sync_lag_zero(tmp_path: Path) -> None:
+    events: list[dict[str, object]] = [{
+        "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "groups_per_round": 1, "group_size": 2,
+        "training_seed": "10", "policy_id": "policy:0", "optimizer_updates": 0,
+        "async_pipeline_lag": 0, "ppo_epochs": 1, "update_minibatches": 2,
+    }]
+    elapsed = 0.0
+    for n in (1, 2, 3):
+        behavior_updates = 2 * (n - 1)
+        behavior = f"policy:{behavior_updates}"
+        after_updates = 2 * n
+        summary = dict(
+            planned_runs=2, valid_runs=2, terminal_runs=2, budget_exhausted=0,
+            capture_seconds=2.0, update_seconds=1.5, did_update=True,
+            policy_decision_count=10 * n, policy_objective_decision_count=9 * n,
+            device_batch_count=1, max_episode_batch_width=2, estimated_peak_active_bytes=100 * n,
+            critic_explained_variance=0.4, policy_loss=-0.1, critic_value_loss=1.0,
+            mean_return=0.2, actor_gradient_norm=1.0, actor_gradient_clip_scale=1.0,
+            critic_gradient_norm=1.0, critic_gradient_clip_scale=1.0,
+        )
+        actor = {
+            "batch_triggers": {"native": 10}, "requests": 10 * n, "batches": 10,
+            "batch_widths": {str(n): 10},
+            "sample_service_ms": 1, "host_prepare_service_ms": 1,
+            "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
+            "graph_buckets": {}, "resident_eager_batches": 0,
+        }
+        directory = tmp_path / "rollouts" / f"attempt-{n}"
+        directory.mkdir(parents=True)
+        slot = {"stop": "terminal", "failure_code": None, "steps": 6 * n, "policy_decisions": 5 * n}
+        (directory / "groups.json").write_text(json.dumps({"groups": [{
+            "model": {"policy_id": behavior},
+            "lanes": [dict(run_id=f"r{n}-{i}", seed=f"GRP-A-{n}-1", character="Ironclad", ascension=0,
+                           stop="terminal", failure=None, counts={"trusted_successors": 6 * n, "substantive": 5 * n})
+                      for i in range(2)],
+            "group": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
+                      "retried_slots": 0, "failures": {}, "retry_reasons": {}},
+        }]}))
+        metrics = directory / "metrics.json"
+        metrics.write_text(json.dumps({
+            "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": behavior_updates,
+            "learnerOptimizerUpdatesBefore": behavior_updates, "captureAndQualificationWallSeconds": 2.0,
+            "updateWallSeconds": 1.5, "summary": summary, "onlineRecipeBatching": actor,
+        }))
+        interval = 3.5
+        elapsed += interval
+        events.extend([
+            {"type": "rloo_round_started", "round": n},
+            {"type": "rloo_update_started", "round": n},
+            {
+                "type": "rloo_round_committed", "round": n, "summary": summary,
+                "behavior_policy_id": behavior, "behavior_optimizer_updates": behavior_updates,
+                "optimizer_updates": after_updates, "policy_id": f"policy:{after_updates}",
+                "metrics": str(metrics), "committed_policy_decisions": 9 * n,
+                "commit_interval_seconds": interval, "round_wall_seconds": 3.5,
+                "elapsed_seconds": elapsed, "committed_policy_decisions_per_second": (9 * n) / interval,
+                "checkpoint_wall_seconds": 0.0, "round_peak_device_active_bytes": 80 * n,
+            },
+        ])
+    events.append({"type": "rloo_checkpoint_saved", "reason": "final", "round": 3, "policy_id": "policy:6"})
+    _write(tmp_path, events)
+    result = summarize_online(tmp_path, warmup=1, drain=1)
+    assert result["measured_rounds"] == 1
+    assert result["committed_policy_decisions"] == 18
+    assert result["commit_interval_seconds"] == 3.5

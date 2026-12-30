@@ -1,0 +1,29 @@
+# V6 中大容量 L2 驻留版（L8 D384，lag=0 独占 128 MiB L2）：HL-Gauss 128-bin 分布 Critic + 三辅助头 + 共享主干梯度。
+width: 384
+heads: 6
+sceneLayers: "[A-H]"
+precision: bfloat16
+characterExperts:
+  layers: "[A-B]"
+  sharedWidth: 640
+  expertWidth: 512
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+sceneExperts:
+  layers: "[G-H]"
+  sharedWidth: 896
+  expertWidth: 256
+  scenes: [combat, card_select, map, meta]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+critic:
+  layers: 4
+  readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 7.5
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  valueLossWeight: 0.5
+  winAuxWeight: 0.25
+  floorsAuxWeight: 0.10
+  hpAuxWeight: 0.10

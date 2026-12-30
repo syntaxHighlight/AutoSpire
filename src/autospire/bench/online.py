@@ -248,7 +248,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             raise ValueError("Require at least one round after warmup and drain")
         rows: list[Row] = []
         initial_updates = integer(config, "optimizer_updates", minimum=0)
-        async_lag = 1
+        async_lag = integer(config, "async_pipeline_lag", minimum=0) if "async_pipeline_lag" in config else 1
         ppo_epochs = integer(config, "ppo_epochs") if "ppo_epochs" in config else 1
         minibatches = integer(config, "update_minibatches") if "update_minibatches" in config else 1
         policy_history: list[tuple[str, int]] = [(string(config, "policy_id"), initial_updates)]
