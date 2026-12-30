@@ -1045,12 +1045,13 @@ impl Rollout {
     ) -> Result<TakeBatchOutput, String> {
         let max_width = max_width.max(1);
         let wait = Duration::from_millis(wait_ms);
-        let mut done_buf = Vec::<pool::Done>::with_capacity(max_width.max(64));
         let mut ended = Vec::<CompletedSlot>::new();
         // Declared BEFORE `state` so Rust's reverse drop order always releases
         // `MutexGuard<RolloutState>` before handing retired handles to `"rollout-reclaim"`.
         let mut retired = DeferReclaim(Vec::new());
         let mut state = self.state.lock();
+        let drain_cap = state.config.capacity.max(max_width).max(64);
+        let mut done_buf = Vec::<pool::Done>::with_capacity(drain_cap);
 
         loop {
             if state.stopped {
@@ -1059,6 +1060,31 @@ impl Rollout {
                     ended,
                     done: true,
                 });
+            }
+
+            // 0. Non-blockingly drain all already-completed worker jobs into `state.ready`
+            //    so character-grouped batching sees the full ready cohort (not just a
+            //    `max_width` prefix) and terminal slots retire/refill promptly.
+            if state.running > 0 {
+                if let Some(pool) = state.pool.clone() {
+                    let cap = done_buf.capacity();
+                    drop(state);
+                    let count = unsafe {
+                        pool::take(&pool, done_buf.as_mut_ptr(), cap, Wait::Timed(Duration::ZERO))
+                    };
+                    state = self.state.lock();
+                    if count > 0 {
+                        unsafe { done_buf.set_len(count) };
+                        state.accept(&mut done_buf)?;
+                    }
+                    if state.stopped {
+                        return Ok(TakeBatchOutput {
+                            batch: None,
+                            ended,
+                            done: true,
+                        });
+                    }
+                }
             }
 
             // 1. Drain all terminal / failed ready slots into `ended` and refill.
@@ -1313,7 +1339,7 @@ impl Rollout {
                     done: true,
                 });
             };
-            let capacity = (max_width.saturating_sub(active_len)).max(1).min(done_buf.capacity());
+            let capacity = done_buf.capacity();
             drop(state);
             if !retired.0.is_empty() {
                 reclaim_handles(std::mem::take(&mut retired.0));
@@ -2211,6 +2237,51 @@ mod tests {
         let run_ids2: Vec<&str> = batch2.items.iter().map(|it| it.run_id.as_str()).collect();
         assert_eq!(run_ids2, vec!["r3", "r1", "r2"]);
 
+        run.close();
+    }
+
+    #[test]
+    fn take_batch_drains_full_pool_so_character_grouping_sees_all_ready_slots() {
+        let vocab = default_test_vocab();
+        let chars = ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"];
+        let starts: Vec<BatchedStart> = (0..36)
+            .map(|i| batched_start(chars[i % chars.len()], &format!("drain-cg-{i}"), &format!("r{i}"), i))
+            .collect();
+        let cfg = Config {
+            workers: 4,
+            capacity: 36,
+            budget: 128 * 1024 * 1024,
+            timeout_ms: 5000,
+            max_steps: 10,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+        // Wait until all 36 initial resets have completed inside `pool` (still untouched in `state.ready`).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if run.state.lock().ready.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Give workers ample time to finish all 36 lightweight initial resets.
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+
+        // Request max_width=6: with full pool draining (36 ready = 6 per character),
+        // take_batch must emit all 6 slots of a single character rather than 6 mixed characters.
+        let out = run.take_batch(6, 6, 1 << 20, 5000).unwrap();
+        let batch = out.batch.expect("expected single-character batch");
+        assert_eq!(batch.items.len(), 6);
+        let distinct: std::collections::HashSet<_> =
+            batch.items.iter().map(|it| it.character_slot).collect();
+        assert_eq!(
+            distinct.len(),
+            1,
+            "expected full pool drain to yield 1 character for width=6, got {} distinct",
+            distinct.len()
+        );
         run.close();
     }
 }
