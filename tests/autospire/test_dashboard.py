@@ -325,6 +325,10 @@ def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) 
         "eval/mean_win_rate": [None], "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
         "eval/act2_boss_win_rate": [None],
         "eval/mean_floors": [20], "eval/mean_progress": [pytest.approx(0.4)],
+        "eval/outcome_win_rate": [0.5],
+        "eval/outcome_defeat_rate": [0.5],
+        "eval/outcome_budget_rate": [0.0],
+        "eval/outcome_error_rate": [0.0],
     }
     assert all(char["steps"] == [32] for char in result["eval_chars"].values())
     # Replaying a receipt from the previous panel must not erase the current one.

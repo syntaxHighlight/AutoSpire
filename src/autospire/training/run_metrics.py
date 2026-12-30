@@ -303,7 +303,11 @@ _CURRICULUM_FIELDS = (
     "reasons", "cascade",
 )
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
-_CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "boss2_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
+_CHAR_EVAL_FIELDS = (
+    "valid", "wins", "boss_wins", "boss2_wins", "known",
+    "mean_floors", "max_floors", "progress", "ascension",
+    "attempts", "budget_exhausted",
+)
 
 
 def _append_aligned(store: dict[str, list[float | None]], key: str, value: float | None, index: int) -> None:
@@ -327,6 +331,8 @@ class _CharEvalEntry:
     max_floors: float | None = None
     progress: float | None = None
     ascension: float | None = None
+    attempts: float | None = None
+    budget_exhausted: float | None = None
 
 
 @dataclass
@@ -720,6 +726,10 @@ class RunCache:
             "eval/win_rate": [], "eval/mean_floors": [],
             "eval/act1_boss_win_rate": [], "eval/act2_boss_win_rate": [],
             "eval/mean_progress": [],
+            "eval/outcome_win_rate": [],
+            "eval/outcome_defeat_rate": [],
+            "eval/outcome_budget_rate": [],
+            "eval/outcome_error_rate": [],
         }
         if self.eval_curriculum:
             out["eval/curriculum_mean_win_rate"] = [
@@ -727,11 +737,18 @@ class RunCache:
             ]
         for step in steps:
             valid = wins = boss_wins = boss_denom = boss2_wins = boss2_denom = 0.0
+            total_attempts = total_budget = 0.0
             floor_sum = floor_weight = progress_sum = progress_weight = 0.0
             has_wins = False
             for entry in self.eval_char_entries[step].values():
-                if entry.valid is not None and entry.valid > 0:
-                    valid += entry.valid
+                v = entry.valid if (entry.valid is not None and entry.valid > 0) else 0.0
+                b = entry.budget_exhausted if (entry.budget_exhausted is not None and entry.budget_exhausted > 0) else 0.0
+                att = entry.attempts if (entry.attempts is not None and entry.attempts > 0) else max(v + b, v)
+                if att > 0:
+                    total_attempts += att
+                    total_budget += b
+                if v > 0:
+                    valid += v
                     if entry.wins is not None:
                         wins += entry.wins
                         has_wins = True
@@ -753,6 +770,18 @@ class RunCache:
             out["eval/act1_boss_win_rate"].append(boss_wins / boss_denom if boss_denom > 0 else None)
             out["eval/act2_boss_win_rate"].append(boss2_wins / boss2_denom if boss2_denom > 0 else None)
             out["eval/mean_progress"].append(progress_sum / progress_weight if progress_weight > 0 else None)
+            if total_attempts > 0 and has_wins:
+                defeats = max(0.0, valid - wins)
+                errors = max(0.0, total_attempts - valid - total_budget)
+                out["eval/outcome_win_rate"].append(wins / total_attempts)
+                out["eval/outcome_defeat_rate"].append(defeats / total_attempts)
+                out["eval/outcome_budget_rate"].append(total_budget / total_attempts)
+                out["eval/outcome_error_rate"].append(errors / total_attempts)
+            else:
+                out["eval/outcome_win_rate"].append(None)
+                out["eval/outcome_defeat_rate"].append(None)
+                out["eval/outcome_budget_rate"].append(None)
+                out["eval/outcome_error_rate"].append(None)
         return out
 
     def _build_eval_char_views(self) -> tuple[dict[str, dict[str, list[Any]]], dict[str, dict[str, Any]]]:
@@ -817,6 +846,7 @@ class RunCache:
         values["core/mean_return"] = _finite(summary.get("mean_return"))
 
         valid = _finite(summary.get("valid_runs"))
+        wins: float | None = None
         if valid is not None and valid > 0:
             wins = _finite(summary.get("wins"))
             boss = _finite(summary.get("act1_boss_wins"))
@@ -841,8 +871,22 @@ class RunCache:
         if eligible is not None and eligible > 0 and tied is not None:
             values["signal/tied_groups"] = tied / eligible
 
-        values["sys/terminal_runs"] = _finite(summary.get("terminal_runs"))
-        values["sys/budget_exhausted"] = _finite(summary.get("budget_exhausted"))
+        terminal_runs = _finite(summary.get("terminal_runs"))
+        budget_exhausted = _finite(summary.get("budget_exhausted"))
+        planned_runs = _finite(summary.get("planned_runs"))
+        values["sys/terminal_runs"] = terminal_runs
+        values["sys/budget_exhausted"] = budget_exhausted
+        if terminal_runs is not None:
+            r_budget = budget_exhausted if budget_exhausted is not None else 0.0
+            denom = planned_runs if (planned_runs is not None and planned_runs > 0) else (terminal_runs + r_budget)
+            if denom > 0:
+                r_wins = wins if (valid is not None and valid > 0 and wins is not None) else 0.0
+                r_defeats = max(0.0, terminal_runs - r_wins)
+                r_errors = max(0.0, denom - terminal_runs - r_budget)
+                values["core/outcome_win_rate"] = r_wins / denom
+                values["core/outcome_defeat_rate"] = r_defeats / denom
+                values["core/outcome_budget_rate"] = r_budget / denom
+                values["core/outcome_error_rate"] = r_errors / denom
         values["sys/decisions"] = _finite(event.get("committed_policy_decisions"))
         values["sys/throughput_dec_s"] = _finite(event.get("committed_policy_decisions_per_second"))
         values["sys/round_interval_s"] = _finite(event.get("commit_interval_seconds"))
@@ -981,6 +1025,8 @@ class RunCache:
             max_floors=_finite(event.get("max_floors_reached")),
             progress=_finite(event.get("mean_remaining_progress")),
             ascension=ascension if ascension is not None else _finite(event.get("target_ascension")),
+            attempts=_finite(event.get("attempts")),
+            budget_exhausted=_finite(event.get("budget_exhausted")),
         )
 
     def summary_payload(self, now: float) -> dict[str, Any]:

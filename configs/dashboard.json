@@ -139,7 +139,24 @@
     { "id": "eval_char_floors", "tab": "eval", "group": "by_char", "overview": true, "overview_group": "progress", "title": "分角色评估平均楼层", "kind": "eval_char", "field": "floors", "fmt": "num1", "y_min": 0, "smoothable": false },
     { "id": "eval_boss", "tab": "eval", "group": "overall", "title": "评估一幕首领胜率", "kind": "eval", "key": "eval/act1_boss_win_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
     { "id": "eval_boss2", "tab": "eval", "group": "overall", "title": "评估二幕首领胜率", "kind": "eval", "key": "eval/act2_boss_win_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
-    { "id": "eval_win", "tab": "eval", "group": "overall", "title": "评估通关率（按有效局数）", "kind": "eval", "key": "eval/win_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
+    {
+      "id": "eval_outcome_stack",
+      "tab": "eval",
+      "group": "overall",
+      "overview": true,
+      "overview_group": "progress",
+      "title": "评估局果构成（通关 / 战败 / 超限 / 异常）",
+      "kind": "eval_stack",
+      "stack_items": [
+        { "key": "eval/outcome_win_rate", "label": "通关", "color": "#22c55e" },
+        { "key": "eval/outcome_defeat_rate", "label": "战败", "color": "#64748b" },
+        { "key": "eval/outcome_budget_rate", "label": "步数超限", "color": "#f59e0b" },
+        { "key": "eval/outcome_error_rate", "label": "异常未完成", "color": "#ef4444" }
+      ],
+      "fmt": "pct",
+      "y_bounds": [0, 1],
+      "smoothable": false
+    },
     { "id": "eval_char_boss", "tab": "eval", "group": "by_char", "title": "分角色评估一幕首领胜率", "kind": "eval_char", "field": "boss_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
     { "id": "eval_char_boss2", "tab": "eval", "group": "by_char", "title": "分角色评估二幕首领胜率", "kind": "eval_char", "field": "boss2_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
     { "id": "eval_char_win", "tab": "eval", "group": "by_char", "title": "分角色评估通关率", "kind": "eval_char", "field": "win_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
@@ -222,8 +239,23 @@
     { "id": "sys_used", "tab": "sys", "group": "gpu", "title": "GPU 已用显存 (MiB)", "kind": "round", "key": "sys/memory.used", "fmt": "int", "y_min": 0 },
     { "id": "sys_power", "tab": "sys", "group": "gpu", "title": "GPU 功耗 (W)", "kind": "round", "key": "sys/power.draw", "fmt": "num1", "y_min": 0 },
     { "id": "sys_decisions", "tab": "signal", "group": "volume", "overview": true, "overview_group": "diag", "title": "单轮决策数", "kind": "round", "key": "sys/decisions", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "sys_terminal", "tab": "core", "group": "progress", "title": "完整终局数", "kind": "round", "key": "sys/terminal_runs", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "sys_budget", "tab": "core", "group": "progress", "title": "步数超限局数", "kind": "round", "key": "sys/budget_exhausted", "fmt": "int", "y_min": 0, "smoothable": false },
+    {
+      "id": "core_outcome_stack",
+      "tab": "core",
+      "group": "progress",
+      "title": "训练终局构成（通关 / 战败 / 超限 / 异常）",
+      "kind": "round_stack",
+      "stack_items": [
+        { "key": "core/outcome_win_rate", "label": "通关", "color": "#22c55e" },
+        { "key": "core/outcome_defeat_rate", "label": "战败", "color": "#64748b" },
+        { "key": "core/outcome_budget_rate", "label": "步数超限", "color": "#f59e0b" },
+        { "key": "core/outcome_error_rate", "label": "异常未完成", "color": "#ef4444" }
+      ],
+      "subsumed_keys": ["sys/terminal_runs", "sys/budget_exhausted"],
+      "fmt": "pct",
+      "y_bounds": [0, 1],
+      "smoothable": false
+    },
     { "id": "sys_act", "tab": "sys", "group": "gpu", "title": "GPU 活跃显存", "kind": "round", "key": "sys/gpu_active_gib", "fmt": "gib", "y_min": 0 },
     { "id": "sys_est_peak", "tab": "sys", "group": "gpu", "title": "估算峰值活跃显存", "kind": "round", "key": "sys/estimated_peak_active_bytes", "fmt": "bytes", "y_min": 0 },
     { "id": "sys_int", "tab": "sys", "group": "perf", "title": "单轮总耗时", "kind": "round", "key": "sys/round_interval_s", "fmt": "sec", "y_min": 0 },

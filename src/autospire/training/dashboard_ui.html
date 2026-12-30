@@ -2223,6 +2223,114 @@ function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state
           color: RUN_COLORS[series.length % RUN_COLORS.length],
         });
       }
+    } else if (spec.kind === 'eval_stack' || spec.kind === 'round_stack') {
+      // Stacked outcome histogram displays the 100% composition for the primary selected run.
+      if (runId !== runIds[0]) continue;
+      const isEval = spec.kind === 'eval_stack';
+      const xs = isEval ? (data.eval_steps || []) : (data.round_steps || []);
+      if (!xs.length) continue;
+      const metricBag = isEval ? (data.eval_metrics || {}) : (data.round_metrics || {});
+      const items = Array.isArray(spec.stack_items) ? spec.stack_items : [];
+      const hasDirect = items.length > 0 && items.some(it => Array.isArray(metricBag[it.key]) && metricBag[it.key].some(Number.isFinite));
+      if (hasDirect) {
+        for (const it of items) {
+          const ys = metricBag[it.key];
+          if (!Array.isArray(ys)) continue;
+          series.push({
+            label: multiRun ? `${it.label} · ${runId}` : it.label,
+            xs,
+            ys,
+            color: it.color || baseColor,
+            stack: 'outcome',
+          });
+        }
+      } else if (isEval && data.eval_char_entries) {
+        // Synthesize 100% composition for historical snapshots lacking eval/outcome_* series.
+        const seedCount = Number(data.config?.evaluation?.seeds?.count) || 0;
+        const winsArr = [], defeatsArr = [], budgetArr = [], errArr = [];
+        let anyValid = false;
+        for (let i = 0; i < xs.length; i++) {
+          const pairs = data.eval_char_entries[String(xs[i])] || [];
+          let wins = 0, valid = 0, budget = 0, attempts = 0;
+          for (const pair of pairs) {
+            const entry = Array.isArray(pair) ? pair[1] : null;
+            if (!entry) continue;
+            const v = Number.isFinite(entry.valid) ? entry.valid : 0;
+            const w = Number.isFinite(entry.wins) ? entry.wins : 0;
+            const b = Number.isFinite(entry.budget_exhausted) ? entry.budget_exhausted : 0;
+            const a = Number.isFinite(entry.attempts) && entry.attempts > 0
+              ? entry.attempts
+              : (seedCount > 0 ? Math.max(seedCount, v + b) : Math.max(v + b, v));
+            valid += v;
+            wins += w;
+            budget += b;
+            attempts += a;
+          }
+          if (attempts > 0 && valid > 0) {
+            anyValid = true;
+            const unres = Math.max(0, attempts - valid - budget);
+            winsArr.push(wins / attempts);
+            defeatsArr.push(Math.max(0, valid - wins) / attempts);
+            // Historical pre-budget_exhausted snapshots only know unresolved = attempts - valid.
+            budgetArr.push(budget > 0 ? budget / attempts : 0);
+            errArr.push(unres / attempts);
+          } else {
+            winsArr.push(null); defeatsArr.push(null); budgetArr.push(null); errArr.push(null);
+          }
+        }
+        if (anyValid) {
+          const synth = [winsArr, defeatsArr, budgetArr, errArr];
+          items.forEach((it, idx) => {
+            if (idx < synth.length) {
+              series.push({
+                label: multiRun ? `${it.label} · ${runId}` : it.label,
+                xs,
+                ys: synth[idx],
+                color: it.color || baseColor,
+                stack: 'outcome',
+              });
+            }
+          });
+        }
+      } else if (!isEval) {
+        // Synthesize 100% training outcome composition for historical snapshots.
+        const term = metricBag['sys/terminal_runs'] || [];
+        const bud = metricBag['sys/budget_exhausted'] || [];
+        const wr = metricBag['core/win_rate'] || [];
+        const plannedCfg = (Number(data.config?.groups_per_round) || 0) * (Number(data.config?.group_size) || 0);
+        const winsArr = [], defeatsArr = [], budgetArr = [], errArr = [];
+        let anyValid = false;
+        for (let i = 0; i < xs.length; i++) {
+          const t = Number.isFinite(term[i]) ? term[i] : null;
+          const b = Number.isFinite(bud[i]) ? bud[i] : 0;
+          const wRate = Number.isFinite(wr[i]) ? wr[i] : null;
+          const denom = plannedCfg > 0 ? Math.max(plannedCfg, (t ?? 0) + b) : ((t ?? 0) + b);
+          if (t != null && denom > 0) {
+            anyValid = true;
+            const w = wRate != null ? t * wRate : 0;
+            winsArr.push(w / denom);
+            defeatsArr.push(Math.max(0, t - w) / denom);
+            budgetArr.push(b / denom);
+            errArr.push(Math.max(0, denom - t - b) / denom);
+          } else {
+            winsArr.push(null); defeatsArr.push(null); budgetArr.push(null); errArr.push(null);
+          }
+        }
+        if (anyValid) {
+          const synth = [winsArr, defeatsArr, budgetArr, errArr];
+          items.forEach((it, idx) => {
+            if (idx < synth.length) {
+              series.push({
+                label: multiRun ? `${it.label} · ${runId}` : it.label,
+                xs,
+                ys: synth[idx],
+                color: it.color || baseColor,
+                stack: 'outcome',
+              });
+            }
+          });
+        }
+      }
     } else if (spec.kind === 'round') {
       const ys = data.round_metrics?.[spec.key];
       if (!ys || !ys.some(v => v !== null)) continue;
@@ -2869,6 +2977,7 @@ function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
   const parts = [
     JSON.stringify([
       spec.id,
+      spec.kind || '',
       spec.title || '',
       spec.fmt || '',
       spec.smoothable === false ? 0 : 1,
@@ -2964,9 +3073,130 @@ function computePanWindow(cur, deltaFrac) {
 
 function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected = null, containerWidth = 0, yZoomRange = null } = {}) {
   const isMobile = window.matchMedia('(max-width: 900px)').matches;
-  const targetPoints = isMobile ? 280 : 720;
   const [textCol, mutedCol, gridCol, borderCol, tipBg, accentCol] =
     ['--text', '--muted', '--grid', '--border', '--tooltip-bg', '--accent'].map(resolveCssColor);
+
+  if (spec.kind === 'eval_stack' || spec.kind === 'round_stack') {
+    const baseXs = series.length && Array.isArray(series[0].xs) ? series[0].xs : [];
+    const maxBars = isMobile ? 60 : 140;
+    let barIdx;
+    if (baseXs.length <= maxBars) {
+      barIdx = baseXs.map((_, i) => i);
+    } else {
+      barIdx = [];
+      const stride = (baseXs.length - 1) / (maxBars - 1);
+      let prev = -1;
+      for (let k = 0; k < maxBars; k++) {
+        const idx = k === maxBars - 1 ? baseXs.length - 1 : Math.round(k * stride);
+        if (idx !== prev) { barIdx.push(idx); prev = idx; }
+      }
+    }
+    const categories = barIdx.map(i => 'R' + baseXs[i]);
+    const legendNames = [];
+    const ecSeries = [];
+    for (const s of series) {
+      const color = resolveCssColor(s.color);
+      legendNames.push(s.label);
+      ecSeries.push({
+        name: s.label,
+        type: 'bar',
+        stack: s.stack || 'outcome',
+        animation: false,
+        barMaxWidth: 26,
+        itemStyle: { color },
+        emphasis: { focus: 'series' },
+        data: barIdx.map(i => {
+          const v = s.ys[i];
+          return v != null && Number.isFinite(v) ? v : null;
+        }),
+      });
+    }
+    const showLegend = legendNames.length > 1;
+    const availW = Math.max(120, (containerWidth || (isMobile ? 340 : 480)) - 92);
+    const legendRows = showLegend ? estimateLegendRows(legendNames, availW) : 0;
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: tipBg,
+        borderColor: borderCol,
+        borderWidth: 1,
+        padding: [8, 10],
+        extraCssText: 'border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.28);',
+        textStyle: { color: textCol, fontSize: 11.5 },
+        formatter: (params) => {
+          if (!Array.isArray(params) || !params.length) return '';
+          const lines = [`<div style="font-weight:700;margin-bottom:4px">${esc(params[0].axisValue)}</div>`];
+          for (const p of params) {
+            const v = Array.isArray(p.value) ? p.value[1] : p.value;
+            lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${esc(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt || 'pct')}</strong></div>`);
+          }
+          return lines.join('');
+        },
+      },
+      legend: showLegend ? {
+        show: true, type: 'plain', top: 0, left: 0, width: availW, itemWidth: 10, itemHeight: 8, itemGap: 8,
+        textStyle: { color: mutedCol, fontSize: 11 }, data: legendNames,
+        ...(legendSelected ? { selected: legendSelected } : {}),
+      } : { show: false },
+      toolbox: {
+        right: 2, top: -4, itemSize: 12,
+        iconStyle: { borderColor: mutedCol, opacity: 0.65 },
+        emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
+        feature: {
+          myExportData: {
+            show: true,
+            title: '导出指标 CSV',
+            icon: 'path://M4 4h16v16H4z M4 10h16 M10 4v16',
+            onclick: () => exportSingleChartCsv(spec).catch(reportExportFailure),
+          },
+          mySaveImage: {
+            show: true,
+            title: '导出图片',
+            icon: 'path://M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+            onclick: () => exportSingleChart(spec),
+          },
+        },
+      },
+      grid: { left: 56, right: 16, top: showLegend ? (legendRows * 20 + 14) : 20, bottom: 24 },
+      xAxis: {
+        type: 'category',
+        data: categories,
+        axisLine: { lineStyle: { color: borderCol } },
+        axisLabel: { color: mutedCol, fontSize: 10 },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 1,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: mutedCol, fontSize: 10, formatter: v => Math.round(v * 100) + '%' },
+        splitLine: { lineStyle: { color: gridCol } },
+      },
+      ...(includeDataZoom ? {
+        dataZoom: [
+          {
+            id: 'dzX',
+            type: 'inside',
+            xAxisIndex: 0,
+            filterMode: 'none',
+            zoomOnMouseWheel: false,
+            moveOnMouseMove: false,
+            moveOnMouseWheel: false,
+            start: state.zoomRange ? state.zoomRange.start : 0,
+            end: state.zoomRange ? state.zoomRange.end : 100,
+          },
+        ],
+      } : {}),
+      series: ecSeries,
+    };
+  }
+
+  const targetPoints = isMobile ? 280 : 720;
   const alpha = spec.smoothable === false ? 0 : state.smoothing;
   const showRaw = alpha > 0 && (state.rawTraceMax >= 9 || series.length <= state.rawTraceMax);
 
@@ -3537,6 +3767,14 @@ function getEffectiveCharts() {
   const knownCreditKeys = new Set();
   for (const c of CHARTS) {
     if (c.kind === 'round' && c.key) knownRoundKeys.add(c.key);
+    if (c.kind === 'round_stack' && Array.isArray(c.stack_items)) {
+      for (const it of c.stack_items) {
+        if (it?.key) knownRoundKeys.add(it.key);
+      }
+    }
+    if (Array.isArray(c.subsumed_keys)) {
+      for (const k of c.subsumed_keys) knownRoundKeys.add(k);
+    }
     if (c.kind === 'credit' && c.field) {
       const buckets = Array.isArray(c.buckets) && c.buckets.length ? c.buckets : ['combat', 'between_combat'];
       for (const b of buckets) knownCreditKeys.add('credit/' + b + '/' + c.field);

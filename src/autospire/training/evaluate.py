@@ -32,6 +32,7 @@ from autospire.training.checkpoint import (
     EMA_WEIGHTS_NAME,
     CheckpointMetadata,
     _sync_directory,
+    evaluation_budget_exhausted,
     load_checkpoint_ema_weights,
     load_model_weights_with_vocab_migration,
     validate_evaluation_counts,
@@ -106,12 +107,13 @@ def evaluation_summary(
     version: PolicyVersion, targets: Sequence[RunTarget], reports: Sequence[JSONObject], *,
     greedy: bool, expected_attempts: int,
 ) -> JSONObject:
-    """Treat a missing terminal result as missing evidence, never as a loss."""
+    """Count decision-budget exhaustion as a resolved defeat; only engine/timeout gaps omit mean_win_rate."""
     rates: list[float] = []
     for _, report in zip(targets, reports, strict=True):
         wins, verified, attempts = validate_evaluation_counts(report, expected_attempts=expected_attempts)
-        if verified == attempts:
-            rates.append(wins / verified)
+        budget = evaluation_budget_exhausted(report)
+        if verified + budget == attempts:
+            rates.append(wins / attempts)
     return {
         "type": "rloo_evaluation_summary", "round": version.completed_rounds, "policy_id": version.policy_id,
         "greedy": greedy, "rollout_ascensions": {target.character: target.ascension for target in targets},
@@ -390,6 +392,17 @@ def _evaluation_report(
     *, expected_attempts: int,
 ) -> JSONObject:
     completed_runs = [run for run in evaluation.runs if run is not None]
+    lanes = evaluation.manifest.get("lanes")
+    budget_exhausted = 0
+    if isinstance(lanes, list):
+        for lane in lanes:
+            if not isinstance(lane, dict):
+                continue
+            episodes = lane.get("episodes")
+            if isinstance(episodes, list):
+                budget_exhausted += sum(
+                    1 for ep in episodes if isinstance(ep, dict) and ep.get("stop") == "budget"
+                )
     floors = FloorStats()
     scores: list[float] = []
     wins = act1_boss_wins = act2_boss_wins = 0
@@ -407,7 +420,9 @@ def _evaluation_report(
         "status": "completed", "directory": str(directory),
         "greedy": greedy,
         "wins": wins, "act1_boss_wins": act1_boss_wins, "act2_boss_wins": act2_boss_wins,
-        "verified_terminal_runs": len(completed_runs), "known_scores": len(scores),
+        "verified_terminal_runs": len(completed_runs),
+        "budget_exhausted": budget_exhausted,
+        "known_scores": len(scores),
         "mean_remaining_progress": sum(scores) / len(scores) if scores else None,
         **floors.to_json(),
         **context,

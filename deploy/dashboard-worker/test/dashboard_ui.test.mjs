@@ -215,8 +215,46 @@ test("rawTraceMax slider controls raw traces by series count, enables series foc
 
   const intAxis = ctx.buildYAxis({ fmt: "int", y_min: 0 }, "#888", "#333");
   assert.equal(intAxis.minInterval, 1);
-  assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_terminal").smoothable, false);
-  assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_budget").smoothable, false);
+  const evalStackSpec = DASHBOARD_CFG.charts.find((c) => c.id === "eval_outcome_stack");
+  const coreStackSpec = DASHBOARD_CFG.charts.find((c) => c.id === "core_outcome_stack");
+  assert.equal(evalStackSpec.smoothable, false);
+  assert.equal(coreStackSpec.smoothable, false);
+
+  // Verify 100% stacked bar option & historical fallback synthesis without duplicating subsumed keys.
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  ctx.__test.state.selected = ["run-a"];
+  ctx.__test.state.seriesByRun = {
+    "run-a": {
+      config: { groups_per_round: 256, group_size: 1, evaluation: { seeds: { count: 256 } } },
+      round_steps: [1, 2],
+      round_metrics: {
+        "core/win_rate": [0.5, 0.25],
+        "sys/terminal_runs": [255, 256],
+        "sys/budget_exhausted": [1, 0],
+      },
+      eval_steps: [64],
+      eval_metrics: {
+        "eval/outcome_win_rate": [0.5],
+        "eval/outcome_defeat_rate": [0.49],
+        "eval/outcome_budget_rate": [0.01],
+        "eval/outcome_error_rate": [0.0],
+      },
+    },
+  };
+  const evalStackSeries = ctx.buildChartSeries(evalStackSpec);
+  assert.equal(evalStackSeries.length, 4);
+  const evalStackOpt = ctx.makeEChartOption(evalStackSpec, evalStackSeries, { containerWidth: 500 });
+  assert.equal(evalStackOpt.xAxis.type, "category");
+  assert.deepEqual(evalStackOpt.xAxis.data, ["R64"]);
+  assert.equal(evalStackOpt.yAxis.max, 1);
+  assert.equal(evalStackOpt.series.every((s) => s.type === "bar" && s.stack === "outcome"), true);
+
+  const coreStackSeries = ctx.buildChartSeries(coreStackSpec);
+  assert.equal(coreStackSeries.length, 4);
+  assert.ok(Math.abs(coreStackSeries[2].ys[0] - 1 / 256) < 1e-9);
+  const effectiveIds = ctx.getEffectiveCharts().map((c) => c.id);
+  assert.equal(effectiveIds.includes("auto:sys/budget_exhausted"), false);
+  assert.equal(effectiveIds.includes("auto:sys/terminal_runs"), false);
 });
 
 test("layoutModelGraph parses architecture modules into topological layers and edges with lazy ELKjs and sidebar ckpt tab", () => {

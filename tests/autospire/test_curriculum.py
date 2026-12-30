@@ -189,3 +189,22 @@ def test_restore_rejects_changed_characters() -> None:
     data = CurriculumState.initial(_configuration("Defect")).to_json()
     with pytest.raises(ValueError, match="characters"):
         CurriculumState.from_json(_configuration(), data)
+
+
+def test_budget_exhausted_evaluation_counts_as_defeat_not_incomplete() -> None:
+    state = CurriculumState.initial(_configuration())
+    # 13 wins, 19 terminal + 1 budget_exhausted = 20 attempts -> complete with 13/20 = 65% win rate
+    state, r1 = state.advance([_report(0, 13, verified_terminal_runs=19, budget_exhausted=1)], round_index=2)
+    assert r1[0]["reasons"] == []
+    assert r1[0]["passed"] is True
+    assert r1[0]["win_rate"] == pytest.approx(13 / 20)
+    assert r1[0]["consecutive_passes"] == 1
+    # 11 wins, 19 terminal + 1 budget_exhausted = 20 attempts -> 11/20 = 55% (passes promotion threshold)
+    state, r2 = state.advance([_report(0, 11, verified_terminal_runs=19, budget_exhausted=1)], round_index=4)
+    assert r2[0]["reasons"] == []
+    assert r2[0]["promoted"] is True
+    assert r2[0]["next_ascension"] == 1
+    # Missing engine run (18 terminal + 1 budget < 20) still fails as incomplete_evaluation
+    _, r3 = state.advance([_report(1, 15, verified_terminal_runs=18, budget_exhausted=1)], round_index=6)
+    assert r3[0]["reasons"] == ["incomplete_evaluation"]
+    assert r3[0]["passed"] is False

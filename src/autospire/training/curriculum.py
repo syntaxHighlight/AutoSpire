@@ -10,7 +10,7 @@ from typing import Self
 from autospire.config import CurriculumConfig, TrainingConfig, integer, normalize_character_name, string
 from autospire.engine import RunTarget
 from autospire.json_types import JSONObject, JSONValue, json_object
-from autospire.training.checkpoint import validate_evaluation_counts
+from autospire.training.checkpoint import evaluation_budget_exhausted, validate_evaluation_counts
 from autospire.training.rloo_math import CurriculumObservation
 
 _RECENT_GROUPS = 64
@@ -273,8 +273,9 @@ def _advance_character(
 ) -> tuple[_Progress, JSONObject]:
     reasons: list[JSONValue] = []
     wins, verified, attempts = (0, 0, 0) if report is None else validate_evaluation_counts(report)
-    complete = verified == attempts == evaluation_size
-    win_rate = wins / verified if complete else None
+    budget = 0 if report is None else evaluation_budget_exhausted(report)
+    complete = (verified + budget) == attempts == evaluation_size
+    win_rate = wins / attempts if complete else None
     if role.level == settings.max_ascension:
         reasons.append("max_ascension")
     if not complete:

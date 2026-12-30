@@ -377,6 +377,14 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
     return manifest
 
 
+def evaluation_budget_exhausted(report: JSONObject) -> int:
+    """Read optional integer count of decision-budget-exhausted evaluation episodes."""
+    budget = report.get("budget_exhausted", 0)
+    if type(budget) is not int or budget < 0:
+        raise CheckpointError(f"Invalid evaluation receipt budget_exhausted={budget!r}")
+    return budget
+
+
 def validate_evaluation_counts(
     report: JSONObject, *, expected_attempts: int | None = None,
 ) -> tuple[int, int, int]:
@@ -384,16 +392,18 @@ def validate_evaluation_counts(
     wins = report.get("wins")
     verified = report.get("verified_terminal_runs")
     attempts = report.get("attempts")
+    budget = evaluation_budget_exhausted(report)
     if (
         type(wins) is not int
         or type(verified) is not int
         or type(attempts) is not int
         or attempts < 1
         or not 0 <= wins <= verified <= attempts
+        or verified + budget > attempts
     ):
         raise CheckpointError(
             f"Invalid evaluation receipt counts: wins={wins!r}, "
-            f"verified_terminal_runs={verified!r}, attempts={attempts!r}"
+            f"verified_terminal_runs={verified!r}, budget_exhausted={budget!r}, attempts={attempts!r}"
         )
     if expected_attempts is not None and attempts != expected_attempts:
         raise CheckpointError(
