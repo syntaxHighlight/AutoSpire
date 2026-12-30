@@ -26,7 +26,7 @@ def test_full_episode_benchmark_options_reach_training(
         assert "onlineMaximumInFlight" not in config.fields
         assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
         assert config.rloo_options.critic_warmup_rounds == 0
-        assert config.rollout_ascensions["Defect"] == 10 and config.rollout_ascensions["Silent"] == 9
+        assert config.rollout_ascensions["Defect"] == 10 and config.rollout_ascensions["Silent"] == 10
         assert len(config.rollout_characters) == 6 and "Fool" in config.rollout_characters
         assert model.character_experts is not None and model.character_experts.characters == config.rollout_characters
         assert config.evaluation is not None and config.evaluation.every_rounds == 51
@@ -447,7 +447,6 @@ def test_autospire_bench_inherits_project_defaults(
     json_object(fields["evaluation"], "evaluation")["everyRounds"] = 51
     fields["criticWarmupRounds"] = 0
     fields["curriculum"] = None
-    fields["forking"] = None
     preset = TrainingConfig.from_json(fields)
     preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
 

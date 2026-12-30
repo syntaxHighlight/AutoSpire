@@ -71,21 +71,28 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     outputs = model.training_batch_losses(
         ((steps, (0, 1, 2), (True, True, True)),), critic_inputs=private,
     )
-    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3,)
+    assert outputs.critic_output is not None and outputs.critic_output.win_logit.shape == (3,)
+    assert outputs.critic_output.value_logits.shape == (3, model.critic.hl_gauss_bins)
     assert all(
         column.dtype == torch.float32
-        for column in (outputs.log_probs, outputs.entropies, outputs.critic_logits)
+        for column in (
+            outputs.log_probs, outputs.entropies,
+            outputs.critic_output.value_logits, outputs.critic_output.win_logit,
+        )
         if column is not None
     )
     assert (outputs.log_probs - torch.stack(recorded)).abs().max() < 0.005
     if device == "cuda":
         for rows, weight_dtype, input_dtype, _ in calls:
-            expected = torch.float32 if rows == 1 else torch.bfloat16
+            expected = torch.float32 if rows in (1, model.critic.hl_gauss_bins) else torch.bfloat16
             assert weight_dtype == input_dtype == expected
 
-    value_loss = F.binary_cross_entropy_with_logits(
-        outputs.critic_logits,
-        torch.tensor([0.0, 0.0, 1.0], device=device),
+    value_loss = (
+        model.critic.hl_gauss_loss(outputs.critic_output.value_logits, torch.tensor([0.0, 0.5, 4.0], device=device)).mean()
+        + F.binary_cross_entropy_with_logits(
+            outputs.critic_output.win_logit,
+            torch.tensor([0.0, 0.0, 1.0], device=device),
+        )
     )
     assert value_loss.dtype == torch.float32
     (value_loss.sum() - outputs.log_probs.sum()).backward()

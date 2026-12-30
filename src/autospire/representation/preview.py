@@ -106,9 +106,11 @@ def _policy_attributes(config: ModelConfig) -> JSONObject:
 def _critic_attributes(config: ModelConfig, ffn_width: int, out_features: int) -> JSONObject:
     return {
         "width": config.width, "heads": config.heads, "layers": config.critic.layers,
-        "query": "Value token + character, scene, ascension and act embeddings",
+        "query": "Value token + character, scene, ascension (embedding + scalar + char residual) and act embeddings",
         "readout_out_features": out_features, "draw_next_turn_embedding": True,
-        "heads_output": "Final win logit", "readout": _readout((ffn_width,) * config.critic.readout_layers),
+        "heads_output": f"HL-Gauss ({config.critic.hl_gauss_bins} bins [{config.critic.value_min}, {config.critic.value_max}]) + win/floors/hp aux",
+        "stop_gradient": config.critic.stop_gradient,
+        "readout": _readout((ffn_width,) * config.critic.readout_layers),
         "feed_forward_width": ffn_width, "compute_precision": config.precision, "readout_layer_precision": "float32",
         "activation": "SwiGLU", "normalization": "Pre-RMSNorm",
     }

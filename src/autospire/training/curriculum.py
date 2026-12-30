@@ -1,66 +1,146 @@
-"""Role-balanced training targets and independent ascension gates."""
+"""Smooth adjacent-ascension curriculum with promotion cooldown and health backoff."""
+
+from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import ceil
-from random import Random
 from typing import Self
 
 from autospire.config import CurriculumConfig, TrainingConfig, integer, normalize_character_name, string
 from autospire.engine import RunTarget
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.training.checkpoint import validate_evaluation_counts
-from autospire.training.curriculum_metrics import CriticMoments, CurriculumObservation
+from autospire.training.rloo_math import CurriculumObservation
 
-_RECENT_GROUPS = 8
-_PREVIEW_MIN_VERIFIED = 16
-_PREVIEW_MIN_WIN_RATE = 0.35
+_RECENT_GROUPS = 64
 type _Window = tuple[tuple[int, int], ...]
+
+_COOLDOWN_QUOTAS: tuple[Fraction, Fraction, Fraction, Fraction] = (
+    Fraction(45, 100), Fraction(40, 100), Fraction(5, 100), Fraction(10, 100),
+)
+_BACKOFF_QUOTAS: tuple[Fraction, Fraction, Fraction, Fraction] = (
+    Fraction(35, 100), Fraction(55, 100), Fraction(0, 100), Fraction(10, 100),
+)
 
 
 def _smoothed_rate(window: _Window) -> float:
     return (1 + sum(wins for wins, _ in window)) / (2 + sum(count for _, count in window))
 
 
+def _window_stats(window: _Window) -> tuple[int, int]:
+    return sum(wins for wins, _ in window), sum(count for _, count in window)
+
+
 @dataclass(frozen=True, slots=True)
 class _Progress:
     character: str
-    outcomes: tuple[_Window, ...]  # Indexed from A0 even when starting at a higher level.
+    outcomes: tuple[_Window, ...]  # Indexed from A0 through current frontier level.
     passes: int = 0
-    critic: CriticMoments = CriticMoments()
-    preview: CriticMoments = CriticMoments()
     preview_outcomes: _Window = ()
+    promoted_round: int | None = None
+    peak_eval_win_rate: float | None = None
+    in_backoff: bool = False
+    eval_backoff: bool = False
 
     @property
     def level(self) -> int:
         return len(self.outcomes) - 1
 
-    def preview_enabled(self, limit: int) -> bool:
-        recent = self.outcomes[-1]
+    @property
+    def any_backoff(self) -> bool:
+        return self.in_backoff or self.eval_backoff
+
+    def in_cooldown(self, round_number: int, settings: CurriculumConfig) -> bool:
         return (
-            self.level < limit
-            and sum(count for _, count in recent) >= _PREVIEW_MIN_VERIFIED
-            and _smoothed_rate(recent) >= _PREVIEW_MIN_WIN_RATE
+            self.level > 0
+            and self.promoted_round is not None
+            and settings.cooldown_rounds > 0
+            and 0 < round_number - self.promoted_round <= settings.cooldown_rounds
         )
 
-    def weights(self) -> tuple[float, ...]:
-        return tuple(4 * p * (1 - p) for p in map(_smoothed_rate, self.outcomes))
+    def quotas(self, round_number: int, settings: CurriculumConfig) -> tuple[Fraction, Fraction, Fraction, Fraction]:
+        """Return (frontier, previous, preview, retention) rational fractions summing to 1."""
+        if self.level > 0 and self.any_backoff:
+            w_front, w_prev, w_prevw, w_ret = _BACKOFF_QUOTAS
+        elif self.in_cooldown(round_number, settings):
+            w_front, w_prev, w_prevw, w_ret = _COOLDOWN_QUOTAS
+        else:
+            w_front = Fraction(str(settings.frontier_fraction))
+            w_prev = Fraction(str(settings.previous_fraction))
+            w_prevw = Fraction(str(settings.preview_fraction))
+            w_ret = Fraction(str(settings.retention_fraction))
 
-    def observe(self, group: CurriculumObservation) -> Self:
-        level = group.target.ascension
-        assert level is not None and 0 <= level <= self.level + 1
+        # Collapse unavailable edge buckets cleanly into frontier.
+        if self.level >= settings.max_ascension:
+            w_front += w_prevw
+            w_prevw = Fraction(0)
+        if self.level == 0:
+            w_front += w_prev + w_ret
+            w_prev = Fraction(0)
+            w_ret = Fraction(0)
+        return w_front, w_prev, w_prevw, w_ret
+
+    def observe(self, group: CurriculumObservation, settings: CurriculumConfig) -> Self:
+        level = group.ascension
+        assert 0 <= level <= self.level + 1
         if level > self.level:
             preview_history = (*self.preview_outcomes, (group.wins, group.verified))[-_RECENT_GROUPS:]
-            return replace(
-                self,
-                preview=self.preview + group.critic,
-                preview_outcomes=preview_history,
-            )
+            return replace(self, preview_outcomes=preview_history)
         history = list(self.outcomes)
         history[level] = (*history[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
-        critic = self.critic + group.critic if level == self.level else self.critic
-        return replace(self, outcomes=tuple(history), critic=critic)
+        in_backoff = self.in_backoff
+        if level == self.level and self.level > 0:
+            wins, verified = _window_stats(history[level])
+            if verified >= settings.backoff_min_verified:
+                rate = wins / verified
+                if not in_backoff and rate < settings.backoff_win_rate:
+                    in_backoff = True
+                elif in_backoff and rate >= settings.backoff_recovery_win_rate:
+                    in_backoff = False
+        return replace(self, outcomes=tuple(history), in_backoff=in_backoff)
+
+
+def _select_visit_ascension(
+    role: _Progress, visit: int, round_number: int, settings: CurriculumConfig,
+) -> int:
+    """Stateless, exact hierarchical Bresenham allocation over (retention, previous, preview, frontier)."""
+    _, w_prev, w_prevw, w_ret = role.quotas(round_number, settings)
+    level = role.level
+
+    # 1. Retention bucket (strictly below previous when level >= 2, else A0).
+    if w_ret > 0:
+        ret_idx = int(visit * w_ret)
+        if int((visit + 1) * w_ret) > ret_idx:
+            pool_size = max(1, level - 1)
+            return ret_idx % pool_size
+        v1 = visit - ret_idx
+        m1 = 1 - w_ret
+    else:
+        v1 = visit
+        m1 = Fraction(1)
+
+    # 2. Previous bucket (f - 1).
+    if w_prev > 0 and m1 > 0:
+        p_prev = w_prev / m1
+        prev_idx = int(v1 * p_prev)
+        if int((v1 + 1) * p_prev) > prev_idx:
+            return level - 1
+        v2 = v1 - prev_idx
+        m2 = m1 - w_prev
+    else:
+        v2 = v1
+        m2 = m1
+
+    # 3. Preview bucket (f + 1).
+    if w_prevw > 0 and m2 > 0:
+        p_prevw = w_prevw / m2
+        prevw_idx = int(v2 * p_prevw)
+        if int((v2 + 1) * p_prevw) > prevw_idx:
+            return level + 1
+
+    # 4. Frontier bucket (f).
+    return level
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,60 +170,39 @@ class CurriculumState:
             return None
         if ascension < len(role.outcomes):
             window = role.outcomes[ascension]
-            verified = sum(count for _, count in window)
+            _, verified = _window_stats(window)
             return _smoothed_rate(window), verified
         if ascension == len(role.outcomes):
-            verified = sum(count for _, count in role.preview_outcomes)
+            _, verified = _window_stats(role.preview_outcomes)
             return _smoothed_rate(role.preview_outcomes), verified
         return None
 
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
-        """Use global role visits so Lag-1 planning and restart need no in-flight counter."""
+        """Assign deterministic role-balanced targets using stateless global role visit counts."""
         roles = self._characters
-        retention = Fraction(str(self._settings.retention_fraction))
-        frontier = Fraction(str(self._settings.frontier_min_fraction)) / (1 - retention)
-        preview = Fraction(str(self._settings.frontier_preview_fraction))
-        weights = [role.weights() for role in roles]
-        enabled = [role.preview_enabled(self._settings.max_ascension) for role in roles]
         start = (round_number - 1) * groups
         targets: list[RunTarget] = []
         for index in range(start, start + groups):
             visit, slot = divmod(index, len(roles))
             role = roles[slot]
-            # At A0 all slots are frontier slots. Otherwise first remove the
-            # retention visits and index the guaranteed frontier share separately.
-            before = visit
-            if role.level:
-                retained = int(visit * retention)
-                if int((visit + 1) * retention) > retained:
-                    targets.append(RunTarget(role.character, retained % role.level))
-                    continue
-                remaining = visit - retained
-                before = ceil(remaining * frontier)
-                if ceil((remaining + 1) * frontier) == before:
-                    rng = Random((self._training_seed << 64) + index)
-                    level = rng.choices(range(role.level + 1), weights=weights[slot])[0]
-                    # Weighted frontier draws have no predictable visit count under Lag-1.
-                    # Thin only those draws at the same expected preview rate using the
-                    # per-group stream, leaving all other level draws unchanged.
-                    if level == role.level and enabled[slot] and rng.random() < self._settings.frontier_preview_fraction:
-                        level += 1
-                    targets.append(RunTarget(role.character, level))
-                    continue
-            sample_next = enabled[slot] and int((before + 1) * preview) > int(before * preview)
-            targets.append(RunTarget(role.character, role.level + int(sample_next)))
+            level = _select_visit_ascension(role, visit, round_number, self._settings)
+            targets.append(RunTarget(role.character, level))
         return tuple(targets)
 
     def observe(self, observations: Sequence[CurriculumObservation]) -> Self:
         roles = {normalize_character_name(role.character): role for role in self._characters}
         for group in observations:
-            if group.verified >= 2:
-                name = normalize_character_name(group.target.character)
-                roles[name] = roles[name].observe(group)
+            if group.verified >= 1:
+                name = normalize_character_name(group.character)
+                roles[name] = roles[name].observe(group, self._settings)
         return replace(self, _characters=tuple(roles.values()))
 
     def advance(
-        self, reports: Sequence[JSONObject], *, characters: Sequence[str] | None = None,
+        self,
+        reports: Sequence[JSONObject],
+        *,
+        characters: Sequence[str] | None = None,
+        round_index: int | None = None,
     ) -> tuple[Self, list[JSONObject]]:
         """Close one evaluation period (or cascade pass for a character subset)."""
         panels = {
@@ -162,7 +221,9 @@ class CurriculumState:
                 roles.append(role)
                 continue
             panel = panels.get((norm, role.level))
-            updated, row = _advance_character(role, panel, self._settings, self._evaluation_size)
+            updated, row = _advance_character(
+                role, panel, self._settings, self._evaluation_size, round_index=round_index,
+            )
             roles.append(updated)
             decisions.append(row)
         return replace(self, _characters=tuple(roles)), decisions
@@ -174,13 +235,16 @@ class CurriculumState:
                     "ascension": role.level,
                     "passes": role.passes,
                     "outcomes": [
-                        [{"wins": wins, "verified": verified} for wins, verified in window] for window in role.outcomes
+                        [{"wins": wins, "verified": verified} for wins, verified in window]
+                        for window in role.outcomes
                     ],
                     "preview_outcomes": [
                         {"wins": wins, "verified": verified} for wins, verified in role.preview_outcomes
                     ],
-                    "critic": role.critic.to_json(),
-                    "preview": role.preview.to_json(),
+                    "promoted_round": role.promoted_round,
+                    "peak_eval_win_rate": role.peak_eval_win_rate,
+                    "in_backoff": role.in_backoff,
+                    "eval_backoff": role.eval_backoff,
                 }
                 for role in self._characters
             }
@@ -200,7 +264,12 @@ class CurriculumState:
 
 
 def _advance_character(
-    role: _Progress, report: JSONObject | None, settings: CurriculumConfig, evaluation_size: int,
+    role: _Progress,
+    report: JSONObject | None,
+    settings: CurriculumConfig,
+    evaluation_size: int,
+    *,
+    round_index: int | None = None,
 ) -> tuple[_Progress, JSONObject]:
     reasons: list[JSONValue] = []
     wins, verified, attempts = (0, 0, 0) if report is None else validate_evaluation_counts(report)
@@ -215,8 +284,6 @@ def _advance_character(
     elif win_rate is not None and win_rate < settings.promotion_win_rate:
         reasons.append("win_rate")
 
-    critic = role.critic
-    ev, bss = critic.ev, critic.bss
     forced_by_win_rate = (
         role.level < settings.max_ascension
         and complete
@@ -225,35 +292,60 @@ def _advance_character(
         and win_rate is not None
         and win_rate >= settings.force_promotion_win_rate
     )
-    if not forced_by_win_rate:
-        if critic.runs == 0:
-            reasons.append("missing_critic")
-        elif ev is None or bss is None:
-            reasons.append("single_class")
-        else:
-            if ev < settings.min_critic_ev:
-                reasons.append("critic_ev")
-            if bss <= 0:
-                reasons.append("critic_bss")
-
     passes = (
         0 if reasons
         else (settings.consecutive_passes if forced_by_win_rate else role.passes + 1)
     )
     promoted = passes >= settings.consecutive_passes
-    next_role = _Progress(
-        role.character,
-        (*role.outcomes, ()) if promoted else role.outcomes,
-        0 if promoted else passes,
-        preview_outcomes=() if promoted else role.preview_outcomes,
-    )
+
+    if promoted:
+        next_role = _Progress(
+            role.character,
+            (*role.outcomes, ()),
+            passes=0,
+            preview_outcomes=(),
+            promoted_round=round_index,
+            peak_eval_win_rate=None,
+            in_backoff=False,
+            eval_backoff=False,
+        )
+    else:
+        peak = role.peak_eval_win_rate
+        in_backoff = role.in_backoff
+        eval_backoff = role.eval_backoff
+        if complete and win_rate is not None and report is not None and report.get("greedy") is True:
+            peak = win_rate if peak is None else max(peak, win_rate)
+            if role.level > 0:
+                if peak - win_rate > settings.backoff_eval_drop:
+                    eval_backoff = True
+                elif eval_backoff and win_rate >= settings.backoff_recovery_win_rate:
+                    eval_backoff = False
+                if in_backoff and win_rate >= settings.backoff_recovery_win_rate and peak - win_rate <= settings.backoff_eval_drop:
+                    in_backoff = False
+        next_role = replace(
+            role,
+            passes=passes,
+            peak_eval_win_rate=peak,
+            in_backoff=in_backoff,
+            eval_backoff=eval_backoff,
+        )
+
     return next_role, {
-        "character": role.character, "ascension": role.level, "next_ascension": next_role.level,
-        "wins": wins, "verified_terminal_runs": verified, "attempts": attempts, "win_rate": win_rate,
-        "critic_runs": critic.runs, "critic_ev": ev, "critic_bss": bss,
-        "preview_runs": role.preview.runs, "preview_ev": role.preview.ev, "preview_bss": role.preview.bss,
+        "character": role.character,
+        "ascension": role.level,
+        "next_ascension": next_role.level,
+        "wins": wins,
+        "verified_terminal_runs": verified,
+        "attempts": attempts,
+        "win_rate": win_rate,
         "forced_by_win_rate": forced_by_win_rate,
-        "passed": not reasons, "consecutive_passes": passes, "promoted": promoted, "reasons": reasons,
+        "passed": not reasons,
+        "consecutive_passes": passes,
+        "promoted": promoted,
+        "in_backoff": next_role.any_backoff,
+        "peak_eval_win_rate": next_role.peak_eval_win_rate,
+        "promoted_round": next_role.promoted_round,
+        "reasons": reasons,
     }
 
 
@@ -289,16 +381,13 @@ def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
         "verified_terminal_runs": last["verified_terminal_runs"],
         "attempts": last["attempts"],
         "win_rate": last["win_rate"],
-        "critic_runs": first["critic_runs"],
-        "critic_ev": first["critic_ev"],
-        "critic_bss": first["critic_bss"],
-        "preview_runs": first["preview_runs"],
-        "preview_ev": first["preview_ev"],
-        "preview_bss": first["preview_bss"],
         "forced_by_win_rate": True,
         "passed": True,
         "consecutive_passes": first["consecutive_passes"],
         "promoted": True,
+        "in_backoff": last["in_backoff"],
+        "peak_eval_win_rate": last["peak_eval_win_rate"],
+        "promoted_round": last["promoted_round"],
         "reasons": terminal_reasons,
         "cascade": cascade,
     }
@@ -311,7 +400,7 @@ def _parse_outcome_window(raw_window: JSONValue, name: str) -> _Window:
     for raw in raw_window:
         counts = json_object(raw, "curriculum group")
         wins = integer(counts, "wins", minimum=0)
-        verified = integer(counts, "verified", minimum=2)
+        verified = integer(counts, "verified", minimum=1)
         if wins > verified:
             raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {name}")
         groups.append((wins, verified))
@@ -322,7 +411,8 @@ def _restore_character(name: str, data: JSONObject, settings: CurriculumConfig) 
     level = integer(data, "ascension", minimum=settings.initial_ascension)
     passes = integer(data, "passes", minimum=0)
     if (
-        level > settings.max_ascension or passes >= settings.consecutive_passes
+        level > settings.max_ascension
+        or passes >= settings.consecutive_passes
         or (level == settings.max_ascension and passes)
     ):
         raise ValueError(f"Invalid checkpoint curriculum progress for {name}")
@@ -330,15 +420,27 @@ def _restore_character(name: str, data: JSONObject, settings: CurriculumConfig) 
     if not isinstance(windows, list) or len(windows) != level + 1:
         raise ValueError(f"Expected checkpoint curriculum outcomes from A0 through A{level} for {name}")
     outcomes = [_parse_outcome_window(window, name) for window in windows]
-    raw_preview_outcomes = data.get("preview_outcomes")
-    preview_outcomes = (
-        _parse_outcome_window(raw_preview_outcomes, name)
-        if raw_preview_outcomes is not None
-        else ()
-    )
+    raw_preview = data.get("preview_outcomes")
+    preview_outcomes = _parse_outcome_window(raw_preview, name) if raw_preview is not None else ()
+    raw_promoted_round = data.get("promoted_round")
+    if raw_promoted_round is not None and (type(raw_promoted_round) is not int or raw_promoted_round < 0):
+        raise ValueError(f"Invalid checkpoint curriculum promoted_round for {name}")
+    raw_peak = data.get("peak_eval_win_rate")
+    if raw_peak is not None and (isinstance(raw_peak, bool) or not isinstance(raw_peak, (int, float)) or not 0.0 <= raw_peak <= 1.0):
+        raise ValueError(f"Invalid checkpoint curriculum peak_eval_win_rate for {name}")
+    raw_backoff = data.get("in_backoff", False)
+    if type(raw_backoff) is not bool:
+        raise ValueError(f"Invalid checkpoint curriculum in_backoff for {name}")
+    raw_eval_backoff = data.get("eval_backoff", False)
+    if type(raw_eval_backoff) is not bool:
+        raise ValueError(f"Invalid checkpoint curriculum eval_backoff for {name}")
     return _Progress(
-        name, tuple(outcomes), passes,
-        CriticMoments.from_json(json_object(data.get("critic"), "curriculum.critic")),
-        CriticMoments.from_json(json_object(data.get("preview"), "curriculum.preview")),
-        preview_outcomes,
+        name,
+        tuple(outcomes),
+        passes=passes,
+        preview_outcomes=preview_outcomes,
+        promoted_round=raw_promoted_round,
+        peak_eval_win_rate=None if raw_peak is None else float(raw_peak),
+        in_backoff=raw_backoff,
+        eval_backoff=raw_eval_backoff,
     )

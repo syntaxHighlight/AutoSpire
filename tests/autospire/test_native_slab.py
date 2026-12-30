@@ -142,7 +142,7 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     prepared = model.prepare_training_batch(requests, critic_inputs=(private_a, private_b))
     assert prepared.transfer is not None
     losses = model.training_batch_losses(requests, critic_inputs=(private_a, private_b), prepared=prepared)
-    assert losses.critic_logits is not None
+    assert losses.critic_output is not None
     critic_values = model.training_critic_values(requests, critic_inputs=(private_a, private_b))
     shared_grad, = torch.autograd.grad(losses.log_probs.sum(), model.entities.embedding.weight)
 
@@ -162,7 +162,9 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
             (0, state_tokens.shape[0]), (priv,), characters=(None,), scene_kinds=(scene_kind,), ascensions=(0,), acts=(0,),
         )
         batch = layout.bind(model.device, None)
-        return model.critic.forward_prepared(batch, state_tokens, None, None, model.entities.embedding)[0]
+        return model.critic.expected_value(
+            model.critic.forward_prepared(batch, state_tokens, None, None, model.entities.embedding)
+        )[0]
 
     with torch.no_grad():
         ref_critic_values = torch.stack((
@@ -177,6 +179,6 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     torch.testing.assert_close(states[0].root_log_probs, ref_state_a.root_log_probs)
     torch.testing.assert_close(states[1].root_log_probs, ref_state_b.root_log_probs)
     torch.testing.assert_close(losses.log_probs, ref_log_probs)
-    torch.testing.assert_close(losses.critic_logits, ref_critic_values)
+    torch.testing.assert_close(model.critic.expected_value(losses.critic_output), ref_critic_values)
     torch.testing.assert_close(critic_values, ref_critic_values)
     torch.testing.assert_close(shared_grad, ref_grad)

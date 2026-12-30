@@ -140,10 +140,10 @@ def test_recipe_qualification_retains_partial_scores_in_original_slot_order() ->
     reports = tuple(_report(slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
     assert qualified_scores(plan, reports) == (1.0, 0.0)
     assert reports[1].failure_code == "collection_failure" and reports[1].outcome is None
-    # Even a stale score left on a truncated slot cannot qualify a second rollout.
-    assert qualified_scores(plan, (replace(reports[0], stop="budget"), *reports[1:])) is None
+    # A truncated slot is excluded, while remaining qualified slots still qualify.
+    assert qualified_scores(plan, (replace(reports[0], stop="budget"), *reports[1:])) == (0.0,)
     unavailable = replace(reports[0], score=None, failure_code="unknown_score")
-    assert qualified_scores(plan, (unavailable, *reports[1:])) is None
+    assert qualified_scores(plan, (unavailable, reports[1], replace(reports[2], stop="budget"))) is None
     with pytest.raises(LiveArchiveError, match="original group slot in order"):
         qualified_scores(plan, reports[::-1])
     with pytest.raises(LiveArchiveError, match="original group slot in order"):
@@ -189,7 +189,7 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
         assert capture.await_args.args[0] == plans and capture.await_args.kwargs["capacity"] == 3
         assert collection.native_stats == {"jobs": 12}
         first, second = collection.groups
-        assert first.scores == (0.0, 0.0, 0.0) and second.scores is None
+        assert first.scores == (0.0, 0.0, 0.0) and second.scores == (0.0,)
         assert list(output.iterdir()) == [output / "groups.json"]
         summaries = json.loads((output / "groups.json").read_bytes())["groups"]
         for plan, group, summary in zip(plans, collection.groups, summaries, strict=True):
@@ -246,3 +246,15 @@ def test_single_candidate_is_forced_even_for_selection_operations() -> None:
     decision_after = native_decision("decision_after", [[0]], actions=(finish,))
     assert forced_recipe_action(decision) is None
     assert native_step(decision, decision_after, 1).has_choice
+
+
+def test_prepare_round_accepts_group_size_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vocabulary = _vocab()
+    monkeypatch.setattr(RecipeCollector, "load_catalog", AsyncMock(return_value=vocabulary.message))
+
+    async def prepare() -> list[GroupPlan]:
+        async with RecipeCollector(EngineOptions(tmp_path), concurrency=1) as collector:
+            return await collector.prepare_round([("SEED1", None)], group_size=1, policy_id="policy:0", policy_seed=7)
+
+    plans = asyncio.run(prepare())
+    assert len(plans) == 1 and len(plans[0].slots) == 1

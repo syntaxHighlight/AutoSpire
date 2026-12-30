@@ -605,7 +605,7 @@ def register(subparsers: Any) -> None:
 
     bootstrap = subparsers.add_parser(
         "bootstrap",
-        help="distill a V5 Actor and pretrain its privileged Critic from autospire-bootstrap-v2 datasets",
+        help="distill a V6 Actor and pretrain its privileged Critic from autospire-bootstrap-v2 datasets",
         allow_abbrev=False,
     )
     bootstrap.add_argument("experiment", help="experiment name or local directory")
@@ -614,8 +614,8 @@ def register(subparsers: Any) -> None:
         help="bootstrap dataset name (in S3 bootstrap/<name>) or local directory; repeat to merge multiple datasets",
     )
     bootstrap.add_argument(
-        "--model", type=Path, default=Path("configs/models/scene-l12-d384-v5.yaml"),
-        help="model configuration (default: configs/models/scene-l12-d384-v5.yaml)",
+        "--model", type=Path, default=Path("configs/models/scene-l8-d256-v6.yaml"),
+        help="model configuration (default: configs/models/scene-l8-d256-v6.yaml)",
     )
     bootstrap.add_argument("--epochs", type=int, default=2, help="training epochs over the dataset (default: 2)")
     bootstrap.add_argument("--lr", type=float, default=0.001, help="peak learning rate (default: 0.001)")

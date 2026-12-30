@@ -54,7 +54,7 @@ def _model_lines(event: JSONObject) -> tuple[Text, ...]:
     head_line = "分层动作头 · 类别概率 × 类内条件概率"
     if event["type"] == "rloo_started":
         layers = json_object(model["critic"], "Critic configuration")["layers"]
-        head_line += f" · 胜率 Critic · {layers} 层"
+        head_line += f" · HL-Gauss Critic · {layers} 层"
     lines = [
         _line(f"模型 · {param_summary} · {model['precision']}", "bold"),
         _line(scene_line),
@@ -136,14 +136,15 @@ def _outcomes_table(rows: tuple[_Outcome, ...]) -> Table:
     table = Table(box=None, expand=True, padding=(0, 1), pad_edge=False, header_style="dim")
     table.add_column("角色 / 进阶", ratio=1, no_wrap=True)
     if rows[0].curriculum is not None:
-        for label in ("胜率", "有效/计划", "训练 EV", "训练 BSS", "升阶"):
+        for label in ("胜率", "有效/计划", "峰值", "回退", "升阶"):
             table.add_column(label, justify="right", no_wrap=True)
         for row in rows:
             gate = row.curriculum
             assert gate is not None
+            peak = _metric(gate.get("peak_eval_win_rate"), ".1%")
+            backoff = "是" if gate.get("in_backoff") else "否"
             table.add_row(
-                _line(row.opening), row.win_rate, row.valid, _metric(gate["critic_ev"]),
-                _metric(gate["critic_bss"]), _promotion_status(gate),
+                _line(row.opening), row.win_rate, row.valid, peak, backoff, _promotion_status(gate),
             )
         return table
     for label in ("平均楼层", "最高楼层", "胜率", "胜局/有效", "首幕首领", "有效/计划"):
@@ -168,7 +169,7 @@ class _Dashboard:
     evaluation_score: str
     evaluations: tuple[_Outcome, ...]
     details: Table | None
-    title: str = "整局训练 · 战斗 GAE · 局外 RLOO"
+    title: str = "整局训练 · 统一 GAE · HL-Gauss Critic"
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         room = options.max_height - self.progress_lines - 2
@@ -318,7 +319,7 @@ class TrainingConsole:
         title = (
             "离线软标签预热 · 策略 KL 散度"
             if self._mode == "bootstrap"
-            else "整局训练 · 战斗 GAE · 局外 RLOO"
+            else "整局训练 · 统一 GAE · HL-Gauss Critic"
         )
         return _Dashboard(
             progress, len(self._phases) + 1, self._model, self._plan, self._status,
@@ -364,8 +365,8 @@ class TrainingConsole:
             )
         details.add_row(
             "损失", f"策略 {_metric(summary.get('policy_loss'))}",
-            f"胜率 BCE {_metric(summary.get('critic_value_loss'))}",
-            f"Brier {_metric(summary.get('critic_brier_score'))}",
+            f"HL-Gauss {_metric(summary.get('critic_value_loss'))}",
+            f"胜率 BCE {_metric(summary.get('critic_win_loss'))}",
         )
         if "actor_steps_performed" in summary:
             details.add_row(

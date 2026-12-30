@@ -13,7 +13,6 @@ from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep, decode_settled
 from autospire.representation.scene_layout import SceneLayout, scene_layout_from_native
-from autospire.rollouts.forking import ForkMetadata
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,
@@ -42,7 +41,6 @@ class RecipeEpisode:
     critic_credit: tuple[CriticCreditStep, ...] | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
     terminal_hp_fraction: float | None = None
-    fork: ForkMetadata | None = None
 
     @property
     def victory(self) -> bool:
@@ -132,6 +130,7 @@ def _materialize_raw_steps(
     prev_after_frame: BorrowedFrame | None = None
     prev_after_dec: DecisionRecipes | None = None
     prev_after_scene: SceneLayout | None = None
+    cum_floors = 0
     for idx, (
         py_before, py_after, py_before_layout,
         py_settled, action_ordinal, logp, visible_key, credit_meta,
@@ -169,7 +168,27 @@ def _materialize_raw_steps(
             critic_inputs_list.append(before_frame.critic(before_rev))
         if critic_credit_list is not None:
             in_combat, battle = credit_meta
-            critic_credit_list.append(CriticCreditStep(bool(in_combat), int(battle)))
+            b_raw, a_raw = before_frame._raw, after_frame._raw
+            # Rust Settlement clears Progress each step, so PyFrame.floors/bosses are per-step deltas.
+            floor_delta = max(0, sum(int(x) for x in a_raw.floors))
+            act1_boss_delta = max(0, int(a_raw.bosses[0]))
+            act2_boss_delta = max(0, int(a_raw.bosses[1]))
+            # Terminal victory frames short-circuit with sentinel -1.0; fall back to before-step HP.
+            raw_hp = float(a_raw.player_hp_fraction)
+            if raw_hp < 0.0:
+                raw_hp = float(b_raw.player_hp_fraction)
+            hp_frac = max(0.0, min(1.0, raw_hp)) if raw_hp >= 0.0 else 0.0
+            critic_credit_list.append(CriticCreditStep(
+                in_combat=bool(in_combat),
+                battle=int(battle),
+                floor_delta=floor_delta,
+                act1_boss_delta=act1_boss_delta,
+                act2_boss_delta=act2_boss_delta,
+                act3_first_boss_delta=int(bool(a_raw.cleared_act3_first_boss) and not bool(b_raw.cleared_act3_first_boss)),
+                floors_so_far=cum_floors,
+                hp_fraction=hp_frac,
+            ))
+            cum_floors += floor_delta
     return _MaterializedSteps(
         steps=steps,
         boundaries=boundaries,
@@ -248,17 +267,6 @@ def materialize_completed_slot(
     if diagnostic and not audit:
         return _Attempt(row)
 
-    raw_fork = getattr(completed, "fork_metadata", None)
-    fork_meta = (
-        ForkMetadata(str(raw_fork[0]), int(raw_fork[1]), float(raw_fork[2]))
-        if raw_fork is not None
-        else None
-    )
-    if fork_meta is not None:
-        row["fork_parent_run_id"] = fork_meta.parent_run_id
-        row["fork_step"] = fork_meta.fork_step
-        row["fork_p0"] = fork_meta.fork_p0
-
     raw_steps = None if summary_only and not audit else completed.materialize_steps()
     if not substantive or (raw_steps is not None and not raw_steps):
         row["failure"] = "empty_trajectory"
@@ -266,8 +274,7 @@ def materialize_completed_slot(
         return _Attempt(row)
     if raw_steps is None:
         return _Attempt(row, summary=_evaluation_run(completed, run_id, ascension))
-    expected_steps = substantive - (0 if fork_meta is None else fork_meta.fork_step)
-    if audit and len(raw_steps) != expected_steps:
+    if audit and len(raw_steps) != substantive:
         raise RecipeError("Native trajectory disagrees with the number of substantive decisions")
 
     materialized = _materialize_raw_steps(
@@ -306,6 +313,5 @@ def materialize_completed_slot(
         None if materialized.critic_credit is None else tuple(materialized.critic_credit),
         trajectory,
         terminal_hp_fraction=None if terminal_hp is None else float(terminal_hp),
-        fork=fork_meta,
     )
     return _Attempt(row, episode)

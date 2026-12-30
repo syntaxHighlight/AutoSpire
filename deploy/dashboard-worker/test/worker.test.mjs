@@ -24,12 +24,19 @@ test("/api/checkpoints classifies complete (all 3 files), inference-ready, and i
             // R128: missing optimizer.pt (inference-ready but not complete)
             { key: "experiments/R1/checkpoints/round-128/checkpoint.json", size: 300 },
             { key: "experiments/R1/checkpoints/round-128/model.pt", size: 1024 },
-            // R64: all 3 required files present (complete)
+            // R64: all 3 required files + optional ema_model.pt present (complete)
             { key: "experiments/R1/checkpoints/round-64/checkpoint.json", size: 300 },
             { key: "experiments/R1/checkpoints/round-64/model.pt", size: 1024 },
+            { key: "experiments/R1/checkpoints/round-64/ema_model.pt", size: 1024 },
             { key: "experiments/R1/checkpoints/round-64/optimizer.pt", size: 2048 },
           ],
         };
+      },
+      async get(key) {
+        if (key === "experiments/R1/checkpoints/round-64/ema_model.pt") {
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+        }
+        return null;
       },
     },
   };
@@ -42,6 +49,13 @@ test("/api/checkpoints classifies complete (all 3 files), inference-ready, and i
   assert.equal(byRound[64].complete, true);
   assert.equal(byRound[64].inference_ready, true);
   assert.deepEqual(byRound[64].missing_files, []);
+  assert.ok(byRound[64].files.some((f) => f.name === "ema_model.pt"));
+
+  const emaRes = await worker.fetch(
+    new Request("https://dashboard.invalid/api/checkpoint-file?exp=R1&file=round-64/ema_model.pt"),
+    env,
+  );
+  assert.equal(emaRes.status, 200);
 
   assert.equal(byRound[128].complete, false);
   assert.equal(byRound[128].inference_ready, true);

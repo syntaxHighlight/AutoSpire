@@ -1096,23 +1096,27 @@ test("omnidirectional Magic Mouse zoom, tiny deltas, narrow desktop viewports, a
   );
 });
 
-test("V5 dashboard presents greedy evaluation, single-win Critic, fixed PPO and policy distillation", () => {
+test("V6 dashboard presents greedy evaluation, HL-Gauss Critic, aux heads, unified GAE and policy distillation", () => {
   const ctx = loadUiSandbox();
   ctx.applyDashboardConfig(DASHBOARD_CFG);
 
   const byKey = Object.fromEntries(DASHBOARD_CFG.charts.filter((c) => c.key).map((c) => [c.key, c]));
   for (const key of [
+    "core/mean_return",
     "eval/mean_win_rate",
     "opt/actor_steps_performed",
     "opt/optimizer_steps_performed",
     "opt/kl_early_stop",
     "critic/value_loss",
+    "critic/win_loss",
+    "critic/floors_loss",
+    "critic/hp_loss",
     "critic/brier_score",
     "critic/combat_brier_score",
     "critic/between_combat_brier_score",
     "critic/combat_exit_value_jump",
-    "signal/effective_combat_lambda",
-    "signal/between_control_variate_corr",
+    "signal/effective_gamma",
+    "signal/effective_gae_lambda",
     "bootstrap/policy_kl",
     "bootstrap/combat_policy_kl",
     "bootstrap/between_combat_policy_kl",
@@ -1120,7 +1124,7 @@ test("V5 dashboard presents greedy evaluation, single-win Critic, fixed PPO and 
     "bootstrap/critic_brier",
     "bootstrap/critic_ev",
   ]) {
-    assert.ok(byKey[key], `Expected V5 chart spec for ${key}`);
+    assert.ok(byKey[key], `Expected V6 chart spec for ${key}`);
     assert.ok(byKey[key].title && byKey[key].title.length >= 4, `Expected readable Chinese title for ${key}`);
   }
   for (const removed of [
@@ -1128,6 +1132,11 @@ test("V5 dashboard presents greedy evaluation, single-win Critic, fixed PPO and 
     "distill/critic_bce",
     "distill/phase",
     "opt/difference_loss",
+    "critic/fork_rank_accuracy",
+    "signal/fork_rate",
+    "signal/between_causal_beta",
+    "signal/between_control_variate_corr",
+    "signal/effective_combat_lambda",
   ]) {
     assert.equal(byKey[removed], undefined, `Removed legacy chart ${removed} must not exist`);
   }
@@ -1184,11 +1193,11 @@ test("curriculum evaluations label changing difficulty and retain the promotion 
     latest_eval: { round: 16, panel: "curriculum", mean_win_rate: null, curriculum_mean_win_rate: 0.625 },
     latest_eval_by_char: {
       铁甲战士: { round: 16, ascension: 2, valid_runs: 4, wins: 3, win_rate: 0.75,
-        curriculum: { promoted: true, win_rate: 0.75, next_ascension: 3, attempts: 4, critic_runs: 20, critic_ev: 0.235,
-          critic_bss: 0.11, preview_runs: 4, preview_ev: -0.03, preview_bss: -0.1, reasons: [] } },
+        curriculum: { promoted: true, win_rate: 0.75, next_ascension: 3, attempts: 4,
+          peak_eval_win_rate: null, in_backoff: false, promoted_round: 16, reasons: [] } },
       静默猎手: { round: 16, ascension: 3, valid_runs: 4, wins: 2, win_rate: 0.5,
         curriculum: { promoted: false, passed: false, win_rate: 0.5, next_ascension: 3, attempts: 4,
-          critic_ev: null, critic_bss: null, reasons: ["win_rate", "single_class"] } },
+          peak_eval_win_rate: 0.65, in_backoff: true, promoted_round: 8, reasons: ["win_rate"] } },
     },
   }];
   ctx.renderKpiStrip();
@@ -1199,10 +1208,10 @@ test("curriculum evaluations label changing difficulty and retain the promotion 
   const table = ctx.document.getElementById("evalTableWrap").innerHTML;
   assert.match(table, /课程评估/);
   assert.match(table, /A2[\s\S]*升至 A3/);
-  assert.match(table, /75.0%[\s\S]*0.235[\s\S]*0.110/);
-  assert.match(table, /胜率不足、训练样本单类/);
+  assert.match(table, /75.0%[\s\S]*正常[\s\S]*R16/);
+  assert.match(table, /胜率不足[\s\S]*65.0%[\s\S]*回退中[\s\S]*R8/);
   assert.ok(DASHBOARD_CFG.charts.some(c => c.key === "eval/curriculum_mean_win_rate" && c.title.includes("课程")));
-  assert.match(ctx.formatConfigValue({ promotionWinRate: 0.55, minCriticEv: 0.15 }), /升阶胜率门槛 0.55.*EV 门槛 0.15/);
+  assert.match(ctx.formatConfigValue({ promotionWinRate: 0.55, cooldownRounds: 32 }), /升阶胜率门槛 0.55.*新晋冷却保护轮数 32/);
 });
 
 test("checkpoint auth redirect selects the exact training experiment regardless of benchmark ordering", async () => {
@@ -1482,7 +1491,7 @@ test("groupChartsForTab buckets charts by tab config, falls back to flat on sing
     Array.from(criticGrouped.groups, (g) => g.id),
     ["overall", "calibration", "schedule"],
   );
-  assert.equal(criticGrouped.groups[1].label, "分域校准");
+  assert.equal(criticGrouped.groups[1].label, "分域校准与方差解释");
 
   // Overview tab uses overview_group to group progress / diag / sys cleanly.
   const overviewSpecs = DASHBOARD_CFG.charts.filter((c) => c.overview);
@@ -1658,16 +1667,16 @@ test("reflected model graphs translate all labels, synthesize compound subnodes,
   );
   assert.equal(ctx.localizeModelValue("readout", "SwiGLU MLP: 1 × 768"), "SwiGLU 多层感知机：1 × 768");
 
-  // Config values & keys (including forking.enabled and mode=train/resume) translate cleanly and render semantic groups.
-  assert.equal(ctx.formatConfigValue({ enabled: true, groupRate: 0.5 }), "启用 是 / 允许分叉组比例 0.5");
+  // Config values & keys (including rewards and mode=train/resume) translate cleanly and render semantic groups.
+  assert.equal(ctx.formatConfigValue({ floorReward: 0.02, victoryReward: 4.0 }), "每层奖励 0.02 / 最终通关奖励 4");
   assert.equal(ctx.formatConfigValue("resume"), "断点续训");
   state.runs = [{
     id: "r1",
     name: "r1",
     config: {
       mode: "resume",
-      learning_rate: 9e-5,
-      forking: { enabled: true, groupRate: 0.5 },
+      learning_rate: 1e-4,
+      rewards: { floorReward: 0.02, victoryReward: 4.0 },
       groups_per_round: 192,
       group_size: 2,
     },
@@ -1677,15 +1686,15 @@ test("reflected model graphs translate all labels, synthesize compound subnodes,
   ctx.renderConfigPanel();
   const cfgHtml = ctx.document.getElementById("cfgGrid").innerHTML;
   assert.match(cfgHtml, /cfg-group-head/);
-  assert.match(cfgHtml, /课程与反事实分叉/);
-  assert.match(cfgHtml, /启用 是/);
+  assert.match(cfgHtml, /课程与里程碑奖励/);
+  assert.match(cfgHtml, /最终通关奖励 4/);
 
-  // Signal tab exposes dedicated counterfactual forking group alongside entropy, advantage, and volume.
+  // Signal tab exposes entropy, advantage, and volume groups cleanly.
   const sigSpecs = DASHBOARD_CFG.charts.filter((c) => c.tab === "signal");
   const sigGrouped = ctx.groupChartsForTab(
     "signal",
     sigSpecs.map((spec) => ({ spec, series: [{ label: "r1", xs: [1], ys: [0.5], color: "--c-run-0" }] })),
   );
   assert.equal(sigGrouped.grouped, true);
-  assert.deepEqual(Array.from(sigGrouped.groups, (g) => g.id), ["entropy", "advantage", "forking", "volume"]);
+  assert.deepEqual(Array.from(sigGrouped.groups, (g) => g.id), ["entropy", "advantage", "volume"]);
 });

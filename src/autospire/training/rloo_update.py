@@ -86,11 +86,10 @@ def _build_policy_report_host(
     if total_choices == 0:
         return PolicyReportHost(0, 0, has_policy_signal, None)
 
-    num_rows = 6 if include_behavior else 5
+    num_rows = 5 if include_behavior else 4
     host = np.empty((num_rows, total_choices), dtype=np.float32)
     cursor = 0
-    c_pol = np.float32(policy_scales.combat_policy)
-    b_pol = np.float32(policy_scales.between_policy)
+    pol_scale = np.float32(policy_scales.policy_scale)
     c_ent = np.float32(policy_scales.combat_entropy)
     b_ent = np.float32(policy_scales.between_entropy)
     for block, chosen_pos in block_entries:
@@ -101,34 +100,21 @@ def _build_policy_report_host(
             combat_mask = np.ones(m, dtype=np.bool_)
         else:
             combat_mask = episode.critic.step_arrays.in_combat[chosen_pos]
-        pg_w = (
-            np.ones(m, dtype=np.float32)
-            if episode.policy_grad_weights is None
-            else episode.policy_grad_weights[chosen_pos]
-        )
-        vis_w = (
-            np.ones(m, dtype=np.float32)
-            if episode.visitation_weights is None
-            else episode.visitation_weights[chosen_pos]
-        )
         host[0, cursor:end] = combat_mask
         if episode.policy_signal:
             host[1, cursor:end] = np.asarray(advantages_by_episode[episode.index])[chosen_pos]
-            host[2, cursor:end] = np.where(combat_mask, c_pol, b_pol) * pg_w
-            host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent) * vis_w
+            host[2, cursor:end] = pol_scale
+            host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
         else:
             host[1:4, cursor:end] = 0.0
-        host[4, cursor:end] = vis_w
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
-                host[5, cursor:end] = b_logs[chosen_pos]
+                host[4, cursor:end] = b_logs[chosen_pos]
             else:
-                host[5, cursor:end] = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
+                host[4, cursor:end] = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
         cursor = end
 
-    # Long lambda traces can underflow after normalization. Count actual FP32
-    # coefficients before transfer, including choices with only an entropy term.
     with np.errstate(under="ignore"):
         active = (host[1] * host[2] != 0) | (host[3] != 0)
     active_count = int(np.count_nonzero(active))
@@ -159,48 +145,61 @@ def _batch_report(
     if metadata is not None:
         if options.policy_update_enabled:
             reports.policy_objective_decisions += prepared.active_count
-        combat_mask, adv, p_scale, ent_scale, vis_weight = metadata[:5].unbind(0)
+        combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
-        combat_w = combat_mask * vis_weight
-        between_w = between_mask * vis_weight
         probs = current.detach().clamp_max(0.0).exp()
-        combat_choice_count = combat_w.sum()
-        between_choice_count = between_w.sum()
-        combat_ent_sum = (ent.detach() * combat_w).sum()
-        between_ent_sum = (ent.detach() * between_w).sum()
-        combat_prob_sum = (probs * combat_w).sum()
-        between_prob_sum = (probs * between_w).sum()
+        combat_choice_count = combat_mask.sum()
+        between_choice_count = between_mask.sum()
+        combat_ent_sum = (ent.detach() * combat_mask).sum()
+        between_ent_sum = (ent.detach() * between_mask).sum()
+        combat_prob_sum = (probs * combat_mask).sum()
+        between_prob_sum = (probs * between_mask).sum()
+        k_counts: torch.Tensor | None = None
+        norm_ent: torch.Tensor | None = None
         if losses.choice_counts is not None:
             k_counts = losses.choice_counts.to(device=device, dtype=torch.float32)
             multi_mask = (k_counts >= 2.0).float()
             norm_ent = torch.where(k_counts >= 2.0, ent.detach() / torch.log(k_counts.clamp_min(2.0)), zero)
-            combat_norm_ent_sum = (norm_ent * combat_w * multi_mask).sum()
-            between_norm_ent_sum = (norm_ent * between_w * multi_mask).sum()
-            combat_norm_count = (combat_w * multi_mask).sum()
-            between_norm_count = (between_w * multi_mask).sum()
+            combat_norm_ent_sum = (norm_ent * combat_mask * multi_mask).sum()
+            between_norm_ent_sum = (norm_ent * between_mask * multi_mask).sum()
+            combat_norm_count = (combat_mask * multi_mask).sum()
+            between_norm_count = (between_mask * multi_mask).sum()
 
         if prepared.has_policy_signal and options.policy_update_enabled:
             if off_policy:
-                behavior_logp = metadata[5]
+                behavior_logp = metadata[4]
                 eps = options.ppo_clip_eps
                 log_ratio = (current - behavior_logp).clamp(-20.0, 20.0)
                 ratio = log_ratio.exp()
                 clipped = ratio.clamp(1.0 - eps, 1.0 + eps)
                 surr = torch.minimum(ratio * adv, clipped * adv)
                 policy_loss = -(surr * p_scale).sum()
-                kl_weight = torch.where(p_scale > 0, vis_weight, zero)
-                approx_kl_sum = ((log_ratio.detach().expm1() - log_ratio.detach()) * kl_weight).sum()
-                clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_weight).sum()
-                ppo_choice_count = kl_weight.sum()
+                kl_active = (p_scale > 0).float()
+                approx_kl_sum = ((log_ratio.detach().expm1() - log_ratio.detach()) * kl_active).sum()
+                clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_active).sum()
+                ppo_choice_count = kl_active.sum()
             else:
                 # The first on-policy ratio is exactly one, with gradient through the numerator.
                 ratio = (current - current.detach()).exp()
                 policy_loss = -(ratio * adv * p_scale).sum()
             if options.entropy_enabled:
-                policy_loss = policy_loss - (ent * ent_scale).sum()
+                if (
+                    options.between_entropy_ceiling is not None
+                    and k_counts is not None
+                    and norm_ent is not None
+                ):
+                    above_ceiling = (
+                        (between_mask > 0.5)
+                        & (k_counts >= 2.0)
+                        & (norm_ent > options.between_entropy_ceiling)
+                    )
+                    effective_ent_scale = torch.where(above_ceiling, zero, ent_scale)
+                else:
+                    effective_ent_scale = ent_scale
+                policy_loss = policy_loss - (ent * effective_ent_scale).sum()
 
         if audit_behavior and not off_policy:
-            errors = (current.detach() - metadata[5]).abs()
+            errors = (current.detach() - metadata[4]).abs()
             errors = torch.where(torch.isfinite(errors), errors, float("inf"))
 
     total = policy_loss
@@ -216,18 +215,20 @@ def _batch_report(
 def _differentiate_device_batch(
     batch: _ActorBatch, options: RLOOOptions, model: RecipePolicy,
     *,
-    minibatch_critic_weight_sum: float,
+    minibatch_critic_step_count: float,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
     prepared_batch: PreparedTrainingBatch,
+    critic_trunk_grad: bool = True,
 ) -> tuple[bool, float | None]:
-    """One shared scene forward, with the Critic detached from the Actor trunk."""
+    """One shared scene forward with configurable Critic gradient flow into the public trunk."""
     blocks = batch.blocks
     uploaded = prepared_batch.uploaded
     assert isinstance(prepared_batch.policy_report, PolicyReportHost)
     with torch.set_grad_enabled(any(block.has_signal for block in blocks)):
         policy_grad = prepared_batch.policy_report.has_policy_signal and options.policy_update_enabled
         losses = model.training_batch_losses(
-            batch.requests, critic_inputs=batch.private, prepared=prepared_batch, policy_grad=policy_grad,
+            batch.requests, critic_inputs=batch.private, prepared=prepared_batch,
+            policy_grad=policy_grad, critic_trunk_grad=critic_trunk_grad,
         )
         total, values, audit_errors = _batch_report(
             losses, options,
@@ -236,12 +237,14 @@ def _differentiate_device_batch(
         )
         reports.policy.append(values)
         if batch.private is not None:
-            logits = losses.critic_logits
-            if logits is None or logits.shape != (len(batch.private),):
-                raise RLOOError("Expected a single Critic logit per settled step")
+            critic_out = losses.critic_output
+            if critic_out is None or critic_out.win_logit.shape != (len(batch.private),):
+                raise RLOOError("Expected one Critic output per settled step")
             assert isinstance(prepared_batch.critic_report, CriticReportHost)
-            metadata = prepared_batch.critic_report.bind(logits.device, uploaded)
-            value_loss, stats = rloo_credit._critic_value_report(logits, metadata, minibatch_critic_weight_sum)
+            metadata = prepared_batch.critic_report.bind(critic_out.win_logit.device, uploaded)
+            value_loss, stats = rloo_credit._critic_value_report(
+                model.critic, critic_out, model._critic_configuration, metadata, minibatch_critic_step_count,
+            )
             reports.critic.append(stats)
             total = total + value_loss
             if debug_validation and not bool(torch.isfinite(stats).all().item()):

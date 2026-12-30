@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import MISSING, dataclass, field, replace
+from dataclasses import MISSING, dataclass, field
 from dataclasses import fields as dataclass_fields
 from fractions import Fraction
 from math import isfinite
@@ -327,12 +327,43 @@ def _encode_dataclass(instance: Any) -> JSONObject:
 class CriticConfig:
     layers: int = _codec_field("int", default=DEFAULT_CRITIC_LAYERS, minimum=1)
     readout_layers: int = _codec_field("int", default=1, minimum=0, omit_default=True)
+    hl_gauss_bins: int = _codec_field("int", default=128, minimum=2, omit_default=True)
+    value_min: float = _codec_field("real", default=-0.5, minimum=-1000.0, omit_default=True)
+    value_max: float = _codec_field("real", default=7.5, minimum=-1000.0, omit_default=True)
+    hl_gauss_sigma_ratio: float = _codec_field("real", default=0.75, omit_default=True)
+    stop_gradient: bool = _codec_field("bool", default=False, omit_default=True)
+    value_loss_weight: float = _codec_field("real", default=0.5, omit_default=True)
+    win_aux_weight: float = _codec_field("real", default=0.25, omit_default=True)
+    floors_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
+    hp_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
 
     def __post_init__(self) -> None:
         if type(self.layers) is not int or self.layers < 1:
             raise ValueError("critic.layers must be an integer of at least 1")
         if type(self.readout_layers) is not int or self.readout_layers < 0:
             raise ValueError("critic.readoutLayers must be an integer of at least 0")
+        if type(self.hl_gauss_bins) is not int or self.hl_gauss_bins < 2:
+            raise ValueError("critic.hlGaussBins must be an integer of at least 2")
+        if (
+            isinstance(self.value_min, bool)
+            or isinstance(self.value_max, bool)
+            or not isfinite(self.value_min)
+            or not isfinite(self.value_max)
+            or self.value_min >= self.value_max
+        ):
+            raise ValueError("critic.valueMin must be strictly less than critic.valueMax")
+        if isinstance(self.hl_gauss_sigma_ratio, bool) or not isfinite(self.hl_gauss_sigma_ratio) or self.hl_gauss_sigma_ratio <= 0:
+            raise ValueError("critic.hlGaussSigmaRatio must be positive and finite")
+        if not isinstance(self.stop_gradient, bool):
+            raise ValueError("critic.stopGradient must be a boolean")
+        for key, value in (
+            ("critic.valueLossWeight", self.value_loss_weight),
+            ("critic.winAuxWeight", self.win_aux_weight),
+            ("critic.floorsAuxWeight", self.floors_aux_weight),
+            ("critic.hpAuxWeight", self.hp_aux_weight),
+        ):
+            if isinstance(value, bool) or not isfinite(value) or value < 0:
+                raise ValueError(f"{key} must be finite and nonnegative")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -712,16 +743,55 @@ class RolloutBatchConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RewardConfig:
+    """Victory-dominant milestone shaping rewards (zero HP/relic/upgrade shaping)."""
+
+    floor_reward: float = _codec_field("real", default=0.02)
+    act1_boss_reward: float = _codec_field("real", default=0.10)
+    act2_boss_reward: float = _codec_field("real", default=0.50)
+    act3_first_boss_reward: float = _codec_field("real", default=1.50)
+    victory_reward: float = _codec_field("real", default=4.00)
+    progress_scale: float = _codec_field("real", default=1.0)
+    withhold_progress_until_win: bool = _codec_field("bool", default=False)
+
+    def __post_init__(self) -> None:
+        for key, value in (
+            ("rewards.floorReward", self.floor_reward),
+            ("rewards.act1BossReward", self.act1_boss_reward),
+            ("rewards.act2BossReward", self.act2_boss_reward),
+            ("rewards.act3FirstBossReward", self.act3_first_boss_reward),
+            ("rewards.victoryReward", self.victory_reward),
+            ("rewards.progressScale", self.progress_scale),
+        ):
+            if isinstance(value, bool) or not isfinite(value) or value < 0:
+                raise ValueError(f"{key} must be finite and nonnegative")
+        if not isinstance(self.withhold_progress_until_win, bool):
+            raise ValueError("rewards.withholdProgressUntilWin must be a boolean")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> RewardConfig:
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="rewards")
+
+    def to_json(self) -> JSONObject:
+        return _encode_dataclass(self)
+
+
+@dataclass(frozen=True, slots=True)
 class CurriculumConfig:
     max_ascension: int = _codec_field("int", default=10, minimum=0)
     initial_ascension: int = _codec_field("int", default=0, minimum=0)
-    frontier_min_fraction: float = _codec_field("real", default=0.70)
+    frontier_fraction: float = _codec_field("real", default=0.55)
+    previous_fraction: float = _codec_field("real", default=0.20)
+    preview_fraction: float = _codec_field("real", default=0.15)
     retention_fraction: float = _codec_field("real", default=0.10)
-    frontier_preview_fraction: float = _codec_field("real", default=0.10)
     promotion_win_rate: float = _codec_field("real", default=0.55)
     force_promotion_win_rate: float = _codec_field("real", default=0.85)
-    min_critic_ev: float = _codec_field("real", default=0.15)
     consecutive_passes: int = _codec_field("int", default=2)
+    cooldown_rounds: int = _codec_field("int", default=32, minimum=0, omit_default=True)
+    backoff_win_rate: float = _codec_field("real", default=0.10, omit_default=True)
+    backoff_recovery_win_rate: float = _codec_field("real", default=0.18, omit_default=True)
+    backoff_eval_drop: float = _codec_field("real", default=0.25, omit_default=True)
+    backoff_min_verified: int = _codec_field("int", default=64, minimum=1, omit_default=True)
 
     def __post_init__(self) -> None:
         if type(self.max_ascension) is not int or not 0 <= self.max_ascension <= 10:
@@ -730,6 +800,10 @@ class CurriculumConfig:
             raise ValueError("curriculum.initialAscension must be an integer in 0..maxAscension")
         if type(self.consecutive_passes) is not int or self.consecutive_passes < 1:
             raise ValueError("curriculum.consecutivePasses must be a positive integer")
+        if type(self.cooldown_rounds) is not int or self.cooldown_rounds < 0:
+            raise ValueError("curriculum.cooldownRounds must be a nonnegative integer")
+        if type(self.backoff_min_verified) is not int or self.backoff_min_verified < 1:
+            raise ValueError("curriculum.backoffMinVerified must be a positive integer")
         if isinstance(self.promotion_win_rate, bool) or not 0 < self.promotion_win_rate <= 1:
             raise ValueError("curriculum.promotionWinRate must be in (0, 1]")
         if (
@@ -737,17 +811,35 @@ class CurriculumConfig:
             or not self.promotion_win_rate <= self.force_promotion_win_rate <= 1
         ):
             raise ValueError("curriculum.forcePromotionWinRate must be in [promotionWinRate, 1]")
-        if isinstance(self.min_critic_ev, bool) or not 0 <= self.min_critic_ev <= 1:
-            raise ValueError("curriculum.minCriticEv must be in [0, 1]")
-        if isinstance(self.frontier_min_fraction, bool) or not 0 < self.frontier_min_fraction <= 1:
-            raise ValueError("curriculum.frontierMinFraction must be in (0, 1]")
-        if isinstance(self.retention_fraction, bool) or not 0 <= self.retention_fraction < 1:
-            raise ValueError("curriculum.retentionFraction must be in [0, 1)")
-        if Fraction(str(self.frontier_min_fraction)) + Fraction(str(self.retention_fraction)) > 1:
-            raise ValueError("curriculum.frontierMinFraction and retentionFraction must sum to at most 1")
-        # Preview groups come out of the frontier allocation.
-        if isinstance(self.frontier_preview_fraction, bool) or not 0 <= self.frontier_preview_fraction <= 0.5:
-            raise ValueError("curriculum.frontierPreviewFraction must be in [0, 0.5]")
+        if isinstance(self.backoff_win_rate, bool) or not 0 <= self.backoff_win_rate <= 1:
+            raise ValueError("curriculum.backoffWinRate must be in [0, 1]")
+        if (
+            isinstance(self.backoff_recovery_win_rate, bool)
+            or not self.backoff_win_rate <= self.backoff_recovery_win_rate <= 1
+        ):
+            raise ValueError("curriculum.backoffRecoveryWinRate must be in [backoffWinRate, 1]")
+        if isinstance(self.backoff_eval_drop, bool) or not 0 < self.backoff_eval_drop <= 1:
+            raise ValueError("curriculum.backoffEvalDrop must be in (0, 1]")
+        for key, value in (
+            ("curriculum.frontierFraction", self.frontier_fraction),
+            ("curriculum.previousFraction", self.previous_fraction),
+            ("curriculum.previewFraction", self.preview_fraction),
+            ("curriculum.retentionFraction", self.retention_fraction),
+        ):
+            if isinstance(value, bool) or not 0 <= value <= 1:
+                raise ValueError(f"{key} must be in [0, 1]")
+        if self.frontier_fraction <= 0:
+            raise ValueError("curriculum.frontierFraction must be positive")
+        total = (
+            Fraction(str(self.frontier_fraction))
+            + Fraction(str(self.previous_fraction))
+            + Fraction(str(self.preview_fraction))
+            + Fraction(str(self.retention_fraction))
+        )
+        if total != 1:
+            raise ValueError(
+                "curriculum frontierFraction + previousFraction + previewFraction + retentionFraction must sum to 1"
+            )
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CurriculumConfig:
@@ -792,141 +884,18 @@ def _rollout_ascensions(value: JSONValue, characters: tuple[str, ...]) -> dict[s
     return result
 
 
-_DEFAULT_FORK_SCENE_WEIGHTS: dict[str, float] = {
-    "meta": 0.14,
-    "card_select": 0.10,
-    "map": 0.04,
-    "combat_entry": 0.05,
-}
-_FORK_SCENE_KEYS = frozenset(_DEFAULT_FORK_SCENE_WEIGHTS)
-
-
-@dataclass(frozen=True, slots=True)
-class ForkingConfig:
-    """Ex-ante shared-prefix counterfactual branching for Y-tree RLOO groups."""
-
-    enabled: bool = True
-    group_rate: float = 1.0
-    min_round: int = 0
-    min_ascension: int = 0
-    min_win_rate: float | None = None
-    max_win_rate: float | None = None
-    scene_weights: dict[str, float] = field(default_factory=lambda: dict(_DEFAULT_FORK_SCENE_WEIGHTS))
-    min_entropy: float = 0.25
-    min_floor: int = 1
-    suffix_causal_beta: float = 0.35
-    critic_rank_weight: float = 0.05
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.enabled, bool):
-            raise ValueError("forking.enabled must be a boolean")
-        if isinstance(self.group_rate, bool) or not 0 < self.group_rate <= 1:
-            raise ValueError("forking.groupRate must be in (0, 1]")
-        if type(self.min_round) is not int or self.min_round < 0:
-            raise ValueError("forking.minRound must be a nonnegative integer")
-        if type(self.min_ascension) is not int or self.min_ascension < 0:
-            raise ValueError("forking.minAscension must be a nonnegative integer")
-        if self.min_win_rate is not None and (
-            isinstance(self.min_win_rate, bool) or not 0 <= float(self.min_win_rate) <= 1
-        ):
-            raise ValueError("forking.minWinRate must be in [0, 1]")
-        if self.max_win_rate is not None and (
-            isinstance(self.max_win_rate, bool) or not 0 <= float(self.max_win_rate) <= 1
-        ):
-            raise ValueError("forking.maxWinRate must be in [0, 1]")
-        if (
-            self.min_win_rate is not None
-            and self.max_win_rate is not None
-            and float(self.min_win_rate) > float(self.max_win_rate)
-        ):
-            raise ValueError("forking.minWinRate must not exceed forking.maxWinRate")
-        if not isinstance(self.scene_weights, dict):
-            raise ValueError("forking.sceneWeights must be a mapping")
-        unknown_scenes = sorted(set(self.scene_weights) - _FORK_SCENE_KEYS)
-        if unknown_scenes:
-            raise ValueError(f"Unknown forking.sceneWeights keys: {', '.join(unknown_scenes)}")
-        for name, weight in self.scene_weights.items():
-            if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0 <= float(weight) <= 1:
-                raise ValueError(f"forking.sceneWeights.{name} must be in [0, 1]")
-        if isinstance(self.min_entropy, bool) or not isfinite(self.min_entropy) or self.min_entropy < 0:
-            raise ValueError("forking.minEntropy must be finite and nonnegative")
-        if type(self.min_floor) is not int or self.min_floor < 0:
-            raise ValueError("forking.minFloor must be a nonnegative integer")
-        if isinstance(self.suffix_causal_beta, bool) or not 0 <= self.suffix_causal_beta <= 1:
-            raise ValueError("forking.suffixCausalBeta must be in [0, 1]")
-        if isinstance(self.critic_rank_weight, bool) or not 0 <= self.critic_rank_weight <= 1:
-            raise ValueError("forking.criticRankWeight must be in [0, 1]")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> ForkingConfig:
-        allowed = frozenset({
-            "enabled", "groupRate", "minRound", "minAscension", "minWinRate", "maxWinRate",
-            "sceneWeights", "minEntropy", "minFloor", "suffixCausalBeta", "criticRankWeight",
-        })
-        unknown = sorted(set(fields) - allowed)
-        if unknown:
-            raise ValueError(f"Unknown forking fields: {', '.join(unknown)}")
-        enabled = fields.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError("forking.enabled must be a boolean")
-        raw_weights = fields.get("sceneWeights")
-        if raw_weights is None:
-            weights = dict(_DEFAULT_FORK_SCENE_WEIGHTS)
-        else:
-            raw_obj = json_object(raw_weights, "forking.sceneWeights")
-            weights = dict(_DEFAULT_FORK_SCENE_WEIGHTS)
-            for k, v in raw_obj.items():
-                if k not in _FORK_SCENE_KEYS:
-                    raise ValueError(f"Unknown forking.sceneWeights keys: {k}")
-                if isinstance(v, bool) or not isinstance(v, (int, float)):
-                    raise ValueError(f"forking.sceneWeights.{k} must be a real number")
-                weights[k] = float(v)
-        min_wr = None if fields.get("minWinRate") is None else real(fields, "minWinRate")
-        max_wr = None if fields.get("maxWinRate") is None else real(fields, "maxWinRate")
-        return cls(
-            enabled=enabled,
-            group_rate=real(fields, "groupRate", 1.0),
-            min_round=integer(fields, "minRound", 0, minimum=0),
-            min_ascension=integer(fields, "minAscension", 0, minimum=0),
-            min_win_rate=min_wr,
-            max_win_rate=max_wr,
-            scene_weights=weights,
-            min_entropy=real(fields, "minEntropy", 0.25),
-            min_floor=integer(fields, "minFloor", 1, minimum=0),
-            suffix_causal_beta=real(fields, "suffixCausalBeta", 0.35),
-            critic_rank_weight=real(fields, "criticRankWeight", 0.05),
-        )
-
-    def to_json(self) -> JSONObject:
-        out: JSONObject = {
-            "enabled": self.enabled,
-            "groupRate": self.group_rate,
-            "minRound": self.min_round,
-            "minAscension": self.min_ascension,
-            "sceneWeights": {k: float(self.scene_weights.get(k, 0.0)) for k in sorted(_FORK_SCENE_KEYS)},
-            "minEntropy": self.min_entropy,
-            "minFloor": self.min_floor,
-            "suffixCausalBeta": self.suffix_causal_beta,
-            "criticRankWeight": self.critic_rank_weight,
-        }
-        if self.min_win_rate is not None:
-            out["minWinRate"] = self.min_win_rate
-        if self.max_win_rate is not None:
-            out["maxWinRate"] = self.max_win_rate
-        return out
-
-
 _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
-    "rolloutCharacters", "rolloutAscensions", "curriculum", "forking",
+    "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "weightDecay",
     "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
-    "combatPolicyShare", "combatLambda", "betweenCausalBeta",
-    "combatEntropyWeight", "betweenCombatEntropyWeight",
+    "gamma", "gaeLambda", "monteCarloMix", "advantageStdFloor",
+    "combatEntropyWeight", "betweenCombatEntropyWeight", "betweenEntropyCeiling",
+    "emaDecay",
     "ppoEpochs", "updateMinibatches", "targetKl", "ppoClipEps",
     "engine", "evaluation",
 })
@@ -938,22 +907,23 @@ class RLOOError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RLOOOptions:
-    combat_lambda: float = _codec_field("real", default=0.985)
-    between_causal_beta: float = _codec_field("real", default=0.25)
-    combat_policy_share: float = _codec_field("real", default=0.65)
+    gamma: float = _codec_field("real", default=1.0)
+    gae_lambda: float = _codec_field("real", default=0.99)
+    monte_carlo_mix: float = _codec_field("real", default=0.0)
+    advantage_std_floor: float = _codec_field("real", default=0.1)
     max_grad_norm: float | None = _codec_field("real", default=DEFAULT_MAX_GRAD_NORM, optional=True)
     critic_max_grad_norm: float = _codec_field("real", default=DEFAULT_CRITIC_MAX_GRAD_NORM)
     critic_warmup_rounds: int = _codec_field("int", default=0, minimum=0)
     policy_update_enabled: bool = True
     ppo_epochs: int = _codec_field("int", default=1)
-    update_minibatches: int = _codec_field("int", default=4)
-    target_kl: float | None = _codec_field("real", default=0.02, optional=True)
-    combat_entropy_weight: float = _codec_field("real", default=0.0025)
-    between_combat_entropy_weight: float = _codec_field("real", default=0.006)
+    update_minibatches: int = _codec_field("int", default=2)
+    target_kl: float | None = _codec_field("real", default=0.015, optional=True)
+    combat_entropy_weight: float = _codec_field("real", default=0.01)
+    between_combat_entropy_weight: float = _codec_field("real", default=0.01)
+    between_entropy_ceiling: float | None = _codec_field("real", default=0.35, optional=True)
+    ema_decay: float = _codec_field("real", default=0.999)
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
     ppo_clip_eps: float = _codec_field("real", default=DEFAULT_PPO_CLIP_EPS)
-    fork_suffix_causal_beta: float = 0.35
-    critic_fork_rank_weight: float = 0.0
 
     def __post_init__(self) -> None:
         for key, value in (
@@ -964,14 +934,20 @@ class RLOOOptions:
             if isinstance(value, bool) or not 0 <= value <= _FLOAT32_MAX:
                 raise RLOOError(f"{key} must be finite and nonnegative")
         for key, value in (
-            ("combatLambda", self.combat_lambda),
-            ("betweenCausalBeta", self.between_causal_beta),
-            ("combatPolicyShare", self.combat_policy_share),
-            ("forkSuffixCausalBeta", self.fork_suffix_causal_beta),
-            ("criticForkRankWeight", self.critic_fork_rank_weight),
+            ("gamma", self.gamma),
+            ("gaeLambda", self.gae_lambda),
+            ("monteCarloMix", self.monte_carlo_mix),
+            ("emaDecay", self.ema_decay),
         ):
             if isinstance(value, bool) or not 0 <= value <= 1:
                 raise RLOOError(f"{key} must be in [0, 1]")
+        if isinstance(self.advantage_std_floor, bool) or not isfinite(self.advantage_std_floor) or self.advantage_std_floor <= 0:
+            raise RLOOError("advantageStdFloor must be positive and finite")
+        if self.between_entropy_ceiling is not None and (
+            isinstance(self.between_entropy_ceiling, bool)
+            or not 0 < self.between_entropy_ceiling <= 1
+        ):
+            raise RLOOError("betweenEntropyCeiling must be in (0, 1]")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
             raise RLOOError("maxGradNorm must be positive and finite")
         if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
@@ -1018,8 +994,8 @@ class TrainingConfig:
     rollout_characters: tuple[str, ...]
     rollout_ascensions: dict[str, int]
     rloo_options: RLOOOptions
+    rewards: RewardConfig = RewardConfig()
     curriculum: CurriculumConfig | None = None
-    forking: ForkingConfig | None = None
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
 
@@ -1028,21 +1004,14 @@ class TrainingConfig:
             raise ValueError("rounds must be an integer of at least 1")
         if type(self.groups_per_round) is not int or self.groups_per_round < 1:
             raise ValueError("groupsPerRound must be an integer of at least 1")
-        if type(self.group_size) is not int or self.group_size < 2:
-            raise ValueError("groupSize must be an integer of at least 2")
+        if type(self.group_size) is not int or self.group_size < 1:
+            raise ValueError("groupSize must be an integer of at least 1")
         if type(self.training_seed) is not int or not 0 <= self.training_seed < 2**64:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
         if not self.rloo_options.behavior_log_probability_tolerance:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
             raise ValueError("curriculum requires a configured greedy evaluation")
-        if (
-            self.forking is not None
-            and self.forking.enabled
-            and self.curriculum is None
-            and (self.forking.min_win_rate is not None or self.forking.max_win_rate is not None)
-        ):
-            raise ValueError("forking win-rate gating (minWinRate/maxWinRate) requires curriculum")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
@@ -1052,7 +1021,7 @@ class TrainingConfig:
         engine = EngineConfig.from_json(json_object(fields.get("engine"), "engine"))
         rounds = integer(fields, "rounds")
         groups_per_round = integer(fields, "groupsPerRound")
-        group_size = integer(fields, "groupSize", minimum=2)
+        group_size = integer(fields, "groupSize", minimum=1)
         training_seed = integer(fields, "trainingSeed", minimum=0)
         checkpoint_every_rounds = _optional_integer(fields, "checkpointEveryRounds", minimum=0)
         checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
@@ -1073,18 +1042,12 @@ class TrainingConfig:
             if raw_curriculum is not None
             else None
         )
-        raw_forking = fields.get("forking")
-        forking = (
-            ForkingConfig.from_json(json_object(raw_forking, "forking"))
-            if raw_forking is not None
-            else None
+        raw_rewards = fields.get("rewards")
+        rewards = (
+            RewardConfig.from_json(json_object(raw_rewards, "rewards"))
+            if raw_rewards is not None
+            else RewardConfig()
         )
-        if forking is not None and forking.enabled:
-            rloo_options = replace(
-                rloo_options,
-                fork_suffix_causal_beta=forking.suffix_causal_beta,
-                critic_fork_rank_weight=forking.critic_rank_weight,
-            )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -1099,7 +1062,7 @@ class TrainingConfig:
             rollout_characters=characters,
             rollout_ascensions=_rollout_ascensions(fields.get("rolloutAscensions"), characters),
             curriculum=curriculum,
-            forking=forking,
+            rewards=rewards,
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,

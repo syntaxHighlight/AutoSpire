@@ -56,9 +56,10 @@ def test_joint_backward_shares_one_scene_forward_and_keeps_actor_frozen_during_c
                 model, optimizer, (group,), training_memory_budget_bytes=memory_active() + (512 << 20),
                 options=rloo.RLOOOptions(policy_update_enabled=update_actor),
             )
-        # No Actor rows were supplied here. The first pass computes frozen
-        # values offline. Only Actor-enabled updates should build a grad-enabled trunk graph.
-        assert [call.args[0].packed_visible.requires_grad for call in forward.call_args_list] == [False, False]
+        # No Actor rows were supplied here. The first pass computes frozen values offline.
+        # Actor-enabled updates flow shared trunk gradients into Critic (stop_gradient=False default);
+        # Critic-only calibration detaches trunk cleanly.
+        assert [call.args[0].packed_visible.requires_grad for call in forward.call_args_list] == [False, update_actor]
         assert [call.args[0].tokens.requires_grad for call in trunk.call_args_list] == [False, update_actor]
         assert metrics.critic_device_batch_count == metrics.device_batch_count == 1
         assert metrics.critic_decisions == 6
@@ -182,28 +183,28 @@ def test_training_batch_keeps_actor_and_critic_rows_and_gradients_in_order() -> 
         actor = model.training_batch_losses(
             ((steps, tuple(range(6)), (True,) * 6),), critic_inputs=inputs,
         )
-        logits = actor.critic_logits
-        assert logits is not None
-        loss = (actor.log_probs + logits) @ weights
-        grads = torch.autograd.grad(loss, (model.scene_summary, model.critic.query, model.critic.readout.weight))
-        return logits, actor.log_probs, actor.entropies, grads
+        out = actor.critic_output
+        assert out is not None
+        loss = (actor.log_probs + out.win_logit) @ weights
+        grads = torch.autograd.grad(loss, (model.scene_summary, model.critic.query, model.critic.win_head.weight))
+        return out.win_logit, actor.log_probs, actor.entropies, grads
 
     def run_single_items():
         logits_parts, lp_parts, ent_parts = [], [], []
         grad_sums = [
             torch.zeros_like(p)
-            for p in (model.scene_summary, model.critic.query, model.critic.readout.weight)
+            for p in (model.scene_summary, model.critic.query, model.critic.win_head.weight)
         ]
         for i in range(6):
             actor = model.training_batch_losses(((steps, (i,), (True,)),), critic_inputs=(inputs[i],))
-            logits = actor.critic_logits
-            assert logits is not None
-            logits_parts.append(logits)
+            out = actor.critic_output
+            assert out is not None
+            logits_parts.append(out.win_logit)
             lp_parts.append(actor.log_probs)
             ent_parts.append(actor.entropies)
-            loss = (actor.log_probs + logits) * weights[i]
+            loss = (actor.log_probs + out.win_logit) * weights[i]
             grads = torch.autograd.grad(
-                loss.sum(), (model.scene_summary, model.critic.query, model.critic.readout.weight),
+                loss.sum(), (model.scene_summary, model.critic.query, model.critic.win_head.weight),
             )
             for acc, grad in zip(grad_sums, grads, strict=True):
                 acc.add_(grad)

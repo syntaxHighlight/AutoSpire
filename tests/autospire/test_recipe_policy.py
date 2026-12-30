@@ -364,8 +364,8 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
         records = model.training_batch_losses(
             ((steps, (0, 1), (True, True)),), critic_inputs=(private, private),
         )
-        assert records.critic_logits is not None
-        return records.critic_logits.sum() + records.log_probs.sum()
+        assert records.critic_output is not None
+        return records.critic_output.value_logits.sum() + records.log_probs.sum()
 
     value, flattened = _value_and_grads(model, loss)
     assert bool(torch.isfinite(value).item())
@@ -792,11 +792,11 @@ def test_forced_critic_matches_frozen_values_and_does_not_update_actor() -> None
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
 
-    losses = model.training_batch_losses(requests, critic_inputs=inputs)
+    losses = model.training_batch_losses(requests, critic_inputs=inputs, critic_trunk_grad=False)
     assert not len(losses.log_probs)
-    assert losses.critic_logits is not None and losses.critic_logits.shape == (1,)
-    torch.testing.assert_close(losses.critic_logits, frozen)
-    torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_logits, torch.tensor([1.0])).backward()
+    assert losses.critic_output is not None and losses.critic_output.value_logits.shape == (1, model.critic.hl_gauss_bins)
+    torch.testing.assert_close(model.critic.expected_value(losses.critic_output), frozen)
+    model.critic.hl_gauss_loss(losses.critic_output.value_logits, torch.tensor([2.0])).mean().backward()
     assert all(p.grad is None for name, p in model.named_parameters() if not name.startswith("critic."))
     assert model.critic.readout.weight.grad is not None and model.critic.readout.weight.grad.count_nonzero()
     assert model.training_critic_values((), critic_inputs=()).shape == (0,)
@@ -1380,18 +1380,19 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
                 critic_inputs=private,
             )
             assert forward.call_count == 1
-        log_probs, entropies, logits = losses.log_probs, losses.entropies, losses.critic_logits
-        assert logits is not None
-        torch.testing.assert_close(logits, frozen)
+        log_probs, entropies, critic_out = losses.log_probs, losses.entropies, losses.critic_output
+        assert critic_out is not None
+        expected_v = model.critic.expected_value(critic_out)
+        torch.testing.assert_close(expected_v, frozen)
         torch.testing.assert_close(log_probs, actor.log_probs)
         torch.testing.assert_close(entropies, actor.entropies)
-        total = log_probs.sum() + entropies.sum() + logits.square().mean()
+        total = log_probs.sum() + entropies.sum() + critic_out.value_logits.square().mean() + critic_out.win_logit.square().mean()
         total.backward()
         grads = {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
         outputs = (
             log_probs.detach().clone(),
             entropies.detach().clone(),
-            logits.detach(),
+            expected_v.detach(),
         )
         return outputs, grads
 
@@ -1436,13 +1437,13 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
     step_base = RecipeStep(base, 0, after=base)
     step_alt = RecipeStep(altered, 0, after=altered)
     ci = CriticInputs("r", None, None, None, None, None)
-    losses_base = model.training_batch_losses([((step_base,), (0,), (True,))], critic_inputs=(ci,))
-    losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,))], critic_inputs=(ci,))
-    assert losses_base.critic_logits is not None and losses_alt.critic_logits is not None
-    assert not torch.allclose(losses_base.critic_logits, losses_alt.critic_logits, atol=1e-6)
+    losses_base = model.training_batch_losses([((step_base,), (0,), (True,))], critic_inputs=(ci,), critic_trunk_grad=False)
+    losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,))], critic_inputs=(ci,), critic_trunk_grad=False)
+    assert losses_base.critic_output is not None and losses_alt.critic_output is not None
+    assert not torch.allclose(losses_base.critic_output.value_logits, losses_alt.critic_output.value_logits, atol=1e-6)
 
     model.zero_grad()
-    losses_base.critic_logits.sum().backward()
+    losses_base.critic_output.value_logits.sum().backward()
     assert model.scene_encoder.fold_projection.weight.grad is None
     assert model.critic.entity_projection.weight.grad is not None and model.critic.entity_projection.weight.grad.count_nonzero()
 

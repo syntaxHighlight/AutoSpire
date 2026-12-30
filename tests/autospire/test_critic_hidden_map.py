@@ -48,10 +48,16 @@ def _check_plan(model: RecipePolicy, steps: tuple[RecipeStep, ...]) -> tuple[Cri
         assert frame is not None
         inputs.append(frame.critic(step.decision.revision))
     private = tuple(inputs)
+    n = len(steps)
     episode = PreparedEpisode(
         0, steps, tuple(step.has_choice for step in steps),
-        (0.0,) * len(steps), 1.0, True,
-        CriticEpisodeData(private, (), 1.0, 0.0),
+        (0.0,) * n, True,
+        CriticEpisodeData(
+            private, (), 1.0,
+            np.zeros(n, dtype=np.float64),
+            np.zeros(n, dtype=np.float32),
+            np.zeros(n, dtype=np.float32),
+        ),
     )
     shapes = round_work(model, [episode], model.training_memory(0, 0)).shapes
     packed = model._prepare_critic_inputs(steps, private).batch.packed
@@ -92,14 +98,14 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
         actual.hidden_map_nodes, torch.cat([p.hidden_map_nodes for p in expected if p.hidden_map_nodes is not None]),
     )
     with torch.no_grad():
-        reference = torch.cat([model._critic_from_prepared(p) for p in expected])
+        reference = torch.cat([model.critic.expected_value(model._critic_from_prepared(p)) for p in expected])
     mixed_requests = ((interleaved, tuple(range(5)), (True,) * 5),)
     with model.frozen_weights():
         frozen = model.training_critic_values(mixed_requests, critic_inputs=mixed)
     joint = model.training_batch_losses(mixed_requests, critic_inputs=mixed)
-    assert joint.critic_logits is not None
+    assert joint.critic_output is not None
     torch.testing.assert_close(frozen, reference)
-    torch.testing.assert_close(joint.critic_logits, reference)
+    torch.testing.assert_close(model.critic.expected_value(joint.critic_output), reference)
     torch.testing.assert_close(joint.log_probs, model.training_batch_losses(mixed_requests).log_probs)
 
 
@@ -132,11 +138,11 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
     torch.testing.assert_close(packed.room_hidden[0], packed.room_hidden[1])
     assert not torch.equal(packed.hidden_map_nodes[0], packed.hidden_map_nodes[1])
     requests = ((steps, (0, 1, 2), (True, False, True)),)
-    losses = model.training_batch_losses(requests, critic_inputs=private)
+    losses = model.training_batch_losses(requests, critic_inputs=private, critic_trunk_grad=False)
     torch.testing.assert_close(losses.log_probs[0], losses.log_probs[1])
-    assert losses.critic_logits is not None
-    assert not torch.allclose(losses.critic_logits[0], losses.critic_logits[2])
-    losses.critic_logits.sum().backward()
+    assert losses.critic_output is not None
+    assert not torch.allclose(losses.critic_output.value_logits[0], losses.critic_output.value_logits[2])
+    losses.critic_output.value_logits.sum().backward()
     assert model.entities.embedding.weight.grad is None
     assert model.critic.entity_projection.weight.grad is not None
     assert model.critic.entity_projection.weight.grad.count_nonzero()

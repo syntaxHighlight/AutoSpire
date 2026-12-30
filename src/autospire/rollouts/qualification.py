@@ -47,12 +47,12 @@ class GroupPlan:
     def __post_init__(self) -> None:
         if (
             not self.policy_id.strip()
-            or len(self.slots) < 2
+            or len(self.slots) < 1
             or any(slot.group_slot != index for index, slot in enumerate(self.slots))
             or len({slot.run_id for slot in self.slots}) != len(self.slots)
             or len({slot.policy_seed for slot in self.slots}) != len(self.slots)
         ):
-            raise LiveArchiveError("A fixed group requires at least two distinct preallocated native runs and policy streams")
+            raise LiveArchiveError("A fixed group requires at least one distinct preallocated native run and policy stream")
 
     @classmethod
     def create(
@@ -107,4 +107,4 @@ def qualified_scores(plan: GroupPlan, reports: Sequence[SlotReport]) -> tuple[fl
     ):
         raise LiveArchiveError("qualification requires one report for every original group slot in order")
     scores = tuple(report.score for report in reports if report.qualified and report.score is not None)
-    return scores if len(scores) >= 2 else None
+    return scores if len(scores) >= 1 else None

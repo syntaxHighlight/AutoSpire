@@ -266,7 +266,7 @@ def _replay_shard_frames(
                 raise BootstrapReplayError(f"Episode {ep_idx} replay missing privileged critic inputs")
             critic_inputs.extend(item for item in raw_critic if item is not None)
             terminal_y[start:stop] = 1.0 if shard.outcomes[ep_idx] == "victory" else 0.0
-            critic_weights[start:stop] = 1.0 / math.sqrt(max(1, expected))
+            critic_weights[start:stop] = 1.0
         for idx, step in enumerate(ep.steps, start):
             frame = step.decision.native_frame
             assert frame is not None
@@ -385,8 +385,8 @@ def _train_update_batch(
             kl_step.index_add_(0, owners, torch.where(t_prob > 0, t_prob * (t_logp - student_logp.float()), zero))
 
             total_loss = (kl_step * to_device(mb.policy_weights, device)).sum() if (n_c > 0 or n_b > 0) else zero
-            if has_critic and forwarded.critic_logits is not None and mb.terminal_y is not None and mb.critic_weights is not None:
-                c_logits = forwarded.critic_logits.float()
+            if has_critic and forwarded.critic_output is not None and mb.terminal_y is not None and mb.critic_weights is not None:
+                c_logits = forwarded.critic_output.win_logit.float()
                 c_targets = to_device(mb.terminal_y, device)
                 c_weights = to_device(mb.critic_weights, device)
                 c_losses = F.binary_cross_entropy_with_logits(c_logits, c_targets, reduction="none")

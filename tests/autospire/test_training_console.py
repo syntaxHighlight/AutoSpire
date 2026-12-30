@@ -22,6 +22,7 @@ _SUMMARY: JSONObject = {
     "mean_within_group_score_sd": 0.2, "mean_abs_advantage": 0.19,
     "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "critic_brier_score": 0.015,
     "capture_seconds": 20.1, "update_seconds": 6.2, "critic_value_loss": 0.023,
+    "critic_win_loss": 0.015,
     "combat_entropy": 0.654, "between_combat_entropy": 0.432,
     "credit_diagnostics": {"combat": {"advantage_rms": 0.018}, "between_combat": {"advantage_rms": 0.125}},
     "actor_gradient_norm": 2.5, "actor_gradient_clip_scale": 1.0,
@@ -86,7 +87,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     raw_output = stderr.getvalue()
     assert "\x1b[2Kexternal stderr notice\n" in raw_output
     output = Text.from_ansi(raw_output.replace("\r", "\n")).plain
-    assert "整局训练 · 战斗 GAE · 局外 RLOO" in output
+    assert "整局训练 · 统一 GAE · HL-Gauss Critic" in output
     assert "每轮 2 组 × 4 局 · 并发 4" in output
     assert "external stderr notice\n╭" in output
     assert "实验目录 output/[trial]" in output
@@ -101,7 +102,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert "20,580,243 参数 · bfloat16" in final_frame
     assert "场景编码 · 宽度 384 · 8 个头 · ABCABC DE | FG" in final_frame
     assert "分层动作头" in final_frame
-    assert "胜率 Critic · 1 层" in final_frame
+    assert "HL-Gauss Critic · 1 层" in final_frame
     assert "训练成绩 · 第 3/3 轮" in final_frame
     assert "评估成绩 · 第 2/3 轮" in final_frame
     assert "7/8" not in final_frame
@@ -110,8 +111,8 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert "非零比例 75.0%" in output
     assert "学习率 0.005" in " ".join(output.split())
     assert "AdamW 0" in output
-    assert "胜率 BCE 0.023" in output
-    assert "Brier 0.015" in output
+    assert "HL-Gauss 0.023" in output
+    assert "胜率 BCE 0.015" in output
     assert "KL 早停" in output
     assert "战斗 0.654" in output
     assert "非战斗 0.432" in output
@@ -153,13 +154,13 @@ def test_console_labels_curriculum_and_shows_new_ascension(monkeypatch: pytest.M
         console.handle({**panel, "type": "rloo_evaluation_summary", "greedy": True, "mean_win_rate": 0.75})
         console.handle({"type": "rloo_curriculum", "round": 2, "characters": [{
             "character": "Silent", "ascension": 3, "next_ascension": 4, "promoted": True, "passed": True,
-            "critic_ev": 0.26, "critic_bss": 0.1, "verified_terminal_runs": 4, "attempts": 4, "wins": 3,
+            "peak_eval_win_rate": 0.75, "in_backoff": False, "verified_terminal_runs": 4, "attempts": 4, "wins": 3,
             "win_rate": 0.75, "consecutive_passes": 2, "reasons": [],
         }]})
         frame = " ".join(_last_frame(stderr).split())
         assert "课程评估" in frame and "课程贪心胜率（角色等权） 75.0%" in frame
         assert "静默猎手 A3" in frame and "升至 A4" in frame
-        assert "0.260" in frame and "0.100" in frame
+        assert "75.0%" in frame and "否" in frame
         console.handle({"type": "rloo_evaluation_summary", "round": 3, "greedy": True, "mean_win_rate": 0.5})
         frame = _last_frame(stderr)
         assert "角色等权贪心胜率 50.0%" in frame

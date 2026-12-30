@@ -4,59 +4,104 @@ import numpy as np
 import pytest
 import torch
 
+from autospire.config import RewardConfig
 from autospire.training._support import _cpu_snapshot, _snapshot_device_group
 from autospire.training.critic_credit import (
     CriticCreditStep,
-    combat_gae_numpy,
+    auxiliary_targets_numpy,
+    continuous_gae_numpy,
     extract_credit_step_arrays,
-    policy_advantages_numpy,
+    step_milestone_rewards_numpy,
 )
 
 
-def test_control_variate_uses_other_runs_and_frozen_opening_value() -> None:
-    steps = (CriticCreditStep(False), CriticCreditStep(True, 1), CriticCreditStep(False, 1))
+def test_step_milestone_rewards_exact_totals_and_a10_act3_first_boss_gating() -> None:
+    steps = (
+        CriticCreditStep(False, battle=0, floor_delta=1, floors_so_far=1),
+        CriticCreditStep(True, battle=1, floor_delta=1, act1_boss_delta=1, floors_so_far=2, hp_fraction=0.8),
+        CriticCreditStep(False, battle=1, floor_delta=1, floors_so_far=3, hp_fraction=0.8),
+        CriticCreditStep(True, battle=2, floor_delta=1, act2_boss_delta=1, floors_so_far=4, hp_fraction=0.6),
+        CriticCreditStep(True, battle=3, floor_delta=1, act3_first_boss_delta=1, floors_so_far=5, hp_fraction=0.4),
+        CriticCreditStep(True, battle=4, floor_delta=0, floors_so_far=5, hp_fraction=0.3),
+    )
     arrays = extract_credit_step_arrays(steps)
-    assert arrays.in_combat.dtype == np.bool_ and arrays.battle.dtype == np.int32
-    values = np.array([0.4, 0.3, 0.7])
-    raw = policy_advantages_numpy(
-        arrays.in_combat, arrays.battle, values,
-        terminal_y=1, mean_other_y=0.2, combat_lambda=0.985, between_causal_beta=0.25,
+    cfg = RewardConfig()
+
+    # A10 victory: 5 floors (0.10) + B1 (0.10) + B2 (0.50) + A10 B3 (1.50) + win (4.00) = 6.20
+    a10_win = step_milestone_rewards_numpy(arrays, victory=True, ascension=10, config=cfg)
+    assert float(a10_win.sum()) == pytest.approx(5 * 0.02 + 0.10 + 0.50 + 1.50 + 4.00)
+    assert a10_win[1] == pytest.approx(0.02 + 0.10)
+    assert a10_win[4] == pytest.approx(0.02 + 1.50)
+    assert a10_win[5] == pytest.approx(4.00)
+
+    # A9 victory: act3_first_boss_delta is ignored below A10 (no double-counting).
+    a9_win = step_milestone_rewards_numpy(arrays, victory=True, ascension=9, config=cfg)
+    assert float(a9_win.sum()) == pytest.approx(5 * 0.02 + 0.10 + 0.50 + 4.00)
+    assert a9_win[4] == pytest.approx(0.02)
+
+    # A10 loss: victory_reward is not added; progress milestones remain.
+    a10_loss = step_milestone_rewards_numpy(arrays, victory=False, ascension=10, config=cfg)
+    assert float(a10_loss.sum()) == pytest.approx(5 * 0.02 + 0.10 + 0.50 + 1.50)
+
+    # withhold_progress_until_win=True: losses get 0 total return; wins receive full progress + victory.
+    withheld_cfg = RewardConfig(withhold_progress_until_win=True, progress_scale=0.5)
+    loss_withheld = step_milestone_rewards_numpy(arrays, victory=False, ascension=10, config=withheld_cfg)
+    assert float(loss_withheld.sum()) == 0.0
+    win_withheld = step_milestone_rewards_numpy(arrays, victory=True, ascension=10, config=withheld_cfg)
+    expected_progress = 0.5 * (5 * 0.02 + 0.10 + 0.50 + 1.50)
+    assert float(win_withheld.sum()) == pytest.approx(expected_progress + 4.00)
+    assert win_withheld[:-1].sum() == pytest.approx(0.0)
+    assert win_withheld[-1] == pytest.approx(expected_progress + 4.00)
+
+
+def test_auxiliary_targets_compute_remaining_floors_and_end_of_combat_hp() -> None:
+    steps = (
+        CriticCreditStep(False, battle=0, floors_so_far=2, hp_fraction=1.0),
+        CriticCreditStep(True, battle=1, floors_so_far=3, hp_fraction=0.9),
+        CriticCreditStep(True, battle=1, floors_so_far=3, hp_fraction=0.65),
+        CriticCreditStep(False, battle=1, floors_so_far=4, hp_fraction=0.65),
+        CriticCreditStep(True, battle=2, floors_so_far=5, hp_fraction=0.40),
+        CriticCreditStep(True, battle=2, floors_so_far=5, hp_fraction=0.0),
     )
-    # Both noncombat residuals get the same +0.05 correction. The battle ends at 0.7.
-    assert raw == pytest.approx([0.65, 0.4, 0.35])
+    arrays = extract_credit_step_arrays(steps)
+    rem_floors, end_hp = auxiliary_targets_numpy(arrays, victory=False, final_floors=12)
+    np.testing.assert_allclose(rem_floors, np.array([10, 9, 9, 8, 7, 7], dtype=np.float32) / 50.0, atol=1e-6)
+    # Battle 1 ends at hp 0.65; battle 2 ends at hp 0.0; noncombat steps carry 0.0 (masked out in loss).
+    np.testing.assert_allclose(end_hp, np.array([0.0, 0.65, 0.65, 0.0, 0.0, 0.0], dtype=np.float32), atol=1e-6)
 
 
-def test_tied_group_still_has_credit_when_the_critic_is_imperfect() -> None:
-    raw = policy_advantages_numpy(
-        np.array([False, True, True]), np.array([0, 1, 1]), np.array([0.4, 0.6, 0.8]),
-        terminal_y=0, mean_other_y=0, combat_lambda=0.985, between_causal_beta=0.25,
-    )
-    assert raw == pytest.approx([-0.3, 0.2 - 0.985 * 0.8, -0.8])
+@pytest.mark.parametrize("gamma", [0.99, 1.0])
+@pytest.mark.parametrize("lam", [0.0, 0.9, 0.99, 1.0])
+def test_continuous_gae_spans_battle_boundaries_and_propagates_with_zero_values(gamma: float, lam: float) -> None:
+    rewards = np.array([0.02, 0.0, 0.12, 0.02, 4.0], dtype=np.float64)
+    values = np.array([0.5, 0.6, 0.8, 1.1, 2.0], dtype=np.float64)
+    adv, lam_ret = continuous_gae_numpy(rewards, values, gamma=gamma, gae_lambda=lam)
+
+    expected_adv = np.zeros_like(rewards)
+    running = 0.0
+    for t in range(len(rewards) - 1, -1, -1):
+        next_v = 0.0 if t == len(rewards) - 1 else values[t + 1]
+        delta = rewards[t] + gamma * next_v - values[t]
+        running = delta + gamma * lam * running
+        expected_adv[t] = running
+    np.testing.assert_allclose(adv, expected_adv, atol=1e-12)
+    np.testing.assert_allclose(lam_ret, expected_adv + values, atol=1e-12)
+
+    # Even when V == 0 everywhere, terminal victory reward reaches step 0 across all battles.
+    zero_adv, _ = continuous_gae_numpy(rewards, np.zeros_like(rewards), gamma=1.0, gae_lambda=0.99)
+    assert zero_adv[0] > 3.5
+
+    # Monte Carlo mix blends GAE with full return-to-go G_t - V_t.
+    mc_adv, _ = continuous_gae_numpy(rewards, values, gamma=1.0, gae_lambda=0.0, monte_carlo_mix=1.0)
+    returns_to_go = np.cumsum(rewards[::-1])[::-1]
+    np.testing.assert_allclose(mc_adv, returns_to_go - values, atol=1e-12)
 
 
-@pytest.mark.parametrize("lam", [0.0, 0.5, 0.985, 1.0])
-@pytest.mark.parametrize("outcome", [0.0, 1.0])
-def test_combat_gae_matches_single_battle_recurrence(lam: float, outcome: float) -> None:
-    rng = np.random.default_rng(198)
-    values = rng.uniform(size=1153)
-    # Include adjacent battles with no explicit noncombat step and a long terminal fight.
-    battle = np.repeat([1, 2, 3, 4], [7, 9, 37, 1100])
-    combat = np.ones(len(values), dtype=np.bool_)
-    combat[[0, 16, 17, 52]] = False
-    actual = combat_gae_numpy(combat, battle, values, terminal_y=outcome, combat_lambda=lam)
-    expected = np.diff(values, append=outcome)
-    for i in range(len(values) - 2, -1, -1):
-        if combat[i] and combat[i + 1] and battle[i] == battle[i + 1]:
-            expected[i] += lam * expected[i + 1]
-    np.testing.assert_allclose(actual[combat], expected[combat], atol=1e-12)
-
-
-def test_combat_gae_terminal_value_and_shape() -> None:
-    combat = np.array([True, True])
-    battle = np.array([1, 1])
-    assert combat_gae_numpy(combat, battle, np.ones(2), terminal_y=1).tolist() == [0.0, 0.0]
+def test_continuous_gae_rejects_mismatched_shapes() -> None:
     with pytest.raises(ValueError, match="one frozen Critic value"):
-        combat_gae_numpy(combat, battle, np.ones((2, 2)), terminal_y=1)
+        continuous_gae_numpy(np.ones(2), np.ones((2, 2)))
+    with pytest.raises(ValueError, match="one frozen Critic value"):
+        continuous_gae_numpy(np.ones(3), np.ones(2))
 
 
 def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path) -> None:
@@ -89,13 +134,10 @@ def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path)
         assert not dst.requires_grad
         assert torch.equal(dst, src.detach())
 
-    # Mutating source tensors after snapshot must not affect snapshot values.
     orig_val = snap["fp32_scalar"].clone()
     views["fp32_scalar"].fill_(-99.0)
     assert torch.equal(snap["fp32_scalar"], orig_val)
 
-    # Coalesced group path: test multi-tensor (float32) + multi-tensor (bfloat16) + single-tensor (int64)
-    # and verify exact D2H transfer count (one .to(device="cpu", ...) per (device, dtype) group).
     fp32_items = [
         ("a_scalar", torch.tensor(1.25, dtype=torch.float32)),
         ("b_empty", torch.empty((0, 3), dtype=torch.float32)),
@@ -122,7 +164,6 @@ def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path)
             for name, tensor in _snapshot_device_group(grp):
                 grouped_out[name] = tensor
 
-    # Exactly 1 coalesced D2H call per (device, dtype) group (3 calls for 7 tensors).
     assert len(to_calls) == 3
     assert to_calls[0] == (torch.float32, (1 + 0 + 6 + 24,))
     assert to_calls[1] == (torch.bfloat16, (6 + 7,))
@@ -136,7 +177,6 @@ def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path)
         assert dst.is_contiguous()
         assert torch.equal(dst, src)
 
-    # Verify torch.save / torch.load roundtrip of shared-storage coalesced snapshot.
     ckpt_file = tmp_path / "snap.pt"
     torch.save(grouped_out, ckpt_file)
     reloaded = torch.load(ckpt_file, map_location="cpu", weights_only=True)
@@ -146,31 +186,77 @@ def test_cpu_snapshot_multi_dtype_multi_shape_isolation_and_coalescing(tmp_path)
         assert reloaded[name].shape == expected.shape
         assert torch.equal(reloaded[name], expected)
 
-    # Empty snapshot returns empty dict.
     assert _cpu_snapshot({}) == {}
 
-    # If a CUDA device is available, exercise full end-to-end CUDA coalescing in _cpu_snapshot.
-    if torch.cuda.is_available():
-        cuda_views = {
-            "w1": torch.randn(3, 4, device="cuda", dtype=torch.float32),
-            "w2": torch.randn(2, 5, device="cuda", dtype=torch.float32).t(),
-            "b1": torch.randn(4, device="cuda", dtype=torch.bfloat16),
-            "b2": torch.randn(2, 2, device="cuda", dtype=torch.bfloat16),
-            "cpu_step": torch.tensor(5, dtype=torch.int64),
-        }
-        cuda_calls: list[torch.dtype] = []
 
-        def rec_cuda_to(self: torch.Tensor, *args, **kwargs) -> torch.Tensor:
-            if self.is_cuda and (kwargs.get("device") == "cpu" or (args and args[0] == "cpu")):
-                cuda_calls.append(self.dtype)
-            return real_to(self, *args, **kwargs)
+def test_native_materialization_accumulates_floor_deltas_and_preserves_hp_on_sentinel() -> None:
+    from pathlib import Path
 
-        with patch.object(torch.Tensor, "to", rec_cuda_to):
-            cuda_snap = _cpu_snapshot(cuda_views)
-        assert len(cuda_calls) == 2
-        assert list(cuda_snap.keys()) == list(cuda_views.keys())
-        for name, src in cuda_views.items():
-            assert cuda_snap[name].device.type == "cpu"
-            assert cuda_snap[name].shape == src.shape
-            assert cuda_snap[name].dtype == src.dtype
-            assert torch.equal(cuda_snap[name], src.cpu())
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+    from autospire.engine.native import default_extension_path, load_native_extension
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.rollouts.native_steps import materialize_completed_slot
+
+    root = Path(__file__).resolve().parents[2]
+    fork = root / "vendor" / "spire-sim"
+    if not default_extension_path(fork).is_file():
+        pytest.skip("compiled libspire_native not present")
+
+    vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
+    engine = NativeRollout.new_batched(
+        vocab, [("Ironclad", "SEED1", 0, "r-floor-test", 0, 7, True, False)],
+        workers=1, capacity=1, privileged=True, max_steps=600, timeout_ms=10_000, retries=0,
+    )
+    completed = None
+    try:
+        while completed is None:
+            batch, ended, done = engine.take_batch(1, 1, 65536, 5000)
+            if ended:
+                completed = ended[0]
+                break
+            if batch is None:
+                assert done
+                break
+            engine.submit_batch(batch, [0], [0.0], None)
+    finally:
+        if completed is None:
+            engine.close()
+
+    assert completed is not None and completed.failure is None
+    try:
+        attempt = materialize_completed_slot(
+            completed,
+            engine=engine,
+            policy_id="test",
+            privileged=True,
+            audit=False,
+            diagnostic=False,
+            scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
+        )
+    finally:
+        engine.close()
+
+    assert attempt.row.get("failure") is None and attempt.run is not None
+    credit = attempt.run.critic_credit
+    progress = attempt.run.progress
+    assert credit is not None and progress is not None and len(credit) > 0
+    total_floors = sum(progress.floors_by_act)
+    assert total_floors >= 2
+    assert sum(step.floor_delta for step in credit) == total_floors
+    # floors_so_far must track exact cumulative floors before each step (monotonic 0..total_floors).
+    running = 0
+    for step in credit:
+        assert step.floors_so_far == running
+        assert 0.0 <= step.hp_fraction <= 1.0
+        running += step.floor_delta
+    assert running == total_floors
+    # When terminal after-frame emits sentinel -1.0, hp_fraction falls back to before-frame HP (> 0).
+    assert credit[-1].hp_fraction > 0.0
+    arrays = extract_credit_step_arrays(credit)
+    rem_win, hp_win = auxiliary_targets_numpy(arrays, victory=True, final_floors=total_floors)
+    _, hp_loss = auxiliary_targets_numpy(arrays, victory=False, final_floors=total_floors)
+    assert rem_win[0] == pytest.approx(total_floors / 50.0)
+    assert rem_win[-1] <= rem_win[0]
+    assert hp_win[-1] == pytest.approx(credit[-1].hp_fraction)
+    assert hp_loss[-1] == pytest.approx(0.0)

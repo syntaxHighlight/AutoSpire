@@ -70,9 +70,8 @@ class _UniformActor:
         wait_ms: int | None = None,
         scene_depth: int = 0,
         read_logps: bool = True,
-        fork_controller: Any | None = None,
     ) -> None:
-        del work_limit, scene_depth, fork_controller
+        del work_limit, scene_depth
         eff_max = self.batch_width if max_width is None else max_width
         eff_min = 1 if min_batch is None else min(min_batch, eff_max)
         eff_wait = 0 if wait_ms is None else wait_ms
@@ -131,7 +130,6 @@ async def capture(
     summary_only: bool = False,
     on_attempt: Callable[[_Attempt], None] | None = None,
     completed: dict[str, tuple[_Attempt, str | None]] | None = None,
-    fork_controller: Any | None = None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
     lanes = [_Lane(plan, slot) for plan in plans for slot in plan.slots]
     workers = host_workers()
@@ -202,13 +200,9 @@ async def capture(
             slot_idx = int(item.slot)
             run_id: str = item.run_id
             retry_reason: str | None = item.retry_reason
-            if slot_idx < len(lanes):
-                policy_id = lanes[slot_idx].plan.policy_id
-            else:
-                child_pid = None if fork_controller is None else fork_controller.policy_id_for_child(run_id)
-                if child_pid is None:
-                    raise RecipeError(f"Unknown forked slot run_id={run_id!r}")
-                policy_id = child_pid
+            if slot_idx >= len(lanes):
+                raise RecipeError(f"Unknown rollout slot index={slot_idx} run_id={run_id!r}")
+            policy_id = lanes[slot_idx].plan.policy_id
             attempt = materialize_completed_slot(
                 item,
                 engine=engine,
@@ -244,7 +238,6 @@ async def capture(
                 max_width=min(actor.batch_width, capacity),
                 scene_depth=scene_depth,
                 read_logps=record_steps,
-                fork_controller=fork_controller,
             )
         except BaseException as exc:  # noqa: BLE001 - Propagate drive thread error to capture().
             if not stop_requested.is_set():

@@ -160,14 +160,14 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     assert summary["reports"][0]["ascension"] == 4
     assert calls == [("Silent", "SET-01", summary["policy_id"])]
     assert len(restored_dirs) == 1 and not restored_dirs[0].exists()
-    assert restored_files[0] == {"checkpoint.json", "model.pt", "training.json"}
+    assert restored_files[0] == {"checkpoint.json", "model.pt", "ema_model.pt", "training.json"}
     archived, = (data for (_, key), data in fake.objects.items() if Path(key).match("sub/experiments/R1/eval/*/summary.json"))
     assert json.loads(archived) == summary
     assert {key: data for key, data in fake.objects.items() if key[1].startswith(prefix)} == before
 
     assert main(["resume", "R1", "--storage", location.display()]) == 0
     assert len(restored_dirs) == 2
-    assert restored_files[1] == {"checkpoint.json", "model.pt", "optimizer.pt", "training.json", "model.json"}
+    assert restored_files[1] == {"checkpoint.json", "model.pt", "ema_model.pt", "optimizer.pt", "training.json", "model.json"}
     started = json.loads((restored_dirs[1] / "events.jsonl").read_text().splitlines()[0])
     assert started["type"] == "rloo_started" and started["completed_rounds"] == 1
     assert started["policy_id"] == summary["policy_id"]
@@ -251,3 +251,46 @@ def test_load_sampling_policy_validates_character_experts(
     assert loaded.has_character_experts
     with pytest.raises(ValueError, match="missing rollout characters: Defect"):
         load_sampling_policy(saved, installed_vocab, characters=("Defect",), device=None)
+
+
+def test_load_sampling_policy_prefers_ema_weights_and_falls_back_cleanly(
+    tmp_path: Path, installed_vocab: object,
+) -> None:
+    import torch
+
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.torch_model.recipe_runtime import sampling_policy
+    from autospire.training.checkpoint import load_checkpoint, save_checkpoint
+    from autospire.training.ema import EMAWeights
+    from autospire.training.evaluate import load_sampling_policy
+
+    assert isinstance(installed_vocab, InstalledVocabulary)
+    model_cfg = ModelConfig(16, 2, "A")
+    live = sampling_policy(installed_vocab.table_size, model_cfg, device="cpu")
+    ema = EMAWeights(live, decay=0.999)
+    with torch.no_grad():
+        live.scene_summary.fill_(1.0)
+    ema.update(live)
+    assert ema.step == 1
+    with torch.no_grad():
+        live.scene_summary.fill_(5.0)
+    saved = save_checkpoint(
+        tmp_path,
+        1,
+        model_configuration=model_cfg.to_json(),
+        vocabulary={"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size},
+        weights=live.state_dict(),
+        ema_weights=ema.state_dict(),
+        ema_step=ema.step,
+        optimizer_configuration={},
+        optimizer_state={},
+    )
+    assert saved.has_ema and saved.ema_step == 1
+    reloaded = load_checkpoint(tmp_path, 1)
+    assert reloaded.ema_weights is not None
+    torch.testing.assert_close(reloaded.ema_weights["scene_summary"], ema.state_dict()["scene_summary"])
+
+    loaded_ema = load_sampling_policy(saved, installed_vocab, use_ema=True)
+    torch.testing.assert_close(loaded_ema.scene_summary, ema.state_dict()["scene_summary"])
+    loaded_live = load_sampling_policy(saved, installed_vocab, use_ema=False)
+    torch.testing.assert_close(loaded_live.scene_summary, live.scene_summary)

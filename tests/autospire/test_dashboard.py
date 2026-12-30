@@ -544,11 +544,14 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert "critic/critic_rel_loss" not in charts_by_key
     assert "sys/history_adjoint_cohort_count" not in cfg["metric_labels"]
 
-    assert charts_by_key["signal/between_causal_beta"]["tab"] == "signal"
+    assert charts_by_key["signal/effective_gae_lambda"]["tab"] == "signal"
 
-    for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share"):
+    for key in ("learning_rate_schedule", "warmup_updates", "gae_lambda", "ema_decay", "rewards"):
         assert key in cfg["config_labels"]
-    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "difference_grad_cap", "beta_target_ev"):
+    for removed in (
+        "critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "difference_grad_cap",
+        "beta_target_ev", "between_causal_beta", "combat_lambda", "minCriticEv",
+    ):
         assert removed not in cfg["config_labels"]
     assert cfg["config_labels"]["combat_entropy_weight"] == "战斗熵系数"
     assert cfg["config_labels"]["between_combat_entropy_weight"] == "局外熵系数"
@@ -943,14 +946,16 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
         {"type": "rloo_round_committed", "round": 1, "summary": {
             "actor_steps_performed": 0, "optimizer_steps_performed": 4, "kl_early_stop": False,
             "critic_brier_score": 0.25, "critic_combat_brier_score": 0.24, "critic_between_combat_brier_score": 0.26,
-            "critic_value_loss": 0.70, "effective_combat_lambda": 0.985,
+            "critic_value_loss": 0.70, "critic_win_loss": 0.45, "critic_floors_loss": 0.12, "critic_hp_loss": 0.08,
+            "effective_gamma": 1.0, "effective_gae_lambda": 0.99,
         }},
         {**start, "mode": "resume", "completed_rounds": 1, "target_kl": 0.015,
          "rollout_ascensions": {"Ironclad": 10, "Regent": 10}},
         {"type": "rloo_round_committed", "round": 2, "summary": {
             "actor_steps_performed": 2, "optimizer_steps_performed": 2, "kl_early_stop": True,
             "critic_brier_score": 0.22, "critic_combat_brier_score": 0.21, "critic_between_combat_brier_score": 0.23,
-            "critic_value_loss": 0.62, "effective_combat_lambda": 0.985,
+            "critic_value_loss": 0.62, "critic_win_loss": 0.38, "critic_floors_loss": 0.10, "critic_hp_loss": 0.06,
+            "effective_gamma": 1.0, "effective_gae_lambda": 0.99,
         }},
     ])
     cache = RunCache(run_id="rl-run", path=rl_events)
@@ -969,7 +974,11 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert metrics["critic/combat_brier_score"] == [0.24, 0.21]
     assert metrics["critic/between_combat_brier_score"] == [0.26, 0.23]
     assert metrics["critic/value_loss"] == [0.70, 0.62]
-    assert metrics["signal/effective_combat_lambda"] == [0.985, 0.985]
+    assert metrics["critic/win_loss"] == [0.45, 0.38]
+    assert metrics["critic/floors_loss"] == [0.12, 0.10]
+    assert metrics["critic/hp_loss"] == [0.08, 0.06]
+    assert metrics["signal/effective_gamma"] == [1.0, 1.0]
+    assert metrics["signal/effective_gae_lambda"] == [0.99, 0.99]
     assert not any(k.startswith("bootstrap/") for k in metrics)
     assert len(cache.adjustments) == 2
     changes = {c["key"]: c for c in cache.adjustments[1]["changes"]}
@@ -986,8 +995,9 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     for key in (
         "opt/actor_steps_performed", "opt/optimizer_steps_performed", "opt/kl_early_stop",
         "critic/brier_score", "critic/combat_brier_score", "critic/between_combat_brier_score",
-        "critic/combat_exit_value_jump", "signal/effective_combat_lambda",
-        "signal/between_control_variate_corr", "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
+        "critic/win_loss", "critic/floors_loss", "critic/hp_loss",
+        "critic/combat_exit_value_jump", "signal/effective_gamma", "signal/effective_gae_lambda",
+        "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
         "bootstrap/between_combat_policy_kl", "bootstrap/critic_bce", "bootstrap/critic_brier",
         "bootstrap/critic_ev",
     ):
@@ -997,8 +1007,8 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert charts["eval/mean_win_rate"]["overview"] is True
     assert not any("critic_q" in key for key in charts)
     for key in (
-        "between_causal_beta", "rollout_ascensions", "scene_experts", "init_from",
-        "ppo_clip_eps", "forcePromotionWinRate", "train_critic",
+        "gamma", "gae_lambda", "ema_decay", "rewards", "rollout_ascensions", "scene_experts", "init_from",
+        "ppo_clip_eps", "forcePromotionWinRate", "cooldownRounds", "train_critic",
     ):
         assert key in cfg["config_labels"]
 
@@ -1113,11 +1123,10 @@ def test_curriculum_keeps_frontier_win_rates_separate_and_retains_promotion_evid
     gate = {
         "character": "Ironclad", "ascension": 2, "next_ascension": 3, "attempts": 4, "wins": 3,
         "verified_terminal_runs": 4, "win_rate": 0.75, "promoted": True, "passed": True, "consecutive_passes": 2,
-        "critic_runs": 16, "critic_ev": 0.26, "critic_bss": 0.1, "preview_runs": 4, "preview_ev": -0.3,
-        "preview_bss": -0.4, "reasons": [],
+        "peak_eval_win_rate": 0.75, "in_backoff": False, "reasons": [],
     }
     _write_events(events, [
-        {"type": "rloo_started", "curriculum": {"promotionWinRate": 0.55, "minCriticEv": 0.15}},
+        {"type": "rloo_started", "curriculum": {"promotionWinRate": 0.55, "cooldownRounds": 32}},
         {**result, "round": 1}, summary,
         {**result, "type": "rloo_evaluation_restored", "round": 2, "panel": "curriculum", "ascension": 2, "wins": 3},
     ])
@@ -1135,7 +1144,7 @@ def test_curriculum_keeps_frontier_win_rates_separate_and_retains_promotion_evid
     assert payload["latest_eval_by_char"]["铁甲战士"]["ascension"] == 2
     diag = payload["latest_eval_by_char"]["铁甲战士"]["curriculum"]
     assert diag["next_ascension"] == 3 and diag["promoted"]
-    assert diag["critic_ev"] == 0.26 and diag["critic_bss"] == 0.1 and diag["preview_ev"] == -0.3
+    assert diag["peak_eval_win_rate"] == 0.75 and diag["in_backoff"] is False
     series = cache.series_payload()
     assert series["eval_metrics"]["eval/mean_win_rate"] == [0.25, None]
     assert series["eval_metrics"]["eval/curriculum_mean_win_rate"] == [None, 0.75]

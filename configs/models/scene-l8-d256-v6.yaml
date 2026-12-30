@@ -1,4 +1,4 @@
-# V5 Blackwell 128 MiB L2 双流驻留版：前两层按角色路由，中间四层全共享，后两层按场景路由。每层激活的 FFN 宽度均为 768。
+# V6 Blackwell 128 MiB L2 双流驻留版：HL-Gauss 128-bin 分布 Critic + 三辅助头 + 共享主干梯度。
 width: 256
 heads: 4
 sceneLayers: "[A-H]"
@@ -18,3 +18,12 @@ logitSoftcap: 24.0
 critic:
   layers: 4
   readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 7.5
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  valueLossWeight: 0.5
+  winAuxWeight: 0.25
+  floorsAuxWeight: 0.10
+  hpAuxWeight: 0.10

@@ -239,9 +239,9 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
     assert ep2.critic_bce is not None
     assert summary["kpi"]["bootstrap_critic_bce"] == pytest.approx(ep2.critic_bce)
 
-    # Verify standard autospire-checkpoint-v7 metadata & reloadability.
+    # Verify standard autospire-checkpoint-v8 metadata & reloadability.
     ckpt_meta = result.checkpoint
-    assert ckpt_meta.format == "autospire-checkpoint-v7"
+    assert ckpt_meta.format == "autospire-checkpoint-v8"
     assert ckpt_meta.experiment_kind == "bootstrap"
     assert ckpt_meta.completed_rounds == 2
     assert ckpt_meta.archived is True

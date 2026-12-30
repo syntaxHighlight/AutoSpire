@@ -1,15 +1,12 @@
-"""Route B credit and phase weighting across full same-seed groups."""
+"""V6 unified global advantage standardization, uniform policy scales, and episode preparation."""
 
 from dataclasses import dataclass, replace
-from math import sqrt
 
 import numpy as np
 import pytest
 
 from autospire.representation.critic_inputs import CriticInputs
-from autospire.training.critic_credit import (
-    CriticCreditStep,
-)
+from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.rloo_math import (
     RLOOError,
     RLOOOptions,
@@ -34,60 +31,55 @@ def _run(score: float) -> Rollout[_Step]:
     )
 
 
-def test_training_defaults_keep_critic_active_with_independent_clipping() -> None:
+def test_training_defaults_use_v6_unified_gae_and_symmetric_entropy() -> None:
     options = RLOOOptions.from_config({})
     assert (options.max_grad_norm, options.critic_max_grad_norm) == (1.2, 1.5)
-    assert options.combat_lambda == 0.985
-    assert options.between_causal_beta == 0.25
+    assert options.gamma == 1.0
+    assert options.gae_lambda == 0.99
+    assert options.monte_carlo_mix == 0.0
+    assert options.advantage_std_floor == 0.1
+    assert options.combat_entropy_weight == 0.01
+    assert options.between_combat_entropy_weight == 0.01
+    assert options.between_entropy_ceiling == 0.35
+    assert options.ema_decay == 0.999
 
 
-def test_rloo_uses_peer_returns_and_terminal_y_for_the_critic() -> None:
+def test_prepare_episodes_accepts_singleton_and_multi_run_groups() -> None:
     options = RLOOOptions()
-    group = (_run(0), _run(1), _run(1))
-    tie = (_run(0), _run(0))
-    episodes, ties, decisions = prepare_episodes((group, tie), options, debug_validation=False)
-    assert (ties, decisions) == (1, 10)
-    qualified = list(episodes)
-    assert len(qualified) == 5
-    assert [e.advantage for e in qualified] == pytest.approx([-1, 0.5, 0.5, 0, 0])
-    assert qualified[1].critic is not None
-    assert qualified[1].critic.terminal_y == 1
-    assert qualified[1].critic.mean_other_y == 0.5
-    assert all(e.policy_signal and e.choices == (True, False, True) for e in qualified)
-    assert qualified[-1].critic is not None
-    assert qualified[-1].critic.terminal_y == 0
+    singleton = (_run(1.0),)
+    pair = (_run(0.0), _run(1.0))
+    tie = (_run(0.0), _run(0.0))
+    episodes, ties, decisions = prepare_episodes((singleton, pair, tie), options, debug_validation=False)
+    assert len(episodes) == 5
+    assert ties == 1 and decisions == 10
+    assert all(e.policy_signal and e.choices == (True, False, True) for e in episodes)
+    assert episodes[0].critic is not None and episodes[0].critic.terminal_y == 1.0
+    assert episodes[-1].critic is not None and episodes[-1].critic.terminal_y == 0.0
 
 
-def test_zero_advantage_choices_remain_in_denominators_and_all_zero_round_is_finite() -> None:
+def test_global_advantage_standardization_uses_std_floor_and_uniform_policy_scales() -> None:
     options = RLOOOptions()
-    group = (_run(0), _run(1))
-    tie = tuple(replace(_run(0), steps=(_Step(True), _Step(False), _Step(False))) for _ in range(2))
-    episodes, ties, decisions = prepare_episodes((group, tie), options, debug_validation=False)
-    assert ties == 1 and decisions == 6
-    raw = {e.index: (e.advantage, 0.0, 0.0) for e in episodes}
-    advantages = build_policy_advantage_arrays(episodes, raw)
-    # Per-domain RMS: between-combat choices are [-1, +1, 0, 0] -> rms = sqrt(2/4) = 1/sqrt(2).
-    assert float(advantages[0][0]) == pytest.approx(-sqrt(2))
+    group = (_run(0.0), _run(1.0))
+    episodes, _, _ = prepare_episodes((group,), options, debug_validation=False)
+
+    # All-zero / tiny-variance raw advantages are damped by std_floor=0.1 instead of exploding;
+    # forced step (idx=1) with huge +/-99 is excluded from mean/std calculation.
+    tiny = {0: (0.01, 99.0, -0.01), 1: (0.0, -99.0, 0.0)}
+    scaled_tiny = build_policy_advantage_arrays(episodes, tiny, std_floor=0.1)
+    assert float(scaled_tiny[0][0]) == pytest.approx(0.01 / 0.1, abs=1e-6)
+    assert float(scaled_tiny[0][2]) == pytest.approx(-0.01 / 0.1, abs=1e-6)
+
+    # Uniform policy & entropy scales: all 4 choice steps share equal 1/4 denominator.
     scales = compute_policy_scales(episodes, options)
-    assert scales.combat_policy == pytest.approx(0.65 / 2)
-    assert scales.between_policy == pytest.approx(0.35 / 4)
-    assert scales.combat_entropy == pytest.approx(0.0025 / 2)
-    assert scales.between_entropy == pytest.approx(0.006 / 4)
-    all_zero = build_policy_advantage_arrays(episodes[2:], raw)
-    for values in all_zero.values():
-        assert values.dtype == np.float32 and np.all(values == 0)
+    assert scales.policy_scale == pytest.approx(1.0 / 4.0)
+    assert scales.combat_entropy == pytest.approx(0.01 / 4.0)
+    assert scales.between_entropy == pytest.approx(0.01 / 4.0)
+
     with pytest.raises(RLOOError, match="advantage per settled step"):
-        build_policy_advantage_arrays(episodes, {0: raw[0]})
+        build_policy_advantage_arrays(episodes, {0: tiny[0]})
 
 
-def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
-    options = RLOOOptions()
-    for group in ((_run(0.5),), (_run(0.5), _run(float("nan")))):
-        with pytest.raises(RLOOError, match="at least two finite"):
-            prepare_episodes((group,), options, debug_validation=False)
-
-
-def test_round_rms_normalizes_each_domain_across_characters_excluding_forced_steps() -> None:
+def test_global_standardization_pools_combat_and_between_across_characters() -> None:
     options = RLOOOptions()
     groups = tuple(
         tuple(replace(_run(y), character=character) for y in (1.0, 0.0))
@@ -98,13 +90,16 @@ def test_round_rms_normalizes_each_domain_across_characters_excluding_forced_ste
         0: (0.0, 10.0, -0.1), 1: (0.2, -10.0, 0.3),
         2: (0.4, 20.0, 0.5), 3: (0.6, -20.0, -0.7),
     }
-    scaled = build_policy_advantage_arrays(episodes, raw)
-    between_rms = sqrt(0.56 / 4)
-    combat_rms = sqrt(0.84 / 4)
-    assert scaled[0][2] == pytest.approx(-0.1 / combat_rms)
-    assert scaled[3][0] == pytest.approx(0.6 / between_rms)
+    scaled = build_policy_advantage_arrays(episodes, raw, std_floor=0.1)
+    chosen = np.array([0.0, -0.1, 0.2, 0.3, 0.4, 0.5, 0.6, -0.7], dtype=np.float64)
+    mean = float(chosen.mean())
+    denom = max(float(chosen.std()), 0.1)
+    assert scaled[0][2] == pytest.approx((-0.1 - mean) / denom, abs=1e-6)
+    assert scaled[3][0] == pytest.approx((0.6 - mean) / denom, abs=1e-6)
 
 
-def test_partial_progress_is_not_a_terminal_label() -> None:
+def test_group_rejects_empty_and_non_binary_terminal_labels() -> None:
+    with pytest.raises(RLOOError, match="at least one"):
+        prepare_episodes(((),), RLOOOptions(), debug_validation=False)
     with pytest.raises(RLOOError, match="binary"):
         prepare_episodes(((_run(1.0), _run(0.31)),), RLOOOptions(), debug_validation=False)

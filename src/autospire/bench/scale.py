@@ -36,7 +36,7 @@ ARTIFACTS = {
 
 
 def models() -> dict[str, ModelConfig]:
-    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v5.yaml")))
+    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v6.yaml")))
 
     def variant(depth: int, width: int) -> ModelConfig:
         character, scene = base.character_experts, base.scene_experts
@@ -57,8 +57,8 @@ def models() -> dict[str, ModelConfig]:
 
 
 def _plan(args: argparse.Namespace) -> JSONObject:
-    training = read_config(Path("configs/training/rloo-192x2-g4-v5.yaml"))
-    training.update(curriculum=None, evaluation=None, forking=None, criticWarmupRounds=0, rounds=args.rounds)
+    training = read_config(Path("configs/training/ppo-192x2-g4-v6.yaml"))
+    training.update(curriculum=None, evaluation=None, criticWarmupRounds=0, rounds=args.rounds)
     TrainingConfig.from_json(training)
     vocab = load_catalog(Path("vendor/spire-sim"))
     configs: JSONObject = {}

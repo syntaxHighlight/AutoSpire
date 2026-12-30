@@ -298,9 +298,9 @@ def _downsample_round_indices(
 
 
 _CURRICULUM_FIELDS = (
-    "next_ascension", "attempts", "win_rate", "critic_runs", "critic_ev", "critic_bss", "preview_runs",
-    "preview_ev", "preview_bss", "forced_by_win_rate", "passed", "consecutive_passes", "promoted", "reasons",
-    "cascade",
+    "next_ascension", "attempts", "win_rate", "forced_by_win_rate", "passed",
+    "consecutive_passes", "promoted", "in_backoff", "peak_eval_win_rate", "promoted_round",
+    "reasons", "cascade",
 )
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
 _CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "boss2_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
@@ -814,6 +814,7 @@ class RunCache:
         values["core/mean_floors"] = _finite(summary.get("mean_floors_reached"))
         values["core/max_floors"] = _finite(summary.get("max_floors_reached"))
         values["core/mean_native_progress"] = _finite(summary.get("mean_native_progress"))
+        values["core/mean_return"] = _finite(summary.get("mean_return"))
 
         valid = _finite(summary.get("valid_runs"))
         if valid is not None and valid > 0:

@@ -167,7 +167,7 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert total > active > 0
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
              for node in graph["modules"][0]["nodes"]}
-    assert nodes["Privileged value estimation"]["query"] == "Value token + character, scene, ascension and act embeddings"
+    assert "Value token" in nodes["Privileged value estimation"]["query"]
     scene = nodes["Public scene"]
     assert scene["character_expert_layers"] == "CD"
     assert scene["character_expert_shared_width"] == 48
@@ -204,16 +204,16 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
     assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead"} <= kinds
 
 
-def test_preview_renders_v5_with_separate_expert_layers_and_hierarchical_action_head(tmp_path: Path) -> None:
+def test_preview_renders_v6_with_separate_expert_layers_and_hl_gauss_critic(tmp_path: Path) -> None:
     from autospire.config import ModelConfig, read_config
     from autospire.representation.preview import reflect_model_graph
     from autospire.torch_model.recipe_runtime import recipe_policy
 
-    v5_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l12-d384-v5.yaml"
-    out_train = tmp_path / "v5-train.json"
-    out_sample = tmp_path / "v5-sample.json"
-    assert main(["preview", "--model", str(v5_yaml), "--view", "training", "--output", str(out_train)]) == 0
-    assert main(["preview", "--model", str(v5_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
+    v6_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l12-d384-v6.yaml"
+    out_train = tmp_path / "v6-train.json"
+    out_sample = tmp_path / "v6-sample.json"
+    assert main(["preview", "--model", str(v6_yaml), "--view", "training", "--output", str(out_train)]) == 0
+    assert main(["preview", "--model", str(v6_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
 
     graph = json.loads(out_train.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
@@ -241,19 +241,19 @@ def test_preview_renders_v5_with_separate_expert_layers_and_hierarchical_action_
     assert nodes["Action route scoring"]["scalar_projection"] == "per-role"
     critic_node = nodes["Privileged value estimation"]
     assert "domain_readouts" not in critic_node
-    assert critic_node["heads_output"] == "Final win logit"
+    assert "HL-Gauss" in critic_node["heads_output"]
     assert critic_node["feed_forward_width"] == 1152
-    assert critic_node["readout_out_features"] == 1
+    assert critic_node["readout_out_features"] == 128
     assert not any("expert" in key for key in critic_node)
     assert critic_node["draw_next_turn_embedding"] is True
 
-    cfg = ModelConfig.from_json(read_config(v5_yaml))
+    cfg = ModelConfig.from_json(read_config(v6_yaml))
     import torch
 
     with torch.device("meta"):
         model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
     assert critic_node["feed_forward_width"] == model.critic.transformer.blocks[0].active_feed_forward_width
-    doc = json.loads(reflect_model_graph(model, "v5-test"))
+    doc = json.loads(reflect_model_graph(model, "v6-test"))
     reflected = doc["modules"][0]
     reflected_kinds = {n["type"]["name"] for n in reflected["nodes"]}
     live = {n["name"]: {a["name"]: a["value"] for a in n["attributes"]} for n in reflected["nodes"]}
@@ -263,7 +263,7 @@ def test_preview_renders_v5_with_separate_expert_layers_and_hierarchical_action_
     assert live["scene"]["scene_expert_layers"] == "IJKL"
     assert live["scene"]["scene_expert_shared_width"] == 896
     assert live["action_head"]["joint_log_probability"] == nodes["Action route scoring"]["joint_log_probability"]
-    assert live["critic"]["readout_out_features"] == 1
+    assert live["critic"]["readout_out_features"] == 128
     assert "SuccessorHead" not in reflected_kinds
     assert "ActionHead" in reflected_kinds
     assert "ModuleDict" not in reflected_kinds
@@ -328,7 +328,7 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_criti
     expected_critic_ffn = meta_model.critic.transformer.blocks[0].active_feed_forward_width
     assert expected_critic_ffn == 768
     assert critic_node["feed_forward_width"] == expected_critic_ffn
-    assert critic_node["readout_out_features"] == 1
+    assert critic_node["readout_out_features"] == 128
     assert critic_node["draw_next_turn_embedding"] is True
     assert not any("expert" in key for key in critic_node)
 

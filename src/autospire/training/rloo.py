@@ -1,18 +1,18 @@
-"""Whole-run Route B credit and joint policy and Critic updates."""
+"""Whole-run V6 unified PPO + continuous GAE + HL-Gauss Critic training step."""
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from math import sqrt
 from typing import cast
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.host_workers import host_workers
-from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import SlabFloat
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
@@ -26,9 +26,9 @@ from autospire.training._support import (
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
+    CRITIC_DOMAIN_WIDTH,
     CRITIC_STAT_WIDTH,
     CriticReportHost,
-    ForkRankPair,
     _compute_round_credit,
     _RoundCredit,
     unpack_critic_report_stats,
@@ -46,7 +46,6 @@ from autospire.training.rloo_math import (
     build_policy_advantage_arrays,
     checked_objective,
     compute_policy_scales,
-    group_advantages,
 )
 from autospire.training.rloo_math import (
     PreparedEpisode as _Episode,
@@ -81,7 +80,7 @@ from autospire.training.rloo_update import (
 __all__ = [
     "RLOOBehaviorAuditError", "RLOOError", "RLOOMetrics", "RLOOOptions",
     "RLOOStep", "Rollout", "TrainingLossRequest",
-    "group_advantages", "train_rloo", "_plan_recipe_update",
+    "train_rloo", "_plan_recipe_update",
 ]
 
 
@@ -90,6 +89,7 @@ def _prepare_joint_batch(
     batch: _ActorBatch,
     *,
     advantages_by_episode: Mapping[int, AdvantageSequence],
+    lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
     policy_scales: PolicyScales,
     include_behavior: bool,
 ) -> PreparedTrainingBatch:
@@ -105,7 +105,7 @@ def _prepare_joint_batch(
         extra_floats.append(policy_report.metadata)
     critic_report: CriticReportHost | None = None
     if batch.private is not None:
-        critic_report = rloo_credit._build_critic_report_host(batch.blocks)
+        critic_report = rloo_credit._build_critic_report_host(batch.blocks, lambda_returns_by_episode)
         extra_floats.append(critic_report.metadata)
     return model.prepare_training_batch(
         batch.requests,
@@ -129,12 +129,14 @@ def _accumulate_batches(
     audit_behavior: bool,
     off_policy: bool,
     advantages_by_episode: Mapping[int, AdvantageSequence],
+    lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
     policy_scales: PolicyScales,
-    minibatch_critic_weight_sum: float,
+    minibatch_critic_step_count: float,
     device: torch.device,
     calibrator: MemoryCalibrator | None,
     cached_prepared: list[PreparedTrainingBatch | None] | None,
     host_executor: ThreadPoolExecutor | None,
+    critic_trunk_grad: bool = True,
 ) -> tuple[list[float], list[float], int, bool, float | None, int, int, int]:
     """Run forward/backward over one minibatch's device batches and return raw GPU moment sums."""
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
@@ -165,6 +167,7 @@ def _accumulate_batches(
                     _prepare_joint_batch,
                     model, batches[idx],
                     advantages_by_episode=advantages_by_episode,
+                    lambda_returns_by_episode=lambda_returns_by_episode,
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
                 ))
@@ -183,6 +186,7 @@ def _accumulate_batches(
                         _prepare_joint_batch,
                         model, batches[next_prefetch],
                         advantages_by_episode=advantages_by_episode,
+                        lambda_returns_by_episode=lambda_returns_by_episode,
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
                     ))
@@ -193,6 +197,7 @@ def _accumulate_batches(
                         _prepare_joint_batch,
                         model, batches[next_prefetch],
                         advantages_by_episode=advantages_by_episode,
+                        lambda_returns_by_episode=lambda_returns_by_episode,
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
                     ))
@@ -201,6 +206,7 @@ def _accumulate_batches(
                 prepared_batch = _prepare_joint_batch(
                     model, batch,
                     advantages_by_episode=advantages_by_episode,
+                    lambda_returns_by_episode=lambda_returns_by_episode,
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
                 )
@@ -220,13 +226,12 @@ def _accumulate_batches(
                 sample_memory_peak()
             did_bwd, batch_error = _differentiate_device_batch(
                 batch, options, model,
-                minibatch_critic_weight_sum=minibatch_critic_weight_sum, reports=reports,
+                minibatch_critic_step_count=minibatch_critic_step_count, reports=reports,
                 debug_validation=debug_validation, audit_behavior=audit_behavior,
                 off_policy=off_policy, prepared_batch=prepared_batch,
+                critic_trunk_grad=critic_trunk_grad,
             )
             if sample_mem and calibrator is not None:
-                # Calibrate joint Actor+Critic memory weights only when Actor autograd actually ran;
-                # critic-only warmup skips Actor saved activations and would under-calibrate joint batches.
                 policy_report = prepared_batch.policy_report
                 joint_backward = (
                     did_bwd
@@ -317,6 +322,9 @@ def _metrics_from_moments(
         has_grads, device_batch_count, multi_episode_batches, max_width,
         estimated_peak_active_bytes=estimated_peak_active_bytes,
         critic_value_loss=overall.value_loss,
+        critic_win_loss=overall.win_loss,
+        critic_floors_loss=overall.floors_loss,
+        critic_hp_loss=combat.hp_loss,
         critic_brier_score=overall.brier_score,
         critic_explained_variance=overall.explained_variance,
         critic_decisions=overall.count,
@@ -333,8 +341,9 @@ def _metrics_from_moments(
         critic_gradient_norm=critic_gradient_norm,
         critic_gradient_clip_scale=critic_gradient_clip_scale,
         critic_device_batch_count=critic_device_batch_count,
-        effective_combat_lambda=options.combat_lambda,
-        between_causal_beta=options.between_causal_beta,
+        effective_gamma=options.gamma,
+        effective_gae_lambda=options.gae_lambda,
+        monte_carlo_mix=options.monte_carlo_mix,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
         combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,
@@ -348,58 +357,10 @@ def _metrics_from_moments(
         approx_kl=approx_kl_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         clip_fraction=clipped_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         combat_exit_value_jump=credit.diagnostics.combat_exit_value_jump,
-        between_control_variate_corr=credit.diagnostics.between_control_variate_corr,
-        fork_rate=credit.fork_count / group_count if credit.fork_count and group_count else None,
-        fork_divergence_rate=credit.fork_divergence_rate,
-        critic_fork_rank_accuracy=credit.fork_rank_accuracy,
         credit_diagnostics=credit.diagnostics.summary(),
         mean_abs_advantage=credit.mean_abs_advantage,
         nonzero_advantage_fraction=credit.nonzero_advantage_fraction,
     )
-
-
-_FORK_RANK_CHUNK_PAIRS = 8
-
-
-def _accumulate_fork_rank_loss(
-    model: RecipePolicy,
-    pairs: Sequence[ForkRankPair],
-    *,
-    weight: float,
-    device: torch.device,
-    chunk_pairs: int = _FORK_RANK_CHUNK_PAIRS,
-) -> bool:
-    """Apply memory-bounded pairwise counterfactual ranking BCE to post-fork sibling states (Critic-only)."""
-    if weight <= 0.0 or not pairs:
-        return False
-    total_pairs = len(pairs)
-    step_pairs = max(1, min(_FORK_RANK_CHUNK_PAIRS, chunk_pairs))
-    loss_accum = torch.zeros((), dtype=torch.float32, device=device)
-    for start in range(0, total_pairs, step_pairs):
-        chunk = pairs[start:start + step_pairs]
-        steps: list[RecipeStep] = []
-        private: list[CriticInputs] = []
-        labels: list[float] = []
-        for pair in chunk:
-            steps.append(pair.parent_step)
-            steps.append(pair.child_step)
-            private.append(pair.parent_critic)
-            private.append(pair.child_critic)
-            labels.append(pair.parent_won)
-        requests = [(steps, tuple(range(len(steps))), (False,) * len(steps))]
-        losses = model.training_batch_losses(requests, critic_inputs=private, policy_grad=False)
-        assert losses.critic_logits is not None
-        logits = losses.critic_logits.float().view(-1, 2)
-        diff = logits[:, 0] - logits[:, 1]
-        target = torch.tensor(labels, dtype=torch.float32, device=device)
-        rank_loss = torch.nn.functional.binary_cross_entropy_with_logits(
-            diff, target, reduction="sum",
-        ) * (weight / total_pairs)
-        loss_accum = loss_accum + rank_loss.detach()
-        rank_loss.backward()
-    if not bool(torch.isfinite(loss_accum).item()):
-        raise RLOOError("Nonfinite Critic fork counterfactual ranking loss")
-    return True
 
 
 def prepare_round_work(
@@ -427,8 +388,10 @@ def train_rloo(
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
     precomputed: tuple[list[_Episode[RecipeStep]], int, int, _RoundWork] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
+    shuffle_seed: int = 0,
+    on_actor_step: Callable[[], None] | None = None,
 ) -> RLOOMetrics:
-    """Freeze credit once, then run PPO over complete, group-stratified minibatches."""
+    """Freeze credit once, then run PPO + HL-Gauss Critic updates over stratified shuffled minibatches."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
     if precomputed is not None:
@@ -450,12 +413,15 @@ def train_rloo(
         memory=memory, budget_bytes=training_memory_budget_bytes,
         optimizer_peak_bytes=memory.optimizer_peak(muon=True),
         precomputed_work=precomputed_work,
+        shuffle_seed=shuffle_seed,
     )
     credit = _compute_round_credit(
         model, _RecipeMemoryPlan(full_blocks, peak_bytes, ()), options, sampled_critic_values=sampled_critic_values,
         curriculum_groups=groups if collect_curriculum else (),
     )
-    advantages = build_policy_advantage_arrays(episodes, credit.advantages)
+    advantages = build_policy_advantage_arrays(
+        episodes, credit.advantages, std_floor=options.advantage_std_floor,
+    )
     mb_scales = [compute_policy_scales(mb_eps, options) for mb_eps, _ in mb_plans]
     mb_cached_prepared: list[list[PreparedTrainingBatch | None] | None] = [
         [None] * len(plan.shared_batches) if options.ppo_epochs > 1 else None for _, plan in mb_plans
@@ -469,6 +435,7 @@ def train_rloo(
     steps_performed = 0
     initial_actor_steps = optimizer.actor_step_count
     stop_kl = stop_clip = None
+    actor_stopped = False
     try:
         optimizer.zero_grad(set_to_none=True)
         for _ in range(options.ppo_epochs):
@@ -482,48 +449,65 @@ def train_rloo(
             executed = 0
             for index, (mb_eps, plan) in enumerate(mb_plans):
                 lagged = off_policy or optimizer.actor_step_count != initial_actor_steps
+                mb_step_count = float(sum(len(ep.steps) for ep in mb_eps if ep.steps)) or 1.0
+                mb_options = replace(options, policy_update_enabled=False) if actor_stopped else options
+                mb_critic_trunk_grad = (not actor_stopped) and mb_options.policy_update_enabled
                 try:
-                    mb_weight_sum = (
-                        sum(
-                            ep.critic.weight_sum if ep.critic is not None else sqrt(len(ep.steps))
-                            for ep in mb_eps if ep.steps
-                        )
-                        or 1.0
-                    )
                     (
                         row, critic, active, has_grads, error, multi, width, n_critic,
                     ) = _accumulate_batches(
-                        model, plan.shared_batches, options=options, debug_validation=debug_validation,
-                        audit_behavior=debug_validation and not lagged and policy_decisions > 0,
-                        off_policy=lagged, advantages_by_episode=advantages, policy_scales=mb_scales[index],
-                        minibatch_critic_weight_sum=mb_weight_sum,
+                        model, plan.shared_batches, options=mb_options, debug_validation=debug_validation,
+                        audit_behavior=debug_validation and not lagged and not actor_stopped and policy_decisions > 0,
+                        off_policy=lagged, advantages_by_episode=advantages,
+                        lambda_returns_by_episode=credit.lambda_returns,
+                        policy_scales=mb_scales[index],
+                        minibatch_critic_step_count=mb_step_count,
                         device=device,
                         calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
+                        critic_trunk_grad=mb_critic_trunk_grad,
                     )
                     if error is not None and first_behavior_error is None:
                         first_behavior_error = error
-                    checked_objective(row[1], critic[2] + critic[7])
-                    # Even the first minibatch can be stale under Lag-1. Never publish
-                    # its gradients or advance either optimizer clock on a rejected batch.
-                    if row[10] and options.target_kl is not None and row[8] / row[10] > options.target_kl:
+                    checked_objective(row[1], critic[2] + critic[CRITIC_DOMAIN_WIDTH + 2])
+                    if (
+                        not actor_stopped
+                        and row[10]
+                        and options.target_kl is not None
+                        and row[8] / row[10] > options.target_kl
+                    ):
+                        # Decouple Actor KL early-stop from Critic: discard Actor & trunk grads on this
+                        # minibatch, then re-run Critic-only with trunk detached so Critic never loses data.
                         stop_kl = row[8] / row[10]
                         stop_clip = row[9] / row[10]
-                        break
-                    if credit.fork_rank_pairs and options.critic_fork_rank_weight > 0.0:
-                        mb_indices = {ep.index for ep in mb_eps}
-                        mb_pairs = [p for p in credit.fork_rank_pairs if p.parent_episode_index in mb_indices]
-                        if mb_pairs:
-                            has_grads = _accumulate_fork_rank_loss(
-                                model, mb_pairs, weight=options.critic_fork_rank_weight, device=device,
-                                chunk_pairs=max(1, min(_FORK_RANK_CHUNK_PAIRS, width)),
-                            ) or has_grads
+                        actor_stopped = True
+                        optimizer.zero_grad(set_to_none=True)
+                        critic_only_opts = replace(options, policy_update_enabled=False)
+                        (
+                            row, critic, active, has_grads, _, multi, width, n_critic,
+                        ) = _accumulate_batches(
+                            model, plan.shared_batches, options=critic_only_opts, debug_validation=debug_validation,
+                            audit_behavior=False, off_policy=lagged, advantages_by_episode=advantages,
+                            lambda_returns_by_episode=credit.lambda_returns,
+                            policy_scales=mb_scales[index],
+                            minibatch_critic_step_count=mb_step_count,
+                            device=device, calibrator=None, cached_prepared=None, host_executor=active_executor,
+                            critic_trunk_grad=False,
+                        )
                     if has_grads:
+                        commit_critic_only = actor_stopped or active == 0
+                        actor_steps_before = optimizer.actor_step_count
                         grad_stats = commit_gradient_step(
                             model, optimizer, max_grad_norm=options.max_grad_norm,
                             critic_max_grad_norm=options.critic_max_grad_norm, debug_validation=debug_validation,
-                            critic_only=active == 0,
+                            critic_only=commit_critic_only,
                         )
                         steps_performed += 1
+                        if (
+                            not commit_critic_only
+                            and on_actor_step is not None
+                            and optimizer.actor_step_count > actor_steps_before
+                        ):
+                            on_actor_step()
                         if grad_stats.actor_gradient_norm is not None:
                             actor_norms.append(grad_stats.actor_gradient_norm)
                         if grad_stats.critic_gradient_norm is not None:
@@ -558,7 +542,7 @@ def train_rloo(
                     critic_gradient_norm=sum(critic_norms) / len(critic_norms) if critic_norms else None,
                     critic_gradient_clip_scale=min(critic_clips) if critic_clips else None,
                 )
-            if stop_kl is not None or not steps_performed:
+            if actor_stopped or not steps_performed:
                 break
     finally:
         if scoped_pool is not None:

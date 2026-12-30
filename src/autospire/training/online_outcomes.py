@@ -3,25 +3,26 @@
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from math import exp, isfinite
 from pathlib import Path
 from statistics import pstdev
 from typing import TYPE_CHECKING
 
-from autospire.config import TrainingConfig, normalize_character_name
+from autospire.config import RewardConfig, TrainingConfig, normalize_character_name
 from autospire.engine import EffectiveStart, RunTarget
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
-from autospire.rollouts.native_steps import RecipeEpisode
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.rollouts.trajectory import native_progress_score
 from autospire.training._support import Emit, FloorStats, PolicyVersion
+from autospire.training.critic_credit import extract_credit_step_arrays, step_milestone_rewards_numpy
 from autospire.training.publication import TrainingState
 from autospire.training.rloo import RLOOMetrics, RLOOOptions, Rollout
 
 if TYPE_CHECKING:
     import torch
+
+_DEFAULT_REWARDS = RewardConfig()
 
 
 def _update_opening_length_ema(
@@ -78,17 +79,15 @@ def _round_options(round_index: int, options: RLOOOptions) -> RLOOOptions:
 def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[GroupPlan], *, evidence: Path,
     round_index: int, emit: Emit,
-    fork_stats: JSONObject | None = None,
+    rewards: RewardConfig = _DEFAULT_REWARDS,
 ) -> tuple[list[list[Rollout[RecipeStep]]], list[str], JSONObject]:
     groups: list[list[Rollout[RecipeStep]]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
-    trained_forks = 0
     for plan, collection in zip(plans, collections, strict=True):
-        group = _group_objectives(plan, collection, outcomes, sources)
+        group = _group_objectives(plan, collection, outcomes, sources, rewards=rewards)
         if collection.scores is not None:
             groups.append(group)
-            trained_forks += sum(1 for run in group if run.fork is not None)
     summary = _round_summary(
         outcomes, evidence=evidence, round_index=round_index, emit=emit,
     )
@@ -96,20 +95,12 @@ def _round_objectives(
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
-    if fork_stats is not None:
-        stats_copy = dict(fork_stats)
-        stats_copy["trained_forks"] = trained_forks
-        summary["fork_stats"] = stats_copy
-        raw_eligible = stats_copy.get("eligible_groups", 0)
-        raw_triggered = stats_copy.get("triggered_forks", 0)
-        if isinstance(raw_eligible, int) and isinstance(raw_triggered, int) and raw_eligible > 0:
-            summary["fork_rate"] = raw_triggered / raw_eligible
     return groups, sources, summary
 
 
 def _group_objectives(
     plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
-    sources: list[str],
+    sources: list[str], *, rewards: RewardConfig = _DEFAULT_REWARDS,
 ) -> list[Rollout[RecipeStep]]:
     scores: list[float] = []
     native_progress_scores: list[float] = []
@@ -118,68 +109,39 @@ def _group_objectives(
     group: list[Rollout[RecipeStep]] = []
     eligible = collection.scores is not None
     ascension = plan.start.ascension
-    qualified_parents: dict[str, RecipeEpisode] = {}
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if not report.qualified:
             continue
         assert episode is not None
         victory = episode.outcome.victory_score
-        reward = float(victory)
-        scores.append(reward)
+        step_rewards = None
+        if episode.critic_credit is not None:
+            arrays = extract_credit_step_arrays(episode.critic_credit)
+            step_rewards = step_milestone_rewards_numpy(
+                arrays, victory=bool(victory), ascension=ascension, config=rewards,
+            )
+            total_return = float(step_rewards.sum())
+        else:
+            total_return = float(victory) * rewards.victory_reward
+        scores.append(total_return)
         group_wins += victory
+        final_floors = sum(episode.progress.floors_by_act) if episode.progress is not None else None
         if episode.progress is not None:
             native_progress_scores.append(native_progress_score(episode.progress, ascension))
             group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
             group_act2_boss_wins += int(episode.progress.bosses_by_act[1] > 0)
             group_floors.add(sum(episode.progress.floors_by_act))
         if eligible:
-            qualified_parents[episode.run_id] = episode
             group.append(Rollout(
-                episode.steps, reward, episode.behavior_logps,
+                episode.steps, float(victory), episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
+                step_rewards=step_rewards,
+                final_floors=final_floors,
                 character=plan.start.character,
                 ascension=ascension,
                 run_id=episode.run_id,
             ))
             sources.append(episode.run_id)
-    if eligible and collection.fork_episodes:
-        seen_parents: set[str] = set()
-        for fork_ep in collection.fork_episodes:
-            meta = fork_ep.fork
-            if meta is None or meta.parent_run_id in seen_parents:
-                continue
-            parent_ep = qualified_parents.get(meta.parent_run_id)
-            if (
-                parent_ep is None
-                or not (0 <= meta.fork_step < len(parent_ep.steps))
-                or not (0.0 < meta.fork_p0 < 1.0)
-                or not fork_ep.steps
-            ):
-                continue
-            p_step = parent_ep.steps[meta.fork_step]
-            c_step = fork_ep.steps[0]
-            if (
-                p_step.visible_key is not None
-                and c_step.visible_key is not None
-                and p_step.visible_key != c_step.visible_key
-            ):
-                continue
-            if p_step.command_ordinal == c_step.command_ordinal:
-                continue
-            p_lp = float(parent_ep.behavior_logps[meta.fork_step])
-            if not isfinite(p_lp) or p_lp > 0.0 or abs(exp(p_lp) - meta.fork_p0) > 1e-4:
-                continue
-            seen_parents.add(meta.parent_run_id)
-            fork_reward = float(fork_ep.outcome.victory_score)
-            group.append(Rollout(
-                fork_ep.steps, fork_reward, fork_ep.behavior_logps,
-                critic_inputs=fork_ep.critic_inputs, critic_credit=fork_ep.critic_credit,
-                character=plan.start.character,
-                ascension=ascension,
-                run_id=fork_ep.run_id,
-                fork=meta,
-            ))
-            sources.append(fork_ep.run_id)
     outcomes.append(_GroupOutcome(
         plan.start, len(collection.reports), eligible, scores, native_progress_scores,
         group_wins, group_act1_boss_wins, group_floors, act2_boss_wins=group_act2_boss_wins,
@@ -231,9 +193,9 @@ def _round_summary(
             "score_sd": group_sd, **group_floors.to_json(),
         })
         if eligible:
-            assert group_sd is not None
             eligible_sizes.append(len(scores))
-            eligible_sds.append(group_sd)
+            if group_sd is not None:
+                eligible_sds.append(group_sd)
     round_mean_return = sum(all_scores) / len(all_scores) if all_scores else None
     round_mean_native_progress = (
         sum(all_native_progress) / len(all_native_progress) if all_native_progress else None

@@ -33,7 +33,7 @@ def test_scale_plan(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Monk
     monkeypatch.setattr(scale, "_machine", lambda: pytest.fail("queried GPU"))
     assert cli.main(["bench", "scale", "g4", "--dry-run", "--storage", "s3://unused"]) == 0
     output = capsys.readouterr().out
-    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v5.yaml")))
+    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v6.yaml")))
     models = scale.models()
     assert models["A"] == base
     assert [(m.scene_layers, m.width) for m in models.values()] == [

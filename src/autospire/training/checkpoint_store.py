@@ -22,6 +22,7 @@ from autospire.storage import (
 from autospire.training.checkpoint import (
     CHECKPOINT_FILES,
     CHECKPOINT_FILES_SET,
+    EMA_WEIGHTS_NAME,
     MANIFEST_NAME,
     OPTIMIZER_NAME,
     READONLY_FILES_SET,
@@ -109,6 +110,9 @@ def _copy_durable(source: Path, destination: Path) -> None:
 def _copy_round(source: Path, destination: Path) -> None:
     for name in CHECKPOINT_FILES:
         _copy_durable(source / name, destination / name)
+    ema_src = source / EMA_WEIGHTS_NAME
+    if ema_src.is_file(follow_symlinks=False):
+        _copy_durable(ema_src, destination / EMA_WEIGHTS_NAME)
 
 
 def save_configuration(directory: Path, model: JSONObject, training: JSONObject) -> None:
@@ -304,7 +308,8 @@ class S3CheckpointStore:
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
         files = _remote_round_files(self.backend, self.prefix, checkpoint.completed_rounds)
-        if not CHECKPOINT_FILES_SET.issubset(files):
+        required_files = CHECKPOINT_FILES_SET | ({EMA_WEIGHTS_NAME} if checkpoint.has_ema else set())
+        if not required_files.issubset(files):
             # A stale marker could otherwise expose replacement tensors before their new manifest commits.
             if MANIFEST_NAME in files:
                 self.backend.delete_file(f"{round_prefix}/{MANIFEST_NAME}")
@@ -338,6 +343,12 @@ class S3CheckpointStore:
             lambda name=name: self.backend.upload_file(checkpoint.directory / name, f"{round_prefix}/{name}")
             for name in (WEIGHTS_NAME, OPTIMIZER_NAME)
         ]
+        if (checkpoint.directory / EMA_WEIGHTS_NAME).is_file(follow_symlinks=False):
+            pre_manifest_tasks.append(
+                lambda: self.backend.upload_file(
+                    checkpoint.directory / EMA_WEIGHTS_NAME, f"{round_prefix}/{EMA_WEIGHTS_NAME}",
+                )
+            )
         if self._published is None:
             pre_manifest_tasks.append(
                 lambda: self.backend.upload_json(checkpoint.model_configuration, f"{self.prefix}/model.json")
@@ -379,7 +390,14 @@ class S3CheckpointStore:
             return found
 
         def is_complete(index: int) -> bool:
-            return CHECKPOINT_FILES_SET.issubset(round_files(index))
+            found = round_files(index)
+            if not CHECKPOINT_FILES_SET.issubset(found):
+                return False
+            if EMA_WEIGHTS_NAME in found:
+                return True
+            if self._published is not None and self._published.completed_rounds == index:
+                return not self._published.has_ema
+            return _remote_manifest_ema_satisfied(self.backend, self.prefix, index, found)
 
         def archive_status(index: int) -> ArchiveStatus:
             status, reason = self._remote_archive_status(index, round_files(index))
@@ -421,6 +439,19 @@ class RestoredCheckpoint:
         return self.configuration_directory / "training.json"
 
 
+def _remote_manifest_ema_satisfied(
+    backend: S3Backend, prefix: str, round_number: int, files: set[str],
+) -> bool:
+    if EMA_WEIGHTS_NAME in files:
+        return True
+    try:
+        raw = backend.read_bytes(f"{prefix}/round-{round_number}/{MANIFEST_NAME}")
+        metadata = parse_checkpoint_metadata(Path(f"round-{round_number}"), round_number, load_json(raw))
+    except (CheckpointError, OSError, StorageError, ValueError):
+        return False
+    return not metadata.has_ema
+
+
 def restore_remote_checkpoint(
     backend: S3Backend,
     experiment: str,
@@ -435,17 +466,25 @@ def restore_remote_checkpoint(
     prefix = _remote_checkpoint_prefix(experiment)
     required = READONLY_FILES_SET if purpose in ("weights", "play") else CHECKPOINT_FILES_SET
     chosen: int | None = None
+    chosen_files: set[str] = set()
     if round_number is not None:
         if type(round_number) is not int or round_number < 0:
             raise CheckpointError("Checkpoint round must be a nonnegative integer")
         files_present = _remote_round_files(backend, prefix, round_number)
-        if not required.issubset(files_present):
+        if not required.issubset(files_present) or not _remote_manifest_ema_satisfied(
+            backend, prefix, round_number, files_present,
+        ):
             raise CheckpointError(f"Remote checkpoint round-{round_number} is incomplete in {backend.target(prefix)}")
         chosen = round_number
+        chosen_files = files_present
     else:
         for index in _remote_round_numbers(backend, prefix):
-            if required.issubset(_remote_round_files(backend, prefix, index)):
+            files_present = _remote_round_files(backend, prefix, index)
+            if required.issubset(files_present) and _remote_manifest_ema_satisfied(
+                backend, prefix, index, files_present,
+            ):
                 chosen = index
+                chosen_files = files_present
                 break
     if chosen is None:
         raise CheckpointError(f"No complete checkpoint in {backend.target(prefix)}")
@@ -455,7 +494,9 @@ def restore_remote_checkpoint(
         target = round_directory(stage / "checkpoints", chosen)
         target.mkdir(parents=True)
         # The manifest embeds the model configuration. Only resume needs optimizer.pt and standalone configs.
-        files = CHECKPOINT_FILES if purpose == "resume" else (WEIGHTS_NAME, MANIFEST_NAME)
+        files = list(CHECKPOINT_FILES if purpose == "resume" else (WEIGHTS_NAME, MANIFEST_NAME))
+        if EMA_WEIGHTS_NAME in chosen_files:
+            files.append(EMA_WEIGHTS_NAME)
         downloads = [(f"{prefix}/round-{chosen}/{name}", target / name) for name in files]
         if purpose == "resume":
             downloads.append((f"{prefix}/model.json", stage / "model.json"))

@@ -11,6 +11,7 @@ from torch import nn
 
 from autospire.json_types import JSONObject, JSONValue
 from autospire.torch_model.action_head import score_packed_actions
+from autospire.torch_model.critic import CriticOutput
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import cuda_active, default_device, to_device
@@ -205,7 +206,7 @@ class PackedBatchForward:
     log_probs: torch.Tensor
     root_owners: torch.Tensor | None
     root_starts: tuple[int, ...]
-    critic_logits: torch.Tensor | None = None
+    critic_output: CriticOutput | None = None
 
 
 def forward_packed_batch(
@@ -268,18 +269,19 @@ def forward_packed_batch(
         if include_owners
         else None
     )
-    critic_logits: torch.Tensor | None = None
+    critic_output: CriticOutput | None = None
     if batch.critic is not None:
         critic_inputs = model._bind_critic_inputs(
             batch.critic,
             scores.context,
             pre_normalized=True,
             uploaded=uploaded if batch.critic.transfer is None else None,
+            stop_gradient=True,
         )
-        critic_logits = model._critic_from_prepared(critic_inputs)
+        critic_output = model._critic_from_prepared(critic_inputs, stop_gradient=True)
     return PackedBatchForward(
         log_probs=scores.log_probs,
         root_owners=owners,
         root_starts=batch.actions.root_starts,
-        critic_logits=critic_logits,
+        critic_output=critic_output,
     )

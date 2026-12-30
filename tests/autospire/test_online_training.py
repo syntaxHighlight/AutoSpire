@@ -565,7 +565,8 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert isinstance(completed, dict) and completed["type"] == "rloo_completed"
     assert resumed["completed_rounds"] == 1
     assert resumed["critic_move_vocabulary_id"] == move_id
-    assert resumed["combat_policy_share"] == 0.65
+    assert resumed["gamma"] == 1.0
+    assert resumed["gae_lambda"] == 0.99
 
     # Changing critic move vocabulary ID without embedded moves for migration must reject resume.
     move_id = "0" * 64
@@ -934,8 +935,10 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
         config = TrainingConfig.from_json(_base_fields(
             rounds=rounds, groupsPerRound=1, rolloutCharacters=["Ironclad"],
             curriculum={
-                "initialAscension": 8, "frontierMinFraction": 1, "retentionFraction": 0,
+                "initialAscension": 8,
+                "frontierFraction": 1.0, "previousFraction": 0.0, "previewFraction": 0.0, "retentionFraction": 0.0,
                 "promotionWinRate": 0.5,
+                "cooldownRounds": 0,
             },
             evaluation={"everyRounds": 1, "seeds": ["EV1", "EV2"]},
         ))
@@ -944,12 +947,13 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
     train_until(2)
     train_until(3)
     saved = load_checkpoint(checkpoints, 3).metadata
-    assert saved.evaluated_openings == (("Ironclad", 8),)
+    assert saved.evaluated_openings == (("Ironclad", 9),)
     assert saved.curriculum_state is not None
     shutil.rmtree(experiment / "evaluation")
     train_until(4)
-    assert captures == [8, 8, 8, 9]
-    assert evaluations == [8] * 8 + [9] * 2
+    # Round 0 eval passes (pass 1), Round 1 eval promotes to A9, Round 2 passes A9 (pass 1),
+    # Round 3 promotes to A10, and Round 4 captures on A10 without re-promoting across resume.
+    assert captures == [8, 9, 9, 10]
     summaries = _events_of_type(events, "rloo_evaluation_summary")
     assert len(summaries) == 5 and all(event["panel"] == "curriculum" for event in summaries)
     assert [s["round"] for s in summaries] == [0, 1, 2, 3, 4]
@@ -958,10 +962,7 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
         rows = event["characters"]
         assert isinstance(rows, list) and len(rows) == 1
         gates.append(json_object(rows[0], "promotion decision"))
-    assert [g["promoted"] for g in gates] == [False, False, False, True, False]
-    assert gates[0]["critic_ev"] is None and gates[0]["critic_runs"] == 0
-    assert [g["critic_ev"] for g in gates[1:]] == pytest.approx([0, 0.75, 0.75, 0.75])
-    assert [g["critic_runs"] for g in gates[1:]] == [2] * 4
+    assert [g["promoted"] for g in gates] == [False, True, False, True, False]
 
 
 def test_round_zero_cascading_placement_and_mid_cascade_receipt_resume(
@@ -1551,7 +1552,7 @@ def test_rloo_terminal_rewards_ignore_intermediate_bosses_and_floor_progress(tmp
         [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None,
     )
     assert [episode.reward for episode in groups[0]] == [0.0, 0.0, 1.0]
-    assert summary["mean_return"] == pytest.approx(1 / 3)
+    assert summary["mean_return"] == pytest.approx(4.0 / 3)
     assert summary["act1_boss_wins"] == summary["act2_boss_wins"] == 2
 
 
@@ -1892,10 +1893,12 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     started, = _events_of_type(journal, "rloo_started")
     assert started["max_grad_norm"] == 1.2
     assert started["critic_max_grad_norm"] == 1.5
-    assert started["combat_lambda"] == 0.985
-    assert started["between_causal_beta"] == 0.25
-    assert started["combat_entropy_weight"] == 0.0025
-    assert started["between_combat_entropy_weight"] == 0.006
+    assert started["gamma"] == 1.0
+    assert started["gae_lambda"] == 0.99
+    assert started["combat_entropy_weight"] == 0.01
+    assert started["between_combat_entropy_weight"] == 0.01
+    assert started["between_entropy_ceiling"] == 0.35
+    assert started["ema_decay"] == 0.999
     assert started["ppo_clip_eps"] == 0.2
     assert "critic_visible" not in summary
     assert "selection_action_counts" not in summary
@@ -1919,7 +1922,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/ppo-192x2-g4-v6.yaml")
     fields.update(
         criticWarmupRounds=0, trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], rolloutAscensions={"Ironclad": 9, "Silent": 9},
@@ -1979,7 +1982,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/ppo-192x2-g4-v6.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, criticWarmupRounds=1, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
@@ -2012,7 +2015,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     assert isinstance(rows, list) and len(rows) == 6
     for item in rows:
         row = json_object(item, "promotion decision")
-        assert row["ascension"] == 0 and row["critic_runs"] == 4
+        assert row["ascension"] == 0 and row["verified_terminal_runs"] == 1
     fool_idx = model.character_experts.characters.index("Fool")
     assert checkpoint.weights["scene.blocks.0.character_experts.w_out"][fool_idx].count_nonzero().item() > 0
     series = RunStore(experiment).get_series(["six"])["six"]
@@ -2037,20 +2040,22 @@ def test_lagged_first_minibatch_kl_stop_keeps_policy_and_next_round_uses_new_cap
         debug_validation=False,
     ))
     first, stopped, resumed = _events_of_type(events, "rloo_round_committed")
-    assert [event["optimizer_updates"] for event in (first, stopped, resumed)] == [1, 1, 2]
+    # V6 decouples KL early stop from Critic: round 2 freezes Actor (actor_steps_performed=0)
+    # while still committing a Critic-only step (optimizer_updates advances 1 -> 2 -> 3).
+    assert [event["optimizer_updates"] for event in (first, stopped, resumed)] == [1, 2, 3]
     assert [event["behavior_optimizer_updates"] for event in (first, stopped, resumed)] == [0, 0, 1]
-    assert stopped["policy_id"] == first["policy_id"] == resumed["behavior_policy_id"]
-    assert resumed["policy_id"] != first["policy_id"]
     stopped_summary = json_object(stopped["summary"], "stopped")
-    assert stopped_summary["kl_early_stop"] is True and stopped_summary["did_update"] is False
+    assert stopped_summary["kl_early_stop"] is True and stopped_summary["did_update"] is True
+    assert stopped_summary["actor_steps_performed"] == 0
+    assert stopped_summary["optimizer_steps_performed"] == 1
     assert stopped["committed_policy_decisions"] == 0
     resumed_summary = json_object(resumed["summary"], "resumed")
     assert resumed_summary["did_update"] is True
     assert resumed_summary["credit_diagnostics"]["combat"]["advantage_rms"] == pytest.approx(0.75)
     checkpoint = load_checkpoint(experiment / "checkpoints", 3)
-    assert checkpoint.metadata.optimizer_updates == 2
+    assert checkpoint.metadata.optimizer_updates == 3
     assert checkpoint.optimizer_state["optimizer.actor_step"].item() == 2
-    assert checkpoint.optimizer_state["optimizer.critic_step"].item() == 2
+    assert checkpoint.optimizer_state["optimizer.critic_step"].item() == 3
 
 
 def test_online_training_lag1_policy_alignment_and_eval_drain(
@@ -2063,7 +2068,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-192x2-g4-v5.yaml")
+    fields = read_config(repo / "configs/training/ppo-192x2-g4-v6.yaml")
     fields.update(
         rounds=3,
         criticWarmupRounds=0,

@@ -57,11 +57,10 @@ def test_compute_round_credit_consumes_sampled_critic_values_with_zero_gpu_forwa
     # Reference via offline fallback.
     expected = rloo._compute_round_credit(model, plan, options)
     with torch.no_grad():
-        logits = model.training_critic_values(
+        values = model.training_critic_values(
             ((steps, (0, 1), (True, True)),), critic_inputs=private,
-        )
-        probs = torch.sigmoid(logits.float()).cpu().numpy()
-    sampled = {101: probs[0], 102: probs[1]}
+        ).float().cpu().numpy()
+    sampled = {101: float(values[0]), 102: float(values[1])}
 
     with patch.object(
         model, "training_critic_values", side_effect=AssertionError("Offline critic GPU forward must not run"),
@@ -162,15 +161,16 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
             rloo._accumulate_batches(
                 model, split_plan.shared_batches, options=options, debug_validation=False,
                 audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
-                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_weight_sum=4.0,
+                lambda_returns_by_episode=credit.lambda_returns,
+                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_step_count=4.0,
                 device=model.device, calibrator=None, cached_prepared=None, host_executor=pool,
             )
 
     assert cancel_calls >= 1
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.1, 1.01, 1 + 1e-12])
-def test_invalid_sampled_probability_rejected_before_training(bad: float) -> None:
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_invalid_sampled_value_rejected_before_training(bad: float) -> None:
     from autospire.config import OptimizerConfig
     from autospire.training.optimizing import make_optimizer
 
@@ -184,7 +184,7 @@ def test_invalid_sampled_probability_rejected_before_training(bad: float) -> Non
     )
     with (
         patch.object(model, "training_batch_losses", side_effect=AssertionError("Unexpected forward")),
-        pytest.raises(rloo.RLOOError, match="win probabilities must be finite"),
+        pytest.raises(rloo.RLOOError, match="must be finite"),
     ):
         rloo.train_rloo(
             model, optimizer, (group,), options=rloo.RLOOOptions(),

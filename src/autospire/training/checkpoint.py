@@ -24,13 +24,14 @@ if TYPE_CHECKING:
     from torch import Tensor
 
 __all__ = [
-    "CHECKPOINT_FILES", "CHECKPOINT_FILES_SET", "MANIFEST_NAME", "OPTIMIZER_NAME",
+    "CHECKPOINT_FILES", "CHECKPOINT_FILES_SET", "EMA_WEIGHTS_NAME", "MANIFEST_NAME", "OPTIMIZER_NAME",
     "READONLY_FILES", "READONLY_FILES_SET", "ROUND_DIR_RE", "WEIGHTS_NAME",
     "ArchiveStatus", "CheckpointError", "CheckpointExistsError", "CheckpointInspection", "CheckpointMetadata",
     "CheckpointStatus", "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
     "checkpoint_rounds", "classify_checkpoint_archive", "commit_staged_into_incomplete",
     "inspect_checkpoint_round", "inspect_checkpoint_rounds",
-    "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
+    "load_checkpoint", "load_checkpoint_ema_weights", "load_checkpoint_tensors", "load_checkpoint_weights",
+    "load_latest_checkpoint",
     "load_model_weights_with_vocab_migration",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
     "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "select_latest_complete_checkpoint",
@@ -39,9 +40,10 @@ __all__ = [
     "verify_checkpoint_progress_update", "verify_checkpoint_tensors",
 ]
 
-_FORMAT = "autospire-checkpoint-v7"
+_FORMAT = "autospire-checkpoint-v8"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
+EMA_WEIGHTS_NAME = _EMA_WEIGHTS = "ema_model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
 CHECKPOINT_FILES = _REQUIRED_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
 CHECKPOINT_FILES_SET = frozenset(_REQUIRED_FILES)
@@ -118,6 +120,8 @@ class CheckpointMetadata:
     experiment_kind: str | None = None
     archived: bool = False
     training_configuration: JSONObject | None = None
+    has_ema: bool = False
+    ema_step: int = 0
     format: str = _FORMAT
 
 
@@ -137,6 +141,7 @@ class LoadedCheckpoint:
     metadata: CheckpointMetadata
     weights: dict[str, Tensor]
     optimizer_state: dict[str, Tensor]
+    ema_weights: dict[str, Tensor] | None = None
 
 
 def round_directory(checkpoints_directory: Path, completed_rounds: int) -> Path:
@@ -318,11 +323,23 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     training_configuration = manifest.get("trainingConfiguration")
     if training_configuration is not None and not isinstance(training_configuration, dict):
         raise malformed()
+    has_ema = False
+    ema_step = 0
+    if "ema" in manifest:
+        ema_obj = manifest["ema"]
+        if not isinstance(ema_obj, dict):
+            raise malformed()
+        raw_ema_step = ema_obj.get("step")
+        if type(raw_ema_step) is not int or raw_ema_step < 0:
+            raise malformed()
+        has_ema = True
+        ema_step = raw_ema_step
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, online_policy_id, evaluated_round, receipts,
         evaluated_openings=evaluated_openings, curriculum_state=curriculum_state,
-        experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration, format=fmt,
+        experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration,
+        has_ema=has_ema, ema_step=ema_step, format=fmt,
     )
 
 
@@ -355,6 +372,8 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["experimentKind"] = metadata.experiment_kind
     if metadata.training_configuration is not None:
         manifest["trainingConfiguration"] = metadata.training_configuration
+    if metadata.has_ema:
+        manifest["ema"] = {"step": metadata.ema_step}
     return manifest
 
 
@@ -463,6 +482,8 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
         raise CheckpointError(f"Checkpoint optimizer configuration mismatch: {previous.directory}")
     if previous.training_configuration != updated.training_configuration:
         raise CheckpointError(f"Checkpoint training configuration mismatch: {previous.directory}")
+    if previous.has_ema != updated.has_ema or previous.ema_step != updated.ema_step:
+        raise CheckpointError(f"Checkpoint EMA state mismatch: {previous.directory}")
     _validate_progress(updated.completed_rounds, updated.evaluated_round, updated.curriculum_state)
     _validate_evaluated_openings(updated.evaluated_openings, updated.evaluated_round)
     _validate_receipts(
@@ -477,7 +498,8 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
 
 def publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
     verify_checkpoint_progress_update(previous, updated)
-    if not all((previous.directory / name).is_file(follow_symlinks=False) for name in (_WEIGHTS, _OPTIMIZER)):
+    required = (_WEIGHTS, _OPTIMIZER, _EMA_WEIGHTS) if updated.has_ema else (_WEIGHTS, _OPTIMIZER)
+    if not all((previous.directory / name).is_file(follow_symlinks=False) for name in required):
         raise CheckpointError(f"Missing checkpoint tensors: {previous.directory}")
     write_json(previous.directory / _MANIFEST, _manifest(updated), durable=True, overwrite=True, sort_keys=True)
 
@@ -513,6 +535,12 @@ def commit_staged_into_incomplete(directory: Path, stage: Path) -> None:
     _sync_directory(directory)
     for name in (_WEIGHTS, _OPTIMIZER):
         os.replace(stage / name, directory / name)
+    ema_staged = stage / _EMA_WEIGHTS
+    ema_dest = directory / _EMA_WEIGHTS
+    if ema_staged.is_file(follow_symlinks=False):
+        os.replace(ema_staged, ema_dest)
+    else:
+        ema_dest.unlink(missing_ok=True)
     _sync_directory(directory)
     os.replace(stage / _MANIFEST, manifest)
     _sync_directory(directory)
@@ -527,6 +555,8 @@ def save_checkpoint(
     optimizer_configuration: JSONObject,
     weights: Mapping[str, Tensor],
     optimizer_state: Mapping[str, Tensor],
+    ema_weights: Mapping[str, Tensor] | None = None,
+    ema_step: int = 0,
     optimizer_updates: int = 0,
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
@@ -553,6 +583,10 @@ def save_checkpoint(
         raise CheckpointError("Invalid checkpoint experiment kind")
     if type(archived) is not bool:
         raise CheckpointError("Checkpoint archived flag must be a boolean")
+    if type(ema_step) is not int or ema_step < 0:
+        raise CheckpointError("Checkpoint ema_step must be a nonnegative integer")
+    if ema_weights is None and ema_step > 0:
+        raise CheckpointError("Checkpoint ema_step requires ema_weights")
     _validate_progress(completed_rounds, evaluated_round, curriculum_state)
     _validate_evaluated_openings(evaluated_openings, evaluated_round)
     _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id, evaluated_openings)
@@ -561,6 +595,7 @@ def save_checkpoint(
         optimizer_configuration, optimizer_updates, online_policy_id, evaluated_round, evaluation_receipts,
         evaluated_openings=evaluated_openings, curriculum_state=curriculum_state,
         experiment_kind=experiment_kind, archived=archived, training_configuration=training_configuration,
+        has_ema=ema_weights is not None, ema_step=ema_step,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(directory):
@@ -594,6 +629,8 @@ def save_checkpoint(
         try:
             _write_arrays(stage / _WEIGHTS, weights)
             _write_arrays(stage / _OPTIMIZER, optimizer_state)
+            if ema_weights is not None:
+                _write_arrays(stage / _EMA_WEIGHTS, ema_weights)
             write_json(stage / _MANIFEST, _manifest(metadata), durable=True, overwrite=True, sort_keys=True)
             commit_staged_into_incomplete(directory, stage)
         finally:
@@ -603,6 +640,8 @@ def save_checkpoint(
     with stage_checkpoint(directory) as stage:
         _write_arrays(stage / _WEIGHTS, weights)
         _write_arrays(stage / _OPTIMIZER, optimizer_state)
+        if ema_weights is not None:
+            _write_arrays(stage / _EMA_WEIGHTS, ema_weights)
         write_json(stage / _MANIFEST, _manifest(metadata), durable=True, overwrite=True, sort_keys=True)
     return metadata
 
@@ -750,6 +789,32 @@ def inspect_checkpoint_round(
             status="corrupt",
             error=str(error),
         )
+    if metadata.has_ema:
+        ema_entry = directory / _EMA_WEIGHTS
+        try:
+            ema_mode = ema_entry.lstat().st_mode
+        except FileNotFoundError:
+            return CheckpointInspection(
+                completed_rounds=completed_rounds,
+                directory=directory,
+                status="incomplete",
+                missing_files=(_EMA_WEIGHTS,),
+            )
+        except OSError as error:
+            return CheckpointInspection(
+                completed_rounds=completed_rounds,
+                directory=directory,
+                status="read_error",
+                error=str(error),
+                errno=error.errno,
+            )
+        if not stat.S_ISREG(ema_mode):
+            return CheckpointInspection(
+                completed_rounds=completed_rounds,
+                directory=directory,
+                status="corrupt",
+                error=f"Checkpoint entry is not a regular file: {ema_entry}",
+            )
     return CheckpointInspection(
         completed_rounds=completed_rounds,
         directory=directory,
@@ -807,12 +872,20 @@ def load_checkpoint_weights(metadata: CheckpointMetadata) -> dict[str, Tensor]:
     return _load_arrays(metadata.directory / _WEIGHTS)
 
 
+def load_checkpoint_ema_weights(metadata: CheckpointMetadata) -> dict[str, Tensor] | None:
+    """Load optional EMA model weights when declared by the checkpoint manifest."""
+    if not metadata.has_ema:
+        return None
+    return _load_arrays(metadata.directory / _EMA_WEIGHTS)
+
+
 def load_checkpoint_tensors(metadata: CheckpointMetadata) -> LoadedCheckpoint:
     """Load tensors using already validated checkpoint metadata."""
     return LoadedCheckpoint(
         metadata,
         load_checkpoint_weights(metadata),
         _load_arrays(metadata.directory / _OPTIMIZER),
+        ema_weights=load_checkpoint_ema_weights(metadata),
     )
 
 

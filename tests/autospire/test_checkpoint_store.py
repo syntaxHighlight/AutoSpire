@@ -745,14 +745,14 @@ def test_publisher_mirrors_same_round_curriculum_change_without_another_tensor_u
     from autospire.config import TrainingConfig
     from autospire.training._support import PolicyVersion
     from autospire.training.curriculum import CurriculumState
-    from autospire.training.curriculum_metrics import CriticMoments, CurriculumObservation
     from autospire.training.optimizing import make_optimizer
     from autospire.training.publication import CheckpointPublisher, TrainingState
+    from autospire.training.rloo_math import CurriculumObservation
     from tests.autospire._support_fields import base_training_fields
 
     config = TrainingConfig.from_json(base_training_fields(curriculum={"initialAscension": 8, "consecutivePasses": 1}))
     before = CurriculumState.initial(config)
-    before = before.observe([CurriculumObservation(before.evaluation_targets()[0], 2, 4, CriticMoments(4, 2, 0, 0.04))])
+    before = before.observe([CurriculumObservation("Ironclad", 8, 2, 4)])
     after, decisions = before.advance([{
         "character": "Ironclad", "target_ascension": 8, "greedy": True, "wins": 2,
         "verified_terminal_runs": 2, "attempts": 2,

@@ -37,6 +37,7 @@ from autospire.training.checkpoint import (
     verify_checkpoint_compatibility,
 )
 from autospire.training.curriculum import CurriculumState
+from autospire.training.ema import EMAWeights
 from autospire.training.online_outcomes import _round_options
 from autospire.training.optimizing import (
     LEARNING_RATE_SCHEDULE_FIELDS,
@@ -137,7 +138,6 @@ class _CaptureOutput:
     plan_options: RLOOOptions
     sampled_critic_values: Mapping[int, float]
     owner_tag_perm: torch.Tensor | None = None
-    fork_stats: JSONObject | None = None
 
 
 @dataclass(slots=True)
@@ -164,10 +164,7 @@ class _OnlineBatch:
         *, debug_validation: bool,
     ) -> None:
         summary = self.summary
-        collection_fork_rate = summary.get("fork_rate") if "fork_stats" in summary else None
         summary.update(metrics.to_json())
-        if collection_fork_rate is not None:
-            summary["fork_rate"] = collection_fork_rate
         summary.update({
             "capture_seconds": self.capture_seconds,
             "update_seconds": update_seconds,
@@ -245,11 +242,16 @@ class _RoundExecutor:
     host_executor: ThreadPoolExecutor | None = None
     train_step: Callable[..., RLOOMetrics] = train_rloo
     collect_curriculum: bool = False
+    ema: EMAWeights | None = None
+    training_seed: int = 0
 
     def update(
         self, round_index: int, batch: _OnlineBatch, *, off_policy: bool, round_options: RLOOOptions,
     ) -> _RoundUpdate:
         started = perf_counter()
+        shuffle_seed = (self.training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFF
+        ema = self.ema
+        on_actor_step = (lambda: ema.update(self.model)) if ema is not None else None
         try:
             metrics = self.train_step(
                 self.model, self.optimizer, batch.groups, options=round_options,
@@ -257,6 +259,8 @@ class _RoundExecutor:
                 sampled_critic_values=batch.sampled_critic_values, calibrator=self.calibrator, off_policy=off_policy,
                 precomputed=batch.precomputed, collect_curriculum=self.collect_curriculum,
                 host_executor=self.host_executor,
+                shuffle_seed=shuffle_seed,
+                on_actor_step=on_actor_step,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
@@ -317,7 +321,7 @@ def _started_event(
         "rollout_characters": list(configuration.rollout_characters),
         "rollout_ascensions": dict(configuration.rollout_ascensions),
         "curriculum": configuration.curriculum.to_json() if configuration.curriculum is not None else None,
-        **({"forking": configuration.forking.to_json()} if configuration.forking is not None else {}),
+        "rewards": configuration.rewards.to_json(),
         "model_configuration": model_configuration,
         "rollout_concurrency": configuration.rollout.concurrency,
         "training_memory_budget_mib": configuration.training_memory_budget_mib,
@@ -336,12 +340,15 @@ def _started_event(
         "critic_max_grad_norm": options.critic_max_grad_norm,
         "critic_move_vocabulary_id": move_id,
         "critic_move_count": critic_move_count,
-        "combat_lambda": options.combat_lambda,
-        "between_causal_beta": options.between_causal_beta,
+        "gamma": options.gamma,
+        "gae_lambda": options.gae_lambda,
+        "monte_carlo_mix": options.monte_carlo_mix,
+        "advantage_std_floor": options.advantage_std_floor,
         "combat_entropy_weight": options.combat_entropy_weight,
         "between_combat_entropy_weight": options.between_combat_entropy_weight,
+        **({"between_entropy_ceiling": options.between_entropy_ceiling} if options.between_entropy_ceiling is not None else {}),
+        "ema_decay": options.ema_decay,
         "ppo_clip_eps": options.ppo_clip_eps,
-        "combat_policy_share": options.combat_policy_share,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),
         "ppo_epochs": options.ppo_epochs,
         "update_minibatches": options.update_minibatches,
@@ -385,8 +392,9 @@ def _initialize_learner_state(
     optimizer_config: JSONObject,
     policy_id: Callable[[int], str],
     emit: Emit,
+    ema_decay: float = 0.0,
     init_from: CheckpointMetadata | None = None,
-) -> tuple[RecipePolicy, Optimizer, PolicyVersion]:
+) -> tuple[RecipePolicy, Optimizer, PolicyVersion, EMAWeights | None]:
     model = make_model()
     allow_migration = "symbols" in checkpoint_vocabulary
     if checkpoint is None:
@@ -406,8 +414,9 @@ def _initialize_learner_state(
             )
             model.load_weights(weights)
         optimizer = make_optimizer(model, optimizer_config)
+        ema = EMAWeights(model, decay=ema_decay) if ema_decay > 0.0 else None
         materialize()
-        return model, optimizer, PolicyVersion(0, 0, policy_id(0))
+        return model, optimizer, PolicyVersion(0, 0, policy_id(0)), ema
     metadata = checkpoint.metadata
     weights, opt_state, _ = load_model_weights_with_vocab_migration(
         metadata,
@@ -429,13 +438,28 @@ def _initialize_learner_state(
         model, optimizer_config, opt_state, expected_updates=metadata.optimizer_updates,
     )
     model.load_weights(weights)
+    ema = EMAWeights(model, decay=ema_decay) if ema_decay > 0.0 else None
+    if ema is not None and checkpoint.ema_weights is not None:
+        ema_weights, _, _ = load_model_weights_with_vocab_migration(
+            metadata,
+            model.state_dict(),
+            vocabulary_id=vocabulary.message.vocabulary_id,
+            table_size=vocabulary.table_size,
+            new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+            weights=checkpoint.ema_weights,
+            move_id=move_id,
+            critic_move_count=critic_move_count,
+            new_moves=vocabulary.message.moves,
+            allow_migration=allow_migration,
+        )
+        ema.load_state_dict(ema_weights, step=metadata.ema_step)
     materialize()
     version = PolicyVersion(
         metadata.completed_rounds,
         metadata.optimizer_updates,
         metadata.online_policy_id or policy_id(metadata.optimizer_updates),
     )
-    return model, optimizer, version
+    return model, optimizer, version, ema
 
 
 def _initial_training_state(

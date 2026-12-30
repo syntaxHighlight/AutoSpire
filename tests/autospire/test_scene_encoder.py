@@ -157,7 +157,7 @@ def test_default_noncombat_map_depth_is_five() -> None:
 
     assert DEFAULT_NONCOMBAT_MAP_DEPTH == 5
     models_dir = Path(__file__).resolve().parents[2] / "configs" / "models"
-    cfg = ModelConfig.from_json(read_config(models_dir / "scene-l12-d384-v5.yaml"))
+    cfg = ModelConfig.from_json(read_config(models_dir / "scene-l12-d384-v6.yaml"))
     assert cfg.noncombat_map_depth == 5
 
 

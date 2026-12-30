@@ -29,8 +29,10 @@ from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
 from autospire.training.checkpoint import (
+    EMA_WEIGHTS_NAME,
     CheckpointMetadata,
     _sync_directory,
+    load_checkpoint_ema_weights,
     load_model_weights_with_vocab_migration,
     validate_evaluation_counts,
     verify_checkpoint_compatibility,
@@ -52,8 +54,9 @@ def load_sampling_policy(
     model_config: ModelConfig | None = None,
     characters: Sequence[str] | None = None,
     device: torch.device | None = None,
+    use_ema: bool = True,
 ) -> SamplingPolicy:
-    """Validate character experts, verify/remap vocabulary, and load sampling weights."""
+    """Validate character experts, verify/remap vocabulary, and load sampling weights (EMA by default)."""
     resolved_model = model_config if model_config is not None else ModelConfig.from_json(metadata.model_configuration)
     if characters is not None:
         validate_character_experts(resolved_model, characters)
@@ -72,12 +75,22 @@ def load_sampling_policy(
         device=device,
         numeric_symbol_ids=numeric_symbol_ids(vocabulary),
     )
+    preloaded_weights = (
+        load_checkpoint_ema_weights(metadata)
+        if (
+            use_ema
+            and metadata.has_ema
+            and (metadata.directory / EMA_WEIGHTS_NAME).is_file(follow_symlinks=False)
+        )
+        else None
+    )
     weights, _, _ = load_model_weights_with_vocab_migration(
         metadata,
         model.state_dict(),
         vocabulary_id=vocabulary.vocabulary_id,
         table_size=vocabulary.table_size,
         new_symbols=lambda: vocabulary_symbols(vocabulary),
+        weights=preloaded_weights,
         verify_tensors=False,
     )
     return model.load_weights(weights)
@@ -108,7 +121,7 @@ def evaluation_summary(
 
 async def evaluate_checkpoint(
     store: Path | RestoredCheckpoint, output: Path, *, characters: list[str] | None, ascension: int | None,
-    seed_prefix: str, count: int, emit: Emit, greedy: bool = True,
+    seed_prefix: str, count: int, emit: Emit, greedy: bool = True, use_ema: bool = True,
 ) -> None:
     if isinstance(store, Path):
         store = RestoredCheckpoint(latest_complete_checkpoint(store), store)
@@ -159,6 +172,7 @@ async def evaluate_checkpoint(
                 vocabulary.message,
                 model_config=model_config,
                 characters=config.rollout_characters,
+                use_ema=use_ema,
             )
 
         async with RecipeActor(
@@ -179,10 +193,16 @@ async def evaluate_checkpoint(
                 )
                 panel_summary = evaluation_summary(version, targets, reports, greedy=greedy, expected_attempts=len(seeds))
                 record(panel_summary)
+    used_ema = (
+        use_ema
+        and metadata.has_ema
+        and (metadata.directory / EMA_WEIGHTS_NAME).is_file(follow_symlinks=False)
+    )
     summary: JSONObject = {
         "mean_win_rate": panel_summary["mean_win_rate"], "rollout_ascensions": panel_summary["rollout_ascensions"],
         "checkpoint": str(metadata.directory), "round": version.completed_rounds, "policy_id": version.policy_id,
-        "policy_seed": 0, "greedy": greedy, "seeds": list(seeds), "ascension": ascension, "reports": list(reports),
+        "policy_seed": 0, "greedy": greedy, "used_ema": used_ema,
+        "seeds": list(seeds), "ascension": ascension, "reports": list(reports),
     }
     write_json(output / "summary.json", summary)
 

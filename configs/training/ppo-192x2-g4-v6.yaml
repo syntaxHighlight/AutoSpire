@@ -1,0 +1,79 @@
+# V6 从零起步统一 PPO + 连续 GAE + HL-Gauss Critic + 通关主导里程碑塑形 + EMA 评测 + 平滑课程。
+rounds: 2048
+groupsPerRound: 192
+groupSize: 2
+trainingSeed: 20261230
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 1024
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierFraction: 0.55
+  previousFraction: 0.20
+  previewFraction: 0.15
+  retentionFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  consecutivePasses: 2
+  cooldownRounds: 32
+  backoffWinRate: 0.10
+  backoffRecoveryWinRate: 0.18
+  backoffEvalDrop: 0.25
+  backoffMinVerified: 64
+
+rewards:
+  floorReward: 0.02
+  act1BossReward: 0.10
+  act2BossReward: 0.50
+  act3FirstBossReward: 1.50
+  victoryReward: 4.00
+  progressScale: 1.0
+  withholdProgressUntilWin: false
+
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Ironclad: 10
+  Silent: 10
+  Defect: 10
+  Regent: 10
+  Necrobinder: 10
+  Fool: 10
+
+rolloutConcurrency: 256
+rolloutBatchSize: 64
+rolloutBatchWorkLimit: 131072
+
+# 从零起步无需冻结 Actor 预热 Critic；按余弦退火衰减至 0.2x。
+criticWarmupRounds: 0
+learningRate: 0.0001
+criticLearningRateMultiplier: 1.5
+learningRateSchedule: cosine
+warmupUpdates: 32
+decayUpdates: 4096
+minLearningRateRatio: 0.2
+
+ppoEpochs: 1
+updateMinibatches: 2
+ppoClipEps: 0.2
+targetKl: 0.015
+gamma: 1.0
+gaeLambda: 0.99
+monteCarloMix: 0.0
+advantageStdFloor: 0.1
+combatEntropyWeight: 0.01
+betweenCombatEntropyWeight: 0.01
+betweenEntropyCeiling: 0.35
+emaDecay: 0.999
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 64
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 256}

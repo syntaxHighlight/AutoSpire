@@ -144,18 +144,17 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
             assert ep is not None and ep.critic_inputs is not None and len(ep.steps) > 0
             sampled_ep = np.asarray([sampled_values[int(s.visible_key)] for s in ep.steps], dtype=np.float32)
             assert sampled_ep.shape == (len(ep.steps),)
-            assert np.all((sampled_ep >= 0) & (sampled_ep <= 1))
+            assert np.all((sampled_ep >= model.critic.value_min) & (sampled_ep <= model.critic.value_max))
 
             # Compare against explicit offline training_critic_values at identical weights.
             positions = tuple(range(len(ep.steps)))
             choices = tuple(s.has_choice for s in ep.steps)
             with torch.no_grad():
-                offline_logits = model.training_critic_values(
+                offline_values = model.training_critic_values(
                     ((ep.steps, positions, choices),),
                     critic_inputs=ep.critic_inputs,
-                )
-                offline_probs = torch.sigmoid(offline_logits.float()).cpu().numpy()
-            np.testing.assert_allclose(sampled_ep, offline_probs, atol=1e-5, rtol=1e-5)
+                ).float().cpu().numpy()
+            np.testing.assert_allclose(sampled_ep, offline_values, atol=1e-5, rtol=1e-5)
     finally:
         run.close()
 
@@ -315,10 +314,13 @@ def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
         positions = tuple(range(len(ep.steps)))
         choices = tuple(s.has_choice for s in ep.steps)
         with torch.no_grad():
-            probabilities = torch.sigmoid(
-                model.training_critic_values(((ep.steps, positions, choices),), critic_inputs=ep.critic_inputs).float()
-            ).cpu().numpy()
-        sampled = {int(s.visible_key): float(probabilities[i]) for i, s in enumerate(ep.steps)}
+            expected_values = (
+                model.training_critic_values(((ep.steps, positions, choices),), critic_inputs=ep.critic_inputs)
+                .float()
+                .cpu()
+                .numpy()
+            )
+        sampled = {int(s.visible_key): float(expected_values[i]) for i, s in enumerate(ep.steps)}
 
         group = (
             Rollout(ep.steps, 1.0, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, character="Ironclad"),
@@ -376,21 +378,22 @@ def test_actor_groups_clusters_by_character_and_scene_under_budget_cuts() -> Non
     # Interleaved scenes across characters in episode order: Silent first, Ironclad second.
     priv = CriticInputs("decision", None, None, None, None, None)
     ep0 = PreparedEpisode(
-        0, (si_meta, si_combat, si_meta, si_combat), (True,) * 4, (0.0,) * 4, 1.0, True,
-        CriticEpisodeData((priv,) * 4, (), 1.0, 0.0),
+        0, (si_meta, si_combat, si_meta, si_combat), (True,) * 4, (0.0,) * 4, True,
+        CriticEpisodeData((priv,) * 4, (), 1.0, np.zeros(4), np.zeros(4, dtype=np.float32), np.zeros(4, dtype=np.float32)),
         character="Silent",
     )
     ep1 = PreparedEpisode(
-        1, (ic_meta, ic_combat, ic_meta, ic_combat), (True,) * 4, (0.0,) * 4, -1.0, True,
-        CriticEpisodeData((priv,) * 4, (), 0.0, 1.0),
+        1, (ic_meta, ic_combat, ic_meta, ic_combat), (True,) * 4, (0.0,) * 4, True,
+        CriticEpisodeData((priv,) * 4, (), 0.0, np.zeros(4), np.zeros(4, dtype=np.float32), np.zeros(4, dtype=np.float32)),
         character="Ironclad",
     )
 
     memory = model.training_memory(0, 0)
     # Tight budget that fits exactly 2 steps per microbatch -> 4 microbatches.
     one_step_plan = plan_recipe_update(
-        model, (PreparedEpisode(0, (ic_combat,), (True,), (0.0,), 1.0, True,
-                                CriticEpisodeData((priv,), (), 1.0, 0.0), character="Ironclad"),),
+        model, (PreparedEpisode(0, (ic_combat,), (True,), (0.0,), True,
+                                CriticEpisodeData((priv,), (), 1.0, np.zeros(1), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32)),
+                                character="Ironclad"),),
         memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0,
     )
     two_step_budget = one_step_plan.peak_bytes * 2
@@ -415,7 +418,7 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=1e-3, weight_decay=0.0))
     from autospire.config import read_config
 
-    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/rloo-192x2-g4-v5.yaml"))
+    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/ppo-192x2-g4-v6.yaml"))
     with ThreadPoolExecutor(max_workers=1) as pool:
         publisher = CheckpointPublisher(
             directory=tmp_path / "checkpoints",

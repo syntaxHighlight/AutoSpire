@@ -134,9 +134,12 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> No
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
     batch = _forward_critic(model, public_rows, enemy_sections, map_sections, inputs, definitions)
-    assert batch.shape == (len(inputs),)
-    assert batch.dtype == torch.float32
-    values = batch.detach().cpu().tolist()
+    assert batch.value_logits.shape == (len(inputs), model.hl_gauss_bins)
+    assert batch.win_logit.shape == (len(inputs),)
+    assert batch.value_logits.dtype == torch.float32
+    expected_v = model.expected_value(batch)
+    assert expected_v.shape == (len(inputs),)
+    values = expected_v.detach().cpu().tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
     reordered, changed_public = variants[-2:]
     assert all(value != pytest.approx(missing_value, abs=1e-6) for value in (empty_draw, empty_enemies, empty_rooms))
@@ -145,37 +148,63 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> No
         assert value != pytest.approx(present_value, abs=1e-6), name
     assert reordered == pytest.approx(present_value, abs=1e-6)
     for rows, item, value in zip(public_rows, inputs, values, strict=True):
-        alone = _forward_critic(model, (rows,), (enemies,), (nodes,), (item,), definitions)
+        alone = model.expected_value(_forward_critic(model, (rows,), (enemies,), (nodes,), (item,), definitions))
         assert alone[0].detach().cpu().tolist() == pytest.approx(value, abs=1e-6)
 
 
-def test_critic_gradients_stop_at_actor_rows_and_shared_embeddings() -> None:
+def test_critic_stop_gradient_switch_controls_shared_trunk_and_embeddings() -> None:
     device = default_device()
     torch.manual_seed(17)
-    enemies = torch.randn((3, 32), device=device, requires_grad=True)
-    nodes = torch.randn((4, 32), device=device, requires_grad=True)
-    public = torch.cat((enemies.detach(), nodes.detach(), torch.randn((5, 32), device=device)), dim=0).requires_grad_(True)
     inputs = CriticInputs("d0", _draw((4097, 4098), (0, 1)), _encounters(4101, 4102), _encounters(4103),
                           _moves((2, 0), (0, 1)), _rooms((3, 2), (1, 5)))
 
+    # 1. stop_gradient=True isolates public/enemies/nodes/definitions from Critic gradients.
+    enemies = torch.randn((3, 32), device=device, requires_grad=True)
+    nodes = torch.randn((4, 32), device=device, requires_grad=True)
+    public = torch.cat((enemies.detach(), nodes.detach(), torch.randn((5, 32), device=device)), dim=0).requires_grad_(True)
     definitions = nn.Embedding(4104, 8).to(device)
-    critic = CriticHead(
-        32, 2, heads=2, layers=2, feed_forward_width=24, definition_width=8, compute_dtype=torch.bfloat16,
+    critic_stopped = CriticHead(
+        32, 2, heads=2, layers=2, feed_forward_width=24, definition_width=8,
+        compute_dtype=torch.bfloat16, config=CriticConfig(layers=2, stop_gradient=True),
     ).to(device)
-
-    logits = _forward_critic(critic, (public,), (enemies,), (nodes,), (inputs,), definitions)
-    assert logits.shape == (1,)
-    loss = torch.nn.functional.binary_cross_entropy_with_logits(
-        logits, torch.tensor([1.0], dtype=torch.float32, device=device),
+    out = _forward_critic(critic_stopped, (public,), (enemies,), (nodes,), (inputs,), definitions)
+    assert out.value_logits.shape == (1, critic_stopped.hl_gauss_bins)
+    assert out.win_logit.shape == (1,) and out.floors_logit.shape == (1,) and out.hp_logit.shape == (1,)
+    loss = (
+        critic_stopped.hl_gauss_loss(out.value_logits, torch.tensor([2.5], device=device)).mean()
+        + torch.nn.functional.binary_cross_entropy_with_logits(out.win_logit, torch.tensor([1.0], device=device))
+        + out.floors_logit.square().mean() + out.hp_logit.square().mean()
     )
     assert torch.isfinite(loss).item()
     loss.backward()
-
-    assert critic.query.grad is not None and torch.any(critic.query.grad != 0).item()
+    assert critic_stopped.query.grad is not None and torch.any(critic_stopped.query.grad != 0).item()
     assert definitions.weight.grad is None
     assert public.grad is None and enemies.grad is None and nodes.grad is None
-    for layer in (critic.readout, critic.entity_projection, critic.definition_projection, critic.enemy_move, critic.room_kind):
+    for layer in (critic_stopped.readout, critic_stopped.win_head, critic_stopped.floors_head, critic_stopped.hp_head,
+                  critic_stopped.entity_projection, critic_stopped.definition_projection,
+                  critic_stopped.enemy_move, critic_stopped.room_kind):
         assert layer.weight.grad is not None and torch.any(layer.weight.grad != 0).item()
+
+    # 2. stop_gradient=False (V6 default) flows Critic gradients into shared public representations.
+    enemies2 = torch.randn((3, 32), device=device, requires_grad=True)
+    nodes2 = torch.randn((4, 32), device=device, requires_grad=True)
+    public2 = torch.cat((enemies2.detach(), nodes2.detach(), torch.randn((5, 32), device=device)), dim=0).requires_grad_(True)
+    definitions2 = nn.Embedding(4104, 8).to(device)
+    critic_shared = CriticHead(
+        32, 2, heads=2, layers=2, feed_forward_width=24, definition_width=8,
+        compute_dtype=torch.bfloat16, config=CriticConfig(layers=2, stop_gradient=False),
+    ).to(device)
+    out2 = _forward_critic(critic_shared, (public2,), (enemies2,), (nodes2,), (inputs,), definitions2)
+    (critic_shared.hl_gauss_loss(out2.value_logits, torch.tensor([3.0], device=device)).mean()
+     + out2.win_logit.square().mean()).backward()
+    assert public2.grad is not None and torch.any(public2.grad != 0).item()
+    assert enemies2.grad is not None and torch.any(enemies2.grad != 0).item()
+    assert nodes2.grad is not None and torch.any(nodes2.grad != 0).item()
+    # Privileged-only definition lookups stay detached so private info never leaks into Actor embeddings.
+    assert definitions2.weight.grad is None
+
+    # 3. Zero-init per-(character, ascension) residual causes zero perturbation at initialization.
+    assert torch.count_nonzero(critic_shared.character_ascension_residual.weight).item() == 0
 
 
 @pytest.mark.parametrize("readout_layers", [0, 1, 3])
@@ -199,15 +228,13 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert model.definition_projection.weight.shape == (16, 6)
     assert model.query.shape == (1, 16)
     assert model.entity_projection.weight.shape == (16, 16)
-    assert model.readout.weight.shape == (1, 12 if readout_layers else 16)
+    assert model.readout.weight.shape == (model.hl_gauss_bins, 12 if readout_layers else 16)
     assert torch.all(model.readout.bias == 0.0).item()
     assert model.readout.weight.abs().max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
 
     model.zero_grad()
-    logits = _forward_critic(model, (public,), (enemies,), (nodes,), (inputs,), definitions)
-    value = torch.nn.functional.binary_cross_entropy_with_logits(
-        logits, torch.tensor([1.0], dtype=torch.float32, device=device),
-    )
+    out = _forward_critic(model, (public,), (enemies,), (nodes,), (inputs,), definitions)
+    value = model.hl_gauss_loss(out.value_logits, torch.tensor([2.0], dtype=torch.float32, device=device)).mean()
     assert value.dtype == torch.float32 and torch.isfinite(value).item() and value.item() > 0.0
     value.backward()
     hidden_gradients = [
@@ -233,7 +260,7 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
     assert shapes["readout_blocks.0.weight"].shape == (2 * 24, 16)
-    assert shapes["readout.weight"].shape == (1, 24)
+    assert shapes["readout.weight"].shape == (128, 24)
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), explicit.named_parameters(), strict=True):
         assert name == other_name
@@ -242,10 +269,10 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     sections = (torch.zeros((0, 16), device=device),)
     inputs = (CriticInputs("d0", _draw((1,), (1,)), _encounters(0), None, None, None),)
     definitions = nn.Embedding(4, 16).to(device)
-    assert torch.equal(
-        _forward_critic(default, sections, sections, sections, inputs, definitions),
-        _forward_critic(explicit, sections, sections, sections, inputs, definitions),
-    )
+    out_def = _forward_critic(default, sections, sections, sections, inputs, definitions)
+    out_exp = _forward_critic(explicit, sections, sections, sections, inputs, definitions)
+    assert torch.equal(out_def.value_logits, out_exp.value_logits)
+    assert torch.equal(out_def.win_logit, out_exp.win_logit)
 
 
 @pytest.mark.parametrize("layers", [1, 2])
@@ -277,7 +304,7 @@ def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int,
         )
         transfer = layout.stage(device)
         batch = layout.bind(device, None if transfer is None else transfer.bind(device))
-        return model.forward_prepared(batch, vis, enemies, rooms, definitions)
+        return model.forward_prepared(batch, vis, enemies, rooms, definitions).value_logits
 
     def ref_fn(all_ent: torch.Tensor) -> torch.Tensor:
         return torch.cat([
@@ -422,10 +449,12 @@ def test_critic_uses_current_step_metadata_even_when_actor_has_no_experts() -> N
     assert packed.batch.ascensions.tolist() == [10, 10]
     assert packed.batch.acts.tolist() == [2, 2]
     frozen = model.training_critic_values(requests, critic_inputs=private)
-    logits = model.training_batch_losses(requests, critic_inputs=private).critic_logits
-    assert logits is not None and not torch.isclose(logits[0], logits[1])
-    torch.testing.assert_close(logits, frozen)
-    torch.testing.assert_close(logits, model._critic_from_prepared(packed).flip(0))
+    out = model.training_batch_losses(requests, critic_inputs=private).critic_output
+    assert out is not None
+    expected_v = model.critic.expected_value(out)
+    assert not torch.isclose(expected_v[0], expected_v[1])
+    torch.testing.assert_close(expected_v, frozen)
+    torch.testing.assert_close(expected_v, model.critic.expected_value(model._critic_from_prepared(packed)).flip(0))
 
 
 def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
@@ -446,14 +475,15 @@ def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
     inputs = (CriticInputs(frame.revision, None, None, None, None, None),) * 3
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
-    logits = model.training_batch_losses(requests, critic_inputs=inputs).critic_logits
-    assert logits is not None
-    torch.testing.assert_close(logits, frozen)
-    torch.testing.assert_close(logits[0], logits[2])
-    assert not torch.allclose(logits[0], logits[1])
+    out = model.training_batch_losses(requests, critic_inputs=inputs).critic_output
+    assert out is not None
+    expected_v = model.critic.expected_value(out)
+    torch.testing.assert_close(expected_v, frozen)
+    torch.testing.assert_close(expected_v[0], expected_v[2])
+    assert not torch.allclose(expected_v[0], expected_v[1])
     # Only Silent contributes to this loss. Its additive embedding receives
     # exactly the same adjoint as the global value query.
-    logits[2].square().sum().backward()
+    expected_v[2].square().sum().backward()
     assert embedding.weight.grad is not None and model.critic.query.grad is not None
     assert embedding.weight.grad.count_nonzero(dim=1).bool().tolist() == [False, True, False, False]
     torch.testing.assert_close(embedding.weight.grad[1], model.critic.query.grad[0])
@@ -512,15 +542,17 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
 
     with monkeypatch.context() as scoped:
         scoped.setattr(CriticHead, "forward_prepared", inspect_packed_inputs)
-        prediction = model.training_batch_losses(requests, critic_inputs=(private,)).critic_logits
+        prediction = model.training_batch_losses(
+            requests, critic_inputs=(private,), critic_trunk_grad=False,
+        ).critic_output
     assert seen_visible_rows == [True]
-    assert prediction is not None and prediction.shape == (1,)
+    assert prediction is not None and prediction.value_logits.shape == (1, model.critic.hl_gauss_bins)
     work, = model.training_memory_work((step,), include_policy=(False,))
     assert (work.scene_rows, work.scene_pairs, work.root_score_bytes, work.public_rows) == (0, 0, 0, 5)
     assert work.critic_tokens == work.critic_pool_records == 0
 
-    # A forced decision trains only the Critic, even though it uses the shared context.
-    prediction.sum().backward()
+    # With critic_trunk_grad=False, a forced decision trains only the Critic.
+    prediction.value_logits.sum().backward()
     assert all(p.grad is None for name, p in model.named_parameters() if not name.startswith("critic."))
     assert model.critic.readout.weight.grad is not None
     assert torch.any(model.critic.readout.weight.grad != 0).item()
@@ -576,13 +608,15 @@ def test_critic_includes_hidden_map_nodes_not_in_unknown_rooms() -> None:
         CriticTokenKind.HIDDEN_MAP_NODE,
     ]
     out = model._critic_from_prepared(prepared)
-    assert out.shape == (1,) and out.dtype == torch.float32 and torch.isfinite(out).all()
+    assert out.value_logits.shape == (1, model.critic.hl_gauss_bins) and out.value_logits.dtype == torch.float32
+    assert torch.isfinite(out.value_logits).all()
 
 
 def test_forced_decision_critic_loss_leaves_all_actor_gradients_absent() -> None:
     torch.manual_seed(902)
     model = RecipePolicy(
-        8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=2, readout_layers=2), critic_move_count=2,
+        8, 8, operations=OPERATIONS, roles=ROLES,
+        critic=CriticConfig(layers=2, readout_layers=2, stop_gradient=True), critic_move_count=2,
     )
     frame = _decode(
         _rows(0, 1, 2, 3, 4), RecipeRoutes((RecipeAction("end", 0, ()),)),
@@ -590,8 +624,6 @@ def test_forced_decision_critic_loss_leaves_all_actor_gradients_absent() -> None
         critic=[(3, 1, 0), (3, 0, 1), (4, 0, 1)],
     )
     step = _self_step(frame, 0)
-    # Rows 0..3: public visible entities; row 4: hidden map node;
-    # row 5: exclusive draw card definition; rows 6..7: exclusive normal & elite encounter definitions.
     inputs = (
         CriticInputs(
             frame.revision, _draw((5,), (1,)), _encounters(6), _encounters(7),
@@ -602,17 +634,17 @@ def test_forced_decision_critic_loss_leaves_all_actor_gradients_absent() -> None
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
 
-    logits = model.training_batch_losses(requests, critic_inputs=inputs).critic_logits
-    assert logits is not None
-    torch.testing.assert_close(logits, frozen)
-    torch.nn.functional.binary_cross_entropy_with_logits(logits, torch.tensor([1.0])).backward()
+    out = model.training_batch_losses(requests, critic_inputs=inputs).critic_output
+    assert out is not None
+    torch.testing.assert_close(model.critic.expected_value(out), frozen)
+    model.critic.hl_gauss_loss(out.value_logits, torch.tensor([2.0])).mean().backward()
     assert model.critic.query.grad is not None and model.critic.query.grad.count_nonzero()
     assert all(p.grad is None for name, p in model.named_parameters() if not name.startswith("critic."))
 
 
 def test_joint_critic_and_policy_loss_preserves_actor_gradients_for_shared_definitions() -> None:
     torch.manual_seed(904)
-    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1))
+    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1, stop_gradient=True))
     frame = _decode(
         _rows(0, 1, 2, 3),
         RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
@@ -632,8 +664,8 @@ def test_joint_critic_and_policy_loss_preserves_actor_gradients_for_shared_defin
         if include_policy:
             total = total - losses.log_probs.sum()
         if include_critic:
-            assert losses.critic_logits is not None
-            total = total + torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_logits, target)
+            assert losses.critic_output is not None
+            total = total + torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_output.win_logit, target)
         total.backward()
         return {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import sqrt
 
 import numpy as np
 import torch
@@ -11,7 +12,12 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, DEFAULT_CRITIC_LAYERS, normalize_character_name
+from autospire.config import (
+    DEFAULT_CHARACTER_EXPERT_CHARACTERS,
+    DEFAULT_CRITIC_LAYERS,
+    CriticConfig,
+    normalize_character_name,
+)
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     CriticTokenKind,
@@ -105,9 +111,43 @@ def _make_readout_mlp(
     return norm, blocks, output_width
 
 
-def _make_readout_head(in_features: int) -> nn.Linear:
-    linear = nn.Linear(in_features, 1)
-    # Keep a new critic's untrained win logits near zero.
+def hl_gauss_bin_edges(value_min: float, value_max: float, bins: int) -> torch.Tensor:
+    return torch.linspace(value_min, value_max, bins + 1, dtype=torch.float32)
+
+
+def hl_gauss_bin_centers(value_min: float, value_max: float, bins: int) -> torch.Tensor:
+    edges = hl_gauss_bin_edges(value_min, value_max, bins)
+    return 0.5 * (edges[:-1] + edges[1:])
+
+
+def hl_gauss_target_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Farebrother et al. (ICML 2024) histogram-loss Gaussian target distribution over uniform bins."""
+    edges_dev = edges.to(device=targets.device, dtype=torch.float32)
+    y = torch.clamp(targets.float(), min=edges_dev[0], max=edges_dev[-1]).unsqueeze(-1)
+    inv_denom = 1.0 / (sqrt(2.0) * sigma)
+    cdf = 0.5 * (1.0 + torch.erf((edges_dev.unsqueeze(0) - y) * inv_denom))
+    probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(0.0)
+    return probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+
+def hl_gauss_expected_value(logits: torch.Tensor, centers: torch.Tensor) -> torch.Tensor:
+    probs = F.softmax(logits.float(), dim=-1)
+    return (probs * centers.to(device=logits.device, dtype=torch.float32)).sum(dim=-1)
+
+
+@dataclass(frozen=True, slots=True)
+class CriticOutput:
+    """HL-Gauss distributional value logits plus three dense auxiliary predictions."""
+
+    value_logits: torch.Tensor
+    win_logit: torch.Tensor
+    floors_logit: torch.Tensor
+    hp_logit: torch.Tensor
+
+
+def _make_readout_head(in_features: int, out_features: int = 1) -> nn.Linear:
+    linear = nn.Linear(in_features, out_features)
+    # Keep a new critic's untrained logits near zero.
     with torch.no_grad():
         linear.weight.mul_(0.01)
         linear.bias.zero_()
@@ -115,28 +155,63 @@ def _make_readout_head(in_features: int) -> nn.Linear:
 
 
 class CriticHead(nn.Module):
+    bin_edges: torch.Tensor
+    bin_centers: torch.Tensor
+
     def __init__(
         self, width: int, move_count: int, *, heads: int, layers: int = DEFAULT_CRITIC_LAYERS, feed_forward_width: int,
         definition_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
         characters: Sequence[str] = DEFAULT_CHARACTER_EXPERT_CHARACTERS,
+        hl_gauss_bins: int = 128,
+        value_min: float = -0.5,
+        value_max: float = 7.5,
+        hl_gauss_sigma_ratio: float = 0.75,
+        stop_gradient: bool = False,
+        config: CriticConfig | None = None,
     ) -> None:
         super().__init__()
+        if config is not None:
+            layers = config.layers
+            readout_layers = config.readout_layers
+            hl_gauss_bins = config.hl_gauss_bins
+            value_min = config.value_min
+            value_max = config.value_max
+            hl_gauss_sigma_ratio = config.hl_gauss_sigma_ratio
+            stop_gradient = config.stop_gradient
         if type(layers) is not int or layers < 1:
             raise ValueError("Critic layers must be an integer of at least 1")
+        if type(hl_gauss_bins) is not int or hl_gauss_bins < 2:
+            raise ValueError("Critic hl_gauss_bins must be an integer of at least 2")
+        if value_min >= value_max:
+            raise ValueError("Critic value_min must be strictly less than value_max")
         definition_width = width if definition_width is None else definition_width
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
+        self.hl_gauss_bins = hl_gauss_bins
+        self.value_min = float(value_min)
+        self.value_max = float(value_max)
+        self.hl_gauss_sigma = float(hl_gauss_sigma_ratio) * (self.value_max - self.value_min) / hl_gauss_bins
+        self.stop_gradient = bool(stop_gradient)
+        self.register_buffer("bin_edges", hl_gauss_bin_edges(self.value_min, self.value_max, hl_gauss_bins), persistent=False)
+        self.register_buffer("bin_centers", hl_gauss_bin_centers(self.value_min, self.value_max, hl_gauss_bins), persistent=False)
+
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self._character_ids = {normalize_character_name(name): i for i, name in enumerate(characters)}
+        num_char_slots = len(characters) + 1
         # A synthetic frame may omit the character. Real rollout decisions always carry one.
-        self.character_embedding = nn.Embedding(len(characters) + 1, width, padding_idx=len(characters))
+        self.character_embedding = nn.Embedding(num_char_slots, width, padding_idx=len(characters))
         self.scene_embedding = nn.Embedding(len(SCENE_KINDS), width)
         self.ascension_embedding = nn.Embedding(11, width)
+        self.ascension_scalar = FrozenLinear(1, width, bias=False, cuda_only=True)
+        # Zero-initialized per-(character, ascension) residual prevents one character's high-ascension
+        # failures from poisoning another character's value baseline.
+        self.character_ascension_residual = nn.Embedding(num_char_slots * 11, width)
         self.act_embedding = nn.Embedding(4, width)
         nn.init.normal_(self.character_embedding.weight[:-1], std=width**-0.5)
         for embedding in (self.scene_embedding, self.ascension_embedding, self.act_embedding):
             nn.init.normal_(embedding.weight, std=width**-0.5)
+        nn.init.zeros_(self.character_ascension_residual.weight)
         self.definition_projection: nn.Module = (
             nn.Identity() if definition_width == width
             else FrozenLinear(definition_width, width, bias=False, cuda_only=True)
@@ -156,7 +231,19 @@ class CriticHead(nn.Module):
         self.readout_norm, self.readout_blocks, readout_out_width = _make_readout_mlp(
             width, readout_width, readout_layers,
         )
-        self.readout = _make_readout_head(readout_out_width)
+        self.readout = _make_readout_head(readout_out_width, hl_gauss_bins)
+        self.win_head = _make_readout_head(readout_out_width, 1)
+        self.floors_head = _make_readout_head(readout_out_width, 1)
+        self.hp_head = _make_readout_head(readout_out_width, 1)
+
+    def expected_value(self, value_logits: torch.Tensor | CriticOutput) -> torch.Tensor:
+        logits = value_logits.value_logits if isinstance(value_logits, CriticOutput) else value_logits
+        return hl_gauss_expected_value(logits, self.bin_centers)
+
+    def hl_gauss_loss(self, value_logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        target_probs = hl_gauss_target_probs(targets, self.bin_edges, self.hl_gauss_sigma)
+        log_probs = F.log_softmax(value_logits.float(), dim=-1)
+        return -(target_probs * log_probs).sum(dim=-1)
 
     @property
     def projections(self) -> tuple[FrozenLinear, ...]:
@@ -253,18 +340,25 @@ class CriticHead(nn.Module):
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
         room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
+        stop_gradient: bool | None = None,
     ) -> torch.Tensor:
         packed = batch.packed
+        detach_trunk = self.stop_gradient if stop_gradient is None else stop_gradient
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
+        asc_scaled = (batch.ascensions.float() * 0.1)[:, None]
+        char_asc_idx = batch.character_ids * 11 + batch.ascensions
         queries = (
             self.query + self.character_embedding(batch.character_ids)
             + self.scene_embedding(batch.scene_kinds)
             + self.ascension_embedding(batch.ascensions)
+            + self._project(self.ascension_scalar, asc_scaled).float()
+            + self.character_ascension_residual(char_asc_idx)
             + self.act_embedding(batch.acts)
         ).to(token_dtype)
         values = [queries, self._project(self.availability, batch.availability)]
+        visible_src = packed_visible.detach() if detach_trunk else packed_visible
         proj_visible = (
-            self._project(self.entity_projection, packed_visible.detach())
+            self._project(self.entity_projection, visible_src)
             if packed.public_slots is not None or enemy_indices is not None or room_visible_src is not None
             else None
         )
@@ -298,7 +392,8 @@ class CriticHead(nn.Module):
                     enemy_proj = proj_visible.index_select(0, enemy_indices)
                 else:
                     assert packed_enemy_anchors is not None
-                    enemy_proj = self._project(self.entity_projection, packed_enemy_anchors.detach())
+                    enemy_src = packed_enemy_anchors.detach() if detach_trunk else packed_enemy_anchors
+                    enemy_proj = self._project(self.entity_projection, enemy_src)
                 records.append(
                     self._anchors_projected(enemy_proj, enemies) + self.enemy_move(moves)
                 )
@@ -312,7 +407,8 @@ class CriticHead(nn.Module):
                         room_proj = torch.cat((room_proj, hidden_proj), dim=0).index_select(0, room_order)
                 else:
                     assert packed_room_anchors is not None
-                    room_proj = self._project(self.entity_projection, packed_room_anchors.detach())
+                    room_src = packed_room_anchors.detach() if detach_trunk else packed_room_anchors
+                    room_proj = self._project(self.entity_projection, room_src)
                 room_rec = self._anchors_projected(room_proj, rooms) + self.room_kind(kinds - 1)
                 if packed.room_event_ids is not None:
                     # Zero-sync masked lookup: room_event_ids == 0 marks absent event IDs and
@@ -342,12 +438,14 @@ class CriticHead(nn.Module):
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
         room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        stop_gradient: bool | None = None,
+    ) -> CriticOutput:
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
         context = self._readout_context(
             batch, packed_visible, packed_enemy_anchors, packed_room_anchors, definition_embedding,
             enemy_indices=enemy_indices, room_visible_src=room_visible_src, room_order=room_order,
             packed_hidden_map_anchors=packed_hidden_map_anchors,
+            stop_gradient=stop_gradient,
         )
         h = context
         if len(self.readout_blocks):
@@ -356,7 +454,13 @@ class CriticHead(nn.Module):
             for layer in self.readout_blocks:
                 assert isinstance(layer, FrozenLinear)
                 h = liger_swiglu(policy_linear(layer, h))
-        return self.readout(h.float()).squeeze(-1)
+        h_fp32 = h.float()
+        return CriticOutput(
+            value_logits=self.readout(h_fp32),
+            win_logit=self.win_head(h_fp32).squeeze(-1),
+            floors_logit=self.floors_head(h_fp32).squeeze(-1),
+            hp_logit=self.hp_head(h_fp32).squeeze(-1),
+        )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -457,6 +561,7 @@ def bind_critic_inputs(
     device: torch.device, final_norm: nn.RMSNorm, entities: EntityRecipeEncoder,
     pre_normalized: bool = False,
     uploaded: DeviceColumns | None = None,
+    stop_gradient: bool = False,
 ) -> PreparedCriticInputs:
     anchors = plan.anchors
     columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather)
@@ -475,7 +580,7 @@ def bind_critic_inputs(
         visible, enemies, rooms, order, hidden_gather = (resolved_uploaded[col] for col in columns)
     else:
         visible, enemies, rooms, order, hidden_gather = pack_indices_to_device(columns, device)
-    with torch.no_grad():
+    with torch.set_grad_enabled(torch.is_grad_enabled() and not stop_gradient):
         selected = select_rows(source, visible)
         packed_visible = selected if pre_normalized else policy_norm(final_norm, selected)
     enemy_indices = enemies if len(enemies) else None
@@ -508,10 +613,12 @@ def bind_critic_inputs(
 def critic_from_prepared(
     critic: CriticHead, prepared: PreparedCriticInputs,
     definition_embedding: nn.Embedding,
-) -> torch.Tensor:
+    *, stop_gradient: bool | None = None,
+) -> CriticOutput:
     return critic.forward_prepared(
         prepared.batch, prepared.packed_visible, None, prepared.room_hidden,
         definition_embedding, enemy_indices=prepared.enemy_indices,
         room_visible_src=prepared.room_visible_src, room_order=prepared.room_order,
         packed_hidden_map_anchors=prepared.hidden_map_nodes,
+        stop_gradient=stop_gradient,
     )

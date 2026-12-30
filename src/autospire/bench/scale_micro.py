@@ -154,8 +154,12 @@ def _measure(model: RecipePolicy, steps: list[RecipeStep], repeats: int) -> dict
     def learner() -> torch.Tensor:
         model.zero_grad(set_to_none=True)
         scores = model.training_batch_losses(requests, prepared=batch)
-        assert scores.critic_logits is not None
-        loss = -scores.log_probs.mean() + F.binary_cross_entropy_with_logits(scores.critic_logits.float(), targets)
+        assert scores.critic_output is not None
+        loss = (
+            -scores.log_probs.mean()
+            + F.binary_cross_entropy_with_logits(scores.critic_output.win_logit.float(), targets)
+            + 0.01 * scores.critic_output.value_logits.float().square().mean()
+        )
         loss.backward()
         return loss.detach()
 

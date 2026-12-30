@@ -417,9 +417,9 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
     ref = model.training_batch_losses(requests, critic_inputs=private, prepared=batch)
     torch.testing.assert_close(out1.log_probs, ref.log_probs, rtol=0, atol=0)
     torch.testing.assert_close(out2.log_probs, ref.log_probs, rtol=0, atol=0)
-    assert out1.critic_logits is not None and out2.critic_logits is not None and ref.critic_logits is not None
-    torch.testing.assert_close(out1.critic_logits, ref.critic_logits, rtol=0, atol=0)
-    torch.testing.assert_close(out2.critic_logits, ref.critic_logits, rtol=0, atol=0)
+    assert out1.critic_output is not None and out2.critic_output is not None and ref.critic_output is not None
+    torch.testing.assert_close(out1.critic_output.value_logits, ref.critic_output.value_logits, rtol=0, atol=0)
+    torch.testing.assert_close(out2.critic_output.value_logits, ref.critic_output.value_logits, rtol=0, atol=0)
 
 
 def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients() -> None:
@@ -454,14 +454,14 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
         ):
             req = (((step,), (0,), (include_policy,)),)
             losses = model.training_batch_losses(
-                req, critic_inputs=private if include_critic else None,
+                req, critic_inputs=private if include_critic else None, critic_trunk_grad=False,
             )
             total = torch.tensor(0.0)
             if include_policy:
                 total = total - losses.log_probs.sum()
             if include_critic:
-                assert losses.critic_logits is not None
-                total = total + torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_logits, target)
+                assert losses.critic_output is not None
+                total = total + torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_output.win_logit, target)
             total.backward()
         return (
             {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None},

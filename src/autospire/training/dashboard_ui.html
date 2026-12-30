@@ -2782,7 +2782,7 @@ function renderBenchTable() {
 
 function curriculumCells(entry) {
   const gate = entry.curriculum;
-  if (!gate) return '<td colspan="7">等待升阶判定</td>';
+  if (!gate) return '<td colspan="6">等待升阶判定</td>';
   const cascade = Array.isArray(gate.cascade) && gate.cascade.length > 1
     ? ` (A${gate.cascade[0].ascension}→A${gate.next_ascension})`
     : '';
@@ -2790,15 +2790,15 @@ function curriculumCells(entry) {
     ? (gate.forced_by_win_rate ? `高速升至 A${gate.next_ascension}${cascade}` : `升至 A${gate.next_ascension}`)
     : gate.passed ? `连续达标 ${gate.consecutive_passes} 次`
     : formatConfigValue(gate.reasons);
-  const preview = gate.preview_runs
-    ? `${fmtVal(gate.preview_runs, 'int')} 局 · ${fmtVal(gate.preview_ev, 'num3')} / ${fmtVal(gate.preview_bss, 'num3')}`
-    : '—';
+  const peak = gate.peak_eval_win_rate != null ? fmtVal(gate.peak_eval_win_rate, 'pct') : '—';
+  const backoff = gate.in_backoff ? '回退中' : '正常';
+  const promoRound = gate.promoted_round != null ? `R${esc(gate.promoted_round)}` : '—';
   return `<td>${esc(status)}</td>
     <td>${fmtVal(gate.win_rate, 'pct')} (${esc(entry.wins)}/${esc(entry.valid_runs)})</td>
     <td>${esc(entry.valid_runs)}/${fmtVal(gate.attempts, 'int')}</td>
-    <td>${fmtVal(gate.critic_runs, 'int')}</td>
-    <td>${fmtVal(gate.critic_ev, 'num3')}</td><td>${fmtVal(gate.critic_bss, 'num3')}</td>
-    <td>${preview}</td>`;
+    <td>${peak}</td>
+    <td>${backoff}</td>
+    <td>${promoRound}</td>`;
 }
 
 function renderEvalTable() {
@@ -2810,7 +2810,7 @@ function renderEvalTable() {
     if (map && Object.keys(map).length) {
       const course = primary.latest_eval?.panel === 'curriculum';
       const headings = course
-        ? '<th>升阶判定</th><th>胜率（胜/有效）</th><th>有效/计划</th><th>训练局数</th><th>训练 EV</th><th>训练 BSS</th><th>下一阶预览 EV / BSS</th>'
+        ? '<th>升阶判定</th><th>胜率（胜/有效）</th><th>有效/计划</th><th>当前阶峰值</th><th>健康状态</th><th>上次升阶</th>'
         : '<th>平均楼层</th><th>最高楼层</th><th>一幕首领胜率</th><th>二幕首领胜率</th><th>通关率</th>';
       const rowsHtml = sortedChars(map).map(ch => {
         const e = map[ch];

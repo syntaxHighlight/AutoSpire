@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
+from random import Random
 
 import numpy as np
 
@@ -279,13 +280,14 @@ def partition_groups_minibatches(
     groups: Sequence[Sequence[object]],
     episodes: Sequence[PreparedEpisode[RecipeStep]],
     num_minibatches: int,
+    *,
+    shuffle_seed: int = 0,
 ) -> tuple[tuple[PreparedEpisode[RecipeStep], ...], ...]:
-    """Partition episodes into stratified RLOO-group-preserving minibatches."""
+    """Partition episodes into (character, ascension)-stratified, deterministically shuffled minibatches."""
     if num_minibatches <= 1 or len(groups) < 2:
         return (tuple(episodes),)
     m = min(num_minibatches, len(groups))
-    # Map each group to its contiguous episode slice while keeping all members of a group together.
-    group_slices: list[tuple[str, tuple[PreparedEpisode[RecipeStep], ...]]] = []
+    group_slices: list[tuple[tuple[str, int], tuple[PreparedEpisode[RecipeStep], ...]]] = []
     cursor = 0
     for group in groups:
         size = len(group)
@@ -293,21 +295,26 @@ def partition_groups_minibatches(
         cursor += size
         if not ep_slice:
             continue
-        char = ep_slice[0].character or ""
-        group_slices.append((char, ep_slice))
+        stratum = (ep_slice[0].character or "", -1 if ep_slice[0].ascension is None else int(ep_slice[0].ascension))
+        group_slices.append((stratum, ep_slice))
     if len(group_slices) < 2:
         return (tuple(episodes),)
     m = min(m, len(group_slices))
-    # Order by character so round-robin assignment balances every character across minibatches.
-    by_char: dict[str, list[tuple[PreparedEpisode[RecipeStep], ...]]] = {}
-    for char, ep_slice in group_slices:
-        by_char.setdefault(char, []).append(ep_slice)
+    # Stratify by (character, ascension), shuffle within each stratum, and rotate start bucket
+    # so deterministic retention slots never couple to a fixed minibatch index.
+    by_stratum: dict[tuple[str, int], list[tuple[PreparedEpisode[RecipeStep], ...]]] = {}
+    for stratum, ep_slice in group_slices:
+        by_stratum.setdefault(stratum, []).append(ep_slice)
+    rng = Random(shuffle_seed)
     ordered_groups: list[tuple[PreparedEpisode[RecipeStep], ...]] = []
-    for char in sorted(by_char):
-        ordered_groups.extend(by_char[char])
+    for stratum in sorted(by_stratum):
+        items = by_stratum[stratum]
+        rng.shuffle(items)
+        ordered_groups.extend(items)
+    offset = rng.randrange(m)
     buckets: list[list[PreparedEpisode[RecipeStep]]] = [[] for _ in range(m)]
     for idx, ep_slice in enumerate(ordered_groups):
-        buckets[idx % m].extend(ep_slice)
+        buckets[(idx + offset) % m].extend(ep_slice)
     return tuple(tuple(bucket) for bucket in buckets if bucket)
 
 
@@ -344,8 +351,9 @@ def plan_recipe_minibatches(
     budget_bytes: int,
     optimizer_peak_bytes: int,
     precomputed_work: RoundWork | None = None,
+    shuffle_seed: int = 0,
 ) -> tuple[tuple[Block, ...], int, tuple[tuple[tuple[PreparedEpisode[RecipeStep], ...], RecipeMemoryPlan], ...]]:
-    """Plan full-round episode list plus one or more group-stratified minibatch memory plans."""
+    """Plan full-round episode list plus one or more stratified shuffled minibatch memory plans."""
     work = precomputed_work if precomputed_work is not None else round_work(model, episodes, memory)
     rows = work.episodes
     full_blocks = tuple(item.block for item in rows)
@@ -354,7 +362,7 @@ def plan_recipe_minibatches(
         raise RLOOError(
             f"Training memory budget {budget_bytes} bytes cannot fit the estimated optimizer peak of {base_peak} bytes",
         )
-    partitions = partition_groups_minibatches(groups, episodes, num_minibatches)
+    partitions = partition_groups_minibatches(groups, episodes, num_minibatches, shuffle_seed=shuffle_seed)
     if len(partitions) == 1:
         batches = _plan_actor_batches(
             work, memory, budget_bytes, resident=0,

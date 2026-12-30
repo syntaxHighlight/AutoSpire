@@ -78,7 +78,7 @@ def test_checkpoint_without_curriculum_persists_optimizer_updates(tmp_path: Path
     assert loaded.optimizer_updates == 2
     assert loaded.online_policy_id == "session:2"
     manifest = json.loads((saved.directory / "checkpoint.json").read_bytes())
-    assert manifest["format"] == "autospire-checkpoint-v7"
+    assert manifest["format"] == "autospire-checkpoint-v8"
     assert not any(key.startswith(("adaptive", "curriculum")) for key in manifest)
 
 
@@ -1008,12 +1008,12 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
         evaluated_round=2,
         evaluated_openings=(("Ironclad", 0), ("Silent", 3)),
     )
-    assert saved.format == "autospire-checkpoint-v7"
+    assert saved.format == "autospire-checkpoint-v8"
     assert saved.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     reread = read_checkpoint_metadata(tmp_path, 2)
     assert reread.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     raw = json.loads((saved.directory / "checkpoint.json").read_text(encoding="utf-8"))
-    assert raw["format"] == "autospire-checkpoint-v7"
+    assert raw["format"] == "autospire-checkpoint-v8"
     assert "actClearRates" not in raw
     assert raw["evaluated_openings"] == [
         {"character": "Ironclad", "ascension": 0},

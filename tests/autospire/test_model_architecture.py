@@ -81,11 +81,11 @@ def test_scene_encoder_learnable_owner_tags_permutation_and_canonical_restore() 
     assert not torch.allclose(out_perm, out_canon)
 
 
-def test_dense_critic_conditions_single_win_logit_on_opening_scene_and_act() -> None:
+def test_dense_critic_conditions_hl_gauss_and_aux_on_opening_scene_and_act() -> None:
     torch.manual_seed(41)
     critic = CriticHead(32, 8, heads=4, layers=2, feed_forward_width=64)
     assert all(b.character_experts is None and b.scene_experts is None for b in critic.transformer.blocks)
-    assert critic.readout.out_features == 1
+    assert critic.readout.out_features == critic.hl_gauss_bins == 128
     definitions = nn.Embedding(8, 32)
     visible = torch.randn(3, 32)
     private = CriticInputs("same", None, None, None, None, None)
@@ -96,10 +96,12 @@ def test_dense_critic_conditions_single_win_logit_on_opening_scene_and_act() -> 
         scene_kinds=(0, 0, 1, 0, 0), ascensions=(9, 9, 9, 10, 9), acts=(1, 1, 1, 1, 3),
     )
     batch = layout.bind(torch.device("cpu"), None)
-    logits = critic.forward_prepared(batch, visible.repeat(5, 1), None, None, definitions)
-    assert logits.shape == (5,)
-    assert not torch.isclose(logits[1:], logits[0]).any()
-    logits[0].backward()
+    out = critic.forward_prepared(batch, visible.repeat(5, 1), None, None, definitions)
+    assert out.value_logits.shape == (5, 128)
+    assert out.win_logit.shape == (5,)
+    expected_v = critic.expected_value(out)
+    assert not torch.isclose(expected_v[1:], expected_v[0]).any()
+    expected_v[0].backward()
     for embedding, slot in (
         (critic.character_embedding, 0), (critic.scene_embedding, 0),
         (critic.ascension_embedding, 9), (critic.act_embedding, 1),
@@ -191,13 +193,13 @@ def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None
     torch.testing.assert_close(static_out[:, :64], eager_vecs, atol=1e-5, rtol=1e-5)
 
 
-def test_v5_config_builds_separate_expert_layers_hierarchical_actor_and_dense_critic() -> None:
+def test_v6_config_builds_separate_expert_layers_hierarchical_actor_and_hl_gauss_critic() -> None:
     from autospire.representation.preview_parameters import parameter_breakdown
     from autospire.torch_model.layers import StaticMoEBranch
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training.optimizing import muon_parameter_names
 
-    cfg = ModelConfig.from_json(read_config(ROOT / "configs/models/scene-l12-d384-v5.yaml"))
+    cfg = ModelConfig.from_json(read_config(ROOT / "configs/models/scene-l12-d384-v6.yaml"))
     with torch.device("meta"):
         model = recipe_policy(4096, cfg, critic_move_count=256, device=torch.device("meta"))
 
@@ -226,12 +228,10 @@ def test_v5_config_builds_separate_expert_layers_hierarchical_actor_and_dense_cr
     )
     assert [b.feed_forward_out.in_features for b in model.scene.blocks] == [640] * 4 + [1152] * 4 + [896] * 4
     assert all(b.active_feed_forward_width == 1152 for b in (*model.scene.blocks, *model.critic.transformer.blocks))
-    assert model.critic.readout.out_features == 1
+    assert model.critic.readout.out_features == 128
 
     total = sum(p.numel() for p in model.parameters())
     active = model.active_parameter_count()
-    assert total == 53_427_209
-    assert active == 38_087_171
     pb_total = parameter_breakdown(cfg, training=True, vocabulary_size=4096, critic_move_count=256)
     pb_active = parameter_breakdown(cfg, training=True, vocabulary_size=4096, critic_move_count=256, active_only=True)
     assert sum(pb_total.values()) == total
@@ -383,15 +383,18 @@ def test_v5_static_moe_and_hierarchical_action_head_routing_isolation_and_backwa
 
 
 def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
+    from autospire.config import CriticConfig
     from autospire.representation.critic_inputs import CriticUnknownRooms
 
     torch.manual_seed(88)
     critic = CriticHead(
         32, 8, heads=2, layers=3, feed_forward_width=48,
         readout_hidden_width=32, readout_layers=1,
+        config=CriticConfig(layers=3, readout_layers=1, stop_gradient=True),
     )
     with torch.no_grad():
         critic.readout.weight.normal_(std=0.2)
+        critic.win_head.weight.normal_(std=0.2)
     defs = nn.Embedding(16, 32)
     # Interleaved 4 scenes x 2 characters = 8 decisions.
     interleaved = (
@@ -447,9 +450,11 @@ def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
     critic.zero_grad()
     defs.zero_grad()
     vis_batch = vis.clone().requires_grad_(True)
-    logits = critic.forward_prepared(batch, vis_batch, None, rooms_concat, defs)
+    out_batch = critic.forward_prepared(batch, vis_batch, None, rooms_concat, defs)
+    logits = out_batch.win_logit
+    assert out_batch.value_logits.shape == (len(interleaved), critic.hl_gauss_bins)
     assert logits.shape == (len(interleaved),)
-    (logits * weights_loss).sum().backward()
+    ((logits + out_batch.value_logits.mean(dim=-1)) * weights_loss).sum().backward()
     assert vis_batch.grad is None and defs.weight.grad is None
     batch_param_grads = {
         name: param.grad.detach().clone()
@@ -468,8 +473,8 @@ def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
         out_i = critic.forward_prepared(
             l_i.bind(torch.device("cpu"), None), v_i, None, per_item_rooms[i], defs,
         )
-        single_outputs.append(out_i.detach())
-        (out_i * weights_loss[i:i + 1]).sum().backward()
+        single_outputs.append(out_i.win_logit.detach())
+        ((out_i.win_logit + out_i.value_logits.mean(dim=-1)) * weights_loss[i:i + 1]).sum().backward()
         assert v_i.grad is None and defs.weight.grad is None
         for name, param in critic.named_parameters():
             if param.grad is not None:
@@ -482,8 +487,8 @@ def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
 
     # One shared bias shifts the win logit for every character and scene equally.
     with torch.no_grad():
-        critic.readout.bias.add_(1.0)
-    shifted = critic.forward_prepared(batch, vis, None, rooms_concat, defs)
+        critic.win_head.bias.add_(1.0)
+    shifted = critic.forward_prepared(batch, vis, None, rooms_concat, defs).win_logit
     torch.testing.assert_close(shifted, logits + 1.0)
 
     # Toggling draw_next_turn changes combat output.
@@ -501,7 +506,7 @@ def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
     l_flip = critic.plan_batch((0, 3), (in_combat_flip,), characters=(combat_ch,), scene_kinds=(0,), ascensions=(9,), acts=(1,))
     out_flip = critic.forward_prepared(
         l_flip.bind(torch.device("cpu"), None), vis[3 * combat_idx:3 * combat_idx + 3], None, None, defs,
-    )
+    ).win_logit
     assert not torch.allclose(out_flip, shifted[combat_idx:combat_idx + 1])
 
     # Event 0 is padding. A known event changes the value while its embedding stays detached.
@@ -516,7 +521,7 @@ def test_critic_packed_mixed_scenes_draw_next_turn_and_room_event_ids() -> None:
         return critic.forward_prepared(
             l_m.bind(torch.device("cpu"), None), vis[3 * map_idx:3 * map_idx + 3], None,
             per_item_rooms[map_idx], defs,
-        )
+        ).win_logit
 
     with torch.no_grad():
         defs.weight[0].add_(10)

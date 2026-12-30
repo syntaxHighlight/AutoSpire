@@ -1,4 +1,4 @@
-# V5 的前四层按角色路由，中间四层全共享，后四层按场景路由。每层激活的 FFN 宽度均为 1152。
+# V6 大容量版（L12 D384）：HL-Gauss 128-bin 分布 Critic + 三辅助头 + 共享主干梯度。
 width: 384
 heads: 6
 sceneLayers: "[A-L]"
@@ -18,3 +18,12 @@ logitSoftcap: 24.0
 critic:
   layers: 4
   readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 7.5
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  valueLossWeight: 0.5
+  winAuxWeight: 0.25
+  floorsAuxWeight: 0.10
+  hpAuxWeight: 0.10

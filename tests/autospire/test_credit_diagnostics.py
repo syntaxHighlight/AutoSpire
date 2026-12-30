@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 import torch
 
+from autospire.config import CriticConfig
+from autospire.torch_model.critic import CriticHead, CriticOutput, hl_gauss_target_probs
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.rloo_credit import _critic_value_report, unpack_critic_report_stats
 from autospire.training.rloo_math import RLOOMetrics
@@ -48,46 +50,75 @@ def test_gradient_metrics_report_both_clips() -> None:
     assert metrics["critic_gradient_norm"] == 6.0 and metrics["critic_gradient_clip_scale"] == 0.25
 
 
-def test_bce_gradients_and_phase_metrics_include_all_rows_across_microbatches() -> None:
-    probabilities = torch.tensor([0.25, 0.25, 0.5, 0.75, 0.5])
-    logits = probabilities.logit().requires_grad_()
-    targets = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0])
+def test_hl_gauss_and_aux_losses_accumulate_equal_weight_across_microbatches() -> None:
+    cfg = CriticConfig(layers=1, hl_gauss_bins=16, value_min=-0.5, value_max=7.5)
+    critic = CriticHead(16, heads=2, move_count=1, feed_forward_width=32, config=cfg)
+    n = 5
+    value_logits = torch.randn(n, cfg.hl_gauss_bins, requires_grad=True)
+    win_probs = torch.tensor([0.25, 0.25, 0.5, 0.75, 0.5])
+    win_logit = win_probs.logit().requires_grad_()
+    floors_logit = torch.zeros(n, requires_grad=True)
+    hp_logit = torch.zeros(n, requires_grad=True)
+
+    lambda_returns = torch.tensor([4.5, 0.2, 0.1, 5.2, 4.8])
+    win_targets = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0])
+    rem_floors = torch.tensor([0.8, 0.6, 0.4, 0.2, 0.1])
+    end_hp = torch.tensor([0.9, 0.5, 0.0, 0.0, 0.0])
     domains = torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0])
-    weights = torch.tensor([1.0, 1.0, 0.5, 0.5, 0.5])
-    weight_sum = float(weights.sum().item())
+    metadata = torch.stack((lambda_returns, win_targets, rem_floors, end_hp, domains))
+
     rows = []
-    for part in (slice(0, 1), slice(1, 5)):
-        loss, stats = _critic_value_report(
-            logits[part],
-            torch.stack((
-                targets[part], domains[part], weights[part],
-                targets[part], torch.ones_like(targets[part]),
-            )),
-            weight_sum,
-        )
+    for part in (slice(0, 2), slice(2, 5)):
+        out = CriticOutput(value_logits[part], win_logit[part], floors_logit[part], hp_logit[part])
+        loss, stats = _critic_value_report(critic, out, cfg, metadata[:, part], float(n))
         loss.backward()
         rows.append(stats)
-    torch.testing.assert_close(logits.grad, (probabilities - targets) * weights / weight_sum)
+
+    assert value_logits.grad is not None and torch.isfinite(value_logits.grad).all()
+    assert win_logit.grad is not None
+    torch.testing.assert_close(win_logit.grad, (win_probs - win_targets) * cfg.win_aux_weight / n, atol=1e-6, rtol=1e-5)
+    assert hp_logit.grad is not None
+    assert hp_logit.grad[2:].abs().max().item() == 0.0
+
     overall, combat, between = unpack_critic_report_stats(torch.cat(rows).sum(0).tolist())
     assert (overall.count, combat.count, between.count) == (5, 2, 3)
+    assert overall.value_loss is not None and overall.value_loss > 0
+    assert overall.win_loss is not None and overall.win_loss > 0
+    assert overall.floors_loss is not None and overall.floors_loss > 0
+    assert overall.hp_loss is not None and overall.hp_loss > 0
+    target_probs = hl_gauss_target_probs(lambda_returns, critic.bin_edges, cfg.hl_gauss_sigma_ratio)
+    torch.testing.assert_close(target_probs.sum(dim=-1), torch.ones(n), atol=1e-5, rtol=1e-5)
     for record, part in ((overall, slice(None)), (combat, slice(0, 2)), (between, slice(2, 5))):
-        p, y = probabilities[part].numpy(), targets[part].numpy()
+        p, y = win_probs[part].numpy(), win_targets[part].numpy()
         assert record.brier_score == pytest.approx(np.mean((p - y) ** 2))
-        assert record.value_loss == pytest.approx(-np.where(y, np.log(p), np.log(1 - p)).mean())
         assert record.explained_variance == pytest.approx(1 - np.var(p - y) / np.var(y), abs=1e-6)
 
 
-def test_constant_targets_have_no_ev_and_extreme_logits_use_stable_bce() -> None:
-    logits = torch.tensor([-1000.0, 1000.0], requires_grad=True)
-    loss, stats = _critic_value_report(logits, torch.ones(5, 2), 2.0)
-    assert loss.item() == 500.0
+def test_constant_targets_have_no_ev_and_extreme_win_logits_are_finite() -> None:
+    cfg = CriticConfig(layers=1, hl_gauss_bins=8, value_min=-0.5, value_max=7.5)
+    critic = CriticHead(16, heads=2, move_count=1, feed_forward_width=32, config=cfg)
+    out = CriticOutput(
+        value_logits=torch.zeros((2, 8), requires_grad=True),
+        win_logit=torch.tensor([-1000.0, 1000.0], requires_grad=True),
+        floors_logit=torch.zeros(2, requires_grad=True),
+        hp_logit=torch.zeros(2, requires_grad=True),
+    )
+    meta = torch.stack((
+        torch.tensor([1.0, 1.0]),
+        torch.tensor([1.0, 1.0]),
+        torch.tensor([0.2, 0.2]),
+        torch.tensor([0.5, 0.5]),
+        torch.tensor([1.0, 1.0]),
+    ))
+    loss, stats = _critic_value_report(critic, out, cfg, meta, 2.0)
+    assert torch.isfinite(loss)
     overall, combat, between = unpack_critic_report_stats(stats[0].tolist())
     assert overall == combat and overall.explained_variance is None
     assert overall.brier_score == 0.5
     assert between.value_loss is between.brier_score is between.explained_variance is None
 
 
-def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> None:
+def test_per_act_buckets_and_exit_jump_diagnostics() -> None:
     stats = CreditDiagnostics()
     stats.add_arrays(
         values=np.array([0.8, 0.6, 0.9, 0.5]),
@@ -95,7 +126,6 @@ def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> 
         in_combat=np.array([True, False, False, False]),
         choices=np.array([True, True, True, True]),
         targets=1.0,
-        # Native 1-based acts: 1, 2, 3+ (0 or -1 unknown sentinel must be ignored).
         acts=np.array([1, 2, 3, 0]),
     )
     stats.add_arrays(
@@ -107,10 +137,6 @@ def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> 
         acts=np.array([1, 2, -1]),
     )
     stats.add_combat_exit_jumps(np.array([0.3, 0.05]))
-    stats.add_between_control_variate(
-        np.array([0.2, -0.2, 0.4, -0.4]),
-        np.array([0.5, -0.5, 1.0, -1.0]),
-    )
     summary = stats.summary()
     act1 = summary["act1"]
     act2 = summary["act2"]
@@ -123,4 +149,3 @@ def test_per_act_buckets_exit_jump_and_between_control_variate_diagnostics() -> 
     assert act3["critic_count"] == 1
     assert act3["critic_explained_variance"] is None
     assert stats.combat_exit_value_jump == pytest.approx((0.3 + 0.05) / 2)
-    assert stats.between_control_variate_corr == pytest.approx(1.0)

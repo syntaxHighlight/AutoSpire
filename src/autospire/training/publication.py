@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from autospire.config import TrainingConfig
     from autospire.json_types import JSONObject, JSONValue
     from autospire.training.curriculum import CurriculumState
+    from autospire.training.ema import EMAWeights
     from autospire.training.optimizing import MoonlightOptimizer
 
 _DEFAULT_CHECKPOINT_EVERY_ROUNDS = 64
@@ -73,6 +74,8 @@ class _CheckpointSnapshot:
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
+    ema_weights: dict[str, torch.Tensor] | None = None
+    ema_step: int = 0
     archived: bool = False
     training_configuration: JSONObject | None = None
 
@@ -85,6 +88,7 @@ class CheckpointPublisher:
     emit: Emit
     model: torch.nn.Module
     optimizer: MoonlightOptimizer
+    ema: EMAWeights | None = None
     model_configuration: JSONObject
     vocabulary: JSONObject
     optimizer_configuration: JSONObject
@@ -210,8 +214,16 @@ class CheckpointPublisher:
         )
         weights = _cpu_snapshot(self.model.state_dict())
         optimizer_state = _training_optimizer_state(self.model, self.optimizer)
+        ema_weights = _cpu_snapshot(self.ema.state_dict()) if self.ema is not None else None
+        ema_step = self.ema.step if self.ema is not None else 0
+        tensor_groups: list[tuple[str, dict[str, torch.Tensor]]] = [
+            ("model weights", weights),
+            ("optimizer state", optimizer_state),
+        ]
+        if ema_weights is not None:
+            tensor_groups.append(("ema weights", ema_weights))
         require_finite_tensors(
-            (("model weights", weights), ("optimizer state", optimizer_state)),
+            tensor_groups,
             error_type=CheckpointError,
             context="before checkpoint publication",
         )
@@ -226,6 +238,8 @@ class CheckpointPublisher:
             weights=weights,
             optimizer_state=optimizer_state,
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
+            ema_weights=ema_weights,
+            ema_step=ema_step,
             archived=archived,
             training_configuration=self._resolve_training_configuration(training_configuration),
         )
@@ -235,6 +249,7 @@ class CheckpointPublisher:
             self.directory, snapshot.completed_rounds, model_configuration=self.model_configuration,
             vocabulary=self.vocabulary, optimizer_configuration=self.optimizer_configuration,
             weights=snapshot.weights, optimizer_state=snapshot.optimizer_state,
+            ema_weights=snapshot.ema_weights, ema_step=snapshot.ema_step,
             optimizer_updates=snapshot.optimizer_updates,
             online_policy_id=snapshot.online_policy_id, evaluated_round=snapshot.evaluated_round,
             evaluation_receipts=snapshot.evaluation_receipts,

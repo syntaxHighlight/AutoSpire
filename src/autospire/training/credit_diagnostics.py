@@ -103,12 +103,6 @@ class CreditDiagnostics:
         self._exit_jump_sum = 0.0
         self._exit_jump_abs_sum = 0.0
         self._exit_jump_count = 0
-        self._cv_n = 0
-        self._cv_sum_x = 0.0
-        self._cv_sum_y = 0.0
-        self._cv_sum_xx = 0.0
-        self._cv_sum_yy = 0.0
-        self._cv_sum_xy = 0.0
 
     def add_arrays(
         self,
@@ -151,36 +145,9 @@ class CreditDiagnostics:
         self._exit_jump_abs_sum += float(np.abs(arr).sum())
         self._exit_jump_count += int(arr.size)
 
-    def add_between_control_variate(
-        self, residuals: NDArray[np.floating], control: NDArray[np.floating],
-    ) -> None:
-        if residuals.size == 0:
-            return
-        x = np.asarray(residuals, dtype=np.float64)
-        y = np.asarray(control, dtype=np.float64)
-        self._cv_n += int(x.size)
-        self._cv_sum_x += float(x.sum())
-        self._cv_sum_y += float(y.sum())
-        self._cv_sum_xx += float(np.dot(x, x))
-        self._cv_sum_yy += float(np.dot(y, y))
-        self._cv_sum_xy += float(np.dot(x, y))
-
     @property
     def combat_exit_value_jump(self) -> float | None:
         return _fraction(self._exit_jump_sum, self._exit_jump_count)
-
-    @property
-    def between_control_variate_corr(self) -> float | None:
-        n = self._cv_n
-        if n < 2:
-            return None
-        cov = self._cv_sum_xy - self._cv_sum_x * self._cv_sum_y / n
-        vx = max(0.0, self._cv_sum_xx - self._cv_sum_x * self._cv_sum_x / n)
-        vy = max(0.0, self._cv_sum_yy - self._cv_sum_y * self._cv_sum_y / n)
-        denom = sqrt(vx * vy)
-        if denom <= 1e-12:
-            return None
-        return max(-1.0, min(1.0, cov / denom))
 
     def summary(self) -> JSONObject:
         if not (self._combat.critic_count or self._between.critic_count):

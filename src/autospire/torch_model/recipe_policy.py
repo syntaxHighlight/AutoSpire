@@ -52,6 +52,7 @@ from .action_head import (
 )
 from .critic import (
     CriticHead,
+    CriticOutput,
     PreparedCriticInputs,
     _CriticPlan,
     bind_critic_inputs,
@@ -154,11 +155,10 @@ class RecipePolicy(SamplingPolicy):
             width,
             critic_move_count,
             heads=heads,
-            layers=critic_config.layers,
             feed_forward_width=scene_hidden,
             compute_dtype=self.entities.compute_dtype,
-            readout_layers=critic_config.readout_layers,
             characters=self._character_names or DEFAULT_CHARACTER_EXPERT_CHARACTERS,
+            config=critic_config,
         )
         self._critic_configuration = critic_config
 
@@ -252,9 +252,9 @@ class RecipePolicy(SamplingPolicy):
         plan: _CriticPlan,
         context: torch.Tensor,
     ) -> torch.Tensor:
-        """Evaluate the frozen Critic head over pre-normalized Actor context; returns one FP32 win probability per decision."""
-        prepared = self._bind_critic_inputs(plan, context, pre_normalized=True)
-        return torch.sigmoid(self._critic_from_prepared(prepared).float())
+        """Evaluate the frozen Critic head over pre-normalized Actor context; returns one FP32 expected return per decision."""
+        prepared = self._bind_critic_inputs(plan, context, pre_normalized=True, stop_gradient=True)
+        return self.critic.expected_value(self._critic_from_prepared(prepared, stop_gradient=True).value_logits)
 
     @torch.no_grad()
     def _prepare_critic_inputs(
@@ -276,15 +276,22 @@ class RecipePolicy(SamplingPolicy):
         self, plan: _CriticPlan, source: torch.Tensor, *,
         pre_normalized: bool = False,
         uploaded: DeviceColumns | None = None,
+        stop_gradient: bool | None = None,
     ) -> PreparedCriticInputs:
+        detach_trunk = self.critic.stop_gradient if stop_gradient is None else stop_gradient
         return bind_critic_inputs(
             plan, source, device=self.device, final_norm=self.scene.final_norm,
             entities=self.entities,
             pre_normalized=pre_normalized, uploaded=uploaded,
+            stop_gradient=detach_trunk,
         )
 
-    def _critic_from_prepared(self, prepared: PreparedCriticInputs) -> torch.Tensor:
-        return critic_from_prepared(self.critic, prepared, self.entities.embedding)
+    def _critic_from_prepared(
+        self, prepared: PreparedCriticInputs, *, stop_gradient: bool | None = None,
+    ) -> CriticOutput:
+        return critic_from_prepared(
+            self.critic, prepared, self.entities.embedding, stop_gradient=stop_gradient,
+        )
 
     def _training_attention(self, plan: PackedScenePlan) -> PackedSceneAttention:
         return PackedSceneAttention.for_layout(
@@ -409,6 +416,7 @@ class RecipePolicy(SamplingPolicy):
         critic_inputs: Sequence[CriticInputs] | None = None,
         prepared: PreparedTrainingBatch | None = None,
         policy_grad: bool = True,
+        critic_trunk_grad: bool = True,
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
         batch = self.prepare_training_batch(requests, critic_inputs=critic_inputs) if prepared is None else prepared
@@ -432,9 +440,12 @@ class RecipePolicy(SamplingPolicy):
                 raise RuntimeError("CUDA training requires fused Triton scene kernels")
             if uploaded is None:
                 raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
-        # A Critic-only batch needs the public rows (and optional telemetry), but no Actor backward graph.
+        detach_critic_trunk = self.critic.stop_gradient or not critic_trunk_grad
         actor_grad = torch.is_grad_enabled() and policy_grad and batch.actions is not None
-        with torch.set_grad_enabled(actor_grad):
+        trunk_grad = torch.is_grad_enabled() and (
+            actor_grad or (batch.critic is not None and not detach_critic_trunk)
+        )
+        with torch.set_grad_enabled(trunk_grad):
             entities = self.entities.encode_prepared(batch.entities, uploaded)
             encoded_entities, _ = self.scene_encoder.encode_prepared(batch.scene, entities, uploaded)
             pack = self._gather_scene(
@@ -456,7 +467,8 @@ class RecipePolicy(SamplingPolicy):
                     packed_keys=encoded_entities, packed_output=packed_output, compute_entropy=True, uploaded=uploaded,
                     scene_kinds=batch.policy_scene_kinds,
                 )
-            shared_context = scores.context
+            if actor_grad or detach_critic_trunk:
+                shared_context = scores.context
             if uploaded is not None:
                 indices = uploaded[batch.root_indices]
                 starts = scores.root_starts
@@ -471,29 +483,30 @@ class RecipePolicy(SamplingPolicy):
         else:
             selected_lp = entropy = torch.empty(0, dtype=torch.float32, device=device)
 
-        critic_logits = None
+        critic_output: CriticOutput | None = None
         if batch.critic is not None:
             critic_source = shared_context if shared_context is not None else packed_output
             inputs = self._bind_critic_inputs(
                 batch.critic, critic_source,
                 pre_normalized=shared_context is not None,
                 uploaded=uploaded if batch.critic.transfer is None else None,
+                stop_gradient=detach_critic_trunk,
             )
-            critic_logits = self._critic_from_prepared(inputs)
+            critic_output = self._critic_from_prepared(inputs, stop_gradient=detach_critic_trunk)
 
-        return TrainingBatchLosses(selected_lp, entropy, critic_logits, choice_counts)
+        return TrainingBatchLosses(selected_lp, entropy, critic_output, choice_counts)
 
     @torch.no_grad()
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
         critic_inputs: Sequence[CriticInputs],
     ) -> torch.Tensor:
-        """Return one FP32 win logit per decision in request order."""
+        """Return one FP32 HL-Gauss expected value per decision in request order."""
         steps = [steps[position] for steps, positions, _ in requests for position in positions]
         if not steps:
             return torch.empty((0,), dtype=torch.float32, device=self.device)
         inputs = self._prepare_critic_inputs(steps, critic_inputs)
-        return self._critic_from_prepared(inputs)
+        return self.critic.expected_value(self._critic_from_prepared(inputs, stop_gradient=True).value_logits)
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
         layer = self.scene.blocks[0]

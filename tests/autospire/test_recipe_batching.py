@@ -359,8 +359,11 @@ def test_candidate_scoring_changes_joint_peak_and_cuts() -> None:
         step = _step(frame, frame, 0)
         private = CriticInputs(frame.revision, None, None, None, None, None)
         episode = _Episode(
-            0, (step,) * 2, (True,) * 2, (0.,) * 2, 1., True,
-            CriticEpisodeData((private,) * 2, (), 0.0, 0.0),
+            0, (step,) * 2, (True,) * 2, (0.,) * 2, True,
+            CriticEpisodeData(
+                (private,) * 2, (), 0.0,
+                np.zeros(2), np.zeros(2, dtype=np.float32), np.zeros(2, dtype=np.float32),
+            ),
         )
         return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
 
@@ -408,8 +411,11 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
         step = _step(frame, frame, 0, character=character)
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
-            index, (step,) * length, (True,) * length, (0.0,) * length, 1.0, True,
-            _CriticEpisode((private,) * length, (), 0.0, 0.0),
+            index, (step,) * length, (True,) * length, (0.0,) * length, True,
+            _CriticEpisode(
+                (private,) * length, (), 0.0,
+                np.zeros(length), np.zeros(length, dtype=np.float32), np.zeros(length, dtype=np.float32),
+            ),
         ))
 
     def plan(m: RecipeTrainingMemory, budget: int):
@@ -439,8 +445,11 @@ def test_forced_value_steps_keep_exact_joint_budget_cuts() -> None:
     step = _step(frame, frame, 0)
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
-        0, (step,) * 5, (False,) * 5, (0.,) * 5, 0., False,
-        CriticEpisodeData((private,) * 5, (), 0.0, 0.0),
+        0, (step,) * 5, (False,) * 5, (0.,) * 5, False,
+        CriticEpisodeData(
+            (private,) * 5, (), 0.0,
+            np.zeros(5), np.zeros(5, dtype=np.float32), np.zeros(5, dtype=np.float32),
+        ),
     )
 
     scene, pairs, _ = memory.actor_prior()
@@ -483,9 +492,12 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
         for count in (0, 3, 2, 0)
     )
     episodes = (
-        _Episode(0, steps, (True, False, True, True), (0.,) * 4, 1., True,
-                 _CriticEpisode(private, (), 0.0, 0.0)),
-        _Episode(1, steps, (False, False, True, False), (0.,) * 4, 1., True),
+        _Episode(0, steps, (True, False, True, True), (0.,) * 4, True,
+                 _CriticEpisode(
+                     private, (), 0.0,
+                     np.zeros(4), np.zeros(4, dtype=np.float32), np.zeros(4, dtype=np.float32),
+                 )),
+        _Episode(1, steps, (False, False, True, False), (0.,) * 4, True),
     )
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
@@ -519,8 +531,11 @@ def test_plan_recipe_update_splits_single_huge_group_only_for_prefetch_overlap()
         steps = (step,) * count
         private = (priv,) * count
         ep = _Episode(
-            0, steps, (True,) * count, (0.,) * count, 1., True,
-            _CriticEpisode(private, (), 0.0, 0.0),
+            0, steps, (True,) * count, (0.,) * count, True,
+            _CriticEpisode(
+                private, (), 0.0,
+                np.zeros(count), np.zeros(count, dtype=np.float32), np.zeros(count, dtype=np.float32),
+            ),
         )
         return _plan_recipe_update(model, (ep,), memory=memory, budget_bytes=budget, optimizer_peak_bytes=0)
 

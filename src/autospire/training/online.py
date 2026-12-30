@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any
 from uuid import uuid4
 
 import torch
@@ -216,11 +215,11 @@ async def train_configured_online(
             def policy_id(optimizer_updates: int) -> str:
                 return f"{learner_session}:{optimizer_updates}"
 
-            model, optimizer, version = await run_learner(partial(
+            model, optimizer, version, ema = await run_learner(partial(
                 _initialize_learner_state, make_model, checkpoint,
                 vocabulary=vocabulary, move_id=move_id, critic_move_count=critic_move_count,
                 checkpoint_vocabulary=checkpoint_vocabulary, optimizer_config=optimizer_config,
-                policy_id=policy_id, emit=emit, init_from=init_from,
+                policy_id=policy_id, emit=emit, ema_decay=options.ema_decay, init_from=init_from,
             ))
             metadata = None if checkpoint is None else checkpoint.metadata
             checkpoint = None
@@ -236,6 +235,7 @@ async def train_configured_online(
             )
             publisher = CheckpointPublisher(
                 directory=checkpoints, mirror=store, learner=learner, emit=emit, model=model, optimizer=optimizer,
+                ema=ema,
                 model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,
                 optimizer_configuration=optimizer_config, configuration=configuration, local=metadata, confirmed=restored,
                 checkpoint_every_rounds=resolved_checkpoint_every,
@@ -305,6 +305,19 @@ async def train_configured_online(
                         if perm is not None:
                             installed_perm = perm
 
+                async def install_ema(behavior: TrainingState) -> None:
+                    nonlocal installed, installed_event
+                    assert ema is not None
+
+                    def load_ema() -> torch.cuda.Event | None:
+                        if behavior.ready is not None:
+                            torch.cuda.current_stream().wait_event(behavior.ready)
+                        actor.model.load_weights(ema.state_dict())
+                        return torch.cuda.current_stream().record_event() if learner.stream is not None else None
+
+                    installed = None
+                    installed_event = await actor.run(load_ema)
+
                 async def evaluate() -> None:
                     nonlocal training_state
                     current = training_state
@@ -318,7 +331,10 @@ async def train_configured_online(
                         return
                     receipts = dict(current.evaluation_receipts or {})
                     try:
-                        await install(current)
+                        if ema is not None and ema.step > 0:
+                            await install_ema(current)
+                        else:
+                            await install(current)
                         actor.stop_critic_recording()
                         saved_perm = installed_perm if installed_perm is not None else identity_perm
                         await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(identity_perm))
@@ -361,7 +377,9 @@ async def train_configured_online(
                                         landing_targets[norm] = target
                                         landing_reports[norm] = report
                                     active_course, pass_rows = active_course.advance(
-                                        pass_reports, characters=[target.character for target in active_targets],
+                                        pass_reports,
+                                        characters=[target.character for target in active_targets],
+                                        round_index=completed,
                                     )
                                     next_targets: list[RunTarget] = []
                                     for row in pass_rows:
@@ -443,28 +461,11 @@ async def train_configured_online(
                                 "completed_runs": completed, "planned_runs": planned_runs,
                             })
 
-                        extra_kwargs: dict[str, Any] = {}
-                        if (
-                            configuration.forking is not None
-                            and configuration.forking.enabled
-                            and plan_options.policy_update_enabled
-                            and round_index >= configuration.forking.min_round
-                        ):
-                            extra_kwargs.update(
-                                forking=configuration.forking,
-                                training_seed=(training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFFFFFFFFFF,
-                                round_index=round_index,
-                                win_rate_lookup=(
-                                    behavior.curriculum.recent_win_rate
-                                    if behavior.curriculum is not None else None
-                                ),
-                            )
                         collection = await collector.collect_recipe_round(
                             attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
                             decision_budget=decision_budget, policy_id=behavior_id,
                             actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
                             on_slot_finished=_on_slot, opening_priority=opening_length_ema,
-                            **extra_kwargs,
                         )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
 
@@ -482,7 +483,6 @@ async def train_configured_online(
                         batch_stats, capture_compile, collection.groups, plans, plan_options,
                         sampled_critic_values=sampled_values,
                         owner_tag_perm=captured_perm,
-                        fork_stats=getattr(collection, "fork_stats", None),
                     )
 
                 async def finalize_capture(raw: _CaptureOutput) -> _OnlineBatch:
@@ -497,7 +497,7 @@ async def train_configured_online(
                         groups, sources, summary = _round_objectives(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append,
-                            fork_stats=raw.fork_stats,
+                            rewards=configuration.rewards,
                         )
                         precomputed: object | None = None
                         if groups:
@@ -530,6 +530,8 @@ async def train_configured_online(
                     calibrator=memory_calibrator, host_executor=host_pool,
                     train_step=lambda *args, **kwargs: train_rloo(*args, **kwargs),
                     collect_curriculum=configuration.curriculum is not None,
+                    ema=ema,
+                    training_seed=training_seed,
                 )
                 releasing: asyncio.Future[None] | None = None
 
