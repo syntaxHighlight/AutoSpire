@@ -1,2 +1,2 @@
-model: models/scene-l8-d256-v6.yaml
+model: models/scene-l12-d512-v6.yaml
 training: training/ppo-192x2-g4-v6.yaml

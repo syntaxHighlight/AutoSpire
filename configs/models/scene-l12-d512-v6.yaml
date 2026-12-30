@@ -1,0 +1,30 @@
+# V6 Blackwell 大容量宽模型 + 重角色 MoE 版（L12 D512，137.5M 总参 / 67.5M 激活 / 12.6M 角色独占）：
+# HL-Gauss 128-bin 分布 Critic + 三辅助头 + 共享主干梯度。
+width: 512
+heads: 8
+sceneLayers: "[A-L]"
+precision: bfloat16
+characterExperts:
+  layers: "[A-H]"
+  sharedWidth: 512
+  expertWidth: 1024
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+sceneExperts:
+  layers: "[I-L]"
+  sharedWidth: 1152
+  expertWidth: 384
+  scenes: [combat, card_select, map, meta]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+critic:
+  layers: 4
+  readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 7.5
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  valueLossWeight: 0.5
+  winAuxWeight: 0.25
+  floorsAuxWeight: 0.10
+  hpAuxWeight: 0.10

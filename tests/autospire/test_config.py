@@ -121,12 +121,12 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_is_l8_d256_v6_with_hl_gauss_critic_and_experts() -> None:
+def test_project_model_is_l12_d512_v6_with_hl_gauss_critic_and_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l8-d256-v6.yaml"
+    assert path.name == "scene-l12-d512-v6.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
-    assert (model.width, model.heads) == (256, 4)
+    assert (model.width, model.heads) == (512, 8)
     assert model.precision == "bfloat16"
     assert model.critic.layers == 4
     assert model.critic.readout_layers == 1
@@ -139,17 +139,17 @@ def test_project_model_is_l8_d256_v6_with_hl_gauss_critic_and_experts() -> None:
     assert model.critic.win_aux_weight == pytest.approx(0.25)
     assert model.critic.floors_aux_weight == pytest.approx(0.10)
     assert model.critic.hp_aux_weight == pytest.approx(0.10)
-    assert model.actor_scene_layers == "ABCDEFGH"
+    assert model.actor_scene_layers == "ABCDEFGHIJKL"
     assert model.logit_softcap == 24.0
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
-    assert model.character_experts.layers == "AB"
-    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (384, 384)
+    assert model.character_experts.layers == "ABCDEFGH"
+    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (512, 1024)
     assert model.character_experts.characters == _ALL_CHARACTERS
     assert model.scene_experts is not None
-    assert model.scene_experts.layers == "GH"
-    assert model.scene_experts.shared_width == 640
-    assert model.scene_experts.expert_width == 128
+    assert model.scene_experts.layers == "IJKL"
+    assert model.scene_experts.shared_width == 1152
+    assert model.scene_experts.expert_width == 384
     assert model.scene_experts.scenes == ("combat", "card_select", "map", "meta")
     assert ModelConfig.from_json(model.to_json()) == model
 
@@ -369,7 +369,7 @@ def test_default_project_config_passes_rl_validation() -> None:
     from autospire.config import validate_rl_training_config
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l8-d256-v6.yaml"
+    assert defaults["model"].name == "scene-l12-d512-v6.yaml"
     assert defaults["training"].name == "ppo-192x2-g4-v6.yaml"
 
     model = ModelConfig.from_json(read_config(defaults["model"]))
@@ -406,7 +406,7 @@ def test_training_defaults_to_moonlight_muon() -> None:
 
 def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l8-d256-v6.yaml"
+    assert paths["model"].name == "scene-l12-d512-v6.yaml"
     assert paths["training"].name == "ppo-192x2-g4-v6.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
