@@ -21,6 +21,7 @@ from autospire.representation.scene_schema import (
     V8_TAG_SLOTS,
 )
 from kernels.actor import use_actor_kernels
+from kernels.torch_device import cuda_capture_lock, cuda_graph_capture
 from kernels.torch_scene_attention import varlen_self_attention
 from kernels.v8_ops import sample_dense_actions
 
@@ -245,9 +246,10 @@ class _Host:
     @classmethod
     def allocate(cls, layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> _Host:
         total = sum(length for length, _ in layout)
-        inputs = torch.empty(total, dtype=torch.int32, pin_memory=True)
-        results = torch.empty((2, batch), dtype=torch.float32, pin_memory=True)
-        done = torch.cuda.Event()
+        with cuda_capture_lock:
+            inputs = torch.empty(total, dtype=torch.int32, device="cpu", pin_memory=True)
+            results = torch.empty((2, batch), dtype=torch.float32, device="cpu", pin_memory=True)
+            done = torch.cuda.Event()
         raw = inputs.numpy()
         views: list[NDArray[np.int32] | NDArray[np.float32]] = []
         offset = 0
@@ -475,13 +477,15 @@ class ActorGraphs:
             cache.fallbacks += 1
             return None
         device = model.device
+        stream = torch.cuda.current_stream(device)
         with torch.inference_mode():
             static_inputs = root.host.inputs.to(device, non_blocking=True)
             # Warmup once on current stream before capture so Triton/cuBLAS allocate workspaces cleanly.
             root.forward(model, static_inputs)
-            torch.cuda.current_stream(device).synchronize()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph):
+            with cuda_graph_capture(), torch.cuda.graph(
+                graph, stream=stream, capture_error_mode="thread_local",
+            ):
                 outputs = root.forward(model, static_inputs)
         entry = _Captured(graph, static_inputs, outputs)
         cache.put(key, entry)
@@ -495,22 +499,30 @@ class ActorGraphs:
         capture_rows: int = 0,
         read_logps: bool = True,
     ) -> InFlight | None:
-        entry = self._capture_or_get(root)
+        try:
+            entry = self._capture_or_get(root)
+        except BaseException:
+            self._release_host(root.host)
+            raise
         if entry is None:
             self._release_host(root.host)
             return None
-        with torch.inference_mode():
-            entry.inputs.copy_(root.host.inputs, non_blocking=True)
-            entry.graph.replay()
-            draws, visible_ctx = entry.outputs
-            root.host.results.copy_(draws, non_blocking=True)
-            ctx_copy: torch.Tensor | None = None
-            ctx_ready: torch.cuda.Event | None = None
-            if capture_rows > 0:
-                ctx_copy = visible_ctx[:capture_rows].clone()
-                ctx_ready = torch.cuda.Event()
-                ctx_ready.record()
-            root.host.done.record()
+        try:
+            with torch.inference_mode():
+                entry.inputs.copy_(root.host.inputs, non_blocking=True)
+                entry.graph.replay()
+                draws, visible_ctx = entry.outputs
+                root.host.results.copy_(draws, non_blocking=True)
+                root.host.done.record()
+                ctx_copy: torch.Tensor | None = None
+                ctx_ready: torch.cuda.Event | None = None
+                if capture_rows > 0:
+                    ctx_copy = visible_ctx[:capture_rows].clone()
+                    ctx_ready = torch.cuda.Event()
+                    ctx_ready.record()
+        except BaseException:
+            self._release_host(root.host)
+            raise
         self.model.scene._cuda_graphs.replays += 1
         return InFlight(
             root.host, entry, count=count, read_logps=read_logps, context=ctx_copy, context_ready=ctx_ready,
