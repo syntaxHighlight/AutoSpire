@@ -282,7 +282,7 @@ async def train_configured_online(
                 installed: str | None = None
                 installed_event: torch.cuda.Event | None = None
                 installed_perm: torch.Tensor | None = None
-                owner_tag_size = model.scene_encoder.owner_tag_perm.numel()
+                owner_tag_size = model.entities.owner_tag_perm.numel()
                 identity_perm = torch.arange(owner_tag_size, dtype=torch.long)
 
                 async def install(behavior: TrainingState, *, perm_round: int | None = None) -> None:
@@ -337,7 +337,7 @@ async def train_configured_online(
                             await install(current)
                         actor.stop_critic_recording()
                         saved_perm = installed_perm if installed_perm is not None else identity_perm
-                        await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(identity_perm))
+                        await actor.run(lambda: actor.model.entities.set_owner_tag_perm(identity_perm))
                         try:
                             if course is None:
                                 pass_receipts = dict(receipts)
@@ -396,7 +396,7 @@ async def train_configured_online(
                                 advanced = active_course
                                 decisions = [merge_cascade_decision(steps_by_char[norm]) for norm in ordered_norms]
                         finally:
-                            await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(saved_perm))
+                            await actor.run(lambda: actor.model.entities.set_owner_tag_perm(saved_perm))
                         assert configuration.evaluation is not None
                         summary = evaluation_summary(
                             current.version, final_targets, final_reports, greedy=configuration.evaluation.greedy,
@@ -556,7 +556,7 @@ async def train_configured_online(
                         if wait_event is not None:
                             torch.cuda.current_stream().wait_event(wait_event)
                         if batch.owner_tag_perm is not None:
-                            model.scene_encoder.set_owner_tag_perm(batch.owner_tag_perm)
+                            model.entities.set_owner_tag_perm(batch.owner_tag_perm)
                         return executor.update(
                             round_index, batch, off_policy=off_policy, round_options=round_opts,
                         )

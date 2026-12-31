@@ -6,15 +6,18 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import nn
 
 from autospire.json_types import JSONObject, JSONValue
-from autospire.torch_model.action_head import score_packed_actions
 from autospire.torch_model.critic import CriticOutput
+from autospire.torch_model.layers import policy_norm
+from autospire.torch_model.sampling_policy import bind_v8_batch
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from kernels.actor import use_scene_kernels
-from kernels.torch_device import cuda_active, default_device, to_device
+from kernels.torch_device import cuda_active, default_device
 
 if TYPE_CHECKING:
     from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
@@ -204,26 +207,19 @@ def require_finite_tensors(
 @dataclass(frozen=True, slots=True)
 class PackedBatchForward:
     log_probs: torch.Tensor
-    root_owners: torch.Tensor | None
-    root_starts: tuple[int, ...]
+    valid_mask: torch.Tensor
+    action_counts: NDArray[np.int64]
     critic_output: CriticOutput | None = None
 
 
 def forward_packed_batch(
     model: RecipePolicy,
     batch: PreparedTrainingBatch,
-    *,
-    include_owners: bool = False,
 ) -> PackedBatchForward:
-    """Score the full legal action distribution and optional detached Critic logits."""
+    """Score the full dense `[B, K_max]` legal action distribution and optional detached Critic logits."""
     device = model.device
-    assert (
-        batch.scene is not None
-        and batch.plan is not None
-        and batch.entities is not None
-        and batch.actions is not None
-        and batch.policy_scene_kinds is not None
-    )
+    assert batch.packed is not None and batch.attention is not None
+    packed = batch.packed
     uploaded = (
         batch.uploaded
         if batch.uploaded is not None
@@ -238,37 +234,40 @@ def forward_packed_batch(
             raise RuntimeError("CUDA training requires fused Triton scene kernels")
         if uploaded is None:
             raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
-    entities = model.entities.encode_prepared(batch.entities, uploaded)
-    encoded_entities, _ = model.scene_encoder.encode_prepared(batch.scene, entities, uploaded)
-    pack = model._gather_scene(
-        batch.plan, encoded_entities, uploaded, batch.attention,
-        pad=False, scene_slices=batch.scene_slices,
+
+    dev = bind_v8_batch(packed, device, uploaded)
+    packed_output = model._forward_v8_backbone(
+        dev, packed.token_starts, packed.character_slices, attention=batch.attention, online=False,
     )
-    packed_output = model._scene_forward_packed(pack, count=len(batch.actor), online=False)
-    scores = score_packed_actions(
-        model.action_head,
-        batch.actions,
-        device=device,
+    assert (
+        dev.action_ops is not None
+        and dev.action_groups is not None
+        and dev.action_refs is not None
+        and dev.action_scalars is not None
+        and dev.decision_scene_kinds is not None
+        and dev.summary_indices is not None
+    )
+    context = policy_norm(model.scene.final_norm, packed_output.float())
+    scores = model.action_head.score_dense(
+        context,
+        action_ops=dev.action_ops,
+        action_groups=dev.action_groups,
+        action_refs=dev.action_refs,
+        action_scalars=dev.action_scalars,
+        decision_scene_kinds=dev.decision_scene_kinds,
+        summary_indices=dev.summary_indices,
         compute_dtype=model.entities.compute_dtype,
-        final_norm=model.scene.final_norm,
-        operation_embeddings=model.operation_embeddings,
-        role_embeddings=model.role_embeddings,
-        scalar_weight=model.scalar_weight,
-        position_weight=model.position_weight,
-        packed_keys=encoded_entities,
-        packed_output=packed_output,
         compute_entropy=False,
-        uploaded=uploaded,
-        scene_kinds=batch.policy_scene_kinds,
     )
-    owners = (
-        (
-            uploaded[batch.actions.root_owners] if uploaded is not None
-            else to_device(batch.actions.root_owners, device, dtype=torch.long)
-        )
-        if include_owners
-        else None
-    )
+    log_probs = scores.log_probs
+    valid_mask = dev.action_groups >= 0
+    action_counts = (packed.action_groups >= 0).sum(axis=1, dtype=np.int64)
+    if batch.policy_inv_order is not None:
+        inv_idx = torch.tensor(batch.policy_inv_order, dtype=torch.long, device=device)
+        log_probs = log_probs.index_select(0, inv_idx)
+        valid_mask = valid_mask.index_select(0, inv_idx)
+        action_counts = action_counts[np.asarray(batch.policy_inv_order, dtype=np.int64)]
+
     critic_output: CriticOutput | None = None
     if batch.critic is not None:
         critic_inputs = model._bind_critic_inputs(
@@ -280,8 +279,8 @@ def forward_packed_batch(
         )
         critic_output = model._critic_from_prepared(critic_inputs, stop_gradient=True)
     return PackedBatchForward(
-        log_probs=scores.log_probs,
-        root_owners=owners,
-        root_starts=batch.actions.root_starts,
+        log_probs=log_probs,
+        valid_mask=valid_mask,
+        action_counts=action_counts,
         critic_output=critic_output,
     )

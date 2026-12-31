@@ -45,7 +45,6 @@ from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend
-from autospire.torch_model.action_head import _root_segment_log_softmax
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.training._support import (
@@ -311,14 +310,19 @@ def _prepare_microbatch(
         (([steps[i] for i in idx_list], tuple(range(m)), (True,) * m),),
         critic_inputs=mb_critic,
     )
-    if prepared.actions is None:
+    if prepared.packed is None or prepared.packed.policy_count != m:
         raise BootstrapReplayError("Prepared bootstrap microbatch has no action routes")
-    packed_counts = np.diff(np.asarray(prepared.actions.root_starts, dtype=np.int64))
-    if not np.array_equal(packed_counts, shard.action_counts[mb_indices].astype(np.int64)):
+    packed_counts = (prepared.packed.action_groups >= 0).sum(axis=1, dtype=np.int64)
+    if prepared.policy_inv_order is not None:
+        packed_counts = packed_counts[np.asarray(prepared.policy_inv_order, dtype=np.int64)]
+    expected_counts = shard.action_counts[mb_indices].astype(np.int64)
+    if not np.array_equal(packed_counts, expected_counts):
         raise BootstrapReplayError("Packed legal action counts diverged from bootstrap shard action_counts")
-    teacher_logp = np.concatenate([
-        shard.log_probs[int(shard.logp_starts[i]):int(shard.logp_starts[i + 1])] for i in idx_list
-    ]).astype(np.float32, copy=False)
+    k_max = prepared.packed.k_max
+    teacher_logp = np.full((m, k_max), -np.inf, dtype=np.float32)
+    for row, idx in enumerate(idx_list):
+        s0, s1 = int(shard.logp_starts[idx]), int(shard.logp_starts[idx + 1])
+        teacher_logp[row, : s1 - s0] = shard.log_probs[s0:s1].astype(np.float32, copy=False)
     in_combat = combat_mask[mb_indices]
     is_choice = shard.action_counts[mb_indices] > 1
     p_w = np.where(is_choice, np.where(in_combat, policy_scales[0], policy_scales[1]), 0.0).astype(np.float32)
@@ -375,14 +379,14 @@ def _train_update_batch(
                     critic_inputs=critic_inputs, terminal_y=terminal_y, critic_weights=critic_weights,
                 ))
                 next_mb += 1
-            forwarded = forward_packed_batch(model, mb.batch, include_owners=True)
-            assert forwarded.root_owners is not None
-            student_logp, owners = forwarded.log_probs, forwarded.root_owners
+            forwarded = forward_packed_batch(model, mb.batch)
+            student_logp, valid_mask = forwarded.log_probs.float(), forwarded.valid_mask
             # Undo float16 rounding per decision, preserving the joint mass of every legal leaf.
-            t_logp = _root_segment_log_softmax(to_device(mb.teacher_logp, device), owners, mb.size)
-            t_prob = torch.exp(t_logp)
-            kl_step = torch.zeros((mb.size,), dtype=torch.float32, device=device)
-            kl_step.index_add_(0, owners, torch.where(t_prob > 0, t_prob * (t_logp - student_logp.float()), zero))
+            t_raw = to_device(mb.teacher_logp, device).masked_fill(~valid_mask, -float("inf"))
+            t_logp = F.log_softmax(t_raw, dim=-1)
+            t_prob = torch.where(valid_mask, torch.exp(t_logp), zero)
+            kl_terms = torch.where(valid_mask & (t_prob > 0), t_prob * (t_logp - student_logp), zero)
+            kl_step = kl_terms.sum(dim=-1)
 
             total_loss = (kl_step * to_device(mb.policy_weights, device)).sum() if (n_c > 0 or n_b > 0) else zero
             if has_critic and forwarded.critic_output is not None and mb.terminal_y is not None and mb.critic_weights is not None:

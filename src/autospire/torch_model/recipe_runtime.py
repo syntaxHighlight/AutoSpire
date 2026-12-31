@@ -43,7 +43,6 @@ def sampling_policy(
         table_size, config.width, operations=OPERATIONS, roles=ROLES,
         compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
         character_experts=config.character_experts,
-        scene_experts=config.scene_experts,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
         scene_logit_softcaps=config.scene_logit_softcaps,
@@ -64,7 +63,6 @@ def recipe_policy(
         compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
         critic=config.critic, critic_move_count=critic_move_count,
         character_experts=config.character_experts,
-        scene_experts=config.scene_experts,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
         scene_logit_softcaps=config.scene_logit_softcaps,
@@ -283,22 +281,14 @@ class RecipeActor:
         plan: StaticRoot,
         token_counts: Sequence[int],
         read_logps: bool,
-        include_alternatives: bool = False,
     ) -> InFlight | None:
         assert self.graphs is not None
         capture_rows = sum(1 + int(tc) for tc in token_counts) if self.record_critic_values else 0
-        if include_alternatives:
-            flight = self.graphs.launch_native(
-                plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
-                include_alternatives=True,
-            )
-        else:
-            flight = self.graphs.launch_native(
-                plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
-            )
+        flight = self.graphs.launch_native(
+            plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
+        )
         if flight is not None:
-            # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
-            rows = int(plan.host.views[7][-1])
+            rows = plan.valid_rows
             label = plan.bucket_label
             with self._lock:
                 self._graph_replays[label] += 1
@@ -313,26 +303,7 @@ class RecipeActor:
         scene_depth: int,
         read_logps: bool = True,
     ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
-        ords, lps, ctx, _ = self._sample_native_eager_impl(
-            batch_obj, scene_depth, read_logps, need_alternatives=False,
-        )
-        return ords, lps, ctx
-
-    @torch.inference_mode()
-    def _sample_native_eager_impl(
-        self,
-        batch_obj: Any,
-        scene_depth: int,
-        read_logps: bool = True,
-        need_alternatives: bool = False,
-    ) -> tuple[
-        list[int],
-        list[float] | None,
-        torch.Tensor | None,
-        tuple[list[int], list[float], list[float]] | None,
-    ]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
-        from autospire.torch_model.action_head import sample_counterfactual_alternatives
 
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
@@ -340,62 +311,30 @@ class RecipeActor:
 
         for item in unpack_native_eager_batch(batch_obj, scene_depth=scene_depth):
             prepared = self.model.prepare_decision(item.decision, layout=item.layout, character=item.character)
-            self.model.scene_encoder.precompile(prepared.encoding)
             root_items.append(prepared)
             draw_keys_list.append(item.draw_key)
 
-        packed = self.model.prepare_root_batch(root_items, draw_keys_list, resident=False)
         prepare = perf_counter() - started
         with self._lock:
             self._native_prepare += prepare
-        packed = packed.bind(self.model.device)
 
-        decisions = self.model.decisions(
-            root_items, root=packed, online=self.graphs is None,
-        )
+        decisions = self.model.decisions(root_items, online=self.graphs is None)
         ctx_slice: torch.Tensor | None = None
-        if self.record_critic_values:
+        if self.record_critic_values and decisions:
             ctx_slice = torch.cat(
                 [decisions[0]._packed_context[d._out_start:d._out_stop] for d in decisions],
                 dim=0,
             ).detach()
         ordinals_arr, root_logps = self.model.sample_roots_arrays(
-            decisions, draw_keys_list, prepared=packed.sampling, greedy=self._greedy,
+            decisions, draw_keys_list, greedy=self._greedy,
         )
         if not read_logps:
             valid = (root_logps > -torch.inf) & (root_logps <= 0)
-            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice, None
+            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice
 
-        alt_bundle: tuple[list[int], list[float], list[float]] | None = None
-        if need_alternatives and decisions:
-            packed_lp = decisions[0]._packed_log_probs
-            if all(d._packed_log_probs is packed_lp for d in decisions):
-                starts_list = [d._root_start for d in decisions] + [decisions[-1]._root_stop]
-            else:
-                packed_lp = torch.cat([d.root_log_probs for d in decisions], dim=0)
-                starts_list = [0]
-                for d in decisions:
-                    starts_list.append(starts_list[-1] + len(d.command_ordinals))
-            starts_t = torch.tensor(starts_list, dtype=torch.long, device=self.model.device)
-            max_choices = max(len(d.command_ordinals) for d in decisions)
-            # Share the exact signed-uniform conditional-residual stream with CUDA Graph static sampling.
-            draws_t = torch.as_tensor(packed.sampling.uniforms, dtype=torch.float32, device=self.model.device)
-            alt_ord_t, alt_lp_t, ent_t = sample_counterfactual_alternatives(
-                packed_lp, starts_t, ordinals_arr, draws_t, max_choices=max_choices,
-            )
-            alt_bundle = (
-                [int(o) for o in alt_ord_t.cpu().tolist()],
-                [float(lp) for lp in alt_lp_t.cpu().tolist()],
-                [float(h) for h in ent_t.cpu().tolist()],
-            )
-
-        if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
-            ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
-        else:
-            ordinal_values = ordinals_arr.cpu().tolist()
-            logp_values = root_logps.cpu().tolist()
-
-        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice, alt_bundle
+        ordinal_values = ordinals_arr.cpu().tolist()
+        logp_values = root_logps.cpu().tolist()
+        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice
 
     def drive_native_rollout(
         self,
@@ -514,7 +453,6 @@ class RecipeActor:
                                 plan,
                                 t_counts,
                                 read_logps,
-                                False,
                             )
 
                         if prev_flight is None:

@@ -14,7 +14,6 @@ from numpy.typing import NDArray
 from autospire.config import (
     DEFAULT_CHARACTER_EXPERT_CHARACTERS,
     DEFAULT_NONCOMBAT_MAP_DEPTH,
-    DEFAULT_SCENE_EXPERT_SCENES,
 )
 from autospire.engine import packing as native_batch
 from autospire.engine.native import load_native_extension
@@ -27,6 +26,15 @@ from autospire.recipes import (
     RecipeRowGroup,
     RecipeRows,
     RecipeUnsignedColumn,
+)
+from autospire.representation.scene_schema import (
+    OPERATIONS,
+    SCENE_KINDS,
+    V8_ACTION_REF_SLOTS,
+    V8_ACTION_SCALAR_DIM,
+    V8_CAT_SLOTS,
+    V8_NUM_SLOTS,
+    V8_TAG_SLOTS,
 )
 
 from .critic_inputs import CriticInputs
@@ -214,7 +222,7 @@ class PackedScenePlan:
 
 
 _DEFAULT_CHAR_ORDER = {name: idx for idx, name in enumerate(DEFAULT_CHARACTER_EXPERT_CHARACTERS)}
-_DEFAULT_SCENE_ORDER = {name: idx for idx, name in enumerate(DEFAULT_SCENE_EXPERT_SCENES)}
+_DEFAULT_SCENE_ORDER = {name: idx for idx, name in enumerate(SCENE_KINDS)}
 
 
 def _sort_key_for_name(name: str, order: Mapping[str, int]) -> tuple[int, int | str]:
@@ -550,6 +558,371 @@ def pack_critic_batch(
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class HiddenMapV8:
+    """V8 fixed-width `[R, 32]` hidden map node features for CriticHead."""
+
+    row_count: int
+    cat_ids: NDArray[np.int32]
+    num_ids: NDArray[np.int32]
+    num_vals: NDArray[np.float32]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PackedV8Batch:
+    """Contiguous V8 fixed-width token + `[B_pol, K_max]` action batch ready for single Pinned Slab upload."""
+
+    total_tokens: int
+    cat_ids: NDArray[np.int32]
+    num_ids: NDArray[np.int32]
+    num_vals: NDArray[np.float32]
+    owner_tags: NDArray[np.int32]
+    owner_slots: NDArray[np.int32]
+    owner_pos: NDArray[np.float32]
+    summary_scene_kinds: NDArray[np.int32]
+    token_starts: tuple[int, ...]
+    output_spans: tuple[tuple[int, int], ...]
+    character_slices: tuple[tuple[str, int, int], ...]
+    policy_count: int
+    k_max: int
+    action_ops: NDArray[np.int32]
+    action_groups: NDArray[np.int32]
+    action_refs: NDArray[np.int32]
+    action_scalars: NDArray[np.float32]
+    decision_scene_kinds: NDArray[np.int32]
+    summary_indices: NDArray[np.int32]
+    chosen_ordinals: NDArray[np.int64] | None = None
+
+
+_ROLE_NAME_TO_V8_SLOT: dict[str, int] = {
+    "source": 0,
+    "target": 1,
+    "map_node": 2,
+    "row": 3,
+    "col": 4,
+    "actual_damage_to_target": 5,
+    "actual_hp_loss_to_target": 6,
+    "kills_target": 7,
+    "total_aoe_hp_loss": 8,
+    "kills_count": 9,
+    "gained_block": 10,
+    "net_energy_delta": 11,
+    "cards_drawn": 12,
+    "player_hp_delta": 13,
+    "incoming_total_damage": 14,
+    "incoming_unblocked_hp_loss": 15,
+    "hp_after_end_turn": 16,
+    "lethal_if_end_turn": 17,
+}
+_OP_NAME_TO_ID: dict[str, int] = {name: i for i, name in enumerate(OPERATIONS)}
+
+
+def _signed_log1p_f32(x: float) -> float:
+    if x == 0.0:
+        return 0.0
+    return float(np.sign(x) * np.log1p(abs(x)))
+
+
+def _pack_v8_python_fallback(
+    decisions: Sequence[Any],
+    policy_flags: Sequence[bool],
+    characters: Sequence[str] | None,
+    chosen_ordinals: Sequence[int] | None,
+    numeric_symbol_set: frozenset[int],
+) -> PackedV8Batch:
+    """Pure-Python V8 packing fallback for synthetic non-native unit-test DecisionRecipes."""
+    from autospire.representation.scene_layout import OWNER_BIND_ORDER
+
+    owner_kind_idx = {k: i for i, k in enumerate(OWNER_BIND_ORDER)}
+    n = len(decisions)
+    n_tok_list: list[int] = []
+    enc_list: list[tuple[Any, SceneLayout | None, SceneEncoding | None]] = []
+    for dec in decisions:
+        if getattr(dec, "native_frame", None) is not None:
+            layout = scene_layout(dec)
+            enc = layout.actor_encoding()
+            enc_list.append((dec, layout, enc))
+            n_tok_list.append(
+                len(enc.output_rows) if enc.output_rows is not None else dec.entities.row_count
+            )
+        else:
+            enc_list.append((dec, None, None))
+            n_tok_list.append(dec.entities.row_count)
+
+    total_tokens = sum(1 + nt for nt in n_tok_list)
+    cat_ids = np.zeros((total_tokens, V8_CAT_SLOTS), dtype=np.int32)
+    num_ids = np.zeros((total_tokens, V8_NUM_SLOTS), dtype=np.int32)
+    num_vals = np.zeros((total_tokens, V8_NUM_SLOTS), dtype=np.float32)
+    owner_tags = np.full((total_tokens, V8_TAG_SLOTS), -1, dtype=np.int32)
+    owner_slots = np.full((total_tokens, V8_TAG_SLOTS), -1, dtype=np.int32)
+    owner_pos = np.zeros((total_tokens, V8_TAG_SLOTS), dtype=np.float32)
+    summary_scene_kinds = np.full((total_tokens,), -1, dtype=np.int32)
+
+    token_starts_list = [0]
+    output_spans_list: list[tuple[int, int]] = []
+    cursor = 0
+    for idx, (dec, _layout, enc) in enumerate(enc_list):
+        nt = n_tok_list[idx]
+        seg_len = 1 + nt
+        sk = int(getattr(dec, "scene_kind", 0))
+        summary_scene_kinds[cursor] = sk
+        rows_obj = dec.entities
+        offs = rows_obj.offsets
+        idxs = rows_obj.indices
+        coeffs = rows_obj.coefficients
+        out_rows = (
+            list(range(rows_obj.row_count))
+            if enc is None or enc.output_rows is None
+            else [int(x) for x in enc.output_rows]
+        )
+        in_rows = (
+            list(range(rows_obj.row_count))
+            if enc is None or enc.input_rows is None
+            else [int(x) for x in enc.input_rows]
+        )
+        for local_i, in_idx in enumerate(out_rows):
+            orig_r = in_rows[in_idx]
+            dst = cursor + 1 + local_i
+            lo, hi = int(offs[orig_r]), int(offs[orig_r + 1])
+            c_len = n_len = 0
+            for t in range(lo, hi):
+                sym = int(idxs[t])
+                if sym <= 0:
+                    continue
+                w = 1.0 if coeffs is None else float(coeffs[t])
+                if sym in numeric_symbol_set:
+                    if w == 0.0:
+                        continue
+                    if n_len < V8_NUM_SLOTS:
+                        num_ids[dst, n_len] = sym
+                        num_vals[dst, n_len] = w
+                        n_len += 1
+                elif c_len < V8_CAT_SLOTS and sym not in cat_ids[dst, :c_len]:
+                    cat_ids[dst, c_len] = sym
+                    c_len += 1
+        tag_lens = [0] * nt
+        in_to_out = {in_idx: out_i for out_i, in_idx in enumerate(out_rows)}
+        raw_tags = enc.owner_tags if enc is not None else ()
+        for row_i, tag, slot, pos in raw_tags:
+            out_i = in_to_out.get(int(row_i))
+            if out_i is None or tag_lens[out_i] >= V8_TAG_SLOTS:
+                continue
+            dst = cursor + 1 + out_i
+            k_slot = tag_lens[out_i]
+            owner_tags[dst, k_slot] = int(tag)
+            owner_slots[dst, k_slot] = int(slot) if int(slot) >= 0 else 2 * owner_kind_idx.get("owner", 0)
+            p_f = float(int(pos) + 1)
+            owner_pos[dst, k_slot] = p_f / (1.0 + p_f)
+            tag_lens[out_i] = k_slot + 1
+        output_spans_list.append((cursor, cursor + seg_len))
+        cursor += seg_len
+        token_starts_list.append(cursor)
+
+    pol_indices = [i for i, flag in enumerate(policy_flags) if flag]
+    policy_count = len(pol_indices)
+    k_max = max((len(decisions[i].actions) for i in pol_indices), default=0)
+    if policy_count > 0:
+        k_max = max(k_max, 1)
+    action_ops = np.zeros((policy_count, k_max), dtype=np.int32)
+    action_groups = np.full((policy_count, k_max), -1, dtype=np.int32)
+    action_refs = np.full((policy_count, k_max, V8_ACTION_REF_SLOTS), -1, dtype=np.int32)
+    action_scalars = np.zeros((policy_count, k_max, V8_ACTION_SCALAR_DIM), dtype=np.float32)
+    decision_scene_kinds = np.zeros((policy_count,), dtype=np.int32)
+    summary_indices = np.zeros((policy_count,), dtype=np.int32)
+
+    for p_idx, dec_i in enumerate(pol_indices):
+        dec, layout, _ = enc_list[dec_i]
+        out_start, _ = output_spans_list[dec_i]
+        ent_base = out_start + 1
+        decision_scene_kinds[p_idx] = int(getattr(dec, "scene_kind", 0))
+        summary_indices[p_idx] = out_start
+        for a_i, action in enumerate(dec.actions):
+            action_ops[p_idx, a_i] = _OP_NAME_TO_ID.get(action.operation, 0)
+            action_groups[p_idx, a_i] = 0
+            for role, val in action.arguments:
+                slot = _ROLE_NAME_TO_V8_SLOT.get(role, -1)
+                if 0 <= slot < V8_ACTION_REF_SLOTS:
+                    pos = (
+                        int(layout.positions[int(val)])
+                        if layout is not None and int(val) < len(layout.positions)
+                        else int(val)
+                    )
+                    if pos >= 0:
+                        action_refs[p_idx, a_i, slot] = ent_base + pos
+                elif slot >= V8_ACTION_REF_SLOTS:
+                    s_idx = slot - V8_ACTION_REF_SLOTS
+                    if s_idx < V8_ACTION_SCALAR_DIM:
+                        action_scalars[p_idx, a_i, s_idx] = _signed_log1p_f32(float(val))
+
+    char_slices: list[tuple[str, int, int]] = []
+    if characters is not None and n > 0:
+        cur_char = characters[0]
+        cur_start = 0
+        for i, ch in enumerate(characters):
+            if ch != cur_char:
+                char_slices.append((cur_char, cur_start, output_spans_list[i][0]))
+                cur_char = ch
+                cur_start = output_spans_list[i][0]
+        char_slices.append((cur_char, cur_start, total_tokens))
+
+    chosen_arr = (
+        np.asarray(chosen_ordinals, dtype=np.int64)
+        if chosen_ordinals is not None
+        else None
+    )
+    return PackedV8Batch(
+        total_tokens=total_tokens,
+        cat_ids=cat_ids,
+        num_ids=num_ids,
+        num_vals=num_vals,
+        owner_tags=owner_tags,
+        owner_slots=owner_slots,
+        owner_pos=owner_pos,
+        summary_scene_kinds=summary_scene_kinds,
+        token_starts=tuple(token_starts_list),
+        output_spans=tuple(output_spans_list),
+        character_slices=tuple(char_slices),
+        policy_count=policy_count,
+        k_max=k_max,
+        action_ops=action_ops,
+        action_groups=action_groups,
+        action_refs=action_refs,
+        action_scalars=action_scalars,
+        decision_scene_kinds=decision_scene_kinds,
+        summary_indices=summary_indices,
+        chosen_ordinals=chosen_arr,
+    )
+
+
+def pack_v8_decisions(
+    steps_or_decisions: Sequence[Any],
+    policy_flags: Sequence[bool],
+    *,
+    characters: Sequence[str] | None = None,
+    character_order: Mapping[str, int] | None = None,
+    chosen_ordinals: Sequence[int] | None = None,
+    noncombat_map_depth: int = 5,
+    numeric_symbol_set: frozenset[int] = frozenset(),
+) -> tuple[PackedV8Batch, tuple[int, ...]]:
+    """Compile decisions into V8 rectangular arrays via single-pass Rust `pack_v8_batch`.
+
+    Returns ``(packed, order)`` where ``order`` maps packed decision index -> original index
+    (sorted canonically by ``character_order`` when character experts are enabled).
+    """
+    n = len(steps_or_decisions)
+    if n == 0:
+        empty_i32 = np.zeros((0,), dtype=np.int32)
+        return (
+            PackedV8Batch(
+                total_tokens=0,
+                cat_ids=np.zeros((0, V8_CAT_SLOTS), dtype=np.int32),
+                num_ids=np.zeros((0, V8_NUM_SLOTS), dtype=np.int32),
+                num_vals=np.zeros((0, V8_NUM_SLOTS), dtype=np.float32),
+                owner_tags=np.zeros((0, V8_TAG_SLOTS), dtype=np.int32),
+                owner_slots=np.zeros((0, V8_TAG_SLOTS), dtype=np.int32),
+                owner_pos=np.zeros((0, V8_TAG_SLOTS), dtype=np.float32),
+                summary_scene_kinds=empty_i32,
+                token_starts=(0,),
+                output_spans=(),
+                character_slices=(),
+                policy_count=0,
+                k_max=0,
+                action_ops=np.zeros((0, 0), dtype=np.int32),
+                action_groups=np.zeros((0, 0), dtype=np.int32),
+                action_refs=np.zeros((0, 0, V8_ACTION_REF_SLOTS), dtype=np.int32),
+                action_scalars=np.zeros((0, 0, V8_ACTION_SCALAR_DIM), dtype=np.float32),
+                decision_scene_kinds=empty_i32,
+                summary_indices=empty_i32,
+                chosen_ordinals=np.zeros((0,), dtype=np.int64) if chosen_ordinals is not None else None,
+            ),
+            (),
+        )
+
+    order = list(range(n))
+    if characters is not None and character_order is not None:
+        order.sort(key=lambda i: character_order.get(characters[i], len(character_order)))
+    elif characters is not None:
+        order.sort(key=lambda i: characters[i])
+
+    ordered_items = [steps_or_decisions[i] for i in order]
+    ordered_flags = [bool(policy_flags[i]) for i in order]
+    ordered_chars = [characters[i] for i in order] if characters is not None else None
+    ordered_chosen = (
+        [chosen_ordinals[i] for i in order if policy_flags[i]]
+        if chosen_ordinals is not None
+        else None
+    )
+
+    native_entries: list[tuple[Any, Any, bool]] = []
+    all_native = True
+    for item, flag in zip(ordered_items, ordered_flags, strict=True):
+        dec = item.decision if hasattr(item, "decision") else item
+        frame = getattr(dec, "native_frame", None)
+        scene = getattr(item, "scene", None)
+        raw_scene = None if scene is None else getattr(scene, "_native", None)
+        if frame is None:
+            all_native = False
+            break
+        if raw_scene is None:
+            raw_scene = frame._raw.scene(noncombat_map_depth)
+        else:
+            raw_scene = raw_scene._raw
+        native_entries.append((frame._raw, raw_scene, flag))
+
+    if not all_native:
+        decs = [item.decision if hasattr(item, "decision") else item for item in ordered_items]
+        packed = _pack_v8_python_fallback(
+            decs, ordered_flags, ordered_chars, ordered_chosen, numeric_symbol_set,
+        )
+        return packed, tuple(order)
+
+    ext = load_native_extension()
+    raw = ext.pack_v8_batch(native_entries)
+    output_spans = tuple((int(a), int(b)) for a, b in raw.output_spans)
+    token_starts = tuple(int(x) for x in raw.token_starts.tolist())
+    char_slices: list[tuple[str, int, int]] = []
+    if ordered_chars is not None:
+        cur_char = ordered_chars[0]
+        cur_start = 0
+        for i, ch in enumerate(ordered_chars):
+            if ch != cur_char:
+                char_slices.append((cur_char, cur_start, output_spans[i][0]))
+                cur_char = ch
+                cur_start = output_spans[i][0]
+        char_slices.append((cur_char, cur_start, int(raw.total_tokens)))
+
+    chosen_arr = (
+        np.asarray(ordered_chosen, dtype=np.int64)
+        if ordered_chosen is not None
+        else None
+    )
+    pol_cnt = int(raw.policy_count)
+    k_max = int(raw.k_max)
+    packed = PackedV8Batch(
+        total_tokens=int(raw.total_tokens),
+        cat_ids=raw.cat_ids,
+        num_ids=raw.num_ids,
+        num_vals=raw.num_vals,
+        owner_tags=raw.owner_tags,
+        owner_slots=raw.owner_slots,
+        owner_pos=raw.owner_pos,
+        summary_scene_kinds=raw.summary_scene_kinds,
+        token_starts=token_starts,
+        output_spans=output_spans,
+        character_slices=tuple(char_slices),
+        policy_count=pol_cnt,
+        k_max=k_max,
+        action_ops=raw.action_ops,
+        action_groups=raw.action_groups,
+        action_refs=raw.action_refs.reshape(pol_cnt, k_max, V8_ACTION_REF_SLOTS),
+        action_scalars=raw.action_scalars.reshape(pol_cnt, k_max, V8_ACTION_SCALAR_DIM),
+        decision_scene_kinds=raw.decision_scene_kinds,
+        summary_indices=raw.summary_indices,
+        chosen_ordinals=chosen_arr,
+    )
+    return packed, tuple(order)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class PackedCriticAnchors:
     visible_gather: NDArray[np.int32]
     visible_starts: tuple[int, ...]
@@ -558,7 +931,7 @@ class PackedCriticAnchors:
     room_visible_src: NDArray[np.int32]
     hidden_room_count: int
     hidden_gather: NDArray[np.int32]
-    hidden_map_batch: PreparedRecipeBatch | None
+    hidden_map_batch: HiddenMapV8 | None
     hidden_map_counts: NDArray[np.int32]
     hidden_map_local_rows: NDArray[np.uint32] | None
 
@@ -608,17 +981,12 @@ def _is_native_critic_inputs(raw_frame: Any, entry: CriticInputs) -> bool:
 
 
 def _anchors_from_native_packed(raw: Any) -> PackedCriticAnchors:
-    csr = raw.hidden_map_csr
-    if csr is None:
+    hm = raw.hidden_map_v8
+    if hm is None:
         hidden_map_batch = None
     else:
-        offsets, indices, weights, row_count = csr
-        hidden_map_batch = PreparedRecipeBatch(
-            (int(row_count),),
-            indices,
-            offsets,
-            weights if weights.size else None,
-        )
+        cat_ids, num_ids, num_vals, row_count = hm
+        hidden_map_batch = HiddenMapV8(int(row_count), cat_ids, num_ids, num_vals)
     return PackedCriticAnchors(
         visible_gather=raw.visible_gather,
         visible_starts=tuple(raw.visible_starts),

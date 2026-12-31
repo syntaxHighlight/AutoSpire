@@ -71,15 +71,6 @@ def _actor_attributes(config: ModelConfig, widths: dict[str, int], dense_layers:
             character_expert_active_width=experts.shared_width + experts.expert_width,
             character_experts=list(experts.characters),
         )
-    if (scene_ex := config.scene_experts) is not None:
-        attributes.update(
-            scene_expert_layers=scene_ex.layers,
-            scene_expert_width=scene_ex.expert_width,
-            scene_experts=list(scene_ex.scenes),
-        )
-        if scene_ex.shared_width is not None:
-            attributes["scene_expert_shared_width"] = scene_ex.shared_width
-    if experts is not None or config.scene_experts is not None:
         attributes["dense_layers"] = dense_layers
         layer_widths: JSONObject = dict(widths)
         unique_widths = sorted(set(widths.values()))
@@ -152,75 +143,39 @@ def render_model_preview(
     outputs = ["action_scores"]
     actor_scene_attributes = _actor_attributes(config, summary.actor_block_ffn_widths, summary.actor_dense_layers)
     schema = default_scene_schema()
-    encoded_outputs = ("scene_tokens", "preview_keys")
     emb_subnodes: list[JSONValue] = [
         _node(
-            "Entity EmbeddingBag", "EmbeddingBag", ("public_entity_recipes",), "raw_entity_rows",
+            "Fixed-width Dual Bag", "EmbeddingBag", ("public_entity_recipes",), "raw_entity_rows",
             embedding_width=width,
             compute_precision=config.precision,
-            pooling="Dual-channel weighted CSR sum",
+            pooling="Fixed-width 32+32 warp-fused Triton bag",
             **({"vocabulary_rows": vocabulary_size} if vocabulary_sizes is not None else {}),
             **subsizes["embedding.bag"],
         ),
         _node(
-            "Entity normalization", "RMSNorm", ("raw_entity_rows",), "normalized_entity_rows",
-            output_width=width, normalization="rmsnorm",
-            **subsizes["embedding.norm"],
-        ),
-        _node(
-            "Entity FFN", "SwiGLU FFN", ("normalized_entity_rows",), "entity_tokens",
-            width=width, activation="SwiGLU", compute_precision=config.precision,
+            "Token Norm & FFN", "SwiGLU FFN", ("raw_entity_rows",), "entity_tokens",
+            width=width, activation="SwiGLU", normalization="rmsnorm", compute_precision=config.precision,
             **subsizes["embedding.entity_ffn"],
         ),
-    ]
-    scene_subnodes: list[JSONValue] = [
         _node(
-            "Leaf folding", "FiLM Scatter", ("entity_tokens", "public_entity_recipes"), "folded_tokens",
-            width=width,
-            leaf_folds=list(schema.leaf_fold_kinds),
-            weighting="1/√deg scatter + FiLM",
-            **subsizes["scene_encoding.leaf_fold"],
-        ),
-        _node(
-            "Owner bindings", "Directed Binding", ("folded_tokens",), "bound_tokens",
+            "4-Slot Owner Binding & Scene CLS", "Directed Binding", ("entity_tokens",), "scene_tokens",
             width=width,
             owner_bind_kinds=list(schema.owner_bind_kinds),
-            directed_relations=2 * len(schema.owner_bind_kinds),
-            **subsizes["scene_encoding.owner_bind"],
-        ),
-        _node(
-            "Scene output & map", "Scene Readout", ("bound_tokens", "legal_action_routes"), encoded_outputs,
-            output_width=width,
-            normalization="rmsnorm",
             noncombat_map_depth=config.noncombat_map_depth,
             combat_hidden_sections=list(schema.combat_hidden_sections),
-            map_propagation="Deterministic full-Act reverse DP summary (map_summary)",
-            **subsizes["scene_encoding.output_norm"],
+            **subsizes["embedding.owner_bind"],
         ),
     ]
     nodes: list[JSONValue] = [
-        _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
+        _node("Structured Token Encoder", "StructuredTokenEncoder", ("public_entity_recipes",), "scene_tokens",
               emb_subnodes,
               embedding_width=width, output_width=width,
+              schema_digest=schema.digest[:16],
               compute_precision=config.precision,
               normalization="rmsnorm", **sizes["embedding"]),
-        _node("Public scene encoding", "Scene Encoder",
-              ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
-              scene_subnodes,
-              schema_digest=schema.digest[:16],
-              combat_hidden_sections=list(schema.combat_hidden_sections),
-              noncombat_map_depth=config.noncombat_map_depth,
-              leaf_folds=list(schema.leaf_fold_kinds),
-              owner_bind_kinds=list(schema.owner_bind_kinds),
-              count_fold_sections=list(schema.count_fold_sections),
-              relations="Single-level leaf folds and typed/directed owner bindings",
-              map_propagation="Deterministic full-Act reverse DP summary (map_summary)",
-              **sizes["scene_encoding"]),
-        _node("Scene summary slot", "Learned Token", (), "scene_summary", slots=["summary"],
-              **sizes["action_slots"]),
-        _node("Public scene", "Scene Transformer", ("scene_tokens", "scene_summary"),
+        _node("Public scene", "Scene Transformer", ("scene_tokens",),
               "actor_residual", weight_set="scene", **actor_scene_attributes, **sizes["actor_scene"]),
-        _node("Action route scoring", "Hierarchical Action Head", ("actor_residual", "preview_keys", "legal_action_routes"),
+        _node("Dense Action Head", "Hierarchical Action Head", ("actor_residual", "legal_action_routes"),
               "action_scores", **_policy_attributes(config), **sizes["action_scoring"]),
     ]
     if training:
@@ -246,12 +201,8 @@ def render_model_preview(
 
 
 _DEFAULT_REFLECT_EDGES: tuple[tuple[str, str, str], ...] = (
-    ("entities", "scene_encoder", "entity_tokens"),
-    ("scene_encoder", "scene", "scene_tokens"),
-    ("root_parameters", "scene", "scene_summary"),
+    ("entities", "scene", "scene_tokens"),
     ("scene", "action_head", "actor_residual"),
-    ("operation_embeddings", "action_head", "op_emb"),
-    ("role_embeddings", "action_head", "role_emb"),
     ("scene", "critic", "actor_residual"),
 )
 

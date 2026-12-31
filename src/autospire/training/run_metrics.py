@@ -110,12 +110,6 @@ def _extract_model_scale(model_cfg: object) -> dict[str, Any]:
             out["model_moe_layers"] = len(
                 _expand_layer_letters(experts["layers"], field_name="characterExperts.layers")
             )
-    scene_experts = model_cfg.get("sceneExperts")
-    if isinstance(scene_experts, dict) and isinstance(scene_experts.get("layers"), str):
-        with contextlib.suppress(ValueError):
-            out["model_scene_moe_layers"] = len(
-                _expand_layer_letters(scene_experts["layers"], field_name="sceneExperts.layers")
-            )
     critic = model_cfg.get("critic")
     if isinstance(critic, dict) and type(critic.get("layers")) is int and critic["layers"] > 0:
         out["model_critic_layers"] = critic["layers"]

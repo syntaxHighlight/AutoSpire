@@ -34,9 +34,8 @@ DEFAULT_MUON_NESTEROV = True
 DEFAULT_MUON_NS_STEPS = 5
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
-DEFAULT_SCENE_EXPERT_SCENES = ("combat", "card_select", "map", "meta")
 _PLAYABLE_CHARACTERS = frozenset(DEFAULT_CHARACTER_EXPERT_CHARACTERS)
-_KNOWN_SCENES = frozenset(DEFAULT_SCENE_EXPERT_SCENES)
+_KNOWN_SCENES = frozenset(("combat", "card_select", "map", "meta"))
 
 
 def preset_paths(project_config: Path = PROJECT_CONFIG, **overrides: Path | None) -> dict[str, Path]:
@@ -391,75 +390,6 @@ def _decode_expert_characters(raw: JSONObject, key: str) -> tuple[str, ...]:
     return tuple(cast(list[str], raw_characters))
 
 
-def _decode_expert_scenes(raw: JSONObject, key: str) -> tuple[str, ...]:
-    raw_scenes = raw.get(key)
-    if raw_scenes is None:
-        return DEFAULT_SCENE_EXPERT_SCENES
-    if not isinstance(raw_scenes, list) or not all(isinstance(item, str) for item in raw_scenes):
-        raise ValueError("sceneExperts.scenes must be a list of scene names")
-    return tuple(cast(list[str], raw_scenes))
-
-
-@dataclass(frozen=True, slots=True)
-class SceneExpertsConfig:
-    layers: str = _codec_field("str")
-    expert_width: int = _codec_field("int", minimum=1)
-    scenes: tuple[str, ...] = _codec_field(
-        "custom", default=DEFAULT_SCENE_EXPERT_SCENES,
-        decoder=_decode_expert_scenes, encoder=lambda vals: list(vals),
-    )
-    shared_width: int | None = _codec_field("int", default=None, minimum=1, optional=True)
-
-    def __post_init__(self) -> None:
-        expanded = _expand_layer_letters(self.layers, field_name="sceneExperts.layers")
-        if not fullmatch(r"[A-Z]+", expanded) or len(set(expanded)) != len(expanded):
-            raise ValueError(
-                "sceneExperts.layers must contain distinct uppercase layer letters or ranges such as [A-H]"
-            )
-        object.__setattr__(self, "layers", expanded)
-        if type(self.expert_width) is not int or self.expert_width < 1:
-            raise ValueError("sceneExperts.expertWidth must be an integer of at least 1")
-        if self.shared_width is not None and (type(self.shared_width) is not int or self.shared_width < 1):
-            raise ValueError("sceneExperts.sharedWidth must be an integer of at least 1")
-        if not self.scenes:
-            raise ValueError("sceneExperts.scenes must be a nonempty list of scene names")
-        seen: set[str] = set()
-        canonical: list[str] = []
-        for scene in self.scenes:
-            if not isinstance(scene, str) or not scene.strip():
-                raise ValueError("sceneExperts.scenes must contain nonempty scene names")
-            trimmed = scene.strip()
-            if trimmed not in _KNOWN_SCENES or trimmed in seen:
-                raise ValueError(
-                    f"sceneExperts.scenes must contain distinct known scene names from {DEFAULT_SCENE_EXPERT_SCENES}"
-                )
-            seen.add(trimmed)
-            canonical.append(trimmed)
-        missing_scenes = tuple(scene for scene in DEFAULT_SCENE_EXPERT_SCENES if scene not in seen)
-        if missing_scenes:
-            raise ValueError(
-                f"sceneExperts.scenes must cover all 4 scenes {DEFAULT_SCENE_EXPERT_SCENES}; "
-                f"missing: {', '.join(missing_scenes)}"
-            )
-        object.__setattr__(self, "scenes", tuple(canonical))
-
-    def validate_shared_width(self, character_experts: CharacterExpertsConfig | None) -> None:
-        """A layer with both expert types has one shared FFN."""
-        if (
-            self.shared_width is not None and character_experts is not None
-            and self.shared_width != character_experts.shared_width
-            and not set(self.layers).isdisjoint(character_experts.layers)
-        ):
-            raise ValueError("sceneExperts.sharedWidth must match characterExperts.sharedWidth on overlapping layers")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> SceneExpertsConfig:
-        return _decode_dataclass(cls, fields, reject_unknown=True, label="sceneExperts")
-
-    def to_json(self) -> JSONObject:
-        return _encode_dataclass(self)
-
-
 @dataclass(frozen=True, slots=True)
 class CharacterExpertsConfig:
     layers: str = _codec_field("str")
@@ -532,9 +462,6 @@ class ModelConfig:
     character_experts: CharacterExpertsConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=CharacterExpertsConfig,
     )
-    scene_experts: SceneExpertsConfig | None = _codec_field(
-        "nested", default=None, optional=True, nested_cls=SceneExpertsConfig,
-    )
     noncombat_map_depth: int = _codec_field("int", default=DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
     logit_softcap: float | None = _codec_field("real", default=None, optional=True)
     scene_logit_softcaps: dict[str, float] | None = _codec_field(
@@ -555,10 +482,6 @@ class ModelConfig:
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
         if self.character_experts is not None and not set(self.character_experts.layers) <= set(actor):
             raise ValueError("characterExperts.layers must be a subset of sceneLayers")
-        if self.scene_experts is not None and not set(self.scene_experts.layers) <= set(actor):
-            raise ValueError("sceneExperts.layers must be a subset of sceneLayers")
-        if self.scene_experts is not None:
-            self.scene_experts.validate_shared_width(self.character_experts)
         if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0 or self.noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must be a nonnegative int32")
         if self.logit_softcap is not None and (

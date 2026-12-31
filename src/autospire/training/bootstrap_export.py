@@ -180,11 +180,11 @@ def _score_episodes_to_shard(
             next_idx += 1
         prepared = fut.result()
         forwarded = forward_packed_batch(model, prepared)
-        counts = np.diff(np.asarray(forwarded.root_starts, dtype=np.int64))
+        counts = forwarded.action_counts
         if counts.shape != (s1 - s0,) or bool(np.any(counts <= 0)) or bool(np.any(counts > 65535)):
             raise BootstrapError("Invalid action_counts returned by frozen model")
         action_counts[s0:s1] = counts.astype(np.uint16)
-        lp_np = forwarded.log_probs.to(torch.float32).cpu().numpy()
+        lp_np = forwarded.log_probs[forwarded.valid_mask].to(torch.float32).cpu().numpy()
         if not bool(np.isfinite(lp_np).all()):
             raise BootstrapError("Non-finite teacher log_probs encountered during bootstrap export")
         # Clamp extreme negative tail to representable float16 finite range before casting.

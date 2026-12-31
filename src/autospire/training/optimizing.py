@@ -25,7 +25,7 @@ from autospire.training.checkpoint import valid_checkpoint_values
 
 _ACTIVE_EXPERTS = "optimizer.active_experts"
 _EXPERT_STEPS = "optimizer.expert_steps"
-_EXPERT_GROUPS = ("character_experts", "scene_experts")
+_EXPERT_GROUPS = ("character_experts",)
 _MUON_NS_COEFFICIENTS = (3.4445, -4.775, 2.0315)
 _MUON_EPS = 1e-7
 LEARNING_RATE_SCHEDULE_FIELDS = (
@@ -74,7 +74,6 @@ class OptimizerConfigError(ValueError):
 _ADAMW_ONLY_PREFIXES: tuple[str, ...] = (
     "critic",
     "entities",
-    "scene_encoder",
     "action_head",
 )
 

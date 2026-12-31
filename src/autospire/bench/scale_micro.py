@@ -118,15 +118,14 @@ def _inference(
 ) -> tuple[float, float]:
     device = model.device
     critic = batch.critic
-    assert critic is not None and batch.plan is not None
-    root = model.prepare_root_batch(items, range(len(items)), plan=batch.plan).bind(device)
+    assert critic is not None
     model.eval()
     with model.frozen_weights():
-        actor_ms, decisions = _timed(lambda: model.decisions(items, root=root, online=False), repeats, device)
+        actor_ms, decisions = _timed(lambda: model.decisions(items, online=False), repeats, device)
         context = decisions[0]._packed_context
         critic_ms, (v_micro, v_macro) = _timed(lambda: model.evaluate_actor_critic_batch(critic, context), repeats, device)
         if (
-            not torch.isfinite(decisions[0]._packed_log_probs).all()
+            not all(bool(torch.isfinite(d.root_log_probs).all()) for d in decisions)
             or not torch.isfinite(v_micro).all()
             or not torch.isfinite(v_macro).all()
         ):

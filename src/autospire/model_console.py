@@ -28,12 +28,6 @@ def _model_panel(
             f"Experts · layers {experts.layers} · shared {experts.shared_width}"
             f" + expert {experts.expert_width} × {len(experts.characters)} chars"
         ))
-    if (scene_ex := model.scene_experts) is not None:
-        shared_part = f"shared {scene_ex.shared_width} + " if scene_ex.shared_width is not None else ""
-        lines.append(Text(
-            f"Scene experts · layers {scene_ex.layers} · {shared_part}expert {scene_ex.expert_width}"
-            f" × {len(scene_ex.scenes)} scenes"
-        ))
     if dense_layers:
         lines.append(Text(f"Shared dense layers · {dense_layers}"))
     lines.append(Text("Policy · hierarchical group and conditional action probabilities"))
@@ -61,8 +55,9 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
     total = sum(counts.values())
     active_total = sum(summary.active_counts.values())
     labels = {
-        "embedding": "Entity embeddings", "scene_encoding": "Scene encoding",
-        "action_slots": "Action slots", "actor_scene": "Actor scene", "action_scoring": "Action scoring",
+        "embedding": "Structured token encoder",
+        "actor_scene": "Actor scene",
+        "action_scoring": "Dense action head",
         "critic": "Critic",
     }
     table = Table(box=box.SIMPLE_HEAD, padding=(0, 1))

@@ -614,8 +614,8 @@ def register(subparsers: Any) -> None:
         help="bootstrap dataset name (in S3 bootstrap/<name>) or local directory; repeat to merge multiple datasets",
     )
     bootstrap.add_argument(
-        "--model", type=Path, default=Path("configs/models/scene-l8-d256-v6.yaml"),
-        help="model configuration (default: configs/models/scene-l8-d256-v6.yaml)",
+        "--model", type=Path, default=Path("configs/models/scene-l8-d256-dense-v8.yaml"),
+        help="model configuration (default: configs/models/scene-l8-d256-dense-v8.yaml)",
     )
     bootstrap.add_argument("--epochs", type=int, default=2, help="training epochs over the dataset (default: 2)")
     bootstrap.add_argument("--lr", type=float, default=0.001, help="peak learning rate (default: 0.001)")

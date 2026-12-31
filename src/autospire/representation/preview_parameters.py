@@ -14,19 +14,8 @@ if TYPE_CHECKING:
 
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding", ("entities.",)),
-    ("scene_encoding", ("scene_encoder.",)),
-    ("action_slots", ("scene_summary",)),
     ("actor_scene", ("scene.",)),
-    (
-        "action_scoring",
-        (
-            "operation_embeddings.",
-            "role_embeddings.",
-            "scalar_weight",
-            "position_weight",
-            "action_head.",
-        ),
-    ),
+    ("action_scoring", ("action_head.",)),
     ("critic", ("critic.",)),
 )
 
@@ -36,33 +25,25 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "embedding.norm",
         (
-            "entities.normalization.",
             "entities.discrete_norm.",
             "entities.numeric_norm.",
             "entities.numeric_scale",
+            "entities.normalization.",
+            "entities.output_norm.",
         ),
     ),
     ("embedding.entity_ffn", ("entities.entity_ffn_in.", "entities.entity_ffn_out.")),
     (
-        "scene_encoding.leaf_fold",
+        "embedding.owner_bind",
         (
-            "scene_encoder.fold_projection.",
-            "scene_encoder.fold_kind_scale.",
-            "scene_encoder.fold_kind_bias.",
-            "scene_encoder.relation_position",
+            "entities.owner_tag_embedding.",
+            "entities.owner_tag_weight",
+            "entities.owner_rel_scale.",
+            "entities.owner_rel_bias.",
+            "entities.owner_pos_weight",
+            "entities.scene_summary_embed.",
         ),
     ),
-    (
-        "scene_encoding.owner_bind",
-        (
-            "scene_encoder.owner_tag_embedding.",
-            "scene_encoder.owner_rel_scale.",
-            "scene_encoder.owner_rel_bias.",
-            "scene_encoder.owner_tag_weight",
-            "scene_encoder.owner_pos_weight",
-        ),
-    ),
-    ("scene_encoding.output_norm", ("scene_encoder.output_norm.",)),
 )
 
 
@@ -99,7 +80,7 @@ def actor_layer_layout(config: ModelConfig, model: SamplingPolicy) -> tuple[dict
     actor_blocks = dict(zip(distinct_actor_symbols, model.scene.blocks, strict=True))
     actor_dense_layers = "".join(
         symbol for symbol in config.actor_scene_layers
-        if not actor_blocks[symbol].has_character_experts and not actor_blocks[symbol].has_scene_experts
+        if not actor_blocks[symbol].has_character_experts
     )
     return {symbol: block.active_feed_forward_width for symbol, block in actor_blocks.items()}, actor_dense_layers
 

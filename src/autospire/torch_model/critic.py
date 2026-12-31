@@ -47,7 +47,7 @@ from .frozen_weights import (
     publish_compute_weights,
 )
 from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
-from .recipe_embedding import EntityRecipeEncoder
+from .token_encoder import StructuredTokenEncoder
 
 
 class _ScaleGrad(torch.autograd.Function):
@@ -529,8 +529,8 @@ def _anchor_slab_columns(
     ]
     values: list[SlabFloat] = []
     if (batch := anchors.hidden_map_batch) is not None:
-        integers.extend((batch.indices, batch.offsets))
-        values.append(batch.coefficients)
+        integers.extend((batch.cat_ids, batch.num_ids))
+        values.append(batch.num_vals)
     return tuple(integers), tuple(values)
 
 
@@ -593,7 +593,7 @@ def plan_critic_batch(
 
 def bind_critic_inputs(
     plan: _CriticPlan, source: torch.Tensor, *,
-    device: torch.device, final_norm: nn.RMSNorm, entities: EntityRecipeEncoder,
+    device: torch.device, final_norm: nn.RMSNorm, entities: StructuredTokenEncoder,
     pre_normalized: bool = False,
     uploaded: DeviceColumns | None = None,
     stop_gradient: bool = False,
@@ -624,7 +624,20 @@ def bind_critic_inputs(
     hidden_map_nodes: torch.Tensor | None = None
     if (hidden_batch := anchors.hidden_map_batch) is not None:
         with torch.no_grad():
-            hidden = entities.encode_prepared(hidden_batch, resolved_uploaded)
+            if resolved_uploaded is not None:
+                hm_cat = resolved_uploaded[hidden_batch.cat_ids].view(hidden_batch.cat_ids.shape)
+                hm_num = resolved_uploaded[hidden_batch.num_ids].view(hidden_batch.num_ids.shape)
+                hm_val = resolved_uploaded[hidden_batch.num_vals].view(hidden_batch.num_vals.shape)
+            else:
+                hm_cat, hm_num = pack_indices_to_device(
+                    (hidden_batch.cat_ids.reshape(-1), hidden_batch.num_ids.reshape(-1)), device,
+                )
+                hm_cat = hm_cat.view(hidden_batch.cat_ids.shape)
+                hm_num = hm_num.view(hidden_batch.num_ids.shape)
+                hm_val = to_device(hidden_batch.num_vals.reshape(-1), device, dtype=torch.float32).view(
+                    hidden_batch.num_vals.shape,
+                )
+            hidden = entities.encode_flat(hm_cat, hm_num, hm_val)
             if len(hidden_gather):
                 hidden = hidden.index_select(0, hidden_gather)
             if not hidden.is_cuda:

@@ -38,8 +38,6 @@ _NVTX_TARGETS: tuple[tuple[Any, str, str], ...] = (
     (NativeRollout, "take_batch", "rollout/take_batch"),
     (NativeRollout, "submit_batch", "rollout/submit_batch"),
     (native_round, "materialize_completed_slot", "rollout/materialize"),
-    (ActorGraphs, "launch", "actor/graph_launch"),
-    (ActorGraphs, "finish", "actor/graph_finish"),
     (online, "_round_objectives", "round/objectives"),
     (online, "train_rloo", "learner/train_rloo"),
     (rloo, "_prepare", "learner/prepare"),

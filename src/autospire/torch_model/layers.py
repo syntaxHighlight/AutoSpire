@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, cast
 
@@ -16,7 +16,6 @@ from kernels.actor import use_scene_kernels
 from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 from kernels.v4_ops import (
     fused_residual_norm,
-    fused_residual_norm_add2,
     grouped_mm_offsets,
     grouped_moe_ffn,
     liger_rms_norm,
@@ -121,88 +120,8 @@ class PackedMultiHeadAttention(nn.Module):
         self.k_norm = nn.RMSNorm(self.head_width, eps=1e-5)
 
 
-@dataclass(frozen=True, slots=True)
-class _ScenePermPlan:
-    """Precomputed canonical scene-grouping permutation shared across all layers of a packed stack pass."""
-
-    canonical_starts: tuple[int, ...]
-    offs: torch.Tensor | None
-    active_rows: int
-    total_rows: int
-    perm: torch.Tensor | None
-    inv: torch.Tensor | None
-    inv_active: torch.Tensor | None
-
-
-def _build_scene_perm_plan(
-    scene_slices: Sequence[tuple[str, int, int]],
-    total_rows: int,
-    device: torch.device,
-    *,
-    expert_names: Sequence[str],
-    name_to_index: Mapping[str, int],
-) -> _ScenePermPlan:
-    if not scene_slices:
-        raise ValueError("Scene expert layer requires non-empty scene_slices")
-    num_experts = len(expert_names)
-    prev = 0
-    by_idx: list[list[tuple[int, int]]] = [[] for _ in range(num_experts)]
-    for name, start, stop in scene_slices:
-        if name not in name_to_index:
-            raise ValueError(f"Unknown scene expert name: {name!r}")
-        if start != prev or stop < start or stop > total_rows:
-            raise ValueError(
-                f"Scene slices must form a contiguous prefix of [0, {total_rows}], got {tuple(scene_slices)}",
-            )
-        by_idx[name_to_index[name]].append((start, stop))
-        prev = stop
-    active_rows = prev
-
-    starts_list: list[int] = [0]
-    is_identity = True
-    check_pos = 0
-    for runs in by_idx:
-        total_for_scene = 0
-        for s, e in runs:
-            if s != check_pos:
-                is_identity = False
-            check_pos = e
-            total_for_scene += e - s
-        starts_list.append(starts_list[-1] + total_for_scene)
-    canonical_starts = tuple(starts_list)
-    offs = grouped_mm_offsets(canonical_starts, device)
-
-    if is_identity:
-        return _ScenePermPlan(canonical_starts, offs, active_rows, total_rows, None, None, None)
-
-    with torch.no_grad():
-        perm = torch.empty(active_rows, dtype=torch.int64, device=device)
-        dst = 0
-        for runs in by_idx:
-            for s, e in runs:
-                length = e - s
-                if length:
-                    torch.arange(s, e, dtype=torch.int64, device=device, out=perm[dst : dst + length])
-                    dst += length
-        inv = torch.empty(total_rows, dtype=torch.int32, device=device)
-        if active_rows < total_rows:
-            inv[active_rows:].fill_(-1)
-        if active_rows:
-            inv[:active_rows].scatter_(
-                0, perm, torch.arange(active_rows, dtype=torch.int32, device=device),
-            )
-        inv_active = inv[:active_rows].to(torch.int64)
-    return _ScenePermPlan(canonical_starts, offs, active_rows, total_rows, perm, inv, inv_active)
-
-
-def _unpermute_scene_delta(scene_delta: torch.Tensor, plan: _ScenePermPlan) -> torch.Tensor:
-    assert plan.inv_active is not None
-    unpermuted = scene_delta.index_select(0, plan.inv_active)
-    return pad_tokens(unpermuted, plan.total_rows) if plan.active_rows < plan.total_rows else unpermuted
-
-
 class StaticMoEBranch(nn.Module):
-    """Unified 3D static-routing SwiGLU expert branch shared by character and scene experts."""
+    """Unified 3D static-routing SwiGLU expert branch for character experts."""
 
     def __init__(
         self,
@@ -342,12 +261,23 @@ class StaticMoEBranch(nn.Module):
         )
 
     def forward_static_grouped(self, x: torch.Tensor, routing: _GraphExperts) -> torch.Tensor:
-        from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_swiglu
-
         w_in, w_out = self.compute_weights(x.dtype)
         groups, experts = routing.group_ids, routing.expert_ids
-        hidden = triton_grouped_linear_swiglu(x, w_in.mT, groups, experts)
-        return triton_grouped_linear(hidden, w_out.mT, groups, experts)
+        if x.is_cuda:
+            from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_swiglu
+
+            hidden = triton_grouped_linear_swiglu(x, w_in.mT, groups, experts)
+            return triton_grouped_linear(hidden, w_out.mT, groups, experts)
+        out = torch.zeros_like(x)
+        n_groups = int(experts.numel())
+        for g in range(n_groups):
+            mask = groups == g
+            if not bool(mask.any().item()):
+                continue
+            e_idx = int(experts[g].item())
+            if 0 <= e_idx < w_in.shape[0]:
+                out[mask] = F.linear(liger_swiglu(F.linear(x[mask], w_in[e_idx])), w_out[e_idx])
+        return out
 
     def forward_routed(
         self,
@@ -358,17 +288,9 @@ class StaticMoEBranch(nn.Module):
         canonical_starts: tuple[int, ...] | None = None,
         offs: torch.Tensor | None = None,
         static_routing: _GraphExperts | None = None,
-        perm_plan: _ScenePermPlan | None = None,
-        keep_permuted: bool = False,
     ) -> torch.Tensor:
         if static_routing is not None:
             return self.forward_static_grouped(x, static_routing)
-        if perm_plan is not None:
-            if perm_plan.perm is None:
-                return self.forward_grouped(x, perm_plan.canonical_starts, offs=perm_plan.offs)
-            xp = x.index_select(0, perm_plan.perm)
-            delta = self.forward_grouped(xp, perm_plan.canonical_starts, offs=perm_plan.offs)
-            return delta if keep_permuted else _unpermute_scene_delta(delta, perm_plan)
         if canonical_starts is not None:
             return self.forward_grouped(x, canonical_starts, offs=offs)
         if slices is not None:
@@ -393,7 +315,6 @@ class TransformerLayer(nn.Module):
     def __init__(
         self, width: int, heads: int, hidden: int, *,
         expert_hidden: int | None = None, characters: Sequence[str] = (),
-        scene_expert_hidden: int | None = None, scenes: Sequence[str] = (),
     ) -> None:
         super().__init__()
         self.self_norm = nn.RMSNorm(width, eps=1e-5)
@@ -406,26 +327,16 @@ class TransformerLayer(nn.Module):
             if expert_hidden is not None
             else None
         )
-        self.scene_experts: StaticMoEBranch | None = (
-            StaticMoEBranch(len(scenes), width, scene_expert_hidden, names=scenes)
-            if scene_expert_hidden is not None
-            else None
-        )
 
     @property
     def has_character_experts(self) -> bool:
         return self.character_experts is not None
 
     @property
-    def has_scene_experts(self) -> bool:
-        return self.scene_experts is not None
-
-    @property
     def active_feed_forward_width(self) -> int:
         return (
             int(self.feed_forward_out.weight.shape[1])
             + (self.character_experts.hidden if self.character_experts is not None else 0)
-            + (self.scene_experts.hidden if self.scene_experts is not None else 0)
         )
 
     @property
@@ -448,8 +359,6 @@ class TransformerLayer(nn.Module):
         ]
         if self.character_experts is not None:
             mods.append(self.character_experts)
-        if self.scene_experts is not None:
-            mods.append(self.scene_experts)
         return tuple(mods)
 
     def publish_compute_weights(
@@ -489,13 +398,8 @@ class TransformerLayer(nn.Module):
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         char_starts: tuple[int, ...] | None = None,
         char_offs: torch.Tensor | None = None,
-        scene: str | None = None,
-        scene_slices: Sequence[tuple[str, int, int]] | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
-        grouped_scene_meta: _GraphExperts | None = None,
-        scene_perm_plan: _ScenePermPlan | None = None,
-        keep_scene_permuted: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         qkv_w = self.self_attention.qkv_proj.compute_weight(normalized.dtype)
         attended = self._attention(normalized, attention, qkv_w)
         if isinstance(attention, PackedReadout):
@@ -520,18 +424,7 @@ class TransformerLayer(nn.Module):
             base_delta = shared_delta + char_delta
         else:
             base_delta = shared_delta
-
-        scene_delta: torch.Tensor | None = None
-        if self.scene_experts is not None:
-            scene_delta = self.scene_experts.forward_routed(
-                ffn_in,
-                expert=scene,
-                slices=scene_slices,
-                static_routing=grouped_scene_meta,
-                perm_plan=scene_perm_plan,
-                keep_permuted=keep_scene_permuted,
-            )
-        return tokens, base_delta, scene_delta
+        return tokens, base_delta
 
 
 class TransformerStack(nn.Module):
@@ -539,23 +432,15 @@ class TransformerStack(nn.Module):
         self, width: int, heads: int, layers: int, hidden: int, *,
         expert_layers: Sequence[int] = (), shared_hidden: int | None = None,
         expert_hidden: int | None = None, characters: Sequence[str] = (),
-        scene_expert_layers: Sequence[int] = (), scene_shared_hidden: int | None = None,
-        scene_expert_hidden: int | None = None,
-        scenes: Sequence[str] = (),
     ) -> None:
         super().__init__()
         expert_set = set(expert_layers)
         if expert_set and (shared_hidden is None or expert_hidden is None or not characters):
             raise ValueError("Character expert stack requires shared_hidden, expert_hidden, and characters")
-        scene_expert_set = set(scene_expert_layers)
-        if scene_expert_set and (scene_expert_hidden is None or not scenes):
-            raise ValueError("Scene expert stack requires scene_expert_hidden and scenes")
 
         def shared_width(index: int) -> int:
             if index in expert_set and shared_hidden is not None:
                 return shared_hidden
-            if index in scene_expert_set and scene_shared_hidden is not None:
-                return scene_shared_hidden
             return hidden
 
         self.blocks = module_list(
@@ -563,8 +448,6 @@ class TransformerStack(nn.Module):
                 width, heads, shared_width(index),
                 expert_hidden=expert_hidden if index in expert_set else None,
                 characters=characters if index in expert_set else (),
-                scene_expert_hidden=scene_expert_hidden if index in scene_expert_set else None,
-                scenes=scenes if index in scene_expert_set else (),
             )
             for index in range(layers)
         )
@@ -613,29 +496,6 @@ class TransformerStack(nn.Module):
         starts = branch.canonical_starts(slices, total_rows)
         return starts, grouped_mm_offsets(starts, device)
 
-    def _prepare_scene_plan(
-        self,
-        block_indices: Sequence[int],
-        slices: Sequence[tuple[str, int, int]] | None,
-        total_rows: int,
-        device: torch.device,
-    ) -> _ScenePermPlan | None:
-        if slices is None:
-            return None
-        branch = next(
-            (b.scene_experts for i in block_indices if (b := self.blocks[i]).scene_experts is not None),
-            None,
-        )
-        if branch is None:
-            return None
-        if len(slices) == 1 and slices[0][1] == 0 and slices[0][2] == total_rows:
-            return None
-        return _build_scene_perm_plan(
-            slices, total_rows, device,
-            expert_names=branch.names,
-            name_to_index=branch.name_to_index,
-        )
-
     def packed(
         self,
         tokens: torch.Tensor,
@@ -648,11 +508,7 @@ class TransformerStack(nn.Module):
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         readout_character_slices: Sequence[tuple[str, int, int]] | None = None,
-        scene: str | None = None,
-        scene_slices: Sequence[tuple[str, int, int]] | None = None,
-        readout_scene_slices: Sequence[tuple[str, int, int]] | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
-        grouped_scene_meta: _GraphExperts | None = None,
     ) -> torch.Tensor:
         if not len(tokens):
             return tokens.float()
@@ -675,11 +531,6 @@ class TransformerStack(nn.Module):
                 if grouped_slice_meta is not None
                 else self._prepare_char_plan(body, character_slices, len(tokens), tokens.device)
             )
-            scene_perm_plan = (
-                None
-                if grouped_scene_meta is not None
-                else self._prepare_scene_plan(body, scene_slices, len(tokens), tokens.device)
-            )
             normalized = policy_norm(self.blocks[body[0]].self_norm, tokens, out_dtype=norm_dtype)
             for pos, index in enumerate(body):
                 block = self.blocks[index]
@@ -688,39 +539,18 @@ class TransformerStack(nn.Module):
                     if pos + 1 < len(body)
                     else (self.blocks[order[-1]] if readout is not None else None)
                 )
-                keep_scene_permuted = (
-                    next_block is not None
-                    and scene_perm_plan is not None
-                    and scene_perm_plan.perm is not None
-                )
-                tokens, base_delta, scene_delta = block.forward_branches(
+                tokens, base_delta = block.forward_branches(
                     tokens, attention, normalized,
                     character=character,
                     character_slices=character_slices,
                     char_starts=char_starts,
                     char_offs=char_offs,
-                    scene=scene,
-                    scene_slices=scene_slices,
                     grouped_slice_meta=grouped_slice_meta,
-                    grouped_scene_meta=grouped_scene_meta,
-                    scene_perm_plan=scene_perm_plan,
-                    keep_scene_permuted=keep_scene_permuted,
                 )
                 if next_block is not None:
-                    if scene_delta is not None:
-                        b2_inv = (
-                            scene_perm_plan.inv
-                            if (keep_scene_permuted and scene_perm_plan is not None)
-                            else None
-                        )
-                        tokens, normalized = fused_residual_norm_add2(
-                            tokens, base_delta, scene_delta, next_block.self_norm, branch2_inv=b2_inv,
-                        )
-                    else:
-                        tokens, normalized = fused_residual_norm(tokens, base_delta, next_block.self_norm)
+                    tokens, normalized = fused_residual_norm(tokens, base_delta, next_block.self_norm)
                 else:
-                    delta = base_delta if scene_delta is None else base_delta + scene_delta
-                    tokens = tokens.float() + delta
+                    tokens = tokens.float() + base_delta
 
         if readout is not None:
             readout_idx = order[-1]
@@ -730,25 +560,15 @@ class TransformerStack(nn.Module):
             r_rows = len(readout.rows)
             r_slices = readout_character_slices if readout_character_slices is not None else character_slices
             r_char = character if character is not None else (r_slices[0][0] if r_slices and len(r_slices) == 1 else None)
-            r_scene_slices = readout_scene_slices if readout_scene_slices is not None else scene_slices
-            r_scene = scene if scene is not None else (
-                r_scene_slices[0][0] if r_scene_slices and len(r_scene_slices) == 1 else None
-            )
             r_char_starts, r_char_offs = self._prepare_char_plan((readout_idx,), r_slices, r_rows, tokens.device)
-            r_scene_perm_plan = self._prepare_scene_plan((readout_idx,), r_scene_slices, r_rows, tokens.device)
-            tokens, base_delta, scene_delta = readout_block.forward_branches(
+            tokens, base_delta = readout_block.forward_branches(
                 tokens, readout, normalized,
                 character=r_char,
                 character_slices=r_slices,
                 char_starts=r_char_starts,
                 char_offs=r_char_offs,
-                scene=r_scene,
-                scene_slices=r_scene_slices,
-                scene_perm_plan=r_scene_perm_plan,
-                keep_scene_permuted=False,
             )
-            delta = base_delta if scene_delta is None else base_delta + scene_delta
-            tokens = tokens.float() + delta
+            tokens = tokens.float() + base_delta
 
         tokens = tokens.float()
         return policy_norm(self.final_norm, tokens) if normalize else tokens

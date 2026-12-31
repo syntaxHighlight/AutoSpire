@@ -346,7 +346,6 @@ def _started_event(
         "active_parameter_count": model.active_parameter_count(),
         "elapsed_seconds": elapsed_seconds,
         **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
-        **({"scene_experts": model_config.scene_experts.to_json()} if model_config.scene_experts is not None else {}),
         **optimizer_settings,
         "weight_decay": configuration.optimizer.weight_decay,
         "critic_learning_rate_multiplier": configuration.optimizer.critic_learning_rate_multiplier,

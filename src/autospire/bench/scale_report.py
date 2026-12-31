@@ -14,7 +14,7 @@ _RATES = ("committed_policy_decisions_per_second", "capture_decisions_per_second
 
 def _architecture(model: Row) -> str:
     shape = f"L{len(string(model, 'sceneLayers'))} D{integer(model, 'width')} H{integer(model, 'heads')}"
-    return shape + (" MoE" if model.get("characterExperts") or model.get("sceneExperts") else " Dense")
+    return shape + (" MoE" if model.get("characterExperts") else " Dense")
 
 
 def _micro(root: Path) -> Row:

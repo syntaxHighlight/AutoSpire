@@ -118,6 +118,13 @@ SCENE_KINDS: tuple[str, ...] = tuple(_META["scene_kinds"])
 NATIVE_VERBS: list[str] = list(_META["native_verbs"])
 NATIVE_OPERATIONS: dict[str, str] = dict(_META["native_operations"])
 
+V8_CAT_SLOTS: int = int(_META["v8_cat_slots"])
+V8_NUM_SLOTS: int = int(_META["v8_num_slots"])
+V8_TAG_SLOTS: int = int(_META["v8_tag_slots"])
+V8_ACTION_REF_SLOTS: int = int(_META["v8_action_ref_slots"])
+V8_ACTION_SCALAR_DIM: int = int(_META["v8_action_scalar_dim"])
+V8_ACTION_MAX_GROUPS: int = int(_META["v8_action_max_groups"])
+
 
 def validate_symbols(values: Sequence[str]) -> dict[str, int]:
     """Map unique nonempty symbol names to dense integer indices."""

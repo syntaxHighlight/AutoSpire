@@ -36,28 +36,27 @@ ARTIFACTS = {
 
 
 def models() -> dict[str, ModelConfig]:
-    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v6.yaml")))
+    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d512-v8.yaml")))
 
     def variant(depth: int, width: int) -> ModelConfig:
-        character, scene = base.character_experts, base.scene_experts
-        assert character and scene
-        ch, sc = {256: (384, 128), 384: (512, 256), 512: (640, 384)}[width]
+        character = base.character_experts
+        assert character
+        ch = {256: 384, 384: 512, 512: 1024}[width]
         layers = base.scene_schedule[:depth]
-        routed = (depth - 4) // 2
+        routed = min(len(layers), max(2, depth - 4))
         return replace(
             base, width=width, heads=width // 64, scene_schedule=layers,
             character_experts=replace(character, layers=layers[:routed], shared_width=3 * width - ch, expert_width=ch),
-            scene_experts=replace(scene, layers=layers[-routed:], shared_width=3 * width - sc, expert_width=sc),
         )
 
     return {
         "A": base, "B": variant(8, 384), "C": variant(12, 256), "D": variant(8, 256),
-        "E": replace(base, character_experts=None, scene_experts=None), "F": variant(8, 512),
+        "E": replace(base, character_experts=None), "F": variant(8, 512),
     }
 
 
 def _plan(args: argparse.Namespace) -> JSONObject:
-    training = read_config(Path("configs/training/ppo-256x1-g4-v6.yaml"))
+    training = read_config(Path("configs/training/ppo-256x1-g4-v8.yaml"))
     training.update(curriculum=None, evaluation=None, criticWarmupRounds=0, rounds=args.rounds)
     TrainingConfig.from_json(training)
     vocab = load_catalog(Path("vendor/spire-sim"))

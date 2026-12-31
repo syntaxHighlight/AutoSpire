@@ -1,22 +1,21 @@
-"""Pure public inference policy: scene encoder, shared Transformer trunk, and interactive action head."""
+"""V8 public sampling policy: StructuredTokenEncoder + Dense/Char-MoE Transformer + Dense [B, K_max] ActionHead."""
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
-from itertools import accumulate, pairwise
+from dataclasses import dataclass
 from typing import Any, Literal, Self
 
 import torch
+from numpy.typing import NDArray
 from torch import nn
 
 from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     ModelConfig,
-    SceneExpertsConfig,
     normalize_character_name,
     parse_scene_schedule,
     scene_feed_forward_width,
@@ -24,82 +23,53 @@ from autospire.config import (
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.packing import (
-    PackedActionBatch,
-    PackedScenePlan,
-    PreparedRecipeBatch,
-    concat_prepared_recipe_batches,
-    pack_decision_actions,
+    PackedV8Batch,
     pack_slab,
-    plan_scene_gather,
+    pack_v8_decisions,
     prepare_decision,
 )
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
-from autospire.representation.scene_schema import SCENE_KINDS, validate_symbols
-from kernels.actor import use_actor_kernels, use_scene_kernels
-from kernels.torch_device import ColumnTransfer, DeviceColumns, to_device
+from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
+from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
     ActionHead,
     RecipePolicyDecision,
-    RootSampling,
-    _root_sampling,
-    _root_uniforms,
     draw_key,
-    sample_roots_arrays,
-    score_decisions,
+    sample_dense_decisions,
     uniform_from_key,
 )
 from .frozen_weights import (
-    ComputeBinding,
-    ComputeBuffer,
     clear_compute_weights,
     clear_training_weights,
+    frozen_compute_weights,
     publish_compute_weights,
     refresh_training_weights,
-    restore_compute_weights,
-    snapshot_compute_weights,
 )
-from .layers import (
-    TransformerStack,
-    pad_tokens,
-    select_rows,
-)
-from .recipe_embedding import EntityRecipeEncoder
-from .scene_encoder import PreparedScene, SceneEncoder
+from .layers import TransformerStack, policy_norm
+from .token_encoder import StructuredTokenEncoder
 
 __all__ = [
-    "PreparedRootBatch",
-    "RecipePolicyDecision",
     "SamplingPolicy",
+    "V8DeviceBatch",
     "active_parameter_numel",
+    "bind_v8_batch",
     "draw_key",
     "uniform_from_key",
+    "v8_slab_columns",
 ]
 
 _TRAINING_ONLY_PREFIXES = ("critic.",)
-
-
-def _gather_training_scene(
-    summary: torch.Tensor, entities: torch.Tensor, gather: torch.Tensor, scene_count: int,
-) -> torch.Tensor:
-    """Give each zero in the packed gather its own summary row for backward."""
-    # Expand the FP32 master before casting. Each scene writes one BF16 gradient,
-    # then expand's backward sums them in FP32 without a contended BF16 atomic.
-    summaries = summary.expand(scene_count, -1).to(entities.dtype)
-    is_summary = gather == 0
-    summary_rows = len(entities) + is_summary.cumsum(0, dtype=gather.dtype) - 1
-    rows = torch.where(is_summary, summary_rows, gather - 1)
-    return select_rows(torch.cat((entities, summaries), dim=0), rows)
 
 
 def active_parameter_numel(name: str, param: torch.Tensor) -> int:
     """Count one selected row or expert per routed parameter for a single decision."""
     if (
         ".character_experts." in name
-        or ".scene_experts." in name
         or name in (
+            "entities.scene_summary_embed.weight",
             "action_head.scene_embed.weight",
             "action_head.group_pool_w",
             "action_head.scorer_out_w",
@@ -117,82 +87,156 @@ def _is_training_only_weight_key(name: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class PreparedRootBatch:
-    entities: PreparedRecipeBatch | tuple[PreparedRecipeBatch, ...]
-    scene: PreparedScene
-    plan: PackedScenePlan
-    actions: PackedActionBatch | None
-    sampling: RootSampling
-    attention: PackedSceneAttention | None
-    transfer: ColumnTransfer | None = None
-    uploaded: DeviceColumns | None = None
-    raw_scene_layouts: tuple[SceneEncoding, ...] | None = None
-    raw_action_items: tuple[PreparedRecipeDecision, ...] | None = None
+class V8DeviceBatch:
+    """Bound device tensors for one V8 rectangular token + action batch."""
 
-    def packed_entities(self) -> PreparedRecipeBatch:
-        """Only eager execution needs a contiguous, unpadded entity batch."""
-        if isinstance(self.entities, tuple):
-            return concat_prepared_recipe_batches(self.entities)
-        return self.entities
-
-    def bind(self, device: torch.device) -> PreparedRootBatch:
-        """Each replay uploads fresh views on the sampling stream, never the packing worker."""
-        if self.transfer is None or (use_scene_kernels(device) and not use_actor_kernels(device)):
-            return self
-        uploaded = self.transfer.bind(device)
-        assert self.actions is not None
-        draws = (uploaded[self.sampling.uniforms], uploaded[self.actions.root_starts]) if use_actor_kernels(device) else None
-        return replace(self, uploaded=uploaded, sampling=replace(self.sampling, draws=draws, uploaded=uploaded))
+    cat_ids: torch.Tensor
+    num_ids: torch.Tensor
+    num_vals: torch.Tensor
+    owner_tags: torch.Tensor
+    owner_slots: torch.Tensor
+    owner_pos: torch.Tensor
+    summary_scene_kinds: torch.Tensor
+    action_ops: torch.Tensor | None
+    action_groups: torch.Tensor | None
+    action_refs: torch.Tensor | None
+    action_scalars: torch.Tensor | None
+    decision_scene_kinds: torch.Tensor | None
+    summary_indices: torch.Tensor | None
+    chosen_ordinals: torch.Tensor | None
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class _ScenePack:
-    tokens: torch.Tensor
-    starts: tuple[int, ...]
-    output_spans: tuple[tuple[int, int], ...]
-    character_slices: tuple[tuple[str, int, int], ...]
-    attention: PackedSceneAttention | None
-    scene_slices: tuple[tuple[str, int, int], ...] = ()
+def v8_slab_columns(
+    packed: PackedV8Batch,
+) -> tuple[tuple[NDArray[Any] | None, ...], tuple[NDArray[Any] | None, ...]]:
+    integers: list[NDArray[Any] | None] = [
+        packed.cat_ids,
+        packed.num_ids,
+        packed.owner_tags,
+        packed.owner_slots,
+        packed.summary_scene_kinds,
+    ]
+    floats: list[NDArray[Any] | None] = [
+        packed.num_vals,
+        packed.owner_pos,
+    ]
+    if packed.policy_count > 0:
+        integers.extend((
+            packed.action_ops,
+            packed.action_groups,
+            packed.action_refs,
+            packed.decision_scene_kinds,
+            packed.summary_indices,
+            packed.chosen_ordinals,
+        ))
+        floats.append(packed.action_scalars)
+    return tuple(integers), tuple(floats)
 
 
-def _rle_scene_slices(
-    output_spans: Sequence[tuple[int, int]],
-    scenes: Sequence[str],
-) -> tuple[tuple[str, int, int], ...]:
-    """Order packed scene spans by start offset and merge adjacent runs sharing a scene."""
-    if not output_spans:
-        return ()
-    ordered = sorted(
-        ((start, stop, scene) for (start, stop), scene in zip(output_spans, scenes, strict=True)),
-        key=lambda item: item[0],
-    )
-    slices: list[tuple[str, int, int]] = []
-    cur_start, cur_stop, cur_scene = ordered[0]
-    for start, stop, scene in ordered[1:]:
-        if scene == cur_scene and start == cur_stop:
-            cur_stop = stop
+def bind_v8_batch(
+    packed: PackedV8Batch,
+    device: torch.device,
+    uploaded: DeviceColumns | None,
+) -> V8DeviceBatch:
+    if uploaded is not None:
+        cat_ids = uploaded[packed.cat_ids].view(packed.cat_ids.shape)
+        num_ids = uploaded[packed.num_ids].view(packed.num_ids.shape)
+        num_vals = uploaded[packed.num_vals].view(packed.num_vals.shape)
+        owner_tags = uploaded[packed.owner_tags].view(packed.owner_tags.shape)
+        owner_slots = uploaded[packed.owner_slots].view(packed.owner_slots.shape)
+        owner_pos = uploaded[packed.owner_pos].view(packed.owner_pos.shape)
+        summary_scene_kinds = uploaded[packed.summary_scene_kinds].view(packed.summary_scene_kinds.shape)
+        if packed.policy_count > 0:
+            action_ops = uploaded[packed.action_ops].view(packed.action_ops.shape)
+            action_groups = uploaded[packed.action_groups].view(packed.action_groups.shape)
+            action_refs = uploaded[packed.action_refs].view(packed.action_refs.shape)
+            action_scalars = uploaded[packed.action_scalars].view(packed.action_scalars.shape)
+            decision_scene_kinds = uploaded[packed.decision_scene_kinds].view(packed.decision_scene_kinds.shape)
+            summary_indices = uploaded[packed.summary_indices].view(packed.summary_indices.shape)
+            chosen_ordinals = (
+                uploaded[packed.chosen_ordinals].view(packed.chosen_ordinals.shape).long()
+                if packed.chosen_ordinals is not None
+                else None
+            )
         else:
-            slices.append((cur_scene, cur_start, cur_stop))
-            cur_start, cur_stop, cur_scene = start, stop, scene
-    slices.append((cur_scene, cur_start, cur_stop))
-    return tuple(slices)
+            action_ops = action_groups = action_refs = action_scalars = None
+            decision_scene_kinds = summary_indices = chosen_ordinals = None
+    else:
+        int_cols = [
+            packed.cat_ids.reshape(-1),
+            packed.num_ids.reshape(-1),
+            packed.owner_tags.reshape(-1),
+            packed.owner_slots.reshape(-1),
+            packed.summary_scene_kinds,
+        ]
+        if packed.policy_count > 0:
+            int_cols.extend((
+                packed.action_ops.reshape(-1),
+                packed.action_groups.reshape(-1),
+                packed.action_refs.reshape(-1),
+                packed.decision_scene_kinds,
+                packed.summary_indices,
+            ))
+            if packed.chosen_ordinals is not None:
+                int_cols.append(packed.chosen_ordinals)
+        dev_ints = pack_indices_to_device(int_cols, device, dtype=torch.int32)
+        cat_ids = dev_ints[0].view(packed.cat_ids.shape)
+        num_ids = dev_ints[1].view(packed.num_ids.shape)
+        owner_tags = dev_ints[2].view(packed.owner_tags.shape)
+        owner_slots = dev_ints[3].view(packed.owner_slots.shape)
+        summary_scene_kinds = dev_ints[4].view(packed.summary_scene_kinds.shape)
+        num_vals = to_device(packed.num_vals.reshape(-1), device, dtype=torch.float32).view(packed.num_vals.shape)
+        owner_pos = to_device(packed.owner_pos.reshape(-1), device, dtype=torch.float32).view(packed.owner_pos.shape)
+        if packed.policy_count > 0:
+            action_ops = dev_ints[5].view(packed.action_ops.shape)
+            action_groups = dev_ints[6].view(packed.action_groups.shape)
+            action_refs = dev_ints[7].view(packed.action_refs.shape)
+            decision_scene_kinds = dev_ints[8].view(packed.decision_scene_kinds.shape)
+            summary_indices = dev_ints[9].view(packed.summary_indices.shape)
+            chosen_ordinals = (
+                dev_ints[10].view(packed.chosen_ordinals.shape).long()
+                if packed.chosen_ordinals is not None
+                else None
+            )
+            action_scalars = to_device(packed.action_scalars.reshape(-1), device, dtype=torch.float32).view(
+                packed.action_scalars.shape,
+            )
+        else:
+            action_ops = action_groups = action_refs = action_scalars = None
+            decision_scene_kinds = summary_indices = chosen_ordinals = None
+
+    return V8DeviceBatch(
+        cat_ids=cat_ids,
+        num_ids=num_ids,
+        num_vals=num_vals,
+        owner_tags=owner_tags,
+        owner_slots=owner_slots,
+        owner_pos=owner_pos,
+        summary_scene_kinds=summary_scene_kinds,
+        action_ops=action_ops,
+        action_groups=action_groups,
+        action_refs=action_refs,
+        action_scalars=action_scalars,
+        decision_scene_kinds=decision_scene_kinds,
+        summary_indices=summary_indices,
+        chosen_ordinals=chosen_ordinals,
+    )
 
 
 class SamplingPolicy(nn.Module):
-    configuration: ModelConfig
+    """V8 public sampling policy: StructuredTokenEncoder -> TransformerStack -> Dense ActionHead."""
 
     def __init__(
         self,
         table_size: int,
         width: int,
         *,
-        operations: Sequence[str],
-        roles: Sequence[str],
+        operations: Sequence[str] = OPERATIONS,
+        roles: Sequence[str] = ROLES,
         compute_dtype: torch.dtype | str = torch.float32,
         heads: int = 1,
         schedule: str = "A",
         character_experts: CharacterExpertsConfig | None = None,
-        scene_experts: SceneExpertsConfig | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         scene_logit_softcaps: Mapping[str, float] | None = None,
@@ -200,23 +244,15 @@ class SamplingPolicy(nn.Module):
         numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
-        self.entities = EntityRecipeEncoder(
-            table_size, width, compute_dtype, numeric_symbol_ids=numeric_symbol_ids,
+        self.configuration: ModelConfig | None = None
+        self.entities = StructuredTokenEncoder(table_size, width, compute_dtype=compute_dtype)
+        self._numeric_symbol_set: frozenset[int] = (
+            frozenset(int(x) for x in numeric_symbol_ids) if numeric_symbol_ids is not None else frozenset()
         )
-        from autospire.engine.native_frame import _OPERATIONS as _NATIVE_OPS
-        from autospire.engine.native_frame import _ROLES as _NATIVE_ROLES
-
-        op_ids = validate_symbols(operations)
-        role_ids = validate_symbols(roles)
-        self._operation_ids = _NATIVE_OPS if op_ids == _NATIVE_OPS else op_ids
-        self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
+        self._operation_ids = validate_symbols(operations)
+        self._role_ids = validate_symbols(roles)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
-        self.scene_encoder = SceneEncoder(width)
-        self.operation_embeddings = nn.Embedding(len(operations), width)
-        self.role_embeddings = nn.Embedding(len(roles), width)
-        self.scalar_weight = nn.Parameter(torch.randn((len(roles), width)) * width**-0.5)
-        self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
         actor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -241,49 +277,32 @@ class SamplingPolicy(nn.Module):
         self.action_head = ActionHead(
             width,
             heads,
+            num_operations=len(operations),
             logit_softcap=logit_softcap,
             scene_logit_softcaps=scene_logit_softcaps,
             group_logit_softcap=group_logit_softcap,
         )
-
-        self._scene_experts = scene_experts
-        if scene_experts is not None:
-            if not set(scene_experts.layers) <= set(actor_symbols):
-                raise RecipeError("sceneExperts.layers must be a subset of actor scene layers")
-            scene_experts.validate_shared_width(character_experts)
-            self._scene_names = scene_experts.scenes
-            self._scene_order = {name: i for i, name in enumerate(self._scene_names)}
-            self._scene_name_set = frozenset(self._scene_names)
-            self._scene_expert_block_indices = frozenset(actor_symbols[symbol] for symbol in scene_experts.layers)
-        else:
-            self._scene_names = ()
-            self._scene_order = {}
-            self._scene_name_set = frozenset()
-            self._scene_expert_block_indices = frozenset()
-
         self.scene = TransformerStack(
-            width, heads, len(actor_symbols), scene_hidden,
+            width,
+            heads,
+            len(actor_symbols),
+            scene_hidden,
             expert_layers=tuple(sorted(self._expert_block_indices)),
             shared_hidden=character_experts.shared_width if character_experts is not None else None,
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
             characters=self._character_names,
-            scene_expert_layers=tuple(sorted(self._scene_expert_block_indices)),
-            scene_shared_hidden=scene_experts.shared_width if scene_experts is not None else None,
-            scene_expert_hidden=scene_experts.expert_width if scene_experts is not None else None,
-            scenes=self._scene_names,
         )
 
         self._actor_order = tuple(actor_symbols[symbol] for symbol in actor)
         self._head_width = width // heads
         self._online_buckets: Counter[str] = Counter()
-
-        self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
-        self._summary_buf = ComputeBuffer()
         self._cache_frozen = False
         self._frozen_cache_valid = False
 
-    def _summary_token(self, dtype: torch.dtype) -> torch.Tensor:
-        return self._summary_buf.get(self.scene_summary, dtype)
+    @property
+    def scene_encoder(self) -> StructuredTokenEncoder:
+        """Unified V8 token & owner-tag encoder (exposes owner_tag_perm management)."""
+        return self.entities
 
     @property
     def device(self) -> torch.device:
@@ -298,8 +317,15 @@ class SamplingPolicy(nn.Module):
         return self._character_experts is not None
 
     @property
-    def has_scene_experts(self) -> bool:
-        return self._scene_experts is not None
+    def _entity_offset(self) -> int:
+        return 1
+
+    def active_parameter_count(self) -> int:
+        return sum(
+            active_parameter_numel(name, param)
+            for name, param in self.named_parameters()
+            if param.requires_grad
+        )
 
     def resolve_character(self, character: str | None) -> str:
         if character is None:
@@ -311,40 +337,6 @@ class SamplingPolicy(nn.Module):
             raise RecipeError(f"Unknown character for character experts: {character}")
         return canonical
 
-    def resolve_scene(self, scene_kind: int | str) -> str:
-        if isinstance(scene_kind, int):
-            if not 0 <= scene_kind < len(SCENE_KINDS):
-                raise RecipeError(f"Invalid scene_kind index: {scene_kind}")
-            name = SCENE_KINDS[scene_kind]
-        else:
-            name = scene_kind
-        if name not in self._scene_name_set:
-            raise RecipeError(f"Unknown scene for scene experts: {name}")
-        return name
-
-    def active_parameter_count(self) -> int:
-        return sum(active_parameter_numel(name, param) for name, param in self.named_parameters())
-
-    def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
-        return (ComputeBinding(self._summary_buf, self.scene_summary, cuda_only=True),)
-
-    @contextmanager
-    def frozen_weights(self) -> Generator[None]:
-        """Use one immutable parameter snapshot across inference batches."""
-        with torch.no_grad():
-            if self._frozen_cache_valid:
-                yield
-                return
-            snap = snapshot_compute_weights(self)
-            try:
-                self._cache_frozen = True
-                self.publish_compute_weights("all", check_versions=True)
-                yield
-            finally:
-                self._cache_frozen = False
-                self._frozen_cache_valid = False
-                restore_compute_weights(snap)
-
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
         self.publish_compute_weights("all")
@@ -353,27 +345,26 @@ class SamplingPolicy(nn.Module):
         self._cache_frozen = False
         self.clear_compute_weights("all", release=False)
 
-    def _publish_non_scene_weights(self, *, check_versions: bool = False) -> None:
-        critic = getattr(self, "critic", None)
-        exclude: tuple[nn.Module, ...] = (self.scene, critic) if isinstance(critic, nn.Module) else (self.scene,)
-        publish_compute_weights(self, self.entities.compute_dtype, check_versions=check_versions, exclude=exclude)
+    @contextmanager
+    def frozen_weights(self) -> Generator[None]:
+        with torch.no_grad():
+            if self._frozen_cache_valid:
+                yield
+                return
+            with frozen_compute_weights(self, self.entities.compute_dtype):
+                self._frozen_cache_valid = True
+                try:
+                    yield
+                finally:
+                    self._frozen_cache_valid = False
 
     def publish_compute_weights(
         self, scope: Literal["all", "training"] = "all", *, check_versions: bool = False,
     ) -> None:
-        compute_dtype = self.entities.compute_dtype
         if scope == "training":
-            if self.device.type == "cuda" and compute_dtype == torch.bfloat16:
-                refresh_training_weights(self)
+            refresh_training_weights(self, self.entities.compute_dtype)
             return
-        device = self.device
-        first_qkv = (
-            self.scene.blocks[0].self_attention.qkv_proj.frozen_weight
-            if self.scene.blocks else None
-        )
-        if first_qkv is not None and (first_qkv.device != device or first_qkv.dtype != compute_dtype):
-            self.clear_compute_weights("all", release=True)
-        publish_compute_weights(self, compute_dtype, check_versions=check_versions)
+        publish_compute_weights(self, self.entities.compute_dtype, check_versions=check_versions)
         self._frozen_cache_valid = True
 
     def clear_compute_weights(
@@ -431,193 +422,130 @@ class SamplingPolicy(nn.Module):
             character=resolved_character,
         )
 
-    @property
-    def _entity_offset(self) -> int:
-        return 1
-
-    def prepare_root_batch(
-        self, items: Sequence[PreparedRecipeDecision], keys: Sequence[int],
-        *, resident: bool = False,
-        plan: PackedScenePlan | None = None,
-    ) -> PreparedRootBatch:
-        layouts = [item.encoding for item in items]
-        if resident:
-            scene_starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
-            scene = PreparedScene(scene_starts, None, [], None, [], None, None)
-        else:
-            scene = self.scene_encoder.prepare(layouts)
-        if plan is None:
-            characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
-            scene_names = [self.resolve_scene(item.scene_kind) for item in items] if self.has_scene_experts else None
-            plan = plan_scene_gather(
-                layouts, scene.starts, characters=characters, scenes=scene_names,
-                character_order=self._character_order or None,
-                scene_order=self._scene_order or None,
-            )
-        if resident:
-            sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
-            parts = tuple(item.entities for item in items)
-            return PreparedRootBatch(
-                parts, scene, plan, None, sampling, None,
-                raw_scene_layouts=tuple(layouts),
-                raw_action_items=tuple(items),
-            )
-        action_scene_kinds = tuple(item.scene_kind for item in items)
-        actions = pack_decision_actions(
-            items, tuple(pairwise(scene.starts)), plan.output_spans,
-            entity_offset=self._entity_offset, scene_kinds=action_scene_kinds,
-        )
-        starts = actions.root_starts
-        sampling = _root_sampling([len(item.actions.operations) for item in items], starts[:-1], starts[-1], keys)
-        fused = use_scene_kernels(self.device)
-        attention = PackedSceneAttention.for_layout(
-            plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
-        ).prepare()
-        integers = (
-            scene.indices, plan.gather,
-            None if fused else sampling.gather, None if fused else sampling.last,
-            actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
-            actions.action_scene_kinds, actions.action_groups, actions.group_starts,
-        )
-        floats = (scene.weights, sampling.uniforms)
-        slab = pack_slab(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
-        if slab is not None:
-            transfer, entities = slab
-            assert entities is not None
-        else:
-            entities = concat_prepared_recipe_batches([item.entities for item in items])
-            transfer = ColumnTransfer(
-                (entities.indices, entities.offsets, *integers), (entities.coefficients, *floats),
-            ) if fused else None
-        return PreparedRootBatch(entities, scene, plan, actions, sampling, attention, transfer)
-
-    def _encoded_entities(
-        self, prepared: Sequence[PreparedRecipeDecision], root: PreparedRootBatch | None = None,
+    def _forward_v8_backbone(
+        self,
+        dev: V8DeviceBatch,
+        token_starts: tuple[int, ...],
+        character_slices: tuple[tuple[str, int, int], ...],
+        *,
+        attention: PackedSceneAttention | None = None,
+        online: bool = False,
     ) -> torch.Tensor:
-        if root is not None:
-            return self.entities.encode_prepared(root.packed_entities(), root.uploaded)
-        return self.entities.encode_packed_batches([item.entities for item in prepared])
-
-    def _scene_pack_encoded(
-        self, prepared: Sequence[PreparedRecipeDecision], entities: torch.Tensor | None,
-        root: PreparedRootBatch | None = None,
-    ) -> tuple[_ScenePack, torch.Tensor, tuple[int, ...]]:
-        """Encode scenes and assemble the padded backbone input in one gather."""
-        device = self.device
-        if root is None:
-            layouts = [item.encoding for item in prepared]
-            scene = self.scene_encoder.prepare(layouts)
-            characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
-            scene_names = [self.resolve_scene(item.scene_kind) for item in prepared] if self.has_scene_experts else None
-            plan = plan_scene_gather(
-                layouts, scene.starts, characters=characters, scenes=scene_names,
-                character_order=self._character_order or None,
-                scene_order=self._scene_order or None,
-            )
-            uploaded = None
-            if entities is None:
-                slab = pack_slab(
-                    device, (scene.indices, plan.gather), (scene.weights,),
-                    rows=[item.entities.as_rows() for item in prepared],
-                )
-                if slab is None:
-                    entities = self._encoded_entities(prepared)
-                else:
-                    assert slab.recipes is not None
-                    uploaded = slab.transfer.bind(device)
-                    entities = self.entities.encode_prepared(slab.recipes, uploaded)
-        else:
-            scene, plan, uploaded = root.scene, root.plan, root.uploaded
-            assert entities is not None
-        encoded_entities, key_starts = self.scene_encoder.encode_prepared(scene, entities, uploaded)
-        attention = None if root is None else root.attention
-        scene_slices = (
-            _rle_scene_slices(plan.output_spans, [self.resolve_scene(item.scene_kind) for item in prepared])
-            if self.has_scene_experts else ()
+        tokens = self.entities(
+            dev.cat_ids,
+            dev.num_ids,
+            dev.num_vals,
+            dev.owner_tags,
+            dev.owner_slots,
+            dev.owner_pos,
+            dev.summary_scene_kinds,
         )
-        pack = self._gather_scene(
-            plan, encoded_entities, uploaded, attention, pad=True, scene_slices=scene_slices,
-        )
-        return pack, encoded_entities, key_starts
-
-    def _gather_scene(
-        self, plan: PackedScenePlan, entities: torch.Tensor,
-        uploaded: DeviceColumns | None, attention: PackedSceneAttention | None, *, pad: bool,
-        scene_slices: tuple[tuple[str, int, int], ...] = (),
-    ) -> _ScenePack:
-        gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
-        target_dtype = self.entities.compute_dtype if entities.is_cuda else torch.float32
-        ent = entities if entities.dtype == target_dtype else entities.to(target_dtype)
-        if ent.is_cuda and torch.is_grad_enabled() and target_dtype == torch.bfloat16:
-            tokens = _gather_training_scene(self.scene_summary, ent, gather, len(plan.starts) - 1)
-        else:
-            summary = self._summary_token(target_dtype)
-            tokens = select_rows(torch.cat((summary, ent), dim=0), gather)
-        # Only the Actor needs static capacity. Exact training lengths also let
-        # attention write out and dqkv without first zeroing the entire buffer.
-        if pad:
-            tokens = pad_tokens(tokens, plan.capacity)
-        return _ScenePack(tokens, plan.starts, plan.output_spans, plan.character_slices, attention, scene_slices)
-
-    def _scene_forward_packed(
-        self, pack: _ScenePack, *, count: int, online: bool,
-    ) -> torch.Tensor:
         if online:
-            self._online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
+            self._online_buckets[f"rows={len(tokens)},segments={len(token_starts) - 1}"] += 1
         compute_dtype = self.entities.compute_dtype
         character = (
-            pack.character_slices[0][0]
-            if self.has_character_experts and len(pack.character_slices) == 1
+            character_slices[0][0]
+            if self.has_character_experts and len(character_slices) == 1
             else None
         )
-        character_slices = pack.character_slices if self.has_character_experts else None
-        scene = (
-            pack.scene_slices[0][0]
-            if self.has_scene_experts and len(pack.scene_slices) == 1
-            else None
+        char_slices = character_slices if self.has_character_experts else None
+        layout = attention or PackedSceneAttention.for_layout(
+            token_starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
         )
-        scene_slices = pack.scene_slices if self.has_scene_experts else None
-        layout = pack.attention or PackedSceneAttention.for_layout(
-            pack.starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
-        )
-        attention = layout.bind()
-        output = self.scene.packed(
-            pack.tokens, attention, compute_dtype=compute_dtype, normalize=False,
+        return self.scene.packed(
+            tokens,
+            layout.bind(),
+            compute_dtype=compute_dtype,
+            normalize=False,
             layer_order=self._actor_order,
             character=character,
-            character_slices=character_slices,
-            scene=scene,
-            scene_slices=scene_slices,
+            character_slices=char_slices,
         )
-        return output[:pack.starts[-1]]
 
     def decisions(
-        self, prepared: Sequence[PreparedRecipeDecision],
-        *, root: PreparedRootBatch | None = None, online: bool = True,
+        self,
+        prepared: Sequence[PreparedRecipeDecision],
+        *,
+        online: bool = True,
     ) -> tuple[RecipePolicyDecision, ...]:
         if not prepared:
             return ()
-        pack, encoded_entities, key_starts = self._scene_pack_encoded(
-            prepared, self._encoded_entities(prepared, root), root,
+        characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
+        packed, order = pack_v8_decisions(
+            prepared,
+            [True] * len(prepared),
+            characters=characters,
+            character_order=self._character_order or None,
+            noncombat_map_depth=self.noncombat_map_depth,
+            numeric_symbol_set=self._numeric_symbol_set,
         )
-        packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
-        return score_decisions(
-            self.action_head,
-            prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
-            entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
-            operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
-            scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-            packed_keys=encoded_entities, key_spans=tuple(pairwise(key_starts)),
-            packed_output=packed_output, output_spans=pack.output_spans,
-            packed_actions=None if root is None else root.actions, uploaded=None if root is None else root.uploaded,
+        ints, floats = v8_slab_columns(packed)
+        slab = pack_slab(self.device, ints, floats)
+        uploaded = None if slab is None else slab.transfer.bind(self.device)
+        dev = bind_v8_batch(packed, self.device, uploaded)
+        packed_output = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, online=online,
         )
+        context = policy_norm(self.scene.final_norm, packed_output.float())
+        assert (
+            dev.action_ops is not None
+            and dev.action_groups is not None
+            and dev.action_refs is not None
+            and dev.action_scalars is not None
+            and dev.decision_scene_kinds is not None
+            and dev.summary_indices is not None
+        )
+        scores = self.action_head.score_dense(
+            context,
+            action_ops=dev.action_ops,
+            action_groups=dev.action_groups,
+            action_refs=dev.action_refs,
+            action_scalars=dev.action_scalars,
+            decision_scene_kinds=dev.decision_scene_kinds,
+            summary_indices=dev.summary_indices,
+            compute_dtype=self.entities.compute_dtype,
+            compute_entropy=False,
+        )
+        inv = [0] * len(order)
+        for packed_i, orig_i in enumerate(order):
+            inv[orig_i] = packed_i
+        out: list[RecipePolicyDecision] = []
+        for orig_i, item in enumerate(prepared):
+            pi = inv[orig_i]
+            out_start, out_stop = packed.output_spans[pi]
+            k_cnt = int((packed.action_groups[pi] >= 0).sum())
+            out.append(RecipePolicyDecision(
+                scores.log_probs[pi],
+                k_cnt,
+                item,
+                context,
+                out_start,
+                out_stop,
+                None,
+                orig_i,
+            ))
+        return tuple(out)
 
     def sample_roots_arrays(
-        self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
-        *, prepared: RootSampling | None = None, greedy: bool = False,
+        self,
+        states: Sequence[RecipePolicyDecision],
+        keys: Sequence[int],
+        *,
+        greedy: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Vectorized batch-width-invariant root sampling without host synchronization."""
-        return sample_roots_arrays(
-            states, keys, device=self.device, prepared=prepared, greedy=greedy,
-            uniform_fn=uniform_from_key,
-        )
+        """Vectorized batch-width-invariant root sampling using unified FP64 CDF."""
+        n = len(states)
+        if n != len(keys):
+            raise ValueError("Expected one RNG key per decision state")
+        if n == 0:
+            return (
+                torch.zeros((0,), dtype=torch.int64, device=self.device),
+                torch.zeros((0,), dtype=torch.float32, device=self.device),
+            )
+        k_max = max(state._action_count for state in states)
+        padded = torch.full((n, k_max), -float("inf"), dtype=torch.float32, device=self.device)
+        for i, state in enumerate(states):
+            k = state._action_count
+            if k > 0:
+                padded[i, :k] = state._log_probs[:k]
+        return sample_dense_decisions(padded, keys, greedy=greedy, uniform_fn=uniform_from_key)

@@ -40,7 +40,7 @@ __all__ = [
     "verify_checkpoint_progress_update", "verify_checkpoint_tensors",
 ]
 
-_FORMAT = "autospire-checkpoint-v9"
+_FORMAT = "autospire-checkpoint-v10"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 EMA_WEIGHTS_NAME = _EMA_WEIGHTS = "ema_model.pt"

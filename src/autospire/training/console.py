@@ -46,11 +46,6 @@ def _model_lines(event: JSONObject) -> tuple[Text, ...]:
         chars = json_object(raw_characters, "Character experts configuration")
         count = len(cast(list[JSONValue], chars["characters"]))
         routes.append(f"角色专家 {chars['layers']} ({chars['sharedWidth']}+{chars['expertWidth']}×{count})")
-    if (raw_scenes := model.get("sceneExperts")) is not None:
-        scenes = json_object(raw_scenes, "Scene experts configuration")
-        count = len(cast(list[JSONValue], scenes["scenes"]))
-        shared = f"{scenes['sharedWidth']}+" if "sharedWidth" in scenes else ""
-        routes.append(f"场景专家 {scenes['layers']} ({shared}{scenes['expertWidth']}×{count})")
     head_line = "分层动作头 · 类别概率 × 类内条件概率"
     if event["type"] == "rloo_started":
         layers = json_object(model["critic"], "Critic configuration")["layers"]

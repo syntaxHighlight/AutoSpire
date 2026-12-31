@@ -203,32 +203,60 @@ def _actor_groups(
     *,
     character_order: Mapping[str, int] | None = None,
 ) -> list[Column]:
-    """Group by private-target presence and cluster canonically by (character, scene_kind)."""
-    groups: dict[bool, dict[tuple[tuple[int, int | str], int], list[Column]]] = {}
+    """Group by private-target presence; split per character when character MoE is active so every device batch is dense GEMM."""
+    if character_order is not None:
+        groups: dict[tuple[bool, tuple[int, int | str]], dict[int, list[Column]]] = {}
+        for item in work:
+            episode = item.block.episode
+            positions = item.block.positions
+            if not positions:
+                continue
+            private = episode.critic is not None
+            char_key = _character_rank(episode.character, character_order)
+            offsets = np.asarray(positions, dtype=np.int64) + item.start
+            steps = episode.steps
+            scene_kinds = np.fromiter((steps[p].scene_kind for p in positions), dtype=np.int32, count=len(positions))
+            clusters = groups.setdefault((private, char_key), {})
+            first_scene = int(scene_kinds[0])
+            if bool(np.all(scene_kinds == first_scene)):
+                clusters.setdefault(first_scene, []).append(offsets)
+            else:
+                for sk in np.unique(scene_kinds):
+                    sk_int = int(sk)
+                    clusters.setdefault(sk_int, []).append(offsets[scene_kinds == sk_int])
+        ordered_groups: list[Column] = []
+        for group_key in sorted(groups):
+            clusters = groups[group_key]
+            parts = [part for sk in sorted(clusters) for part in clusters[sk]]
+            if parts:
+                ordered_groups.append(np.concatenate(parts))
+        return ordered_groups
+
+    dense_groups: dict[bool, dict[tuple[tuple[int, int | str], int], list[Column]]] = {}
     for item in work:
         episode = item.block.episode
         positions = item.block.positions
         if not positions:
             continue
         private = episode.critic is not None
-        char_key = _character_rank(episode.character, character_order)
+        char_key = _character_rank(episode.character, None)
         offsets = np.asarray(positions, dtype=np.int64) + item.start
         steps = episode.steps
         scene_kinds = np.fromiter((steps[p].scene_kind for p in positions), dtype=np.int32, count=len(positions))
-        clusters = groups.setdefault(private, {})
+        clusters_d = dense_groups.setdefault(private, {})
         first_scene = int(scene_kinds[0])
         if bool(np.all(scene_kinds == first_scene)):
-            clusters.setdefault((char_key, first_scene), []).append(offsets)
+            clusters_d.setdefault((char_key, first_scene), []).append(offsets)
         else:
             for sk in np.unique(scene_kinds):
                 sk_int = int(sk)
-                clusters.setdefault((char_key, sk_int), []).append(offsets[scene_kinds == sk_int])
-    ordered_groups: list[Column] = []
-    for clusters in groups.values():
-        parts = [part for key in sorted(clusters) for part in clusters[key]]
+                clusters_d.setdefault((char_key, sk_int), []).append(offsets[scene_kinds == sk_int])
+    ordered_dense: list[Column] = []
+    for clusters_d in dense_groups.values():
+        parts = [part for key in sorted(clusters_d) for part in clusters_d[key]]
         if parts:
-            ordered_groups.append(np.concatenate(parts))
-    return ordered_groups
+            ordered_dense.append(np.concatenate(parts))
+    return ordered_dense
 
 
 def _emit_planned_batches(
@@ -252,14 +280,17 @@ def _plan_actor_batches(
     min_prefetch_batches: int = _MIN_PREFETCH_BATCHES,
 ) -> tuple[ActorBatch, ...]:
     planned: list[ActorBatch] = []
-    for group in _actor_groups(work.episodes, character_order=character_order):
+    groups = _actor_groups(work.episodes, character_order=character_order)
+    need_prefetch_split = len(groups) < min_prefetch_batches
+    for group in groups:
         shapes = work.shapes.take(group, axis=1)
         cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget)
         if cuts is None:
             raise RLOOError("Training memory budget cannot fit a joint training batch")
         # Only split a single huge VRAM-fitting group when needed to hide CPU host_executor
-        # prefetch behind GPU compute; avoid blind 4-way fragmentation when memory already cuts.
-        if len(cuts) < min_prefetch_batches and len(group) >= _MIN_PREFETCH_SPLIT_STEPS:
+        # prefetch behind GPU compute; avoid blind fragmentation when multiple character groups
+        # or memory cuts already provide pipeline depth.
+        if need_prefetch_split and len(cuts) < min_prefetch_batches and len(group) >= _MIN_PREFETCH_SPLIT_STEPS:
             target_splits = min(
                 max(min_prefetch_batches, 3 if len(group) >= 3 * _MIN_PREFETCH_SPLIT_STEPS else 2),
                 max(2, len(group) // 256),
