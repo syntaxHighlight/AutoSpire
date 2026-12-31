@@ -690,8 +690,9 @@ def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:
         cat_ids[:, 0] = torch.arange(6, device=device, dtype=torch.int32)
         zeros_id = torch.zeros((6, 32), device=device, dtype=torch.int32)
         zeros_val = torch.zeros((6, 32), device=device, dtype=torch.float32)
-        entities = model.entities.encode_flat(cat_ids, zeros_id, zeros_val).float()
+        entities = model.entities.encode_flat(cat_ids, zeros_id, zeros_val)
     visible = packed.packed_visible
+    entities = entities.to(visible.dtype)
     assert visible.shape == (5, 16)
     assert packed.enemy_indices is not None and packed.room_visible_src is not None
     assert packed.room_hidden is not None and packed.room_order is not None

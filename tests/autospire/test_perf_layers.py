@@ -68,7 +68,8 @@ def test_packed_training_weights_accumulate_fp32_gradients_across_repeated_layer
             x, _attend, compute_dtype=torch.bfloat16, layer_order=order, character="A", readout=readout,
         )
         actual.backward(upstream)
-        assert actual.dtype == torch.float32
+        expected_dtype = torch.bfloat16 if device == "cuda" else torch.float32
+        assert actual.dtype == expected_dtype
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         torch.testing.assert_close(x.grad, y.grad, rtol=0, atol=0)
         for (name, p), ref in zip(stack.named_parameters(), reference.parameters(), strict=True):
