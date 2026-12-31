@@ -19,7 +19,7 @@ sceneLogitSoftcaps:
   meta: 10.0
 groupLogitSoftcap: 10.0
 critic:
-  layers: 4
+  layers: 2
   readoutLayers: 1
   hlGaussBins: 128
   valueMin: -0.5

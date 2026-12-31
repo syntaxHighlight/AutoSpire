@@ -128,7 +128,7 @@ def test_project_model_is_l12_d512_v8_with_hl_gauss_critic_and_character_experts
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (512, 8)
     assert model.precision == "bfloat16"
-    assert model.critic.layers == 4
+    assert model.critic.layers == 2
     assert model.critic.readout_layers == 1
     assert model.critic.hl_gauss_bins == 128
     assert model.critic.value_min == pytest.approx(-0.5)

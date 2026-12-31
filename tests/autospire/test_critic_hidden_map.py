@@ -79,24 +79,19 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     requests = ((steps, tuple(range(5)), (True,) * 5),)
     prepared = model.prepare_training_batch(requests, critic_inputs=private)
     assert prepared.critic is not None
-    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 78, 78, 79]
+    # Lean V8 Critic omits unpreviewed hidden map nodes (previously 44/38 extra tokens per step).
+    assert prepared.critic.layout.packed.lengths.tolist() == [49, 89, 40, 40, 41]
     anchors = prepared.critic.anchors
-    assert anchors.hidden_map_counts.tolist() == [44, 0, 38, 38, 38]
-    assert anchors.hidden_map_batch is not None
-    assert anchors.hidden_map_batch.row_count == 44 + 38
+    assert anchors.hidden_map_counts.tolist() == [0, 0, 0, 0, 0]
+    assert anchors.hidden_map_batch is None
 
-    # A second run and a repeated step interrupt the first combat, so neither
-    # adjacent-run grouping nor a single per-episode cache would suffice.
+    # A second run and a repeated step interrupt the first combat, verifying frozen vs joint parity.
     other, = _opening(installed_vocab, "test2", 1)
     interleaved = (steps[4], other, steps[2], steps[0], steps[4])
     mixed = _check_plan(model, interleaved)
     expected = [model._prepare_critic_inputs((step,), (entry,)) for step, entry in zip(interleaved, mixed, strict=True)]
     actual = model._prepare_critic_inputs(interleaved, mixed)
-    assert actual.hidden_map_nodes is not None and not actual.hidden_map_nodes.requires_grad
-    assert expected[1].hidden_map_nodes is not None
-    torch.testing.assert_close(
-        actual.hidden_map_nodes, torch.cat([p.hidden_map_nodes for p in expected if p.hidden_map_nodes is not None]),
-    )
+    assert actual.hidden_map_nodes is None
     with torch.no_grad():
         reference = torch.cat([model.critic.expected_value(model._critic_from_prepared(p)) for p in expected])
     mixed_requests = ((interleaved, tuple(range(5)), (True,) * 5),)
@@ -131,24 +126,21 @@ def test_hidden_room_previews_do_not_double_count_nodes_or_reveal_hidden_changes
     steps = (combat(5), native_step(empty, native_decision("end", outcome=1)), combat(6))
     private = _check_plan(model, steps)
     packed = model._prepare_critic_inputs(steps, private)
-    assert packed.batch.packed.availability[:, -1].tolist() == [1, 0, 1]
-    assert packed.batch.packed.hidden_map_local_rows is not None
-    assert packed.batch.packed.hidden_map_local_rows.tolist() == [2, 2]
-    assert packed.room_hidden is not None and packed.hidden_map_nodes is not None
+    assert packed.batch.packed.availability[:, -1].tolist() == [0, 0, 0]
+    assert packed.batch.packed.hidden_map_local_rows is None
+    assert packed.room_hidden is not None and packed.hidden_map_nodes is None
     torch.testing.assert_close(packed.room_hidden[0], packed.room_hidden[1])
-    assert not torch.equal(packed.hidden_map_nodes[0], packed.hidden_map_nodes[1])
     requests = ((steps, (0, 1, 2), (True, False, True)),)
     losses = model.training_batch_losses(requests, critic_inputs=private, critic_trunk_grad=False)
     torch.testing.assert_close(losses.log_probs[0], losses.log_probs[1])
     assert losses.critic_output is not None
-    assert not torch.allclose(losses.critic_output.value_logits[0], losses.critic_output.value_logits[2])
     losses.critic_output.value_logits.sum().backward()
     assert model.entities.embedding.weight.grad is None
     assert model.critic.entity_projection.weight.grad is not None
     assert model.critic.entity_projection.weight.grad.count_nonzero()
 
 
-def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: InstalledVocabulary) -> None:
+def test_hidden_map_is_omitted_by_lean_v8_critic(installed_vocab: InstalledVocabulary) -> None:
     from pathlib import Path
 
     from autospire.engine.native import load_native_extension
@@ -179,6 +171,5 @@ def test_hidden_map_prunes_unreachable_and_visited_nodes(installed_vocab: Instal
     private = _check_plan(model, (step,))
     prepared = model.prepare_training_batch((((step,), (0,), (True,)),), critic_inputs=private)
     assert prepared.critic is not None
-    assert prepared.critic.anchors.hidden_map_counts.tolist() == [2]
-    assert prepared.critic.anchors.hidden_map_local_rows is not None
-    assert prepared.critic.anchors.hidden_map_local_rows.tolist() == [2, 3]
+    assert prepared.critic.anchors.hidden_map_counts.tolist() == [0]
+    assert prepared.critic.anchors.hidden_map_local_rows is None

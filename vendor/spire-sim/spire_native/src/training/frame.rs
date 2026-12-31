@@ -488,10 +488,6 @@ fn section(e: &Entity) -> Result<&'static str, String> {
 }
 
 impl Frame {
-    pub(crate) fn map_reachable(&self) -> Option<&[bool]> {
-        self.map_reachable.as_deref().map(Vec::as_slice)
-    }
-
     pub(super) fn new_static_bytes(&self) -> usize {
         StaticRows::new_bytes(&self.deck) + StaticMapBase::new_bytes(&self.map)
     }

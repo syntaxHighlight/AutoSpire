@@ -2119,8 +2119,8 @@ mod training_tests {
         assert!(cands_boots.contains(&"map:3:2".to_owned()));
         assert!(cands_boots.contains(&"map:4:2".to_owned()));
         assert_eq!((ms_boots, me_boots, rs_boots, re_boots), (1, 1, 1, 1));
-        assert!(hidden_boots.contains(&"map:1:2".to_owned()));
-        assert!(hidden_boots.contains(&"map:1:3".to_owned()));
+        // Lean V8 Critic omits unpreviewed hidden map nodes even when WingedBoots expands reachability.
+        assert!(hidden_boots.is_empty());
 
         // 3. Exhaust WingedBoots uses (3/3 spent): cache refreshes again, side lane disappears everywhere.
         engine

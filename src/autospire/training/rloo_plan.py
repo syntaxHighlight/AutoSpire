@@ -31,6 +31,8 @@ _DEFAULT_CHAR_RANK = {
 }
 _MIN_PREFETCH_SPLIT_STEPS = 512
 _MIN_PREFETCH_BATCHES = 2
+_MAX_MICROBATCH_DECISIONS = 4096
+_MAX_MICROBATCH_WORKSPACE_BYTES = 24 << 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +261,17 @@ def _actor_groups(
     return ordered_dense
 
 
+def _sort_group_by_action_count(group: Column, shapes: Column) -> Column:
+    """Sort decisions by action count K so rare high-K outliers never inflate `[B, K_max]` padding."""
+    if group.size <= 1:
+        return group
+    from autospire.representation.planning import WORK_COLUMN
+
+    action_bytes = shapes[WORK_COLUMN.root_score_bytes, group]
+    order = np.argsort(action_bytes, kind="stable")
+    return group[order]
+
+
 def _emit_planned_batches(
     work: RoundWork,
     indices: Column,
@@ -282,23 +295,31 @@ def _plan_actor_batches(
     planned: list[ActorBatch] = []
     groups = _actor_groups(work.episodes, character_order=character_order)
     need_prefetch_split = len(groups) < min_prefetch_batches
-    for group in groups:
+    # Cap single-microbatch workspace on large-VRAM GPUs (e.g. 96 GB G4) so greedy cuts never
+    # stuff 95%+ of VRAM into Cut #1 and OOM on high-K or long-episode variance.
+    soft_cap = max(memory.step_base + _MAX_MICROBATCH_WORKSPACE_BYTES, memory.step_base * 2)
+    effective_budget = min(budget, soft_cap)
+    for raw_group in groups:
+        group = _sort_group_by_action_count(raw_group, work.shapes)
         shapes = work.shapes.take(group, axis=1)
-        cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget)
+        cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=effective_budget)
         if cuts is None:
             raise RLOOError("Training memory budget cannot fit a joint training batch")
-        # Only split a single huge VRAM-fitting group when needed to hide CPU host_executor
-        # prefetch behind GPU compute; avoid blind fragmentation when multiple character groups
-        # or memory cuts already provide pipeline depth.
-        if need_prefetch_split and len(cuts) < min_prefetch_batches and len(group) >= _MIN_PREFETCH_SPLIT_STEPS:
-            target_splits = min(
+        count_splits = (len(group) + _MAX_MICROBATCH_DECISIONS - 1) // _MAX_MICROBATCH_DECISIONS
+        prefetch_splits = (
+            min(
                 max(min_prefetch_batches, 3 if len(group) >= 3 * _MIN_PREFETCH_SPLIT_STEPS else 2),
                 max(2, len(group) // 256),
             )
+            if need_prefetch_split and len(group) >= _MIN_PREFETCH_SPLIT_STEPS
+            else 1
+        )
+        target_splits = max(len(cuts), count_splits, prefetch_splits)
+        if target_splits > 1:
             slices = [part for part in np.array_split(group, target_splits) if part.size]
             for sub_group in slices:
                 sub_shapes = work.shapes.take(sub_group, axis=1)
-                sub_cuts = memory.plan_scenes(sub_shapes, resident_bytes=resident, budget_bytes=budget)
+                sub_cuts = memory.plan_scenes(sub_shapes, resident_bytes=resident, budget_bytes=effective_budget)
                 if sub_cuts is None:
                     raise RLOOError("Training memory budget cannot fit a joint training batch")
                 _emit_planned_batches(work, sub_group, sub_shapes, sub_cuts, planned)

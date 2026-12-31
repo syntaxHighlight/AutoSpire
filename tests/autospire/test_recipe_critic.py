@@ -572,12 +572,12 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     assert not torch.allclose(v1, v2, atol=1e-5)
 
 
-def test_critic_includes_hidden_map_nodes_not_in_unknown_rooms() -> None:
+def test_critic_keeps_unknown_room_preview_and_omits_unpreviewed_hidden_map_nodes() -> None:
     device = default_device()
     torch.manual_seed(905)
     model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1)).to(device)
-    # Combat hides all 3 map_nodes(3, 4, 5). unknown_rooms references local row 0;
-    # local rows 1 and 2 must be surfaced as HIDDEN_MAP_NODE tokens.
+    # Combat hides all 3 map_nodes(3, 4, 5). unknown_rooms references local row 0 (kept);
+    # unpreviewed local rows 1 and 2 are omitted by lean V8 Critic.
     frame = _decode(
         _rows(0, 1, 2, 3, 4, 5), RecipeRoutes((RecipeAction("end", 0, ()),)),
         sections=(("context", 1), ("combat", 1), ("hand", 1), ("map_nodes", 3)),
@@ -589,15 +589,11 @@ def test_critic_includes_hidden_map_nodes_not_in_unknown_rooms() -> None:
         CriticUnknownRooms(np.array([0], dtype=np.uint32), np.array([1], dtype=np.uint8)),
     )
     prepared = model._prepare_critic_inputs((step,), (private,))
-    assert prepared.hidden_map_nodes is not None and prepared.hidden_map_nodes.shape == (2, 8)
+    assert prepared.hidden_map_nodes is None
+    assert prepared.room_hidden is not None and prepared.room_hidden.shape == (1, 8)
     packed = prepared.batch.packed
-    assert packed.hidden_map_local_rows is not None
-    assert packed.hidden_map_local_rows.tolist() == [1, 2]
-    assert packed.private_kinds.tolist() == [
-        CriticTokenKind.UNKNOWN_ROOM,
-        CriticTokenKind.HIDDEN_MAP_NODE,
-        CriticTokenKind.HIDDEN_MAP_NODE,
-    ]
+    assert packed.hidden_map_local_rows is None
+    assert packed.private_kinds.tolist() == [CriticTokenKind.UNKNOWN_ROOM]
     out = model._critic_from_prepared(prepared)
     assert out.value_logits.shape == (1, model.critic.hl_gauss_bins) and out.value_logits.dtype == torch.float32
     assert torch.isfinite(out.value_logits).all()

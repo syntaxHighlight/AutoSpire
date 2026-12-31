@@ -611,39 +611,12 @@ fn map_span(frame: &Frame, section: u32) -> (i32, u32) {
     )
 }
 
-// Column 7 is sorted by kind. Borrow just the requested slice, including
-// neither earlier records nor the trailing known-empty draw marker.
-fn critic_records(frame: &Frame, kind: u32) -> &[[u32; 4]] {
-    let start = frame.critic.partition_point(|r| r[0] < kind);
-    let rows = &frame.critic[start..];
-    &rows[..rows.partition_point(|r| r[0] == kind)]
-}
-
-/// Compute the immutable list of local map node indices that are hidden in `layout`,
-/// reachable according to `frame.map_reachable`, and not already covered by an unknown-room preview.
-pub(crate) fn compute_hidden_map_locals(frame: &Frame, layout: &Layout, section: u32) -> Vec<u32> {
-    if layout.retained.is_none() {
-        return Vec::new();
-    }
-    let (first, count) = map_span(frame, section);
-    let first = first as usize;
-    let count = count as usize;
-    let Some(pos) = layout.positions.get(first..first + count) else {
-        return Vec::new();
-    };
-    let rooms = critic_records(frame, CRITIC_KIND_ROOMS);
-    let reachable = frame.map_reachable();
-    let mut locals = Vec::new();
-    for (local, &p) in pos.iter().enumerate() {
-        let local_u32 = local as u32;
-        if p < 0
-            && reachable.is_none_or(|mask| mask.get(local).copied().unwrap_or(false))
-            && !rooms.iter().any(|r| r[1] == local_u32)
-        {
-            locals.push(local_u32);
-        }
-    }
-    locals
+/// V8 lean Critic omits unpreviewed hidden map nodes (38-44 redundant tokens/step)
+/// because Actor's public trunk already exposes `map_summary` + visible 5-hop map,
+/// while Critic retains all high-signal privileged tokens (`draw_order`, `enemy_moves`,
+/// upcoming `normal`/`elite` encounters, and `unknown_rooms` previews).
+pub(crate) fn compute_hidden_map_locals(_frame: &Frame, _layout: &Layout, _section: u32) -> Vec<u32> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -1143,9 +1116,9 @@ mod tests {
     }
 
     #[test]
-    fn hidden_map_prunes_unreachable_nodes_in_both_count_and_anchors() {
+    fn hidden_map_omits_unpreviewed_nodes_while_keeping_room_previews() {
         // Map has 4 nodes at rows 1..5: local 0 is visible (pos 1), local 1 is hidden & unreachable,
-        // local 2 is hidden & reachable, local 3 is hidden & reachable with a room preview.
+        // local 2 is hidden & reachable (omitted by lean Critic), local 3 has a room preview (kept).
         let pos = [0, 1, -1, -1, -1];
         let reachable = [false, false, true, true];
         let mut frame = Frame::default();
@@ -1162,7 +1135,7 @@ mod tests {
             fold_ids: Vec::new(),
         };
         let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
-        assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 1);
+        assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 0);
         let out = pack_critic_batch_rust(
             &[(0, 4)],
             1,
@@ -1176,8 +1149,8 @@ mod tests {
             3,
         )
         .unwrap();
-        assert_eq!(out.hidden_map_counts, vec![1]);
-        assert_eq!(out.hidden_map_local_rows, vec![2]);
+        assert_eq!(out.hidden_map_counts, vec![0]);
+        assert!(out.hidden_map_local_rows.is_empty());
         assert_eq!(out.hidden_room_count, 1);
     }
 
@@ -1236,7 +1209,7 @@ mod tests {
             fold_ids: Vec::new(),
         };
         let hm0 = compute_hidden_map_locals(&f0, &l0, 3);
-        assert_eq!(hm0, vec![2]);
+        assert!(hm0.is_empty());
 
         // Frame 1: EmptyDraw marker + same map_version 77 sharing hidden map node 2 (deduped in CSR!)
         let mut f1 = Frame::default();
@@ -1262,7 +1235,7 @@ mod tests {
             fold_ids: Vec::new(),
         };
         let hm1 = compute_hidden_map_locals(&f1, &l1, 3);
-        assert_eq!(hm1, vec![2]);
+        assert!(hm1.is_empty());
 
         let spans = [(0i32, 6), (6, 11), (11, 15)];
         let packed = pack_critic_batch_rust(
@@ -1295,35 +1268,35 @@ mod tests {
         assert_eq!(packed.room_visible_src, vec![3]);
         assert_eq!(packed.room_order, vec![1, 0]);
         assert_eq!(packed.hidden_room_count, 1);
-        assert_eq!(packed.hidden_gather, vec![0, 1, 1]);
-        assert_eq!(packed.hidden_map_counts, vec![1, 1, 0]);
-        assert_eq!(packed.hidden_map_local_rows, vec![2, 2]);
+        assert!(packed.hidden_gather.is_empty());
+        assert_eq!(packed.hidden_map_counts, vec![0, 0, 0]);
+        assert!(packed.hidden_map_local_rows.is_empty());
 
-        // Direct hidden-map CSR: unique rows are f0 row 2 (local 0, hidden room) and row 4 (local 2, hidden map).
-        // Frame 1's local 2 is deduplicated under map_version 77!
-        assert_eq!(packed.hidden_map_csr_row_count, 2);
-        assert_eq!(packed.hidden_map_csr_offsets, vec![0, 2, 5]);
-        assert_eq!(packed.hidden_map_csr_indices, vec![30, 31, 50, 51, 52]);
-        assert_eq!(packed.hidden_map_csr_weights, vec![2.0, 3.0, 4.0, 5.0, 6.0]);
+        // Direct hidden-map CSR: only f0 row 2 (local 0, hidden room preview) is encoded;
+        // unpreviewed hidden map nodes are omitted by lean V8 Critic.
+        assert_eq!(packed.hidden_map_csr_row_count, 1);
+        assert_eq!(packed.hidden_map_csr_offsets, vec![0, 2]);
+        assert_eq!(packed.hidden_map_csr_indices, vec![30, 31]);
+        assert_eq!(packed.hidden_map_csr_weights, vec![2.0, 3.0]);
 
         // Verify lengths, starts, availability, public_slots, private_slots & private_kinds.
-        // pub_lens = [4, 3, 2], priv_counts = [[2,1,1,1,2,1]=8, [0,0,0,0,0,1]=1, [0,0,0,0,0,0]=0]
-        assert_eq!(packed.lengths, vec![14, 6, 4]);
-        assert_eq!(packed.starts, vec![0, 14, 20, 24]);
-        // Availability row 0: all 6 present, counts [2,1,1,1,2,1]
+        // pub_lens = [4, 3, 2], priv_counts = [[2,1,1,1,2,0]=7, [0,0,0,0,0,0]=0, [0,0,0,0,0,0]=0]
+        assert_eq!(packed.lengths, vec![13, 5, 4]);
+        assert_eq!(packed.starts, vec![0, 13, 18, 22]);
+        // Availability row 0: draw/normal/elite/moves/rooms present, hidden_map=0
         assert_eq!(
             &packed.availability[0..12],
-            &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0]
+            &[1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 1.0, 2.0, 0.0]
         );
-        // Availability row 1: EmptyDraw => has_draw=1.0, n_draw=0.0; has_hm=1.0, n_hm=1.0
+        // Availability row 1: EmptyDraw => has_draw=1.0, n_draw=0.0; hidden_map=0
         assert_eq!(
             &packed.availability[12..24],
-            &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
         // Availability row 2: None entry => all zeros
         assert_eq!(&packed.availability[24..36], &[0.0; 12]);
 
-        assert_eq!(packed.public_slots, Some(vec![2, 3, 4, 5, 16, 17, 18, 22, 23]));
+        assert_eq!(packed.public_slots, Some(vec![2, 3, 4, 5, 15, 16, 17, 20, 21]));
         assert_eq!(packed.draw_cards, Some(vec![100, 101]));
         assert_eq!(packed.draw_levels, Some(vec![1, 0]));
         assert_eq!(packed.draw_positions, Some(vec![0, 1]));
@@ -1335,9 +1308,8 @@ mod tests {
         assert_eq!(packed.room_local_rows, Some(vec![0, 1]));
         assert_eq!(packed.room_kinds, Some(vec![1, 4]));
         assert_eq!(packed.room_event_ids, Some(vec![900, 0]));
-        // Decision 0 private starts at 6: draw[6,7], normal[8], elite[9], move[10], rooms[11,12], hm[13]
-        // Decision 1 private starts at 19: hm[19]
-        assert_eq!(packed.private_slots, vec![6, 7, 8, 9, 10, 11, 12, 13, 19]);
-        assert_eq!(packed.private_kinds, vec![0, 0, 1, 2, 3, 4, 4, 5, 5]);
+        // Decision 0 private starts at 6: draw[6,7], normal[8], elite[9], move[10], rooms[11,12]
+        assert_eq!(packed.private_slots, vec![6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(packed.private_kinds, vec![0, 0, 1, 2, 3, 4, 4]);
     }
 }
