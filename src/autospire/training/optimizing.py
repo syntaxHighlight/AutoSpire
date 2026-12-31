@@ -460,33 +460,6 @@ class MoonlightOptimizer:
             self._apply_rates(self.actor_step_count, self.critic_step_count)
         return self._adaptive_lr
 
-    @torch.no_grad()
-    def reset_character_adapter_state(self, model: nn.Module, character_index: int) -> int:
-        """Zero AdamW momentum slots ONLY for one character's strategic ActionHead adapter slices."""
-        action_head = getattr(model, "action_head", None)
-        if action_head is None or self.adamw is None:
-            return 0
-        if not hasattr(action_head, "character_adapter_slot_range"):
-            return 0
-        num_chars = int(getattr(action_head, "num_characters", 0))
-        if not 0 <= character_index < num_chars:
-            return 0
-        lo, hi = action_head.character_adapter_slot_range(character_index)
-        reset_count = 0
-        for attr in ("strategy_adapter_down", "strategy_adapter_up", "strategy_adapter_score"):
-            param = getattr(action_head, attr, None)
-            if param is None:
-                continue
-            state = self.adamw.state.get(param)
-            if not state:
-                continue
-            for slot_name in ("exp_avg", "exp_avg_sq"):
-                buf = state.get(slot_name)
-                if isinstance(buf, torch.Tensor) and buf.ndim >= 1 and 0 <= lo < hi <= buf.shape[0]:
-                    buf[lo:hi].zero_()
-            reset_count += 1
-        return reset_count
-
     def _apply_rates(self, actor_step: int, critic_step: int) -> None:
         """Use the one-based index of each branch's update. Before its first update show the initial rate."""
         self._last_lr = self._scheduled_lr(max(0, actor_step - 1))

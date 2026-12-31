@@ -41,7 +41,7 @@ type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 _CHARACTER_INDEX = {normalize_character_name(name): idx for idx, name in enumerate(_CHARACTER_NAMES)}
 _NUM_CHARACTERS = len(_CHARACTER_NAMES)
-POLICY_CORE_WIDTH = 23
+POLICY_CORE_WIDTH = 22
 POLICY_REPORT_WIDTH = POLICY_CORE_WIDTH + 2 * _NUM_CHARACTERS
 
 
@@ -59,7 +59,6 @@ class PolicyReportHost:
     num_choices: int
     active_count: int
     has_policy_signal: bool
-    has_distill_signal: bool
     metadata: NDArray[np.float32] | None
 
     def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> torch.Tensor | None:
@@ -77,10 +76,8 @@ def _build_policy_report_host(
     policy_scales: _PolicyScales,
     include_behavior: bool,
     proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
-    burst_characters: frozenset[str] = frozenset(),
 ) -> PolicyReportHost:
     has_policy_signal = False
-    has_distill_signal = False
     block_entries: list[tuple[_Block, NDArray[np.intp]]] = []
     total_choices = 0
     for block in blocks:
@@ -95,19 +92,17 @@ def _build_policy_report_host(
             block_entries.append((block, chosen_pos))
             total_choices += int(chosen_pos.size)
     if total_choices == 0:
-        return PolicyReportHost(0, 0, has_policy_signal, False, None)
+        return PolicyReportHost(0, 0, has_policy_signal, None)
 
-    # 9 rows:
+    # 8 rows:
     # 0: combat_mask, 1: adv, 2: p_scale, 3: ent_scale,
-    # 4: behavior_logp, 5: proximal_logp, 6: tail_scale, 7: distill_scale, 8: char_idx
-    host = np.zeros((9, total_choices), dtype=np.float32)
+    # 4: behavior_logp, 5: proximal_logp, 6: tail_scale, 7: char_idx
+    host = np.zeros((8, total_choices), dtype=np.float32)
     cursor = 0
     pol_scale = np.float32(policy_scales.policy_scale)
     c_ent = np.float32(policy_scales.combat_entropy)
     b_ent = np.float32(policy_scales.between_entropy)
     tail_base = np.float32(policy_scales.tail_barrier)
-    distill_base = np.float32(policy_scales.neutral_distill)
-    burst_norm = {normalize_character_name(c) for c in burst_characters} if burst_characters else set()
 
     for block, chosen_pos in block_entries:
         episode = block.episode
@@ -115,25 +110,17 @@ def _build_policy_report_host(
         end = cursor + m
         if episode.critic is None:
             combat_mask = np.ones(m, dtype=np.bool_)
-            won = False
         else:
             combat_mask = episode.critic.step_arrays.in_combat[chosen_pos]
-            won = bool(episode.critic.terminal_y >= 0.5)
         char_norm = normalize_character_name(episode.character) if episode.character else ""
         char_idx = float(_CHARACTER_INDEX.get(char_norm, -1))
         host[0, cursor:end] = combat_mask
-        host[8, cursor:end] = char_idx
+        host[7, cursor:end] = char_idx
         if episode.policy_signal:
             host[1, cursor:end] = np.asarray(advantages_by_episode[episode.index])[chosen_pos]
             host[2, cursor:end] = pol_scale
             host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
-            tail_mult = np.float32(2.0) if (char_norm and char_norm in burst_norm) else np.float32(1.0)
-            host[6, cursor:end] = np.where(combat_mask, np.float32(0.0), tail_base * tail_mult)
-            if distill_base > 0.0 and episode.exploration_style > 0 and won:
-                strat_mask = ~combat_mask
-                if bool(np.any(strat_mask)):
-                    has_distill_signal = True
-                    host[7, cursor:end] = np.where(strat_mask, distill_base, np.float32(0.0))
+            host[6, cursor:end] = np.where(combat_mask, np.float32(0.0), tail_base)
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
@@ -148,9 +135,9 @@ def _build_policy_report_host(
         cursor = end
 
     with np.errstate(under="ignore"):
-        active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[6] != 0) | (host[7] != 0)
+        active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[6] != 0)
     active_count = int(np.count_nonzero(active))
-    return PolicyReportHost(total_choices, active_count, has_policy_signal, has_distill_signal, host)
+    return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
 
 
 def _batch_report(
@@ -174,7 +161,7 @@ def _batch_report(
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
     update_kl_sum = clipped_count = ppo_choice_count = zero
     lag_kl_sum = lag_choice_count = zero
-    tail_loss_sum = distill_loss_sum = zero
+    tail_loss_sum = zero
     raw_max_gap_sum = softcap_sat_sum = dead_option_sum = strat_multi_count = zero
     char_dead_sum = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
     char_dead_cnt = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
@@ -184,8 +171,8 @@ def _batch_report(
             reports.policy_objective_decisions += prepared.active_count
         (
             combat_mask, adv, p_scale, ent_scale,
-            behavior_logp, proximal_logp, tail_scale, distill_scale, char_idx,
-        ) = metadata[:9].unbind(0)
+            behavior_logp, proximal_logp, tail_scale, char_idx,
+        ) = metadata[:8].unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()
         combat_choice_count = combat_mask.sum()
@@ -254,11 +241,6 @@ def _batch_report(
                 tail_term = (losses.tail_barrier.float() * tail_scale).sum()
                 tail_loss_sum = tail_term.detach()
                 policy_loss = policy_loss + tail_term
-            if losses.neutral_log_probs is not None and prepared.has_distill_signal:
-                distill_weight = distill_scale * adv.clamp(0.0, 2.0)
-                distill_term = -(losses.neutral_log_probs.float() * distill_weight).sum()
-                distill_loss_sum = distill_term.detach()
-                policy_loss = policy_loss + distill_term
 
         if audit_behavior and not off_policy:
             errors = (current.detach() - behavior_logp).abs()
@@ -271,7 +253,7 @@ def _batch_report(
         combat_choice_count, between_choice_count,
         update_kl_sum, clipped_count, ppo_choice_count,
         combat_norm_ent_sum, between_norm_ent_sum, combat_norm_count, between_norm_count,
-        lag_kl_sum, tail_loss_sum, distill_loss_sum,
+        lag_kl_sum, tail_loss_sum,
         raw_max_gap_sum, softcap_sat_sum, dead_option_sum, lag_choice_count, strat_multi_count,
     ))
     return total, torch.cat((core, char_dead_sum, char_dead_cnt), dim=0).unsqueeze(0), errors
@@ -296,11 +278,6 @@ def _differentiate_device_batch(
             policy_grad=policy_grad, critic_trunk_grad=critic_trunk_grad,
             compute_tail_barrier=True,
             tail_uniform_mass=options.tail_uniform_mass,
-            compute_neutral_log_probs=(
-                policy_grad
-                and options.neutral_distill_weight > 0.0
-                and prepared_batch.policy_report.has_distill_signal
-            ),
         )
         total, values, audit_errors = _batch_report(
             losses, options,

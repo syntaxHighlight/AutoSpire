@@ -1,17 +1,14 @@
-"""Smooth adjacent-ascension curriculum with promotion cooldown, style UCB, and plateau escape."""
+"""Smooth adjacent-ascension curriculum with promotion cooldown and collapse backoff."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import log, sqrt
-from typing import Literal, Self
+from typing import Self
 
 from autospire.config import (
     CurriculumConfig,
-    ExplorationConfig,
-    PlateauConfig,
     TrainingConfig,
     integer,
     normalize_character_name,
@@ -24,8 +21,6 @@ from autospire.training.rloo_math import CurriculumObservation
 
 _RECENT_GROUPS = 64
 type _Window = tuple[tuple[int, int], ...]
-type PlateauPhase = Literal["normal", "explore_burst", "recover"]
-_VALID_PLATEAU_PHASES = frozenset(("normal", "explore_burst", "recover"))
 
 _COOLDOWN_QUOTAS: tuple[Fraction, Fraction, Fraction, Fraction] = (
     Fraction(45, 100), Fraction(40, 100), Fraction(5, 100), Fraction(10, 100),
@@ -53,14 +48,6 @@ class _Progress:
     peak_eval_win_rate: float | None = None
     in_backoff: bool = False
     eval_backoff: bool = False
-    style_outcomes: tuple[_Window, ...] = ()
-    dead_option_ema: float | None = None
-    plateau_state: PlateauPhase = "normal"
-    plateau_state_round: int = 0
-    plateau_cooldown_until: int = 0
-    plateau_best_eval: float | None = None
-    plateau_stagnant_evals: int = 0
-    plateau_bursts_at_level: int = 0
 
     @property
     def level(self) -> int:
@@ -69,13 +56,6 @@ class _Progress:
     @property
     def any_backoff(self) -> bool:
         return self.in_backoff or self.eval_backoff
-
-    def in_burst(self, round_number: int, plateau: PlateauConfig) -> bool:
-        return (
-            plateau.enabled
-            and self.plateau_state == "explore_burst"
-            and round_number <= self.plateau_state_round + plateau.burst_rounds
-        )
 
     def in_cooldown(self, round_number: int, settings: CurriculumConfig) -> bool:
         return (
@@ -107,27 +87,12 @@ class _Progress:
             w_ret = Fraction(0)
         return w_front, w_prev, w_prevw, w_ret
 
-    def observe(
-        self,
-        group: CurriculumObservation,
-        settings: CurriculumConfig,
-        exploration: ExplorationConfig,
-    ) -> Self:
+    def observe(self, group: CurriculumObservation, settings: CurriculumConfig) -> Self:
         level = group.ascension
         assert 0 <= level <= self.level + 1
-        style_outcomes = self.style_outcomes
-        num_styles = len(exploration.temperatures)
-        if num_styles > 1 and 0 <= group.exploration_style < num_styles:
-            styles_list = list(style_outcomes)
-            if len(styles_list) < num_styles:
-                styles_list.extend(((),) * (num_styles - len(styles_list)))
-            sid = group.exploration_style
-            styles_list[sid] = (*styles_list[sid], (group.wins, group.verified))[-exploration.window_size:]
-            style_outcomes = tuple(styles_list)
-
         if level > self.level:
             preview_history = (*self.preview_outcomes, (group.wins, group.verified))[-_RECENT_GROUPS:]
-            return replace(self, preview_outcomes=preview_history, style_outcomes=style_outcomes)
+            return replace(self, preview_outcomes=preview_history)
         history = list(self.outcomes)
         history[level] = (*history[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
         in_backoff = self.in_backoff
@@ -139,36 +104,7 @@ class _Progress:
                     in_backoff = True
                 elif in_backoff and rate >= settings.backoff_recovery_win_rate:
                     in_backoff = False
-        return replace(self, outcomes=tuple(history), in_backoff=in_backoff, style_outcomes=style_outcomes)
-
-    def advance_plateau_clock(
-        self,
-        round_index: int,
-        plateau: PlateauConfig,
-        *,
-        dead_option: float | None = None,
-    ) -> Self:
-        dead_ema = self.dead_option_ema
-        if dead_option is not None:
-            dead_ema = dead_option if dead_ema is None else (0.9 * dead_ema + 0.1 * dead_option)
-        state = self.plateau_state
-        state_round = self.plateau_state_round
-        cooldown_until = self.plateau_cooldown_until
-        if plateau.enabled:
-            if state == "explore_burst" and round_index >= state_round + plateau.burst_rounds:
-                state = "recover"
-                state_round = round_index
-            elif state == "recover" and round_index >= state_round + plateau.recover_rounds:
-                state = "normal"
-                state_round = round_index
-                cooldown_until = round_index + plateau.cooldown_rounds
-        return replace(
-            self,
-            dead_option_ema=dead_ema,
-            plateau_state=state,
-            plateau_state_round=state_round,
-            plateau_cooldown_until=cooldown_until,
-        )
+        return replace(self, outcomes=tuple(history), in_backoff=in_backoff)
 
 
 def _select_visit_ascension(
@@ -213,93 +149,25 @@ def _select_visit_ascension(
     return level
 
 
-def _select_exploration_style(
-    role: _Progress,
-    visit: int,
-    round_number: int,
-    exploration: ExplorationConfig,
-    plateau: PlateauConfig,
-    pending_counts: list[int],
-) -> int:
-    """Allocate neutral (0) vs UCB exploration styles (1..K-1) with Batch-UCB virtual visits."""
-    num_styles = len(exploration.temperatures)
-    if num_styles <= 1:
-        return 0
-    frac = (
-        exploration.burst_explore_fraction
-        if role.in_burst(round_number, plateau)
-        else exploration.explore_fraction
-    )
-    if frac <= 0.0:
-        return 0
-    f = Fraction(str(frac))
-    exp_idx = int(visit * f)
-    if int((visit + 1) * f) <= exp_idx:
-        return 0
-
-    # Batch-UCB over exploration styles 1..num_styles-1.
-    wins_list = [0] * num_styles
-    counts_list = [0] * num_styles
-    for sid in range(1, num_styles):
-        if sid < len(role.style_outcomes):
-            w, n = _window_stats(role.style_outcomes[sid])
-            wins_list[sid] = w
-            counts_list[sid] = n
-    total_n = sum(counts_list[1:]) + sum(pending_counts[1:])
-    log_term = log(2.0 + total_n)
-    best_style = 1
-    best_score = -1.0
-    for offset in range(num_styles - 1):
-        sid = 1 + ((exp_idx + offset) % (num_styles - 1))
-        eff_n = counts_list[sid] + pending_counts[sid]
-        mean = (1.0 + wins_list[sid]) / (2.0 + counts_list[sid])
-        bonus = exploration.ucb_c * sqrt(log_term / (1.0 + eff_n))
-        score = mean + bonus
-        if score > best_score:
-            best_score = score
-            best_style = sid
-    pending_counts[best_style] += 1
-    return best_style
-
-
 @dataclass(frozen=True, slots=True)
 class CurriculumState:
     _settings: CurriculumConfig
     _evaluation_size: int
     _training_seed: int
     _characters: tuple[_Progress, ...]
-    _exploration: ExplorationConfig = ExplorationConfig()
-    _plateau: PlateauConfig = PlateauConfig()
 
     @classmethod
     def initial(cls, config: TrainingConfig) -> Self:
         settings = config.curriculum
         assert settings is not None and config.evaluation is not None
-        num_styles = len(config.exploration.temperatures)
-        empty_styles = ((),) * num_styles if num_styles > 1 else ()
         characters = tuple(
-            _Progress(name, ((),) * (settings.initial_ascension + 1), style_outcomes=empty_styles)
+            _Progress(name, ((),) * (settings.initial_ascension + 1))
             for name in config.rollout_characters
         )
-        return cls(
-            settings,
-            len(config.evaluation.seeds),
-            config.training_seed,
-            characters,
-            config.exploration,
-            config.plateau,
-        )
+        return cls(settings, len(config.evaluation.seeds), config.training_seed, characters)
 
     def evaluation_targets(self) -> tuple[RunTarget, ...]:
         return tuple(RunTarget(role.character, role.level) for role in self._characters)
-
-    def burst_characters(self, round_number: int) -> frozenset[str]:
-        """Characters currently inside a plateau EXPLORE_BURST window."""
-        if not self._plateau.enabled:
-            return frozenset()
-        return frozenset(
-            role.character for role in self._characters if role.in_burst(round_number, self._plateau)
-        )
 
     def recent_win_rate(self, character: str, ascension: int) -> tuple[float, int] | None:
         """Return (Laplace-smoothed win rate, verified run count) for a (character, ascension) pair."""
@@ -317,45 +185,23 @@ class CurriculumState:
         return None
 
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
-        """Assign deterministic role-balanced targets with ascension quotas and UCB exploration styles."""
+        """Assign deterministic role-balanced targets with exact ascension quotas."""
         roles = self._characters
         start = (round_number - 1) * groups
-        num_styles = len(self._exploration.temperatures)
-        pending_by_slot = [[0] * num_styles for _ in roles]
         targets: list[RunTarget] = []
         for index in range(start, start + groups):
             visit, slot = divmod(index, len(roles))
             role = roles[slot]
             level = _select_visit_ascension(role, visit, round_number, self._settings)
-            style = _select_exploration_style(
-                role, visit, round_number, self._exploration, self._plateau, pending_by_slot[slot],
-            )
-            targets.append(RunTarget(role.character, level, exploration_style=style))
+            targets.append(RunTarget(role.character, level))
         return tuple(targets)
 
-    def observe(
-        self,
-        observations: Sequence[CurriculumObservation],
-        *,
-        round_index: int | None = None,
-        dead_option_by_character: Mapping[str, float] | None = None,
-    ) -> Self:
+    def observe(self, observations: Sequence[CurriculumObservation]) -> Self:
         roles = {normalize_character_name(role.character): role for role in self._characters}
         for group in observations:
             if group.verified >= 1:
                 name = normalize_character_name(group.character)
-                roles[name] = roles[name].observe(group, self._settings, self._exploration)
-        if round_index is not None or dead_option_by_character:
-            dead_norm = (
-                {normalize_character_name(k): float(v) for k, v in dead_option_by_character.items()}
-                if dead_option_by_character else {}
-            )
-            for norm, role in list(roles.items()):
-                roles[norm] = role.advance_plateau_clock(
-                    0 if round_index is None else round_index,
-                    self._plateau,
-                    dead_option=dead_norm.get(norm),
-                )
+                roles[name] = roles[name].observe(group, self._settings)
         return replace(self, _characters=tuple(roles.values()))
 
     def advance(
@@ -383,7 +229,7 @@ class CurriculumState:
                 continue
             panel = panels.get((norm, role.level))
             updated, row = _advance_character(
-                role, panel, self._settings, self._plateau, self._evaluation_size, round_index=round_index,
+                role, panel, self._settings, self._evaluation_size, round_index=round_index,
             )
             roles.append(updated)
             decisions.append(row)
@@ -406,17 +252,6 @@ class CurriculumState:
                     "peak_eval_win_rate": role.peak_eval_win_rate,
                     "in_backoff": role.in_backoff,
                     "eval_backoff": role.eval_backoff,
-                    "style_outcomes": [
-                        [{"wins": wins, "verified": verified} for wins, verified in window]
-                        for window in role.style_outcomes
-                    ],
-                    "dead_option_ema": role.dead_option_ema,
-                    "plateau_state": role.plateau_state,
-                    "plateau_state_round": role.plateau_state_round,
-                    "plateau_cooldown_until": role.plateau_cooldown_until,
-                    "plateau_best_eval": role.plateau_best_eval,
-                    "plateau_stagnant_evals": role.plateau_stagnant_evals,
-                    "plateau_bursts_at_level": role.plateau_bursts_at_level,
                 }
                 for role in self._characters
             }
@@ -429,9 +264,7 @@ class CurriculumState:
         if progress.keys() != set(config.rollout_characters):
             raise ValueError("Checkpoint curriculum characters differ from rolloutCharacters")
         roles = tuple(
-            _restore_character(
-                name, json_object(progress[name], name), state._settings, state._exploration,
-            )
+            _restore_character(name, json_object(progress[name], name), state._settings)
             for name in config.rollout_characters
         )
         return replace(state, _characters=roles)
@@ -441,7 +274,6 @@ def _advance_character(
     role: _Progress,
     report: JSONObject | None,
     settings: CurriculumConfig,
-    plateau: PlateauConfig,
     evaluation_size: int,
     *,
     round_index: int | None = None,
@@ -473,7 +305,6 @@ def _advance_character(
         else (settings.consecutive_passes if forced_by_win_rate else role.passes + 1)
     )
     promoted = passes >= settings.consecutive_passes
-    plateau_adapter_reset = False
 
     if promoted:
         next_role = _Progress(
@@ -485,27 +316,11 @@ def _advance_character(
             peak_eval_win_rate=None,
             in_backoff=False,
             eval_backoff=False,
-            style_outcomes=role.style_outcomes,
-            dead_option_ema=role.dead_option_ema,
-            plateau_state="normal",
-            plateau_state_round=0 if round_index is None else round_index,
-            plateau_cooldown_until=0,
-            plateau_best_eval=None,
-            plateau_stagnant_evals=0,
-            plateau_bursts_at_level=0,
         )
     else:
         peak = role.peak_eval_win_rate
         in_backoff = role.in_backoff
         eval_backoff = role.eval_backoff
-        p_state: PlateauPhase = role.plateau_state
-        p_round = role.plateau_state_round
-        p_cooldown = role.plateau_cooldown_until
-        p_best = role.plateau_best_eval
-        p_stagnant = role.plateau_stagnant_evals
-        p_bursts = role.plateau_bursts_at_level
-        cur_round = 0 if round_index is None else round_index
-
         if complete and win_rate is not None and report is not None and report.get("greedy") is True:
             peak = win_rate if peak is None else max(peak, win_rate)
             if role.level > 0:
@@ -515,45 +330,12 @@ def _advance_character(
                     eval_backoff = False
                 if in_backoff and win_rate >= settings.backoff_recovery_win_rate and peak - win_rate <= settings.backoff_eval_drop:
                     in_backoff = False
-
-            # Generic per-character plateau detection (requires greedy eval + cooldown clearance).
-            if plateau.enabled and not (role.level == settings.max_ascension and win_rate >= settings.force_promotion_win_rate):
-                if p_best is None or win_rate >= p_best + plateau.min_improvement:
-                    p_best = win_rate
-                    p_stagnant = 0
-                    p_bursts = 0
-                else:
-                    p_stagnant += 1
-                    dead_high = (
-                        role.dead_option_ema is not None
-                        and role.dead_option_ema >= plateau.dead_option_threshold
-                    )
-                    if (
-                        p_state == "normal"
-                        and cur_round >= p_cooldown
-                        and p_stagnant >= plateau.stagnation_evals
-                        and (dead_high or p_stagnant >= plateau.stagnation_evals + 2)
-                    ):
-                        p_state = "explore_burst"
-                        p_round = cur_round
-                        p_stagnant = 0
-                        p_bursts += 1
-                        if p_bursts > plateau.max_bursts_before_reset:
-                            plateau_adapter_reset = True
-                            p_bursts = 0
-
         next_role = replace(
             role,
             passes=passes,
             peak_eval_win_rate=peak,
             in_backoff=in_backoff,
             eval_backoff=eval_backoff,
-            plateau_state=p_state,
-            plateau_state_round=p_round,
-            plateau_cooldown_until=p_cooldown,
-            plateau_best_eval=p_best,
-            plateau_stagnant_evals=p_stagnant,
-            plateau_bursts_at_level=p_bursts,
         )
 
     return next_role, {
@@ -571,9 +353,6 @@ def _advance_character(
         "in_backoff": next_role.any_backoff,
         "peak_eval_win_rate": next_role.peak_eval_win_rate,
         "promoted_round": next_role.promoted_round,
-        "plateau_state": next_role.plateau_state,
-        "plateau_stagnant_evals": next_role.plateau_stagnant_evals,
-        "plateau_adapter_reset": plateau_adapter_reset,
         "reasons": reasons,
     }
 
@@ -617,16 +396,13 @@ def merge_cascade_decision(steps: Sequence[JSONObject]) -> JSONObject:
         "in_backoff": last["in_backoff"],
         "peak_eval_win_rate": last["peak_eval_win_rate"],
         "promoted_round": last["promoted_round"],
-        "plateau_state": last.get("plateau_state", "normal"),
-        "plateau_stagnant_evals": last.get("plateau_stagnant_evals", 0),
-        "plateau_adapter_reset": any(bool(s.get("plateau_adapter_reset")) for s in steps),
         "reasons": terminal_reasons,
         "cascade": cascade,
     }
 
 
-def _parse_outcome_window(raw_window: JSONValue, name: str, *, max_len: int = _RECENT_GROUPS) -> _Window:
-    if not isinstance(raw_window, list) or len(raw_window) > max_len:
+def _parse_outcome_window(raw_window: JSONValue, name: str) -> _Window:
+    if not isinstance(raw_window, list) or len(raw_window) > _RECENT_GROUPS:
         raise ValueError(f"Invalid checkpoint curriculum history for {name}")
     groups: list[tuple[int, int]] = []
     for raw in raw_window:
@@ -639,9 +415,7 @@ def _parse_outcome_window(raw_window: JSONValue, name: str, *, max_len: int = _R
     return tuple(groups)
 
 
-def _restore_character(
-    name: str, data: JSONObject, settings: CurriculumConfig, exploration: ExplorationConfig,
-) -> _Progress:
+def _restore_character(name: str, data: JSONObject, settings: CurriculumConfig) -> _Progress:
     level = integer(data, "ascension", minimum=settings.initial_ascension)
     passes = integer(data, "passes", minimum=0)
     if (
@@ -668,42 +442,6 @@ def _restore_character(
     raw_eval_backoff = data.get("eval_backoff", False)
     if type(raw_eval_backoff) is not bool:
         raise ValueError(f"Invalid checkpoint curriculum eval_backoff for {name}")
-
-    num_styles = len(exploration.temperatures)
-    raw_styles = data.get("style_outcomes")
-    if raw_styles is not None:
-        if not isinstance(raw_styles, list):
-            raise ValueError(f"Invalid checkpoint curriculum style_outcomes for {name}")
-        parsed_styles = [
-            _parse_outcome_window(win, name, max_len=max(_RECENT_GROUPS, exploration.window_size))
-            for win in raw_styles
-        ]
-        if num_styles > 1 and len(parsed_styles) < num_styles:
-            parsed_styles.extend([()] * (num_styles - len(parsed_styles)))
-        style_outcomes = tuple(parsed_styles[:num_styles]) if num_styles > 1 else ()
-    else:
-        style_outcomes = ((),) * num_styles if num_styles > 1 else ()
-
-    raw_dead_ema = data.get("dead_option_ema")
-    if raw_dead_ema is not None and (
-        isinstance(raw_dead_ema, bool) or not isinstance(raw_dead_ema, (int, float)) or not 0.0 <= raw_dead_ema <= 1.0
-    ):
-        raise ValueError(f"Invalid checkpoint curriculum dead_option_ema for {name}")
-
-    raw_pstate = data.get("plateau_state", "normal")
-    if not isinstance(raw_pstate, str) or raw_pstate not in _VALID_PLATEAU_PHASES:
-        raise ValueError(f"Invalid checkpoint curriculum plateau_state for {name}")
-    p_state: PlateauPhase = raw_pstate  # type: ignore[assignment]
-    p_round = integer(data, "plateau_state_round", 0, minimum=0)
-    p_cooldown = integer(data, "plateau_cooldown_until", 0, minimum=0)
-    raw_pbest = data.get("plateau_best_eval")
-    if raw_pbest is not None and (
-        isinstance(raw_pbest, bool) or not isinstance(raw_pbest, (int, float)) or not 0.0 <= raw_pbest <= 1.0
-    ):
-        raise ValueError(f"Invalid checkpoint curriculum plateau_best_eval for {name}")
-    p_stagnant = integer(data, "plateau_stagnant_evals", 0, minimum=0)
-    p_bursts = integer(data, "plateau_bursts_at_level", 0, minimum=0)
-
     return _Progress(
         name,
         tuple(outcomes),
@@ -713,12 +451,4 @@ def _restore_character(
         peak_eval_win_rate=None if raw_peak is None else float(raw_peak),
         in_backoff=raw_backoff,
         eval_backoff=raw_eval_backoff,
-        style_outcomes=style_outcomes,
-        dead_option_ema=None if raw_dead_ema is None else float(raw_dead_ema),
-        plateau_state=p_state,
-        plateau_state_round=p_round,
-        plateau_cooldown_until=p_cooldown,
-        plateau_best_eval=None if raw_pbest is None else float(raw_pbest),
-        plateau_stagnant_evals=p_stagnant,
-        plateau_bursts_at_level=p_bursts,
     )

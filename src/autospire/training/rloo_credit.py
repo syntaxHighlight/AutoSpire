@@ -292,7 +292,6 @@ def _offline_critic_values(
     with model.frozen_weights():
         chunk_requests = []
         chunk_inputs = []
-        chunk_styles: list[int] = []
         chunk_len = 0
         for block in critic_blocks:
             episode = block.episode
@@ -305,11 +304,10 @@ def _offline_critic_values(
                 choices = tuple(episode.choices[p] for p in positions)
                 chunk_requests.append((episode.steps, positions, choices))
                 chunk_inputs.extend(data.inputs[start:stop])
-                chunk_styles.extend([episode.exploration_style] * (stop - start))
                 chunk_len += stop - start
                 if chunk_len >= _OFFLINE_CRITIC_CHUNK_STEPS:
                     vm, vM = model.training_critic_values(
-                        chunk_requests, critic_inputs=chunk_inputs, exploration_styles=chunk_styles,
+                        chunk_requests, critic_inputs=chunk_inputs,
                     )
                     if vm.shape != (len(chunk_inputs),) or vM.shape != (len(chunk_inputs),):
                         raise RLOOError(
@@ -320,11 +318,10 @@ def _offline_critic_values(
                     raw_macro.append(vM.float())
                     chunk_requests = []
                     chunk_inputs = []
-                    chunk_styles = []
                     chunk_len = 0
         if chunk_requests:
             vm, vM = model.training_critic_values(
-                chunk_requests, critic_inputs=chunk_inputs, exploration_styles=chunk_styles,
+                chunk_requests, critic_inputs=chunk_inputs,
             )
             if vm.shape != (len(chunk_inputs),) or vM.shape != (len(chunk_inputs),):
                 raise RLOOError(
@@ -357,9 +354,7 @@ def _collect_curriculum_observations(
         if char is None or asc is None:
             continue
         wins = sum(1 for run in group if run.reward >= 0.5)
-        obs.append(CurriculumObservation(
-            char, asc, wins, len(group), exploration_style=int(group[0].exploration_style),
-        ))
+        obs.append(CurriculumObservation(char, asc, wins, len(group)))
     return tuple(obs)
 
 

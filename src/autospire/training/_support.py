@@ -260,8 +260,6 @@ def forward_packed_batch(
         compute_entropy=False,
         uploaded=uploaded,
         scene_kinds=batch.policy_scene_kinds,
-        character_ids=batch.policy_character_ids,
-        exploration_styles=batch.policy_exploration_styles,
     )
     owners = (
         (

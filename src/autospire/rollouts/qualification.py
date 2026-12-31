@@ -27,15 +27,12 @@ class GroupSlot:
     group_slot: int
     run_id: str
     policy_seed: int
-    exploration_style: int = 0
 
     def __post_init__(self) -> None:
         _count(self.group_slot, "group slot")
         _string(self.run_id, "run ID")
         if type(self.policy_seed) is not int or not 0 <= self.policy_seed < 2**64:
             raise LiveArchiveError("policy seed must be an unsigned 64-bit integer")
-        if type(self.exploration_style) is not int or self.exploration_style < 0:
-            raise LiveArchiveError("exploration style must be a nonnegative integer")
 
     def seed(self, revision: int) -> int:
         return online_policy_seed(self.policy_seed, self.group_slot, 0, "", revision)
@@ -60,7 +57,6 @@ class GroupPlan:
     @classmethod
     def create(
         cls, start: EffectiveStart, *, policy_id: str, group_size: int, policy_seed: int,
-        exploration_style: int = 0,
     ) -> GroupPlan:
         if type(policy_seed) is not int or not 0 <= policy_seed < 2**64:
             raise LiveArchiveError("base policy seed must be an unsigned 64-bit integer")
@@ -68,7 +64,6 @@ class GroupPlan:
             GroupSlot(
                 index, str(uuid.uuid4()).upper(),
                 online_policy_seed(policy_seed, index + 1, 0, start.seed, 0),
-                exploration_style=exploration_style,
             )
             for index in range(group_size)
         )

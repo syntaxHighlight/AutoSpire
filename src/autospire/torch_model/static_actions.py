@@ -35,24 +35,7 @@ def static_actions_layout(
         (bucket.action_cap, torch.int32),
         (bucket.action_cap, torch.int32),
         (bucket.batch + 1, torch.int32),
-        (bucket.action_cap, torch.int32),  # action_char_ids (-1 sentinel)
-        (bucket.action_cap, torch.int32),  # action_style_ids (0 neutral default)
     )
-
-
-def fill_static_action_per_decision_ids(
-    starts: np.ndarray,
-    values: Sequence[int],
-    out_values: np.ndarray,
-    *,
-    fill_value: int = -1,
-) -> None:
-    """Populate per-action int32 IDs from per-decision values; fill unused tail with fill_value."""
-    out_values.fill(fill_value)
-    for i, val in enumerate(values):
-        s0, s1 = int(starts[i]), int(starts[i + 1])
-        if s1 > s0:
-            out_values[s0:s1] = int(val)
 
 
 def fill_static_action_scene_kinds(
@@ -61,7 +44,11 @@ def fill_static_action_scene_kinds(
     out_scene_kinds: np.ndarray,
 ) -> None:
     """Populate per-action scene_kind IDs; fill inactive trailing padding with -1 sentinel."""
-    fill_static_action_per_decision_ids(starts, scene_kinds, out_scene_kinds, fill_value=-1)
+    out_scene_kinds.fill(-1)
+    for i, kind in enumerate(scene_kinds):
+        s0, s1 = int(starts[i]), int(starts[i + 1])
+        if s1 > s0:
+            out_scene_kinds[s0:s1] = int(kind)
 
 
 def prepare_actions_direct(
@@ -75,8 +62,6 @@ def prepare_actions_direct(
     *,
     out: tuple[np.ndarray, ...],
     spec: StaticActionBucketSpec | None = None,
-    character_ids: Sequence[int] | None = None,
-    exploration_styles: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, ...] | None:
     """Single-pass Rust direct scatter of per-decision ActionRoutes into pinned _Host action views."""
     bucket = default_action_bucket(batch) if spec is None else spec
@@ -104,19 +89,6 @@ def prepare_actions_direct(
     if not ok:
         return None
     fill_static_action_scene_kinds(out[2], [item.scene_kind for item in items], out[4])
-    if len(out) >= 9:
-        fill_static_action_per_decision_ids(
-            out[2],
-            character_ids if character_ids is not None else (-1,) * len(items),
-            out[7],
-            fill_value=-1,
-        )
-        fill_static_action_per_decision_ids(
-            out[2],
-            exploration_styles if exploration_styles is not None else (0,) * len(items),
-            out[8],
-            fill_value=0,
-        )
     return out
 
 
@@ -131,9 +103,7 @@ def sample_actions(
     """Use the same ActionHead, segment normalization and strict-CDF draw as eager CUDA."""
     from kernels._triton_actor import root_pairs, static_sample_roots
 
-    pairs, arguments, starts, draws, action_scene_kinds, groups, group_starts = columns[:7]
-    action_char_ids = columns[7] if len(columns) >= 8 else None
-    action_styles = columns[8] if len(columns) >= 9 else None
+    pairs, arguments, starts, draws, action_scene_kinds, groups, group_starts = columns
     max_choices = default_action_bucket(len(draws)).max_choices
     # Match the learner: normalize the FP32 operand sum before rounding to BF16.
     # Rounding it here can change the behavior log probability after a refresh.
@@ -144,7 +114,6 @@ def sample_actions(
     logp = model.action_head.score_static(
         inputs, starts, action_scene_kinds, action_groups=groups, group_starts=group_starts,
         max_choices=max_choices, compute_dtype=model.entities.compute_dtype,
-        action_char_ids=action_char_ids, action_styles=action_styles,
     )
     ordinals, selected = static_sample_roots(logp, draws, starts)
     if not include_alternatives:

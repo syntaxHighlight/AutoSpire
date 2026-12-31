@@ -1,23 +1,12 @@
-"""Behavioral verification tests for V7 dual-timescale RL, action head, and plateau escape."""
+"""Behavioral verification tests for Pure V7 dual-timescale RL, action head softcap/tail barrier, and trunk grad scaling."""
 
 from __future__ import annotations
-
-import math
 
 import numpy as np
 import pytest
 import torch
 
-from autospire.config import (
-    CriticConfig,
-    ExplorationConfig,
-    ModelConfig,
-    OptimizerConfig,
-    PlateauConfig,
-    RewardConfig,
-    TrainingConfig,
-)
-from autospire.json_types import JSONObject
+from autospire.config import CriticConfig, ModelConfig, RewardConfig, TrainingConfig
 from autospire.recipes import RecipeAction
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.torch_model.action_head import (
@@ -26,6 +15,7 @@ from autospire.torch_model.action_head import (
     _compute_tail_barrier_and_diagnostics,
 )
 from autospire.torch_model.recipe_runtime import recipe_policy
+from autospire.torch_model.static_actions import static_actions_layout
 from autospire.training.critic_credit import (
     CriticCreditStep,
     continuous_gae_numpy,
@@ -33,10 +23,6 @@ from autospire.training.critic_credit import (
     extract_credit_step_arrays,
     step_milestone_rewards_numpy,
 )
-from autospire.training.curriculum import CurriculumState
-from autospire.training.ema import EMAWeights
-from autospire.training.optimizing import make_optimizer
-from autospire.training.rloo_math import CurriculumObservation
 from tests.autospire._support_fields import base_training_fields as _base_training_fields
 
 
@@ -171,106 +157,6 @@ def test_centered_softcap_is_shift_invariant_and_tail_barrier_revives_buried_opt
     assert c_tail.item() == 0.0 and c_has_strat.item() == 0.0
 
 
-def test_character_strategy_adapter_zero_init_isolation_and_shrink_perturb() -> None:
-    torch.manual_seed(13)
-    head_base = ActionHead(16, 2, strategy_adapter_rank=0)
-    head = ActionHead(16, 2, strategy_adapter_rank=8, num_characters=6)
-    head.load_state_dict(head_base.state_dict(), strict=False)
-
-    actions = torch.randn(3, 16)
-    context = torch.randn(3, 16)
-    groups = torch.tensor([0, 0, 1], dtype=torch.long)
-    strat_kinds = torch.ones(3, dtype=torch.long)  # card_select
-    combat_kinds = torch.zeros(3, dtype=torch.long)
-    char_fool = torch.full((3,), 5, dtype=torch.long)
-    char_iron = torch.zeros(3, dtype=torch.long)
-
-    # 1) Zero-init adapter matches baseline bit-for-bit.
-    lp_base = head_base.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32,
-    )
-    lp_init = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_char_ids=char_fool,
-    )
-    torch.testing.assert_close(lp_init, lp_base, atol=1e-6, rtol=1e-6)
-
-    # 2) Non-zero adapter modifies ONLY strategic scenes for that character, never combat or other chars.
-    with torch.no_grad():
-        assert head.strategy_adapter_up is not None and head.strategy_adapter_score is not None
-        # Slot for Fool (char=5) in card_select (strat=0) is 5 * 3 + 0 = 15.
-        head.strategy_adapter_up[15].fill_(0.5)
-        head.strategy_adapter_score[15].fill_(0.3)
-
-    lp_fool_strat = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_char_ids=char_fool,
-    )
-    lp_iron_strat = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_char_ids=char_iron,
-    )
-    lp_fool_combat = head.score(
-        actions, context, combat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_char_ids=char_fool,
-    )
-    lp_base_combat = head_base.score(
-        actions, context, combat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32,
-    )
-    assert not torch.allclose(lp_fool_strat, lp_base, atol=1e-4)
-    torch.testing.assert_close(lp_iron_strat, lp_base, atol=1e-6, rtol=1e-6)
-    torch.testing.assert_close(lp_fool_combat, lp_base_combat, atol=1e-6, rtol=1e-6)
-
-    # 3) Level-2 shrink-and-perturb + AdamW slice reset affects ONLY Fool's slots (15..18).
-    model_cfg = ModelConfig(
-        16, 2, "A", precision="float32", strategy_adapter_rank=8, critic=CriticConfig(layers=1),
-    )
-    policy = recipe_policy(16, model_cfg, critic_move_count=2, device="cpu")
-    opt = make_optimizer(policy, OptimizerConfig(learning_rate=1e-3).to_json())
-    assert policy.action_head.strategy_adapter_down is not None
-    assert policy.action_head.strategy_adapter_up is not None
-    assert policy.action_head.strategy_adapter_score is not None
-    with torch.no_grad():
-        for p in (
-            policy.action_head.strategy_adapter_down,
-            policy.action_head.strategy_adapter_up,
-            policy.action_head.strategy_adapter_score,
-        ):
-            p.grad = torch.ones_like(p)
-    opt.step()
-
-    other_before = policy.action_head.strategy_adapter_down[:15].detach().clone()
-    fool_before = policy.action_head.strategy_adapter_down[15:18].detach().clone()
-    ema = EMAWeights(policy, decay=0.999)
-    policy.action_head.shrink_and_perturb_character_adapter(5, rho=0.25)
-    reset_count = opt.reset_character_adapter_state(policy, 5)
-    assert reset_count == 3
-    assert opt.reset_character_adapter_state(policy, -1) == 0
-    assert ema.sync_character_adapter(policy, 5) == 3
-    torch.testing.assert_close(
-        ema.state_dict()["action_head.strategy_adapter_down"][15:18],
-        policy.action_head.strategy_adapter_down[15:18],
-    )
-    torch.testing.assert_close(
-        ema.state_dict()["action_head.strategy_adapter_down"][:15],
-        other_before,
-    )
-    torch.testing.assert_close(policy.action_head.strategy_adapter_down[:15], other_before)
-    assert not torch.allclose(policy.action_head.strategy_adapter_down[15:18], fool_before)
-    for p in (
-        policy.action_head.strategy_adapter_down,
-        policy.action_head.strategy_adapter_up,
-        policy.action_head.strategy_adapter_score,
-    ):
-        assert opt.adamw is not None
-        st = opt.adamw.state[p]
-        assert st["exp_avg"][15:18].abs().max().item() == 0.0
-        assert st["exp_avg_sq"][15:18].abs().max().item() == 0.0
-        assert st["exp_avg"][:15].abs().max().item() > 0.0
-
-
 def test_critic_trunk_grad_scale_scales_only_shared_trunk_gradients() -> None:
     torch.manual_seed(29)
     cfg_full = ModelConfig(
@@ -311,146 +197,12 @@ def test_critic_trunk_grad_scale_scales_only_shared_trunk_gradients() -> None:
     torch.testing.assert_close(critic_g_scaled, critic_g_full, atol=1e-5, rtol=1e-4)
 
 
-def test_exploration_style_neutral_invariance_and_strategic_only_modulation() -> None:
-    torch.manual_seed(41)
-    head = ActionHead(16, 2, exploration_styles=4)
-    head.configure_exploration_sampling((1.0, 1.6, 1.3, 1.3), (0.0, 0.02, 0.01, 0.01))
-    assert head.style_embed is not None and head.style_film is not None
-
-    actions = torch.randn(3, 16)
-    context = torch.randn(3, 16)
-    groups = torch.tensor([0, 0, 1], dtype=torch.long)
-    strat_kinds = torch.ones(3, dtype=torch.long)
-    combat_kinds = torch.zeros(3, dtype=torch.long)
-
-    # 1) Fresh cold-start init: style_film receives non-zero gradient immediately (no zero×zero saddle deadlock).
-    lp_fresh = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=torch.ones(3, dtype=torch.long),
-        apply_style_exploration=False,
-    )
-    fresh_film_grad, = torch.autograd.grad(lp_fresh[0], (head.style_film.weight,))
-    assert fresh_film_grad.abs().sum().item() > 0.0
-
-    # 2) Even after non-zero style_film weights, neutral style (0) stays strictly invariant.
-    with torch.no_grad():
-        head.style_film.weight.normal_(0.0, 0.5)
-
-    # Neutral style (0) ignores style_embed, style_film, temperatures, and uniform_mix.
-    lp_none = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=None,
-    )
-    lp_zero = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=torch.zeros(3, dtype=torch.long),
-    )
-    torch.testing.assert_close(lp_zero, lp_none, atol=1e-6, rtol=1e-6)
-
-    # Style 1 modulates strategic multi-option distribution, while style 0 recovers neutral exactly.
-    lp_style1 = head.score(
-        actions, context, strat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=torch.ones(3, dtype=torch.long),
-    )
-    assert not torch.allclose(lp_style1, lp_zero, atol=1e-3)
-    assert math.isclose(lp_style1.exp().sum().item(), 1.0, rel_tol=1e-5)
-
-    # Combat actions (scene_kind == 0) normalize cleanly under both neutral and exploration styles.
-    lp_c0 = head.score(
-        actions, context, combat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=torch.zeros(3, dtype=torch.long),
-    )
-    lp_c1 = head.score(
-        actions, context, combat_kinds, root_starts=(0, 3), action_groups=groups, group_starts=(0, 2),
-        compute_dtype=torch.float32, action_styles=torch.ones(3, dtype=torch.long),
-    )
-    assert math.isclose(lp_c0.exp().sum().item(), 1.0, rel_tol=1e-5)
-    assert math.isclose(lp_c1.exp().sum().item(), 1.0, rel_tol=1e-5)
-
-
-def test_curriculum_exploration_ucb_and_plateau_state_machine_round_trip() -> None:
-    fields: JSONObject = _base_training_fields(
-        rolloutCharacters=["Ironclad", "Fool"],
-        rolloutAscensions={"Ironclad": 0, "Fool": 0},
-        curriculum={},
-        evaluation={"everyRounds": 64, "greedy": True, "seeds": ["E1", "E2", "E3", "E4"]},
-        exploration=ExplorationConfig(explore_fraction=0.15, burst_explore_fraction=0.25).to_json(),
-        plateau=PlateauConfig(
-            enabled=True,
-            stagnation_evals=2,
-            min_improvement=0.05,
-            dead_option_threshold=0.15,
-            burst_rounds=10,
-            recover_rounds=20,
-            cooldown_rounds=15,
-            max_bursts_before_reset=1,
-        ).to_json(),
-    )
-    cfg = TrainingConfig.from_json(fields)
-    state = CurriculumState.initial(cfg)
-
-    # 1) Normal explore fraction: ~15% non-neutral targets, evaluation targets strictly neutral (0).
-    assert all(t.exploration_style == 0 for t in state.evaluation_targets())
-    round_targets = state.targets(1, 200)
-    fool_styles = [t.exploration_style for t in round_targets if t.character == "Fool"]
-    assert len(fool_styles) == 100
-    assert sum(s > 0 for s in fool_styles) == 15
-    assert state.burst_characters(1) == frozenset()
-
-    # 2) UCB prefers winning exploration style (style 2 with 100% wins vs style 1/3 with 0% wins).
-    obs = [
-        *[CurriculumObservation("Fool", 0, 1, 1, exploration_style=2) for _ in range(20)],
-        *[CurriculumObservation("Fool", 0, 0, 1, exploration_style=1) for _ in range(20)],
-        *[CurriculumObservation("Fool", 0, 0, 1, exploration_style=3) for _ in range(20)],
-    ]
-    state = state.observe(obs, round_index=1, dead_option_by_character={"Fool": 0.30, "Ironclad": 0.02})
-    ucb_styles = [t.exploration_style for t in state.targets(2, 200) if t.character == "Fool" and t.exploration_style > 0]
-    assert ucb_styles.count(2) > ucb_styles.count(1) and ucb_styles.count(2) > ucb_styles.count(3)
-
-    # 3) Plateau state machine: Fool stagnates at 25% with high dead_option_ema (0.30 >= 0.15),
-    # while Ironclad improves 25% -> 50% -> 75%.
-    def _panel(char: str, wins: int) -> JSONObject:
-        return {
-            "character": char, "target_ascension": 0, "greedy": True,
-            "wins": wins, "verified_terminal_runs": 4, "attempts": 4,
-        }
-
-    # Eval 1 (round 64): sets best_eval=0.25 for both.
-    state, rows = state.advance([_panel("Ironclad", 1), _panel("Fool", 1)], round_index=64)
-    assert all(r["plateau_state"] == "normal" for r in rows)
-    # Eval 2 (round 128): Ironclad improves (2/4), Fool stagnates (#1).
-    state, rows = state.advance([_panel("Ironclad", 2), _panel("Fool", 1)], round_index=128)
-    assert rows[1]["plateau_state"] == "normal" and rows[1]["plateau_stagnant_evals"] == 1
-    # Eval 3 (round 192): Fool stagnates (#2 == stagnation_evals) -> enters explore_burst (burst #1)!
-    state, rows = state.advance([_panel("Ironclad", 2), _panel("Fool", 1)], round_index=192)
-    assert rows[0]["plateau_state"] == "normal"
-    assert rows[1]["plateau_state"] == "explore_burst"
-    assert rows[1]["plateau_adapter_reset"] is False
-    assert state.burst_characters(195) == frozenset({"Fool"})
-
-    # Burst raises Fool explore fraction to 25% while Ironclad remains 15%.
-    burst_targets = state.targets(195, 200)
-    fool_burst = sum(t.exploration_style > 0 for t in burst_targets if t.character == "Fool")
-    iron_normal = sum(t.exploration_style > 0 for t in burst_targets if t.character == "Ironclad")
-    assert fool_burst == 25 and iron_normal == 15
-
-    # Checkpoint JSON round-trip preserves exact plateau + UCB state!
-    restored = CurriculumState.from_json(cfg, state.to_json())
-    assert restored == state
-
-    # Round 202 (192 + burst_rounds=10): transitions explore_burst -> recover.
-    state = state.observe((), round_index=202)
-    assert state.burst_characters(202) == frozenset()
-    assert state.to_json()["progress"]["Fool"]["plateau_state"] == "recover"  # type: ignore[index]
-
-    # Round 222 (202 + recover_rounds=20): transitions recover -> normal with cooldown until 237.
-    state = state.observe((), round_index=222)
-    assert state.to_json()["progress"]["Fool"]["plateau_state"] == "normal"  # type: ignore[index]
-
-    # Stagnate twice more AFTER cooldown (rounds 240, 250) -> burst #2 (> max_bursts_before_reset=1)
-    # triggers Level-2 plateau_adapter_reset=True ONLY for Fool!
-    state, _ = state.advance([_panel("Ironclad", 3), _panel("Fool", 1)], round_index=240)
-    state, rows = state.advance([_panel("Ironclad", 3), _panel("Fool", 1)], round_index=250)
-    assert rows[0]["plateau_adapter_reset"] is False
-    assert rows[1]["plateau_state"] == "explore_burst"
-    assert rows[1]["plateau_adapter_reset"] is True
+def test_pure_v7_keeps_7_static_action_views_and_rejects_removed_fields() -> None:
+    assert len(static_actions_layout(4)) == 7
+    base_model = {"width": 32, "heads": 2, "sceneLayers": "A", "precision": "float32"}
+    for key, val in (("strategyAdapterRank", 16), ("explorationStyles", 4)):
+        with pytest.raises(ValueError, match=key):
+            ModelConfig.from_json({**base_model, key: val})
+    for key, val in (("exploration", {}), ("plateau", {}), ("neutralDistillWeight", 0.02)):
+        with pytest.raises(ValueError, match=key):
+            TrainingConfig.from_json(_base_training_fields(**{key: val}))

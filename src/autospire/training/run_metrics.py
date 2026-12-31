@@ -302,7 +302,6 @@ def _downsample_round_indices(
 _CURRICULUM_FIELDS = (
     "next_ascension", "attempts", "win_rate", "forced_by_win_rate", "passed",
     "consecutive_passes", "promoted", "in_backoff", "peak_eval_win_rate", "promoted_round",
-    "plateau_state", "plateau_stagnant_evals", "plateau_adapter_reset",
     "reasons", "cascade",
 )
 _TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")

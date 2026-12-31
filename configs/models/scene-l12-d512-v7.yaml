@@ -1,5 +1,5 @@
-# V7 Blackwell 宽模型 + 重角色 MoE + 角色×战略低秩适配器 + 4 探索风格（L12 D512）：
-# 双时间尺度 HL-Gauss Critic（micro + macro 128-bin）+ 主干梯度限幅 0.2× + 三辅助头。
+# Pure V7 Blackwell 宽模型 + 重角色 MoE（L12 D512）：
+# 组内去中心化分场景 Softcap + 双时间尺度 HL-Gauss Critic（micro + macro 128-bin）+ 主干梯度限幅 0.2× + 三辅助头。
 width: 512
 heads: 8
 sceneLayers: "[A-L]"
@@ -22,8 +22,6 @@ sceneLogitSoftcaps:
   map: 10.0
   meta: 10.0
 groupLogitSoftcap: 10.0
-strategyAdapterRank: 16
-explorationStyles: 4
 critic:
   layers: 4
   readoutLayers: 1

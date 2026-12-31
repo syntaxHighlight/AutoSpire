@@ -1,4 +1,4 @@
-# V7 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 风格探索家族 + 通用平台期逃离。
+# Pure V7 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 纯通关奖励。
 rounds: 4096
 groupsPerRound: 256
 groupSize: 1
@@ -76,27 +76,7 @@ combatEntropyWeight: 0.005
 betweenCombatEntropyWeight: 0.003
 tailBarrierWeight: 0.005
 tailUniformMass: 0.02
-neutralDistillWeight: 0.02
 emaDecay: 0.999
-
-exploration:
-  exploreFraction: 0.15
-  burstExploreFraction: 0.25
-  temperatures: [1.0, 1.6, 1.3, 1.3]
-  uniformMix: [0.0, 0.02, 0.01, 0.01]
-  ucbC: 0.5
-  windowSize: 64
-
-plateau:
-  enabled: true
-  stagnationEvals: 6
-  minImprovement: 0.02
-  deadOptionThreshold: 0.15
-  burstRounds: 48
-  recoverRounds: 192
-  cooldownRounds: 256
-  adapterShrinkRho: 0.25
-  maxBurstsBeforeReset: 2
 
 engine:
   fork: vendor/spire-sim

@@ -78,8 +78,8 @@ def test_root_routes_static_padding_and_overflow() -> None:
         root.sampling.uniforms, root.sampling.width, 16, out=_alloc_out(static_actions_layout(16)),
     )
     assert padded is not None
-    pairs, arguments, starts, draws, scene_kinds, groups, group_starts, char_ids, style_ids = padded
-    assert all(c.dtype == np.int32 for c in (pairs, arguments, starts, scene_kinds, char_ids, style_ids))
+    pairs, arguments, starts, draws, scene_kinds, groups, group_starts = padded
+    assert all(c.dtype == np.int32 for c in (pairs, arguments, starts, scene_kinds))
     assert draws.dtype == np.float32
     assert groups.dtype == group_starts.dtype == np.int32
     np.testing.assert_array_equal(groups[:18], [0, 1, 2, 2, *range(3, 17)])

@@ -145,8 +145,6 @@ def test_project_model_is_l12_d512_v7_with_hl_gauss_critic_and_experts() -> None
     assert model.logit_softcap == 24.0
     assert model.scene_logit_softcaps == {"combat": 14.0, "card_select": 8.0, "map": 10.0, "meta": 10.0}
     assert model.group_logit_softcap == pytest.approx(10.0)
-    assert model.strategy_adapter_rank == 16
-    assert model.exploration_styles == 4
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
     assert model.character_experts.layers == "ABCDEFGH"
@@ -459,9 +457,6 @@ def test_project_preset_collects_full_groups_and_uses_v7_defaults() -> None:
     assert config.rloo_options.tail_barrier_weight == pytest.approx(0.005)
     assert config.rloo_options.tail_uniform_mass == pytest.approx(0.02)
     assert config.rloo_options.proximal_weight_clip == pytest.approx(2.0)
-    assert config.rloo_options.neutral_distill_weight == pytest.approx(0.02)
-    assert config.exploration.explore_fraction == pytest.approx(0.15)
-    assert config.plateau.enabled is True
     assert config.rloo_options.advantage_std_floor == pytest.approx(0.1)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
@@ -606,7 +601,7 @@ def test_fixed_credit_settings_are_configurable() -> None:
         gamma=0.99, gaeLambda=0.95, macroGaeLambda=0.92, monteCarloMix=0.1,
         strategicMonteCarloMix=0.25, advantageStdFloor=0.2,
         combatEntropyWeight=0, betweenCombatEntropyWeight=0, tailBarrierWeight=0.01,
-        tailUniformMass=0.05, proximalWeightClip=3.0, neutralDistillWeight=0.04,
+        tailUniformMass=0.05, proximalWeightClip=3.0,
         emaDecay=0.995, ppoClipEps=0.1, criticWarmupRounds=3,
     )).rloo_options
     assert opts.gamma == pytest.approx(0.99)
@@ -618,7 +613,6 @@ def test_fixed_credit_settings_are_configurable() -> None:
     assert opts.tail_barrier_weight == pytest.approx(0.01)
     assert opts.tail_uniform_mass == pytest.approx(0.05)
     assert opts.proximal_weight_clip == pytest.approx(3.0)
-    assert opts.neutral_distill_weight == pytest.approx(0.04)
     assert opts.ema_decay == pytest.approx(0.995)
     assert not opts.entropy_enabled
     assert opts.ppo_clip_eps == 0.1

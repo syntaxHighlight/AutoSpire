@@ -634,7 +634,6 @@ def test_static_backbone_action_layout_and_hierarchical_action_head_static_parit
     a_layout = static_actions_layout(4)
     assert a_layout[4:] == (
         (4 * 16, torch.int32), (4 * 16, torch.int32), (5, torch.int32),
-        (4 * 16, torch.int32), (4 * 16, torch.int32),
     )
 
     from autospire.recipes import RecipeOperand

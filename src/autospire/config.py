@@ -543,8 +543,6 @@ class ModelConfig:
         encoder=lambda caps: dict(caps) if caps is not None else None,
     )
     group_logit_softcap: float | None = _codec_field("real", default=None, optional=True)
-    strategy_adapter_rank: int = _codec_field("int", default=0, minimum=0, omit_default=True)
-    exploration_styles: int = _codec_field("int", default=1, minimum=1, omit_default=True)
 
     def __post_init__(self) -> None:
         actor = parse_scene_schedule(self.scene_schedule)
@@ -577,10 +575,6 @@ class ModelConfig:
             or self.group_logit_softcap <= 0
         ):
             raise ValueError("groupLogitSoftcap must be a positive finite number")
-        if type(self.strategy_adapter_rank) is not int or self.strategy_adapter_rank < 0:
-            raise ValueError("strategyAdapterRank must be a nonnegative integer")
-        if type(self.exploration_styles) is not int or self.exploration_styles < 1:
-            raise ValueError("explorationStyles must be an integer of at least 1")
 
     @property
     def scene_layers(self) -> int:
@@ -947,113 +941,6 @@ class RewardConfig:
         return _encode_dataclass(self)
 
 
-def _decode_float_tuple(default: tuple[float, ...], *, positive: bool = False) -> Callable[[JSONObject, str], tuple[float, ...]]:
-    def _decode(raw: JSONObject, key: str) -> tuple[float, ...]:
-        val = raw.get(key)
-        if val is None:
-            return default
-        if not isinstance(val, list) or not val:
-            raise ValueError(f"{key} must be a nonempty list of numbers")
-        out: list[float] = []
-        for item in val:
-            if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
-                raise ValueError(f"{key} entries must be finite numbers")
-            if positive and item <= 0:
-                raise ValueError(f"{key} entries must be positive")
-            if not positive and item < 0:
-                raise ValueError(f"{key} entries must be nonnegative")
-            out.append(float(item))
-        return tuple(out)
-    return _decode
-
-
-@dataclass(frozen=True, slots=True)
-class ExplorationConfig:
-    """Episode-coherent exploration style family (Agent57-inspired UCB slot allocation)."""
-
-    explore_fraction: float = _codec_field("real", default=0.0)
-    burst_explore_fraction: float = _codec_field("real", default=0.25)
-    temperatures: tuple[float, ...] = _codec_field(
-        "custom", default=(1.0, 1.6, 1.3, 1.3),
-        decoder=_decode_float_tuple((1.0, 1.6, 1.3, 1.3), positive=True),
-        encoder=lambda vals: list(vals),
-    )
-    uniform_mix: tuple[float, ...] = _codec_field(
-        "custom", default=(0.0, 0.02, 0.01, 0.01),
-        decoder=_decode_float_tuple((0.0, 0.02, 0.01, 0.01), positive=False),
-        encoder=lambda vals: list(vals),
-    )
-    ucb_c: float = _codec_field("real", default=0.5)
-    window_size: int = _codec_field("int", default=64, minimum=1)
-
-    def __post_init__(self) -> None:
-        for key, value in (
-            ("exploration.exploreFraction", self.explore_fraction),
-            ("exploration.burstExploreFraction", self.burst_explore_fraction),
-        ):
-            if isinstance(value, bool) or not isfinite(value) or not 0.0 <= value <= 1.0:
-                raise ValueError(f"{key} must be in [0, 1]")
-        if isinstance(self.ucb_c, bool) or not isfinite(self.ucb_c) or self.ucb_c < 0:
-            raise ValueError("exploration.ucbC must be finite and nonnegative")
-        if type(self.window_size) is not int or self.window_size < 1:
-            raise ValueError("exploration.windowSize must be a positive integer")
-        if not self.temperatures or len(self.temperatures) != len(self.uniform_mix):
-            raise ValueError("exploration.temperatures and exploration.uniformMix must have equal nonempty length")
-        if any(not isfinite(t) or t <= 0 for t in self.temperatures):
-            raise ValueError("exploration.temperatures must be positive and finite")
-        if any(not isfinite(e) or not 0.0 <= e < 1.0 for e in self.uniform_mix):
-            raise ValueError("exploration.uniformMix must be in [0, 1)")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> ExplorationConfig:
-        return _decode_dataclass(cls, fields, reject_unknown=True, label="exploration")
-
-    def to_json(self) -> JSONObject:
-        return _encode_dataclass(self)
-
-
-@dataclass(frozen=True, slots=True)
-class PlateauConfig:
-    """Low-frequency event-driven per-character plateau detection and recovery state machine."""
-
-    enabled: bool = _codec_field("bool", default=False)
-    stagnation_evals: int = _codec_field("int", default=6, minimum=1)
-    min_improvement: float = _codec_field("real", default=0.02)
-    dead_option_threshold: float = _codec_field("real", default=0.15)
-    burst_rounds: int = _codec_field("int", default=48, minimum=1)
-    recover_rounds: int = _codec_field("int", default=192, minimum=1)
-    cooldown_rounds: int = _codec_field("int", default=256, minimum=0)
-    adapter_shrink_rho: float = _codec_field("real", default=0.25)
-    max_bursts_before_reset: int = _codec_field("int", default=2, minimum=1)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.enabled, bool):
-            raise ValueError("plateau.enabled must be a boolean")
-        for key, value, lo in (
-            ("plateau.stagnationEvals", self.stagnation_evals, 1),
-            ("plateau.burstRounds", self.burst_rounds, 1),
-            ("plateau.recoverRounds", self.recover_rounds, 1),
-            ("plateau.cooldownRounds", self.cooldown_rounds, 0),
-            ("plateau.maxBurstsBeforeReset", self.max_bursts_before_reset, 1),
-        ):
-            if type(value) is not int or value < lo:
-                raise ValueError(f"{key} must be an integer >= {lo}")
-        for key, value in (
-            ("plateau.minImprovement", self.min_improvement),
-            ("plateau.deadOptionThreshold", self.dead_option_threshold),
-            ("plateau.adapterShrinkRho", self.adapter_shrink_rho),
-        ):
-            if isinstance(value, bool) or not isfinite(value) or not 0.0 <= value <= 1.0:
-                raise ValueError(f"{key} must be in [0, 1]")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> PlateauConfig:
-        return _decode_dataclass(cls, fields, reject_unknown=True, label="plateau")
-
-    def to_json(self) -> JSONObject:
-        return _encode_dataclass(self)
-
-
 @dataclass(frozen=True, slots=True)
 class CurriculumConfig:
     max_ascension: int = _codec_field("int", default=10, minimum=0)
@@ -1166,7 +1053,6 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
-    "exploration", "plateau",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "criticLearningRate", "weightDecay",
@@ -1176,7 +1062,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "adaptiveKlEmaDecay", "adaptiveKlIncreaseFactor", "adaptiveKlCooldownRounds", "adaptiveKlIncreasePatience",
     "gamma", "gaeLambda", "macroGaeLambda", "monteCarloMix", "strategicMonteCarloMix", "advantageStdFloor",
     "combatEntropyWeight", "betweenCombatEntropyWeight",
-    "tailBarrierWeight", "tailUniformMass", "proximalWeightClip", "neutralDistillWeight",
+    "tailBarrierWeight", "tailUniformMass", "proximalWeightClip",
     "emaDecay",
     "ppoEpochs", "updateMinibatches", "targetKl", "ppoClipEps",
     "engine", "evaluation",
@@ -1207,7 +1093,6 @@ class RLOOOptions:
     tail_barrier_weight: float = _codec_field("real", default=0.005)
     tail_uniform_mass: float = _codec_field("real", default=0.02)
     proximal_weight_clip: float = _codec_field("real", default=2.0)
-    neutral_distill_weight: float = _codec_field("real", default=0.02)
     ema_decay: float = _codec_field("real", default=0.999)
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
     ppo_clip_eps: float = _codec_field("real", default=DEFAULT_PPO_CLIP_EPS)
@@ -1218,7 +1103,6 @@ class RLOOOptions:
             ("combatEntropyWeight", self.combat_entropy_weight),
             ("betweenCombatEntropyWeight", self.between_combat_entropy_weight),
             ("tailBarrierWeight", self.tail_barrier_weight),
-            ("neutralDistillWeight", self.neutral_distill_weight),
         ):
             if isinstance(value, bool) or not 0 <= value <= _FLOAT32_MAX:
                 raise RLOOError(f"{key} must be finite and nonnegative")
@@ -1286,8 +1170,6 @@ class TrainingConfig:
     rloo_options: RLOOOptions
     rewards: RewardConfig = RewardConfig()
     curriculum: CurriculumConfig | None = None
-    exploration: ExplorationConfig = ExplorationConfig()
-    plateau: PlateauConfig = PlateauConfig()
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
     async_pipeline_lag: int = 1
@@ -1344,18 +1226,6 @@ class TrainingConfig:
             if raw_rewards is not None
             else RewardConfig()
         )
-        raw_exploration = fields.get("exploration")
-        exploration = (
-            ExplorationConfig.from_json(json_object(raw_exploration, "exploration"))
-            if raw_exploration is not None
-            else ExplorationConfig()
-        )
-        raw_plateau = fields.get("plateau")
-        plateau = (
-            PlateauConfig.from_json(json_object(raw_plateau, "plateau"))
-            if raw_plateau is not None
-            else PlateauConfig()
-        )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -1371,8 +1241,6 @@ class TrainingConfig:
             rollout_ascensions=_rollout_ascensions(fields.get("rolloutAscensions"), characters),
             curriculum=curriculum,
             rewards=rewards,
-            exploration=exploration,
-            plateau=plateau,
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
@@ -1405,15 +1273,3 @@ def validate_character_experts(model_config: ModelConfig, characters: Sequence[s
 def validate_rl_training_config(model_config: ModelConfig, configuration: TrainingConfig) -> None:
     """Validate static compatibility between model architecture and RL training options before collector startup."""
     validate_character_experts(model_config, configuration.rollout_characters)
-    exp = configuration.exploration
-    plateau = configuration.plateau
-    if plateau.enabled and configuration.curriculum is None:
-        raise ValueError("plateau.enabled requires an active curriculum configuration")
-    uses_styles = exp.explore_fraction > 0.0 or (plateau.enabled and exp.burst_explore_fraction > 0.0)
-    if uses_styles:
-        required_styles = len(exp.temperatures)
-        if model_config.exploration_styles < max(2, required_styles):
-            raise ValueError(
-                f"exploration requires model.explorationStyles >= {max(2, required_styles)}, "
-                f"got {model_config.exploration_styles}"
-            )

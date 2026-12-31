@@ -141,7 +141,6 @@ def _group_objectives(
                 character=plan.start.character,
                 ascension=ascension,
                 run_id=episode.run_id,
-                exploration_style=report.slot.exploration_style,
             ))
             sources.append(episode.run_id)
     outcomes.append(_GroupOutcome(
@@ -272,11 +271,7 @@ def _committed_state(
         state,
         version=PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
         curriculum=(
-            state.curriculum.observe(
-                metrics.curriculum_observations,
-                round_index=round_index,
-                dead_option_by_character=metrics.dead_option_by_character,
-            )
+            state.curriculum.observe(metrics.curriculum_observations)
             if state.curriculum is not None else None
         ),
         ready=ready,

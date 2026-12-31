@@ -89,15 +89,6 @@ __all__ = [
 _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 
 
-def _batch_exploration_styles(batch: _ActorBatch) -> tuple[int, ...] | None:
-    if all(block.episode.exploration_style == 0 for block in batch.blocks):
-        return None
-    styles: list[int] = []
-    for block in batch.blocks:
-        styles.extend([block.episode.exploration_style] * len(block.positions))
-    return tuple(styles)
-
-
 @torch.no_grad()
 def _compute_proximal_logps(
     model: RecipePolicy,
@@ -130,7 +121,6 @@ def _compute_proximal_logps(
                 prepared = model.prepare_training_batch(
                     batch.requests,
                     critic_inputs=None,
-                    exploration_styles=_batch_exploration_styles(batch),
                 ).bind_device(device)
                 losses = model.training_batch_losses(
                     batch.requests,
@@ -158,7 +148,6 @@ def _prepare_joint_batch(
     policy_scales: PolicyScales,
     include_behavior: bool,
     proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
-    burst_characters: frozenset[str] = frozenset(),
 ) -> PreparedTrainingBatch:
     """Build Actor + Critic + Policy/Critic reports into ONE Pinned Slab on a host worker."""
     policy_report = rloo_update._build_policy_report_host(
@@ -167,7 +156,6 @@ def _prepare_joint_batch(
         policy_scales=policy_scales,
         include_behavior=include_behavior,
         proximal_logps_by_episode=proximal_logps_by_episode,
-        burst_characters=burst_characters,
     )
     extra_floats: list[SlabFloat] = []
     if policy_report.metadata is not None:
@@ -181,7 +169,6 @@ def _prepare_joint_batch(
     return model.prepare_training_batch(
         batch.requests,
         critic_inputs=batch.private,
-        exploration_styles=_batch_exploration_styles(batch),
         extra_floats=extra_floats,
         policy_report=policy_report,
         critic_report=critic_report,
@@ -211,7 +198,6 @@ def _accumulate_batches(
     host_executor: ThreadPoolExecutor | None,
     critic_trunk_grad: bool = True,
     proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
-    burst_characters: frozenset[str] = frozenset(),
 ) -> tuple[list[float], list[float], int, bool, float | None, int, int, int]:
     """Run forward/backward over one minibatch's device batches and return raw GPU moment sums."""
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
@@ -247,7 +233,6 @@ def _accumulate_batches(
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
                     proximal_logps_by_episode=proximal_logps_by_episode,
-                    burst_characters=burst_characters,
                 ))
             next_prefetch = upfront
 
@@ -269,7 +254,6 @@ def _accumulate_batches(
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
                         proximal_logps_by_episode=proximal_logps_by_episode,
-                        burst_characters=burst_characters,
                     ))
                     next_prefetch += 1
                 prepared_batch = pending_futures.popleft().result()
@@ -283,7 +267,6 @@ def _accumulate_batches(
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
                         proximal_logps_by_episode=proximal_logps_by_episode,
-                        burst_characters=burst_characters,
                     ))
                     next_prefetch += 1
             else:
@@ -295,7 +278,6 @@ def _accumulate_batches(
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
                     proximal_logps_by_episode=proximal_logps_by_episode,
-                    burst_characters=burst_characters,
                 )
             assert prepared_batch is not None
             if not reusing_prepared:
@@ -402,12 +384,11 @@ def _metrics_from_moments(
     between_norm_count = policy_row[14]
     lag_kl_sum = policy_row[15]
     tail_loss_sum = policy_row[16]
-    distill_loss_sum = policy_row[17]
-    raw_max_gap_sum = policy_row[18]
-    softcap_sat_sum = policy_row[19]
-    dead_option_sum = policy_row[20]
-    lag_choice_sum = policy_row[21]
-    strat_multi_sum = policy_row[22]
+    raw_max_gap_sum = policy_row[17]
+    softcap_sat_sum = policy_row[18]
+    dead_option_sum = policy_row[19]
+    lag_choice_sum = policy_row[20]
+    strat_multi_sum = policy_row[21]
 
     num_chars = len(_CHARACTER_NAMES)
     dead_by_char: dict[str, float] = {}
@@ -467,10 +448,6 @@ def _metrics_from_moments(
             tail_loss_sum / policy_executed_minibatches
             if options.tail_barrier_weight > 0.0 and policy_executed_minibatches > 0 else None
         ),
-        neutral_distill_loss=(
-            distill_loss_sum / policy_executed_minibatches
-            if options.neutral_distill_weight > 0.0 and policy_executed_minibatches > 0 else None
-        ),
         raw_max_gap=raw_max_gap_sum / strat_multi_sum if strat_multi_sum > 0 else None,
         softcap_sat_frac=softcap_sat_sum / strat_multi_sum if strat_multi_sum > 0 else None,
         dead_option_frac=dead_option_sum / strat_multi_sum if strat_multi_sum > 0 else None,
@@ -509,7 +486,6 @@ def train_rloo(
     host_executor: ThreadPoolExecutor | None = None,
     shuffle_seed: int = 0,
     on_actor_step: Callable[[], None] | None = None,
-    burst_characters: frozenset[str] = frozenset(),
 ) -> RLOOMetrics:
     """Freeze dual-timescale credit once, snapshot proximal ν if lagged, then run decoupled PPO + HL-Gauss."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
@@ -592,7 +568,6 @@ def train_rloo(
                         calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
                         critic_trunk_grad=mb_critic_trunk_grad,
                         proximal_logps_by_episode=proximal_logps,
-                        burst_characters=burst_characters,
                     )
                     if error is not None and first_behavior_error is None:
                         first_behavior_error = error
@@ -621,7 +596,6 @@ def train_rloo(
                             device=device, calibrator=None, cached_prepared=None, host_executor=active_executor,
                             critic_trunk_grad=False,
                             proximal_logps_by_episode=proximal_logps,
-                            burst_characters=burst_characters,
                         )
                     if has_grads:
                         commit_critic_only = actor_stopped or active == 0

@@ -45,7 +45,6 @@ def test_training_defaults_use_v7_dual_timescale_and_entropy() -> None:
     assert options.tail_barrier_weight == 0.005
     assert options.tail_uniform_mass == 0.02
     assert options.proximal_weight_clip == 2.0
-    assert options.neutral_distill_weight == 0.02
     assert options.ema_decay == 0.999
 
 
@@ -81,7 +80,6 @@ def test_domain_separated_advantage_standardization_uses_std_floor_and_uniform_p
     assert scales.combat_entropy == pytest.approx(0.005 / 4.0)
     assert scales.between_entropy == pytest.approx(0.003 / 4.0)
     assert scales.tail_barrier == pytest.approx(0.005 / 4.0)
-    assert scales.neutral_distill == pytest.approx(0.02 / 4.0)
 
     with pytest.raises(RLOOError, match="advantage per settled step"):
         build_policy_advantage_arrays(episodes, {0: tiny[0]})

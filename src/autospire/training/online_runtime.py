@@ -252,7 +252,6 @@ class _RoundExecutor:
         *,
         off_policy: bool,
         round_options: RLOOOptions,
-        burst_characters: frozenset[str] = frozenset(),
     ) -> _RoundUpdate:
         started = perf_counter()
         shuffle_seed = (self.training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFF
@@ -267,7 +266,6 @@ class _RoundExecutor:
                 host_executor=self.host_executor,
                 shuffle_seed=shuffle_seed,
                 on_actor_step=on_actor_step,
-                burst_characters=burst_characters,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
@@ -368,9 +366,6 @@ def _started_event(
         "tail_barrier_weight": options.tail_barrier_weight,
         "tail_uniform_mass": options.tail_uniform_mass,
         "proximal_weight_clip": options.proximal_weight_clip,
-        "neutral_distill_weight": options.neutral_distill_weight,
-        "exploration": configuration.exploration.to_json(),
-        "plateau": configuration.plateau.to_json(),
         "ema_decay": options.ema_decay,
         "ppo_clip_eps": options.ppo_clip_eps,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),

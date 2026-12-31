@@ -50,32 +50,6 @@ class EMAWeights:
             self._shadow[key].copy_(live[key].detach())
         self.step += 1
 
-    @torch.no_grad()
-    def sync_character_adapter(self, model: nn.Module, character_index: int) -> int:
-        """Immediately copy one character's reset ActionHead strategic adapter slices into EMA shadow."""
-        action_head = getattr(model, "action_head", None)
-        if action_head is None or not hasattr(action_head, "character_adapter_slot_range"):
-            return 0
-        num_chars = int(getattr(action_head, "num_characters", 0))
-        if not 0 <= character_index < num_chars:
-            return 0
-        lo, hi = action_head.character_adapter_slot_range(character_index)
-        live = model.state_dict()
-        copied = 0
-        for attr in ("strategy_adapter_down", "strategy_adapter_up", "strategy_adapter_score"):
-            key = f"action_head.{attr}"
-            shadow = self._shadow.get(key)
-            src = live.get(key)
-            if (
-                shadow is not None
-                and src is not None
-                and shadow.ndim >= 1
-                and 0 <= lo < hi <= shadow.shape[0]
-            ):
-                shadow[lo:hi].copy_(src[lo:hi].detach().to(device=shadow.device))
-                copied += 1
-        return copied
-
     def state_dict(self) -> dict[str, Tensor]:
         return self._shadow
 

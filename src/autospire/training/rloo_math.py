@@ -59,17 +59,16 @@ type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bo
 
 @dataclass(frozen=True, slots=True)
 class CurriculumObservation:
-    """Verified root-episode win counts per (character, ascension, exploration_style) for curriculum/UCB tracking."""
+    """Verified root-episode win counts per (character, ascension) for curriculum tracking."""
 
     character: str
     ascension: int
     wins: int
     verified: int
-    exploration_style: int = 0
 
 
 class TrainingBatchLosses[Array](NamedTuple):
-    """Request-ordered policy columns, optional V7 tail/style diagnostics, and Critic outputs."""
+    """Request-ordered policy columns, optional V7 tail diagnostics, and Critic outputs."""
 
     log_probs: Array
     entropies: Array
@@ -80,7 +79,6 @@ class TrainingBatchLosses[Array](NamedTuple):
     softcap_sat: Array | None = None
     dead_option: Array | None = None
     strat_multi_mask: Array | None = None
-    neutral_log_probs: Array | None = None
 
 
 class RLOOBehaviorAuditError(RLOOError):
@@ -110,7 +108,7 @@ class RLOOStep(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One qualified complete run with binary victory, step rewards, exploration style, and Critic inputs."""
+    """One qualified complete run with binary victory, step rewards, and Critic inputs."""
 
     steps: Sequence[Step]
     reward: float
@@ -122,7 +120,6 @@ class Rollout[Step: RLOOStep]:
     character: str | None = None
     ascension: int | None = None
     run_id: str | None = None
-    exploration_style: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +174,6 @@ class RLOOMetrics:
     update_kl: float | None = None
     clip_fraction: float | None = None
     tail_barrier_loss: float | None = None
-    neutral_distill_loss: float | None = None
     raw_max_gap: float | None = None
     softcap_sat_frac: float | None = None
     dead_option_frac: float | None = None
@@ -248,7 +244,6 @@ class RLOOMetrics:
             ("update_kl", self.update_kl),
             ("clip_fraction", self.clip_fraction),
             ("tail_barrier_loss", self.tail_barrier_loss),
-            ("neutral_distill_loss", self.neutral_distill_loss),
             ("raw_max_gap", self.raw_max_gap),
             ("softcap_sat_frac", self.softcap_sat_frac),
             ("dead_option_frac", self.dead_option_frac),
@@ -290,7 +285,6 @@ class PreparedEpisode[Step: RLOOStep]:
     critic: CriticEpisodeData | None = None
     character: str | None = None
     ascension: int | None = None
-    exploration_style: int = 0
     choice_mask: NDArray[np.bool_] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -303,7 +297,6 @@ class PolicyScales:
     combat_entropy: float
     between_entropy: float
     tail_barrier: float = 0.0
-    neutral_distill: float = 0.0
 
 
 def valid_behavior_logs(logs: Sequence[float], choices: tuple[bool, ...]) -> bool:
@@ -366,7 +359,6 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, choices,
                 run.behavior_log_probabilities, policy_signal, critic,
                 character=run.character, ascension=run.ascension,
-                exploration_style=int(run.exploration_style),
             ))
     return episodes, tied_groups, policy_decisions
 
@@ -436,14 +428,13 @@ def compute_policy_scales[Step: RLOOStep](
     """Single uniform per-choice denominator across all combat and between-combat decisions."""
     total_choices = sum(int(np.count_nonzero(ep.choice_mask)) for ep in episodes if ep.choice_mask.size)
     if total_choices <= 0:
-        return PolicyScales(0.0, 0.0, 0.0, 0.0, 0.0)
+        return PolicyScales(0.0, 0.0, 0.0, 0.0)
     inv = 1.0 / total_choices
     return PolicyScales(
         policy_scale=inv,
         combat_entropy=options.combat_entropy_weight * inv,
         between_entropy=options.between_combat_entropy_weight * inv,
         tail_barrier=options.tail_barrier_weight * inv,
-        neutral_distill=options.neutral_distill_weight * inv,
     )
 
 

@@ -202,8 +202,8 @@ def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_w
     engine.stop.side_effect = stopped.set
     engine.stats.return_value = {}
 
-    def prepare(batch: SimpleNamespace, *, greedy: bool, run_styles: object = None) -> SimpleNamespace:
-        del greedy, run_styles
+    def prepare(batch: SimpleNamespace, *, greedy: bool) -> SimpleNamespace:
+        del greedy
         starts = np.full(5, 16, dtype=np.int32)
         return SimpleNamespace(
             batch=4,

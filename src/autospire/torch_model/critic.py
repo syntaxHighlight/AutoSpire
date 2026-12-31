@@ -82,7 +82,6 @@ class PreparedCriticBatch:
     scene_kinds: torch.Tensor
     ascensions: torch.Tensor
     acts: torch.Tensor
-    style_ids: torch.Tensor
     columns: tuple[torch.Tensor, ...]
     kinds: torch.Tensor
     attention: PackedSelfAttention | None
@@ -112,9 +111,9 @@ class CriticLayout:
         else:
             transferred = tuple(uploaded[col] for col in self.integers)
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
-        gather, query_rows, kinds, character_ids, scene_kinds, ascensions, acts, style_ids, *indices = transferred
+        gather, query_rows, kinds, character_ids, scene_kinds, ascensions, acts, *indices = transferred
         return PreparedCriticBatch(
-            self.packed, availability, gather, character_ids, scene_kinds, ascensions, acts, style_ids,
+            self.packed, availability, gather, character_ids, scene_kinds, ascensions, acts,
             tuple(indices), kinds,
             self.attention.bind() if self.attention is not None else None,
             PackedReadout(query_rows, self.readout()),
@@ -193,7 +192,6 @@ class CriticHead(nn.Module):
         hl_gauss_sigma_ratio: float = 0.75,
         stop_gradient: bool = False,
         trunk_grad_scale: float = 0.2,
-        exploration_styles: int = 1,
         config: CriticConfig | None = None,
     ) -> None:
         super().__init__()
@@ -223,7 +221,6 @@ class CriticHead(nn.Module):
         self.hl_gauss_sigma = float(hl_gauss_sigma_ratio) * (self.value_max - self.value_min) / hl_gauss_bins
         self.stop_gradient = bool(stop_gradient) or float(trunk_grad_scale) <= 0.0
         self.trunk_grad_scale = 0.0 if self.stop_gradient else float(trunk_grad_scale)
-        self.exploration_styles = max(1, int(exploration_styles))
         self.register_buffer("bin_edges", hl_gauss_bin_edges(self.value_min, self.value_max, hl_gauss_bins), persistent=False)
         self.register_buffer("bin_centers", hl_gauss_bin_centers(self.value_min, self.value_max, hl_gauss_bins), persistent=False)
 
@@ -239,11 +236,6 @@ class CriticHead(nn.Module):
         # failures from poisoning another character's value baseline.
         self.character_ascension_residual = nn.Embedding(num_char_slots * 11, width)
         self.act_embedding = nn.Embedding(4, width)
-        if self.exploration_styles > 1:
-            self.style_embedding: nn.Embedding | None = nn.Embedding(self.exploration_styles, width)
-            nn.init.zeros_(self.style_embedding.weight)
-        else:
-            self.style_embedding = None
         nn.init.normal_(self.character_embedding.weight[:-1], std=width**-0.5)
         for embedding in (self.scene_embedding, self.ascension_embedding, self.act_embedding):
             nn.init.normal_(embedding.weight, std=width**-0.5)
@@ -328,7 +320,6 @@ class CriticHead(nn.Module):
         self, visible_starts: Sequence[int], inputs: Sequence[CriticInputs] | None,
         *, characters: Sequence[str | None], scene_kinds: Sequence[int],
         ascensions: Sequence[int], acts: Sequence[int],
-        exploration_styles: Sequence[int] | None = None,
         hidden_map_counts: NDArray[np.int32] | Sequence[int] | None = None,
         hidden_map_local_rows: NDArray[np.uint32] | None = None,
         packed: PackedCriticBatch | None = None,
@@ -357,12 +348,6 @@ class CriticHead(nn.Module):
         n_decisions = len(packed.lengths)
         if any(len(col) != n_decisions for col in (characters, scene_kinds, ascensions, acts)):
             raise ValueError(f"Critic requires one character, scene, ascension and act for each of {n_decisions} decisions")
-        if exploration_styles is None:
-            style_ids = [0] * n_decisions
-        else:
-            if len(exploration_styles) != n_decisions:
-                raise ValueError(f"Critic requires {n_decisions} exploration_styles, got {len(exploration_styles)}")
-            style_ids = [int(s) for s in exploration_styles]
         character_ids = [
             self._character_ids[normalize_character_name(name)] if name is not None else len(self._character_ids)
             for name in characters
@@ -378,7 +363,7 @@ class CriticHead(nn.Module):
             ).prepare()
         readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
         integers = (
-            gather, query_rows, packed.private_kinds, character_ids, scene_kinds, ascensions, acts, style_ids,
+            gather, query_rows, packed.private_kinds, character_ids, scene_kinds, ascensions, acts,
             *(col if col is not None else () for col in columns),
         )
         return CriticLayout(packed, integers, attention, readout)
@@ -403,12 +388,7 @@ class CriticHead(nn.Module):
             + self._project(self.ascension_scalar, asc_scaled).float()
             + self.character_ascension_residual(char_asc_idx)
             + self.act_embedding(batch.acts)
-        )
-        if self.style_embedding is not None:
-            safe_styles = batch.style_ids.clamp(0, self.exploration_styles - 1).long()
-            non_neutral = (batch.style_ids > 0).float()[:, None]
-            queries = queries + self.style_embedding(safe_styles) * non_neutral
-        queries = queries.to(token_dtype)
+        ).to(token_dtype)
         values = [queries, self._project(self.availability, batch.availability)]
         visible_src = _scale_trunk_grad(packed_visible, trunk_scale)
         proj_visible = (
@@ -570,7 +550,6 @@ def plan_critic_from_native(
     device: torch.device,
     characters: Sequence[str | None], scene_kinds: Sequence[int],
     ascensions: Sequence[int], acts: Sequence[int],
-    exploration_styles: Sequence[int] | None = None,
     stage: bool = True,
 ) -> _CriticPlan:
     layout = critic.plan_batch(
@@ -579,7 +558,6 @@ def plan_critic_from_native(
         characters=characters,
         scene_kinds=scene_kinds,
         ascensions=ascensions, acts=acts,
-        exploration_styles=exploration_styles,
         hidden_map_counts=anchors.hidden_map_counts,
         hidden_map_local_rows=anchors.hidden_map_local_rows,
         packed=packed,
@@ -595,7 +573,6 @@ def plan_critic_batch(
     critic: CriticHead, steps: Sequence[RecipeStep],
     inputs: Sequence[CriticInputs], spans: Sequence[tuple[int, int]], *,
     entity_offset: int, device: torch.device,
-    exploration_styles: Sequence[int] | None = None,
     stage: bool = True,
 ) -> _CriticPlan:
     anchors, packed = pack_critic_native(steps, inputs, spans, entity_offset=entity_offset)
@@ -611,7 +588,6 @@ def plan_critic_batch(
         characters=tuple(item.character for item in steps),
         scene_kinds=tuple(item.scene_kind for item in steps),
         ascensions=ascensions, acts=acts,
-        exploration_styles=exploration_styles,
     )
 
 

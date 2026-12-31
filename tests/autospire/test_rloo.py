@@ -1,4 +1,3 @@
-from dataclasses import replace
 from math import inf, log, nextafter
 from unittest.mock import patch
 
@@ -109,7 +108,6 @@ def test_rloo_options_defaults_and_validation() -> None:
     assert defaults.tail_barrier_weight == 0.005
     assert defaults.tail_uniform_mass == 0.02
     assert defaults.proximal_weight_clip == 2.0
-    assert defaults.neutral_distill_weight == 0.02
     assert defaults.ema_decay == 0.999
     assert defaults.ppo_epochs == 1
     assert defaults.max_grad_norm == 1.2
@@ -124,7 +122,6 @@ def test_rloo_options_defaults_and_validation() -> None:
         {"tailUniformMass": 0.0},
         {"tailUniformMass": 1.1},
         {"proximalWeightClip": 0.5},
-        {"neutralDistillWeight": -0.1},
         {"emaDecay": 1.5},
         {"gamma": 1.5},
         {"maxGradNorm": 0.0},
@@ -342,7 +339,7 @@ def test_stratified_shuffled_minibatches_distribute_retention_groups_evenly() ->
         assert front_count == 12
 
 
-def test_tail_barrier_and_neutral_distill_only_apply_to_strategic_steps() -> None:
+def test_tail_barrier_only_applies_to_strategic_steps() -> None:
     from autospire.training import rloo_update
     from autospire.training.rloo_math import TrainingBatchLosses, build_policy_advantage_arrays, compute_policy_scales
     from autospire.training.rloo_plan import Block
@@ -352,28 +349,22 @@ def test_tail_barrier_and_neutral_distill_only_apply_to_strategic_steps() -> Non
         combat_entropy_weight=0.005,
         between_combat_entropy_weight=0.003,
         tail_barrier_weight=0.008,
-        neutral_distill_weight=0.02,
     )
     group = _make_group(model, (1.0, 0.0), in_combat=(True, False), character="Ironclad")
-    # Mark winning episode as exploration style 1; losing episode remains neutral style 0.
-    group = (replace(group[0], exploration_style=1), group[1])
     episodes, _, _ = rloo._prepare((group,), options, debug_validation=False)
     blocks = tuple(Block(episode, (0, 1)) for episode in episodes)
     advantages = build_policy_advantage_arrays(episodes, {0: (1.0, 1.0), 1: (-1.0, -1.0)}, std_floor=0.1)
     prepared = rloo_update._build_policy_report_host(
         blocks, advantages_by_episode=advantages,
         policy_scales=compute_policy_scales(episodes, options), include_behavior=True,
-        burst_characters=frozenset({"Ironclad"}),
     )
-    assert prepared.has_distill_signal is True
     old = torch.tensor([p for episode in episodes for p in episode.behavior_logs])
     current = old.clone().requires_grad_()
     entropies = torch.tensor([1.0, 0.2, 0.2, 0.8], requires_grad=True)
     tail_barrier = torch.tensor([0.5, 0.5, 0.5, 0.5], requires_grad=True)
-    neutral_lp = torch.tensor([-0.5, -0.5, -0.5, -0.5], requires_grad=True)
     losses = TrainingBatchLosses(
         current, entropies, choice_counts=torch.tensor([4, 4, 4, 4]),
-        tail_barrier=tail_barrier, neutral_log_probs=neutral_lp,
+        tail_barrier=tail_barrier,
     )
     loss, _, _ = rloo_update._batch_report(
         losses, options, reports=rloo_update._Reports(), debug_validation=True, audit_behavior=False,
@@ -385,15 +376,10 @@ def test_tail_barrier_and_neutral_distill_only_apply_to_strategic_steps() -> Non
     assert entropies.grad[1].item() == pytest.approx(-0.003 / 4.0)
     assert entropies.grad[3].item() == pytest.approx(-0.003 / 4.0)
     assert tail_barrier.grad is not None
-    # Combat steps (0, 2) have 0 tail_scale; strategic steps (1, 3) have 2x burst tail_scale for Ironclad.
+    # Combat steps (0, 2) have 0 tail_scale; strategic steps (1, 3) receive static tail_barrier_weight / 4.
     assert tail_barrier.grad[0].item() == 0.0 and tail_barrier.grad[2].item() == 0.0
-    assert tail_barrier.grad[1].item() == pytest.approx(2.0 * 0.008 / 4.0)
-    assert tail_barrier.grad[3].item() == pytest.approx(2.0 * 0.008 / 4.0)
-    assert neutral_lp.grad is not None
-    # Only winning exploration strategic step (idx 1) with positive adv receives neutral distillation grad.
-    assert neutral_lp.grad[0].item() == 0.0
-    assert neutral_lp.grad[1].item() < 0.0
-    assert neutral_lp.grad[2].item() == 0.0 and neutral_lp.grad[3].item() == 0.0
+    assert tail_barrier.grad[1].item() == pytest.approx(0.008 / 4.0)
+    assert tail_barrier.grad[3].item() == pytest.approx(0.008 / 4.0)
     assert 0.8 / log(4) > 0.35
 
 

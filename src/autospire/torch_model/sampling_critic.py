@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from time import perf_counter
@@ -50,7 +50,6 @@ class SamplingCriticRecorder:
         self._pending_steps = 0
         self._inflight: deque[_CriticFuture] = deque()
         self._values: dict[int, tuple[float, float]] = {}
-        self._run_styles: Mapping[str, int] = {}
         self._executor: DeviceExecutor | None = None
         self._batches = 0
         self._steps = 0
@@ -104,10 +103,6 @@ class SamplingCriticRecorder:
             self._steps = 0
             self._service = 0.0
 
-    def set_run_styles(self, run_styles: Mapping[str, int]) -> None:
-        with self._lock:
-            self._run_styles = dict(run_styles)
-
     def _harvest(self, future: _CriticFuture) -> None:
         visible_keys, value_pairs, service = future.result()
         with self._lock:
@@ -124,8 +119,6 @@ class SamplingCriticRecorder:
             raise RuntimeError(
                 f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(model).__name__}",
             )
-        with self._lock:
-            run_styles = self._run_styles
         batches: list[Any] = []
         ctx_tensors: list[torch.Tensor] = []
         ctx_events: list[torch.cuda.Event | None] = []
@@ -135,7 +128,6 @@ class SamplingCriticRecorder:
         scene_kinds: list[int] = []
         ascensions: list[int] = []
         acts: list[int] = []
-        styles: list[int] = []
         cursor = 0
         for batch_obj, ctx, ctx_ready in items:
             batches.append(batch_obj)
@@ -157,10 +149,6 @@ class SamplingCriticRecorder:
             scene_kinds.extend(batch_obj.scene_kinds)
             ascensions.extend(batch_obj.ascensions)
             acts.extend(batch_obj.acts)
-            if run_styles:
-                styles.extend(int(run_styles.get(rid, 0)) for rid in batch_obj.run_ids)
-            else:
-                styles.extend([0] * len(t_counts))
 
         plan = model.plan_actor_critic_batch(
             batches,
@@ -168,7 +156,6 @@ class SamplingCriticRecorder:
             characters=characters,
             ascensions=ascensions, acts=acts,
             scene_kinds=scene_kinds,
-            exploration_styles=styles,
         )
         critic_exec = self._executor if self._executor is not None else self._actor_executor
 

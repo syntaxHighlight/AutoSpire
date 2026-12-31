@@ -55,7 +55,6 @@
       ["update_kl", "opt/update_kl"],
       ["clip_fraction", "opt/clip_fraction"],
       ["tail_barrier_loss", "opt/tail_barrier_loss"],
-      ["neutral_distill_loss", "opt/neutral_distill_loss"],
       ["actor_gradient_norm", "opt/actor_gradient_norm"],
       ["actor_gradient_clip_scale", "opt/actor_gradient_clip_scale"],
       ["critic_gradient_norm", "opt/critic_gradient_norm"],
@@ -183,7 +182,6 @@
     { "id": "opt_lag_kl", "tab": "opt", "group": "policy", "title": "异步滞后 KL (μ ‖ ν)", "kind": "round", "key": "opt/lag_kl", "fmt": "num4", "y_min": 0 },
     { "id": "opt_clip", "tab": "opt", "group": "policy", "title": "PPO 裁剪率", "kind": "round", "key": "opt/clip_fraction", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "opt_tail_barrier", "tab": "opt", "group": "policy", "title": "战略尾屏障损失 (L_tail)", "kind": "round", "key": "opt/tail_barrier_loss", "fmt": "num4", "y_min": 0 },
-    { "id": "opt_neutral_distill", "tab": "opt", "group": "policy", "title": "探索风格中性回流损失", "kind": "round", "key": "opt/neutral_distill_loss", "fmt": "num4", "y_min": 0 },
     { "id": "opt_actor_norm", "tab": "opt", "group": "grad", "title": "Actor 梯度范数", "kind": "round", "key": "opt/actor_gradient_norm", "fmt": "num3", "y_min": 0 },
     { "id": "opt_critic_norm", "tab": "opt", "group": "grad", "title": "Critic 梯度范数", "kind": "round", "key": "opt/critic_gradient_norm", "fmt": "num3", "y_min": 0 },
     { "id": "opt_actor_clip", "tab": "opt", "group": "grad", "title": "Actor 梯度裁剪系数", "kind": "round", "key": "opt/actor_gradient_clip_scale", "fmt": "num3", "y_bounds": [0, 1] },
@@ -323,7 +321,7 @@
     {
       "id": "opt",
       "label": "优化与信用分配",
-      "keys": ["optimizer", "learning_rate", "critic_learning_rate", "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "adaptive_kl_target", "adaptive_kl_min_learning_rate", "adaptive_kl_max_learning_rate", "adaptive_kl_factor", "adaptive_kl_increase_factor", "adaptive_kl_ema_decay", "adaptive_kl_cooldown_rounds", "adaptive_kl_increase_patience", "weight_decay", "critic_learning_rate_multiplier", "max_grad_norm", "critic_max_grad_norm", "critic_warmup_rounds", "ppo_epochs", "update_minibatches", "ppo_clip_eps", "target_kl", "proximal_weight_clip", "gamma", "gae_lambda", "macro_gae_lambda", "monte_carlo_mix", "strategic_monte_carlo_mix", "advantage_std_floor", "combat_entropy_weight", "between_combat_entropy_weight", "tail_barrier_weight", "tail_uniform_mass", "neutral_distill_weight", "ema_decay", "logit_softcap", "exploration", "plateau"]
+      "keys": ["optimizer", "learning_rate", "critic_learning_rate", "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "adaptive_kl_target", "adaptive_kl_min_learning_rate", "adaptive_kl_max_learning_rate", "adaptive_kl_factor", "adaptive_kl_increase_factor", "adaptive_kl_ema_decay", "adaptive_kl_cooldown_rounds", "adaptive_kl_increase_patience", "weight_decay", "critic_learning_rate_multiplier", "max_grad_norm", "critic_max_grad_norm", "critic_warmup_rounds", "ppo_epochs", "update_minibatches", "ppo_clip_eps", "target_kl", "proximal_weight_clip", "gamma", "gae_lambda", "macro_gae_lambda", "monte_carlo_mix", "strategic_monte_carlo_mix", "advantage_std_floor", "combat_entropy_weight", "between_combat_entropy_weight", "tail_barrier_weight", "tail_uniform_mass", "ema_decay", "logit_softcap"]
     },
     {
       "id": "curriculum",
@@ -430,9 +428,6 @@
     "tail_barrier_weight": "战略尾屏障权重 (L_tail)",
     "tail_uniform_mass": "尾屏障最小均匀质量",
     "proximal_weight_clip": "近端重要性权重裁剪上限",
-    "neutral_distill_weight": "探索风格中性回流权重",
-    "exploration": "探索风格家族配置",
-    "plateau": "平台期逃离状态机配置",
     "critic_learning_rate": "Critic 独立学习率",
     "adaptive_kl_increase_factor": "自适应升速倍率",
     "adaptive_kl_cooldown_rounds": "KL 早停冷静轮数",

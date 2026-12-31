@@ -31,7 +31,6 @@ from .layers import (
 from .sampling_policy import PreparedRootBatch, SamplingPolicy, _rle_scene_slices
 from .scene_encoder import PreparedScene, _scene_bucket
 from .static_actions import (
-    fill_static_action_per_decision_ids,
     prepare_actions_direct,
     sample_actions,
     static_actions_layout,
@@ -592,7 +591,6 @@ class ActorGraphs:
 
     def prepare_native_batch(
         self, batch_obj: Any, *, greedy: bool = False, include_alternatives: bool = False,
-        run_styles: Mapping[str, int] | None = None,
     ) -> StaticRoot | None:
         """Pack a Rust PyActorBatch directly into a free pinned _Host slab."""
         model = self.model
@@ -659,16 +657,6 @@ class ActorGraphs:
                 if not ok:
                     self._release_host(host)
                     continue
-                act_views = host.views[backbone_end:]
-                if len(act_views) >= 9:
-                    char_ids = [model.character_adapter_index(c) for c in batch_obj.characters]
-                    styles = (
-                        [0] * n_items
-                        if greedy or not run_styles
-                        else [int(run_styles.get(rid, 0)) for rid in batch_obj.run_ids]
-                    )
-                    fill_static_action_per_decision_ids(act_views[2], char_ids, act_views[7], fill_value=-1)
-                    fill_static_action_per_decision_ids(act_views[2], styles, act_views[8], fill_value=0)
                 scene = replace(_scene_bucket(bucket.scene_rows), indices=host.views[3], weights=host.views[4])
                 return StaticRoot(bucket, scene, host, layout, backbone_end, slot_index=turn)
             except BaseException:
@@ -708,7 +696,6 @@ class ActorGraphs:
                 root.raw_action_items, root.scene.starts, root.plan.output_spans,
                 model._entity_offset, root.sampling.uniforms, root.sampling.width, bucket.batch,
                 out=views[backbone_end:],
-                character_ids=[model.character_adapter_index(item.character) for item in root.raw_action_items],
             )
             if actions is None:
                 self._release_host(host)
