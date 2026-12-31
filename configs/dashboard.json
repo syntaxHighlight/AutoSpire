@@ -414,6 +414,8 @@
     "act3FirstBossReward": "A10 三幕首领奖励",
     "victoryReward": "最终通关奖励",
     "progressScale": "进度塑形缩放系数",
+    "progressDecayStartRound": "进度奖励衰减起始轮",
+    "progressDecayEndRound": "进度奖励衰减结束轮",
     "pbrsScale": "保守势函数塑形系数 (PBRS)",
     "withholdProgressUntilWin": "仅胜局兑现进度奖励",
     "gamma": "微尺度 GAE 折扣 γ",

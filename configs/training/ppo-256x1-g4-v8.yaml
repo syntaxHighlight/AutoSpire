@@ -1,4 +1,4 @@
-# V8 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 纯通关奖励。
+# V8 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 进度奖励余弦退火回纯通关。
 rounds: 4096
 groupsPerRound: 256
 groupSize: 1
@@ -29,7 +29,9 @@ rewards:
   act2BossReward: 0.50
   act3FirstBossReward: 1.50
   victoryReward: 4.00
-  progressScale: 0.0
+  progressScale: 0.5
+  progressDecayStartRound: 192
+  progressDecayEndRound: 768
   pbrsScale: 0.0
   withholdProgressUntilWin: false
 
@@ -43,8 +45,8 @@ rolloutAscensions:
   Fool: 10
 
 rolloutConcurrency: 256
-rolloutBatchSize: 64
-rolloutBatchWorkLimit: 131072
+rolloutBatchSize: 128
+rolloutBatchWorkLimit: 262144
 
 # 解耦优化：Actor 由 D_update = KL(ν‖π_θ) 驱动慢升快降自适应 LR；Critic 使用独立学习率。
 criticWarmupRounds: 0

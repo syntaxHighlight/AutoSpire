@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import MISSING, dataclass, field
 from dataclasses import fields as dataclass_fields
 from fractions import Fraction
-from math import isfinite
+from math import cos, isfinite, pi
 from pathlib import Path
 from re import Match, fullmatch, sub
 from typing import Any, Literal, TypeGuard, cast
@@ -838,6 +838,8 @@ class RewardConfig:
     act3_first_boss_reward: float = _codec_field("real", default=1.50)
     victory_reward: float = _codec_field("real", default=4.00)
     progress_scale: float = _codec_field("real", default=0.0)
+    progress_decay_start_round: int = _codec_field("int", default=0, minimum=0, omit_default=True)
+    progress_decay_end_round: int = _codec_field("int", default=0, minimum=0, omit_default=True)
     pbrs_scale: float = _codec_field("real", default=0.0, omit_default=True)
     withhold_progress_until_win: bool = _codec_field("bool", default=False)
 
@@ -853,8 +855,28 @@ class RewardConfig:
         ):
             if isinstance(value, bool) or not isfinite(value) or value < 0:
                 raise ValueError(f"{key} must be finite and nonnegative")
+        if type(self.progress_decay_start_round) is not int or self.progress_decay_start_round < 0:
+            raise ValueError("rewards.progressDecayStartRound must be a nonnegative integer")
+        if type(self.progress_decay_end_round) is not int or self.progress_decay_end_round < 0:
+            raise ValueError("rewards.progressDecayEndRound must be a nonnegative integer")
+        if self.progress_decay_end_round == 0 and self.progress_decay_start_round > 0:
+            raise ValueError("rewards.progressDecayStartRound requires rewards.progressDecayEndRound > 0")
+        if self.progress_decay_end_round > 0 and self.progress_decay_end_round <= self.progress_decay_start_round:
+            raise ValueError("rewards.progressDecayEndRound must be greater than rewards.progressDecayStartRound")
         if not isinstance(self.withhold_progress_until_win, bool):
             raise ValueError("rewards.withholdProgressUntilWin must be a boolean")
+
+    def effective_progress_scale(self, round_index: int | None = None) -> float:
+        """Return cosine-annealed progress shaping scale for 1-based round_index."""
+        if round_index is None or self.progress_decay_end_round <= 0 or self.progress_scale == 0.0:
+            return self.progress_scale
+        if round_index <= self.progress_decay_start_round:
+            return self.progress_scale
+        if round_index >= self.progress_decay_end_round:
+            return 0.0
+        span = self.progress_decay_end_round - self.progress_decay_start_round
+        progress = (round_index - self.progress_decay_start_round) / span
+        return self.progress_scale * 0.5 * (1.0 + cos(pi * progress))
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> RewardConfig:

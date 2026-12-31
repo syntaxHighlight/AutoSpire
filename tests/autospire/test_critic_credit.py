@@ -58,6 +58,33 @@ def test_step_milestone_rewards_exact_totals_and_a10_act3_first_boss_gating() ->
     assert win_withheld[:-1].sum() == pytest.approx(0.0)
     assert win_withheld[-1] == pytest.approx(expected_progress + 4.00)
 
+    # Cosine progress decay schedule: flat through start_round, cosine down to 0 by end_round.
+    scheduled = RewardConfig(progress_scale=0.5, progress_decay_start_round=100, progress_decay_end_round=500)
+    assert scheduled.effective_progress_scale(None) == pytest.approx(0.5)
+    assert scheduled.effective_progress_scale(1) == pytest.approx(0.5)
+    assert scheduled.effective_progress_scale(100) == pytest.approx(0.5)
+    assert scheduled.effective_progress_scale(300) == pytest.approx(0.25)
+    assert scheduled.effective_progress_scale(500) == pytest.approx(0.0)
+    assert scheduled.effective_progress_scale(900) == pytest.approx(0.0)
+    base_progress = 5 * 0.02 + 0.10 + 0.50 + 1.50
+    assert float(step_milestone_rewards_numpy(
+        arrays, victory=False, ascension=10, config=scheduled, round_index=100,
+    ).sum()) == pytest.approx(0.5 * base_progress)
+    assert float(step_milestone_rewards_numpy(
+        arrays, victory=False, ascension=10, config=scheduled, round_index=300,
+    ).sum()) == pytest.approx(0.25 * base_progress)
+    assert float(step_milestone_rewards_numpy(
+        arrays, victory=False, ascension=10, config=scheduled, round_index=500,
+    ).sum()) == pytest.approx(0.0)
+    assert float(step_milestone_rewards_numpy(
+        arrays, victory=True, ascension=10, config=scheduled, round_index=500,
+    ).sum()) == pytest.approx(4.00)
+
+    with pytest.raises(ValueError, match="progressDecayStartRound"):
+        RewardConfig(progress_scale=0.5, progress_decay_start_round=100)
+    with pytest.raises(ValueError, match="progressDecayEndRound"):
+        RewardConfig(progress_scale=0.5, progress_decay_start_round=200, progress_decay_end_round=200)
+
 
 def test_auxiliary_targets_compute_remaining_floors_and_end_of_combat_hp() -> None:
     steps = (

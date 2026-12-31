@@ -80,6 +80,7 @@ def step_milestone_rewards_numpy(
     ascension: int,
     config: RewardConfig,
     gamma: float = 1.0,
+    round_index: int | None = None,
 ) -> NDArray[np.float64]:
     """Compute victory-dominant rewards with optional milestone shaping or conservative PBRS."""
     n = len(arrays)
@@ -93,7 +94,7 @@ def step_milestone_rewards_numpy(
     if ascension == 10:
         # On A10 there are two consecutive Act-3 bosses; credit the first separately from final victory.
         progress = progress + arrays.act3_first_boss_delta.astype(np.float64) * config.act3_first_boss_reward
-    progress = progress * config.progress_scale
+    progress = progress * config.effective_progress_scale(round_index)
     if config.withhold_progress_until_win:
         rewards = np.zeros(n, dtype=np.float64)
         if victory:

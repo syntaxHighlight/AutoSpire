@@ -392,8 +392,8 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.groups_per_round == 256 and config.group_size == 1
     assert config.rollout_ascensions == {name: 10 for name in _ALL_CHARACTERS}
     assert config.rollout.concurrency == 256
-    assert config.rollout.batch_size == 64
-    assert config.rollout.work_limit == 131_072
+    assert config.rollout.batch_size == 128
+    assert config.rollout.work_limit == 262_144
     assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.015)
     assert config.optimizer.learning_rate == pytest.approx(0.00004)
@@ -411,7 +411,9 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.optimizer.adaptive_kl_ema_decay == pytest.approx(0.85)
     assert config.optimizer.adaptive_kl_cooldown_rounds == 8
     assert config.optimizer.adaptive_kl_increase_patience == 4
-    assert config.rewards.progress_scale == pytest.approx(0.0)
+    assert config.rewards.progress_scale == pytest.approx(0.5)
+    assert config.rewards.progress_decay_start_round == 192
+    assert config.rewards.progress_decay_end_round == 768
     assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rloo_options.critic_warmup_rounds == 0
     assert config.rloo_options.gamma == pytest.approx(1.0)
@@ -435,7 +437,9 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.rewards.act2_boss_reward == pytest.approx(0.50)
     assert config.rewards.act3_first_boss_reward == pytest.approx(1.50)
     assert config.rewards.victory_reward == pytest.approx(4.00)
-    assert config.rewards.progress_scale == pytest.approx(0.0)
+    assert config.rewards.progress_scale == pytest.approx(0.5)
+    assert config.rewards.progress_decay_start_round == 192
+    assert config.rewards.progress_decay_end_round == 768
     assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rewards.withhold_progress_until_win is False
 

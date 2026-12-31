@@ -86,13 +86,17 @@ def _round_objectives(
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
     for plan, collection in zip(plans, collections, strict=True):
-        group = _group_objectives(plan, collection, outcomes, sources, rewards=rewards, gamma=gamma)
+        group = _group_objectives(
+            plan, collection, outcomes, sources,
+            rewards=rewards, gamma=gamma, round_index=round_index,
+        )
         if collection.scores is not None:
             groups.append(group)
     summary = _round_summary(
         outcomes, evidence=evidence, round_index=round_index, emit=emit,
     )
     summary.update({
+        "progress_scale": rewards.effective_progress_scale(round_index),
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
@@ -102,6 +106,7 @@ def _round_objectives(
 def _group_objectives(
     plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
     sources: list[str], *, rewards: RewardConfig = _DEFAULT_REWARDS, gamma: float = 1.0,
+    round_index: int | None = None,
 ) -> list[Rollout[RecipeStep]]:
     scores: list[float] = []
     native_progress_scores: list[float] = []
@@ -119,7 +124,8 @@ def _group_objectives(
         if episode.critic_credit is not None:
             arrays = extract_credit_step_arrays(episode.critic_credit)
             step_rewards = step_milestone_rewards_numpy(
-                arrays, victory=bool(victory), ascension=ascension, config=rewards, gamma=gamma,
+                arrays, victory=bool(victory), ascension=ascension,
+                config=rewards, gamma=gamma, round_index=round_index,
             )
             total_return = float(step_rewards.sum())
         else:
