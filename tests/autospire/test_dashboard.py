@@ -148,7 +148,7 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     # Weighted eval aggregate across Ironclad (16.0) and Defect (24.0) -> 20.0
     assert series["eval_steps"] == [1]
     assert series["eval_metrics"]["eval/mean_floors"] == [pytest.approx(20.0)]
-    assert series["eval_metrics"]["eval/win_rate"] == [pytest.approx(2 / 64)]
+    assert series["eval_metrics"]["eval/outcome_win_rate"] == [pytest.approx(2 / 64)]
     assert series["eval_metrics"]["eval/act1_boss_win_rate"] == [pytest.approx(24 / 64)]
     assert series["eval_metrics"]["eval/act2_boss_win_rate"] == [pytest.approx(12 / 64)]
     assert series["eval_chars"]["铁甲战士"]["boss2_rate"] == [pytest.approx(4 / 32)]
@@ -174,7 +174,20 @@ def test_dashboard_http_routes_serve_ui_and_json_api(tmp_path: Path) -> None:
 
     status, ctype, body = dispatch_get(store, "/")
     assert status is HTTPStatus.OK and "text/html" in ctype
-    assert "AutoSpire 面板" in body.decode("utf-8")
+    html = body.decode("utf-8")
+    assert "AutoSpire 面板" in html
+    assert "/assets/dashboard.css" in html
+    assert "/assets/app.js" in html
+
+    status, ctype, body = dispatch_get(store, "/assets/dashboard.css")
+    assert status is HTTPStatus.OK and "text/css" in ctype and len(body) > 0
+
+    status, ctype, body = dispatch_get(store, "/assets/core.js")
+    assert status is HTTPStatus.OK and "javascript" in ctype and b"loadDashboardConfig" in body
+
+    for bad_asset in ("/assets/../dashboard.py", "/assets/missing.js", "/assets/nested/file.js"):
+        status, _, _ = dispatch_get(store, bad_asset)
+        assert status is HTTPStatus.NOT_FOUND
 
     status, ctype, body = dispatch_get(store, "/api/runs")
     assert status is HTTPStatus.OK and "application/json" in ctype
@@ -243,7 +256,8 @@ def test_phase_credit_diagnostics_and_sparse_metrics_follow_checkpoint_sync(tmp_
     assert metrics["signal/nonzero_advantage_fraction"] == [0.875, None]
     assert metrics["core/win_rate"] == [0, 0.25]
     assert metrics["sys/terminal_runs"] == [3, 4]
-    assert metrics["sys/budget_exhausted"] == [1, 0]
+    assert metrics["core/outcome_budget_rate"] == [pytest.approx(0.25), 0.0]
+    assert "sys/budget_exhausted" not in metrics
     assert store.list_runs()[0]["kpi"]["terminal_runs"] == 4
 
 
@@ -322,7 +336,7 @@ def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) 
     result = store.get_series(["resume"])["resume"]
     assert result["eval_steps"] == [32]
     assert result["eval_metrics"] == {
-        "eval/mean_win_rate": [None], "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
+        "eval/mean_win_rate": [None], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
         "eval/act2_boss_win_rate": [None],
         "eval/mean_floors": [20], "eval/mean_progress": [pytest.approx(0.4)],
         "eval/outcome_win_rate": [0.5],
@@ -350,9 +364,9 @@ def test_single_target_restored_evaluation_replaces_the_whole_result(tmp_path: P
     restored = {"type": "rloo_evaluation_restored", "round": 5, "verified_terminal_runs": 3, "wins": 2}
     _write_events(path, [restored, restored])
     store = RunStore(tmp_path)
-    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/win_rate"] == [pytest.approx(2 / 3)]
+    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/outcome_win_rate"] == [pytest.approx(2 / 3)]
     _write_events(path, [{**restored, "type": "rloo_evaluation", "verified_terminal_runs": 0, "wins": 0}], append=True)
-    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/win_rate"] == [None]
+    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/outcome_win_rate"] == [None]
 
 
 def test_rollback_rounds_truncate_abandoned_branch(tmp_path: Path) -> None:
@@ -421,7 +435,7 @@ def test_rollback_started_and_repeated_eval_deduplicate_without_double_counting(
     assert series["eval_chars"]["铁甲战士"]["steps"] == [896]
     assert series["eval_chars"]["故障机器人"]["steps"] == [896]
     # Must NOT double-count aborted R896 eval (64 runs total, not 128)
-    assert series["eval_metrics"]["eval/win_rate"] == [pytest.approx(24 / 64)]
+    assert series["eval_metrics"]["eval/outcome_win_rate"] == [pytest.approx(24 / 64)]
     assert series["eval_metrics"]["eval/act1_boss_win_rate"] == [pytest.approx(40 / 64)]
     assert series["eval_metrics"]["eval/mean_floors"] == [pytest.approx(35.0)]
     assert series["latest_eval_by_char"]["铁甲战士"]["mean_floors"] == pytest.approx(30.0)
@@ -484,9 +498,9 @@ def test_adaptive_dashboard_ingests_ppo_and_unknown_metrics_and_config(tmp_path:
     assert "opt/clip_fraction" in chart_keys
     assert "sys/utilization.cpu" in chart_keys
 
-    ui_html = (Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui.html").read_text(encoding="utf-8")
-    assert "function getEffectiveCharts()" in ui_html
-    assert "loadDashboardConfig()" in ui_html
+    ui_assets = Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui/assets"
+    assert "function getEffectiveCharts()" in (ui_assets / "charts.js").read_text(encoding="utf-8")
+    assert "loadDashboardConfig()" in (ui_assets / "app.js").read_text(encoding="utf-8")
 
 
 
@@ -524,9 +538,9 @@ def test_dashboard_extracts_model_scale_from_started_event(tmp_path: Path) -> No
     assert cfg["parameter_count"] == 59_225_961
     assert cfg["active_parameter_count"] == 37_057_641
 
-    ui_html = (Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui.html").read_text(encoding="utf-8")
-    assert "function formatModelScale(" in ui_html
-    assert "模型规模" in ui_html
+    ui_assets = Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui/assets"
+    assert "function formatModelScale(" in (ui_assets / "core.js").read_text(encoding="utf-8")
+    assert "模型规模" in (ui_assets / "panels.js").read_text(encoding="utf-8")
 
 
 
@@ -606,7 +620,7 @@ def test_seed_from_snapshot_preserves_elapsed_and_eval_char_entries(tmp_path: Pa
 
     # Aggregate at round 2 must combine both Ironclad (restored) and Defect (new): (18+26)/2 = 22.0
     assert restored.eval_metrics["eval/mean_floors"] == [pytest.approx(22.0)]
-    assert restored.eval_metrics["eval/win_rate"] == [pytest.approx(8 / 20)]
+    assert restored.eval_metrics["eval/outcome_win_rate"] == [pytest.approx(8 / 20)]
 
     # Truncating from round 2 must cleanly drop round 2 without KeyError/IndexError
     restored._truncate_from_step(2)
@@ -1105,7 +1119,7 @@ def test_equal_weight_greedy_win_rate_survives_snapshot_and_rollback(tmp_path: P
     assert cache.refresh()
     snapshot = cache.series_payload(max_points=None)
     assert snapshot["eval_metrics"]["eval/mean_win_rate"] == [0.625, None, None]
-    assert snapshot["eval_metrics"]["eval/win_rate"] == [0.625, 0.5, None]
+    assert snapshot["eval_metrics"]["eval/outcome_win_rate"] == [0.625, 0.5, None]
     assert cache.summary_payload(0)["latest_eval"]["mean_win_rate"] is None
 
     resumed = RunCache(run_id="eval", path=tmp_path / "resume" / "events.jsonl")

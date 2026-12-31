@@ -15,7 +15,7 @@ from typing import Any
 from autospire.training import DASHBOARD_EVENT_TYPES, character_label
 
 _GIB = float(1024**3)
-_ACTIVE_WINDOW_SECONDS = 600.0
+_ACTIVE_WINDOW_SECONDS = 900.0
 DASHBOARD_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs/dashboard.json"
 
 
@@ -723,7 +723,7 @@ class RunCache:
         steps = self.eval_steps
         out: dict[str, list[float | None]] = {
             "eval/mean_win_rate": [self.eval_mean_win_rates.get(step) if step not in self.eval_curriculum else None for step in steps],
-            "eval/win_rate": [], "eval/mean_floors": [],
+            "eval/mean_floors": [],
             "eval/act1_boss_win_rate": [], "eval/act2_boss_win_rate": [],
             "eval/mean_progress": [],
             "eval/outcome_win_rate": [],
@@ -765,7 +765,6 @@ class RunCache:
                     if entry.boss2_wins is not None:
                         boss2_denom += entry.known
                         boss2_wins += entry.boss2_wins
-            out["eval/win_rate"].append(wins / valid if (valid > 0 and has_wins) else None)
             out["eval/mean_floors"].append(floor_sum / floor_weight if floor_weight > 0 else None)
             out["eval/act1_boss_win_rate"].append(boss_wins / boss_denom if boss_denom > 0 else None)
             out["eval/act2_boss_win_rate"].append(boss2_wins / boss2_denom if boss2_denom > 0 else None)
@@ -875,7 +874,6 @@ class RunCache:
         budget_exhausted = _finite(summary.get("budget_exhausted"))
         planned_runs = _finite(summary.get("planned_runs"))
         values["sys/terminal_runs"] = terminal_runs
-        values["sys/budget_exhausted"] = budget_exhausted
         if terminal_runs is not None:
             r_budget = budget_exhausted if budget_exhausted is not None else 0.0
             denom = planned_runs if (planned_runs is not None and planned_runs > 0) else (terminal_runs + r_budget)

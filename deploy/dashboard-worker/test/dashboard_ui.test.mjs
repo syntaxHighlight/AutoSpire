@@ -5,12 +5,18 @@ import test from "node:test";
 import vm from "node:vm";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
-const UI_HTML = readFileSync(resolve(REPO_ROOT, "src/autospire/training/dashboard_ui.html"), "utf-8");
+const UI_DIR = resolve(REPO_ROOT, "src/autospire/training/dashboard_ui");
+const INDEX_HTML = readFileSync(resolve(UI_DIR, "index.html"), "utf-8");
+const CSS_FILES = Array.from(INDEX_HTML.matchAll(/<link[^>]+href="\/assets\/([^"]+\.css)"/g), (m) => m[1]);
+const JS_FILES = Array.from(INDEX_HTML.matchAll(/<script[^>]+src="\/assets\/([^"]+\.js)"/g), (m) => m[1]);
+const UI_CSS = CSS_FILES.map((name) => readFileSync(resolve(UI_DIR, "assets", name), "utf-8")).join("\n");
+const UI_SCRIPT = JS_FILES.map((name) => readFileSync(resolve(UI_DIR, "assets", name), "utf-8")).join("\n;\n");
+const UI_HTML = [INDEX_HTML, UI_CSS, UI_SCRIPT].join("\n");
 const DASHBOARD_CFG = JSON.parse(readFileSync(resolve(REPO_ROOT, "configs/dashboard.json"), "utf-8"));
 
 function loadUiSandbox() {
-  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(UI_HTML);
-  assert.ok(scriptMatch, "Expected inline <script> in dashboard_ui.html");
+  assert.ok(CSS_FILES.length >= 1, "Expected stylesheet link in dashboard_ui/index.html");
+  assert.ok(JS_FILES.length >= 1, "Expected script tags in dashboard_ui/index.html");
   const cssVars = {
     "--text": "rgb(230, 234, 239)",
     "--muted": "rgb(145, 153, 164)",
@@ -98,7 +104,7 @@ function loadUiSandbox() {
   };
   vm.createContext(sandbox);
   vm.runInContext(
-    scriptMatch[1] + "\n;globalThis.__test = { state, setConfig(c) { FORMAT_RULES = c.format_rules; METRIC_LABELS = c.metric_labels || {}; CHARTS = []; } };",
+    UI_SCRIPT + "\n;globalThis.__test = { state, setConfig(c) { FORMAT_RULES = c.format_rules; METRIC_LABELS = c.metric_labels || {}; CHARTS = []; } };",
     sandbox,
   );
   return sandbox;
@@ -174,8 +180,9 @@ test("getEffectiveCharts applies format_rules to unknown metrics", () => {
       round_metrics: {
         "opt/custom_learning_rate": [1e-4, 2e-4],
         "signal/custom_win_rate": [0.1, 0.2],
-        "sys/estimated_peak_active_bytes": [1024 * 1024 * 512, 1024 * 1024 * 1024],
-        "extra/min_valid_group_size": [3, 4],
+        "sys/custom_peak_bytes": [1024 * 1024 * 512, 1024 * 1024 * 1024],
+        "signal/monte_carlo_mix": [0.2, 0.1],
+        "signal/max_behavior_log_probability_error": [0.001, 0.002],
       },
     },
   };
@@ -185,9 +192,9 @@ test("getEffectiveCharts applies format_rules to unknown metrics", () => {
   assert.equal(byKey["opt/custom_learning_rate"].smoothable, false);
   assert.equal(byKey["signal/custom_win_rate"].fmt, "pct");
   assert.deepEqual(byKey["signal/custom_win_rate"].y_bounds, [0, 1]);
-  assert.equal(byKey["sys/estimated_peak_active_bytes"].fmt, "bytes");
-  assert.equal(byKey["sys/estimated_peak_active_bytes"].title, "估算峰值活跃显存");
-  assert.equal(byKey["extra/min_valid_group_size"].title, "组内最小有效局数");
+  assert.equal(byKey["sys/custom_peak_bytes"].fmt, "bytes");
+  assert.equal(byKey["signal/monte_carlo_mix"].title, "蒙特卡洛混合比 η");
+  assert.equal(byKey["signal/max_behavior_log_probability_error"].title, "采样/更新最大行为 logP 误差");
   assert.equal(ctx.fmtVal(2 * 1024 * 1024 * 1024, "bytes"), "2.00 GB");
 });
 
@@ -220,17 +227,19 @@ test("rawTraceMax slider controls raw traces by series count, enables series foc
   assert.equal(evalStackSpec.smoothable, false);
   assert.equal(coreStackSpec.smoothable, false);
 
-  // Verify 100% stacked bar option & historical fallback synthesis without duplicating subsumed keys.
+  // Verify 100% stacked bar option directly reads outcome_* metrics without duplicating subsumed keys.
   ctx.applyDashboardConfig(DASHBOARD_CFG);
   ctx.__test.state.selected = ["run-a"];
   ctx.__test.state.seriesByRun = {
     "run-a": {
-      config: { groups_per_round: 256, group_size: 1, evaluation: { seeds: { count: 256 } } },
+      config: { groups_per_round: 256, group_size: 1 },
       round_steps: [1, 2],
       round_metrics: {
-        "core/win_rate": [0.5, 0.25],
         "sys/terminal_runs": [255, 256],
-        "sys/budget_exhausted": [1, 0],
+        "core/outcome_win_rate": [128 / 256, 64 / 256],
+        "core/outcome_defeat_rate": [127 / 256, 192 / 256],
+        "core/outcome_budget_rate": [1 / 256, 0],
+        "core/outcome_error_rate": [0, 0],
       },
       eval_steps: [64],
       eval_metrics: {
@@ -253,7 +262,6 @@ test("rawTraceMax slider controls raw traces by series count, enables series foc
   assert.equal(coreStackSeries.length, 4);
   assert.ok(Math.abs(coreStackSeries[2].ys[0] - 1 / 256) < 1e-9);
   const effectiveIds = ctx.getEffectiveCharts().map((c) => c.id);
-  assert.equal(effectiveIds.includes("auto:sys/budget_exhausted"), false);
   assert.equal(effectiveIds.includes("auto:sys/terminal_runs"), false);
 });
 
@@ -1377,7 +1385,7 @@ test("getVisibleTabs hides empty tabs for bootstrap runs, falls back active tab,
       "sys/throughput_dec_s": [12000, 12500],
     },
     eval_steps: [128],
-    eval_metrics: { "eval/win_rate": [0.42] },
+    eval_metrics: { "eval/mean_win_rate": [0.42] },
     train_chars: { floors: { 铁甲战士: [30, 35] } },
     eval_chars: {},
     adjustments: [],
@@ -1441,7 +1449,7 @@ test("selectRun updates tabs immediately on selection, deduplicates background p
       "sys/throughput_dec_s": [12000, 12500],
     },
     eval_steps: [128],
-    eval_metrics: { "eval/win_rate": [0.42] },
+    eval_metrics: { "eval/mean_win_rate": [0.42] },
     train_chars: { floors: { 铁甲战士: [30, 39.2] } },
     eval_chars: {},
     adjustments: [],
@@ -1640,13 +1648,12 @@ test("buildChartSeries respects per-Act credit chart buckets and Chinese phase l
   assert.match(cellHtml, /高速升至 A2 \(A0→A2\)/);
 });
 
-test("reflected model graphs translate all labels, synthesize compound subnodes, and group config/signal sections", () => {
+test("reflected model graphs translate all labels, expand explicit subnodes, and group config/signal sections", () => {
   const ctx = loadUiSandbox();
   ctx.applyDashboardConfig(DASHBOARD_CFG);
   const { state } = ctx.__test;
 
-  // Legacy reflected model JSON (no explicit subnodes, only submodules attr) must still expose expandable compound groups.
-  const legacyReflectedDoc = {
+  const reflectedDoc = {
     format: "autospire-architecture-v1",
     metadata: [{ name: "Trainable parameters", value: "1,000,000" }],
     modules: [{
@@ -1659,9 +1666,24 @@ test("reflected model graphs translate all labels, synthesize compound subnodes,
           inputs: [],
           outputs: [{ name: "entities->scene_encoder:entity_tokens" }],
           attributes: [
-            { name: "submodules", value: ["embedding: Embedding(4799×256) (800,000)", "entity_ffn_in: FrozenLinear(256→512) (131,072)"] },
             { name: "parameter_count", value: "931,072" },
             { name: "parameter_share", value: "93.11%" },
+          ],
+          subnodes: [
+            {
+              name: "embedding",
+              type: { name: "Embedding" },
+              inputs: [],
+              outputs: [{ name: "entities:embedding->entity_ffn_in" }],
+              attributes: [{ name: "shape", value: "Embedding(4799×256)" }, { name: "parameter_count", value: "800,000" }],
+            },
+            {
+              name: "entity_ffn_in",
+              type: { name: "FrozenLinear" },
+              inputs: [{ name: "entities:embedding->entity_ffn_in" }],
+              outputs: [{ name: "entities->scene_encoder:entity_tokens" }],
+              attributes: [{ name: "shape", value: "FrozenLinear(256→512)" }, { name: "parameter_count", value: "131,072" }],
+            },
           ],
         },
         {
@@ -1682,11 +1704,11 @@ test("reflected model graphs translate all labels, synthesize compound subnodes,
     }],
   };
 
-  const collapsed = ctx.layoutModelGraph(legacyReflectedDoc, new Set());
+  const collapsed = ctx.layoutModelGraph(reflectedDoc, new Set());
   assert.deepEqual(Array.from(collapsed.expandableNames), ["entities"]);
   assert.equal(collapsed.nodes[0].hasSubnodes, true);
 
-  const expanded = ctx.layoutModelGraph(legacyReflectedDoc, new Set(["entities"]));
+  const expanded = ctx.layoutModelGraph(reflectedDoc, new Set(["entities"]));
   assert.equal(expanded.groups.length, 1);
   assert.equal(expanded.groups[0].name, "entities");
   assert.equal(expanded.groups[0].memberIndices.length, 2);

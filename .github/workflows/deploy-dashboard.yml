@@ -11,7 +11,7 @@ on:
     branches:
       - main
     paths:
-      - "src/autospire/training/dashboard_ui.html"
+      - "src/autospire/training/dashboard_ui/**"
       - "configs/dashboard.json"
       - "deploy/dashboard-worker/**"
       - ".github/workflows/deploy-dashboard.yml"

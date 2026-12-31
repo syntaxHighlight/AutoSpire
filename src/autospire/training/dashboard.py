@@ -16,7 +16,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
 _DEFAULT_ROOT = Path(".local/runs/train")
-_UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
+_UI_DIR = Path(__file__).with_name("dashboard_ui")
+_UI_HTML_PATH = _UI_DIR / "index.html"
+_UI_ASSETS_DIR = _UI_DIR / "assets"
+_ASSET_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+}
 
 
 class RunStore:
@@ -114,6 +120,15 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
     parsed = urlparse(raw_path)
     if parsed.path in ("/", "/index.html"):
         return HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes()
+    if parsed.path.startswith("/assets/"):
+        rel = unquote(parsed.path[len("/assets/"):])
+        if rel and "/" not in rel and "\\" not in rel and ".." not in rel:
+            asset = _UI_ASSETS_DIR / rel
+            ctype = _ASSET_CONTENT_TYPES.get(asset.suffix)
+            if ctype is not None and asset.is_file():
+                return HTTPStatus.OK, ctype, asset.read_bytes()
+        body = json.dumps({"error": "Asset not found"}, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
     if parsed.path == "/dashboard-config.json":
         return HTTPStatus.OK, "application/json; charset=utf-8", DASHBOARD_CONFIG_PATH.read_bytes()
     if parsed.path == "/api/runs":

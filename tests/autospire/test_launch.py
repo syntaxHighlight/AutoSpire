@@ -129,7 +129,7 @@ def test_streamed_evaluations_ignore_field_order_and_pass_other_output_through(
     key = journal.parent.name
     series = RunStore(journal.parent.parent).get_series([key])[key]
     assert series["eval_steps"] == [32]
-    assert series["eval_metrics"]["eval/win_rate"] == [0.5]
+    assert series["eval_metrics"]["eval/outcome_win_rate"] == [0.5]
 
 
 @pytest.mark.parametrize("action", ["drivemount", "exec"])

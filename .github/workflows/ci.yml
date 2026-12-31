@@ -114,5 +114,6 @@ jobs:
       - name: Verify UI sync script
         run: |
           bash deploy/dashboard-worker/sync-ui.sh
-          cmp src/autospire/training/dashboard_ui.html deploy/dashboard-worker/public/index.html
+          cmp src/autospire/training/dashboard_ui/index.html deploy/dashboard-worker/public/index.html
+          diff -ru src/autospire/training/dashboard_ui/assets deploy/dashboard-worker/public/assets
           cmp configs/dashboard.json deploy/dashboard-worker/public/dashboard-config.json
