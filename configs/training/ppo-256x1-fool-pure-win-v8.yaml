@@ -1,0 +1,86 @@
+# V8 愚者纯通关奖励接力预设（从 progressScale=0.5 破冰检查点 --init-from 接力，progressScale=0.0 纯通关）。
+# 前 8 轮 Critic 预热用于重标定价值头到纯通关回报分布，之后开启 Actor+Critic 联合优化与课程自动晋级。
+rounds: 1024
+groupsPerRound: 256
+groupSize: 1
+trainingSeed: 20270101
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 512
+rolloutCharacters: [Fool]
+
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierFraction: 0.55
+  previousFraction: 0.20
+  previewFraction: 0.15
+  retentionFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  consecutivePasses: 2
+  cooldownRounds: 32
+  backoffWinRate: 0.10
+  backoffRecoveryWinRate: 0.18
+  backoffEvalDrop: 0.25
+  backoffMinVerified: 64
+
+rewards:
+  floorReward: 0.02
+  act1BossReward: 0.10
+  act2BossReward: 0.50
+  act3FirstBossReward: 1.50
+  victoryReward: 4.00
+  progressScale: 0.0
+  pbrsScale: 0.0
+  withholdProgressUntilWin: false
+
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Fool: 10
+
+rolloutConcurrency: 256
+rolloutBatchSize: 128
+rolloutBatchWorkLimit: 262144
+
+# 解耦优化：前 8 轮先让 Critic 适应纯通关回报量纲，随后由 D_update = KL(ν‖π_θ) 驱动自适应 LR。
+criticWarmupRounds: 8
+learningRate: 0.00006
+criticLearningRate: 0.00009
+learningRateSchedule: adaptive_kl
+warmupUpdates: 32
+adaptiveKlTarget: 0.0035
+adaptiveKlMinLearningRate: 0.000015
+adaptiveKlMaxLearningRate: 0.00016
+adaptiveKlFactor: 1.08
+adaptiveKlIncreaseFactor: 1.03
+adaptiveKlEmaDecay: 0.85
+adaptiveKlCooldownRounds: 8
+adaptiveKlIncreasePatience: 4
+
+ppoEpochs: 1
+updateMinibatches: 4
+ppoClipEps: 0.2
+targetKl: 0.015
+proximalWeightClip: 2.0
+gamma: 1.0
+gaeLambda: 0.99
+macroGaeLambda: 0.97
+monteCarloMix: 0.0
+strategicMonteCarloMix: 0.15
+advantageStdFloor: 0.1
+combatEntropyWeight: 0.005
+betweenCombatEntropyWeight: 0.003
+tailBarrierWeight: 0.005
+tailUniformMass: 0.02
+emaDecay: 0.999
+
+engine:
+  fork: vendor/spire-sim
+  character: Fool
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 32
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 128}
