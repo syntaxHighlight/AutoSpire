@@ -253,11 +253,12 @@ class ActionHead(nn.Module):
         choice_counts = valid_mask.sum(dim=-1, dtype=torch.int32)
 
         # 1. Action vector encoding in FP32: op + 3 fixed entity refs + 15 dense scalars.
-        op_vec = self.operation_embeddings.weight[action_ops.clamp_min(0).long()].float()
+        # Use nn.Embedding / F.embedding so CUDA backward avoids atomicAdd contention on padding index 0.
+        op_vec = self.operation_embeddings(action_ops.clamp_min(0).long()).float()
 
         ref_valid = (action_refs >= 0).float().unsqueeze(-1)  # [B, K_max, 3, 1]
         safe_refs = action_refs.clamp_min(0).long()
-        ref_ctx = context[safe_refs.reshape(-1)].view(bsz, k_max, V8_ACTION_REF_SLOTS, self.width).float()
+        ref_ctx = F.embedding(safe_refs, context).float()
         ref_role = self.ref_role_embeddings.weight.float().view(1, 1, V8_ACTION_REF_SLOTS, self.width)
         ref_vec = ((ref_ctx + ref_role) * ref_valid).sum(dim=2)
 
@@ -267,7 +268,7 @@ class ActionHead(nn.Module):
 
         # 2. Hidden projection + per-decision scene FiLM.
         normed_actions = policy_norm(self.action_norm, action_vecs, out_dtype=proj_dtype)
-        summaries = context[summary_indices.long()].to(proj_dtype).unsqueeze(1).expand(bsz, k_max, self.width)
+        summaries = F.embedding(summary_indices.long(), context).to(proj_dtype).unsqueeze(1).expand(bsz, k_max, self.width)
         pair = torch.cat((normed_actions, summaries), dim=-1)
         hidden = liger_swiglu(policy_linear(self.scorer_in, pair))
 

@@ -196,9 +196,11 @@ class StructuredTokenEncoder(nn.Module):
         max_slot = self.owner_rel_scale.num_embeddings - 1
         safe_slots = owner_slots.clamp(0, max_slot).long()
 
-        tag_vec = self.owner_tag_embedding.weight[perm_tags].float() * self.owner_tag_weight.float()
-        rel_scale = self.owner_rel_scale.weight[safe_slots].float()
-        rel_bias = self.owner_rel_bias.weight[safe_slots].float()
+        # Use nn.Embedding / F.embedding rather than `weight[idx]` so CUDA backward uses
+        # radix-sorted segment reduction instead of atomicAdd contention on padding row 0.
+        tag_vec = self.owner_tag_embedding(perm_tags).float() * self.owner_tag_weight.float()
+        rel_scale = self.owner_rel_scale(safe_slots).float()
+        rel_bias = self.owner_rel_bias(safe_slots).float()
         pos_term = owner_pos.float().unsqueeze(-1) * self.owner_pos_weight.float()
         bound = (tag_vec * (1.0 + rel_scale) + rel_bias + pos_term) * valid_tag.float().unsqueeze(-1)
         tag_delta = bound.sum(dim=1)
@@ -207,5 +209,5 @@ class StructuredTokenEncoder(nn.Module):
         # Substitute per-scene CLS summary embedding on summary rows (`summary_scene_kinds >= 0`).
         is_summary = summary_scene_kinds >= 0
         safe_scenes = summary_scene_kinds.clamp(0, self.scene_summary_embed.num_embeddings - 1).long()
-        summaries = self.scene_summary_embed.weight[safe_scenes].to(encoded.dtype)
+        summaries = self.scene_summary_embed(safe_scenes).to(encoded.dtype)
         return torch.where(is_summary.unsqueeze(-1), summaries, encoded)
