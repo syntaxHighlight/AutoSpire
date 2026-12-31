@@ -547,8 +547,14 @@ fn build_static_map_from_topology(
     summary.insert("ref".into(), Value::from("map_summary"));
     let summary_floors_to_boss: u32;
     let mut visited_state = vec![vec![false; boots_remaining + 1]; n];
-    let mut bfs: std::collections::VecDeque<(usize, usize)> = std::collections::VecDeque::new();
-    if let Some(origin) = origin_idx {
+    let mut bfs: std::collections::VecDeque<(usize, usize, u32)> = std::collections::VecDeque::new();
+    let mut next_has_rest = false;
+    let mut next_has_elite = false;
+    let mut next_has_shop = false;
+    let mut next_has_event = false;
+    let summary_origin = origin_idx
+        .or_else(|| topo.start_coord.and_then(|coord| topo.coord_to_u.get(&coord).copied()));
+    if let Some(origin) = summary_origin {
         // Derive legal first-hop transitions (node, remaining_boots_after_hop).
         let mut first_hops: Vec<(usize, usize)> = Vec::new();
         if let Some(legal_coords) = legal_first_hop {
@@ -597,6 +603,13 @@ fn build_static_map_from_topology(
             let mut hi = [0u32; 5];
             let mut boss_id = topo.dp_boss[boots_remaining][origin].clone();
             for &(v, rem_after) in &first_hops {
+                match topo.point_types[v] {
+                    sts2_core::map::MapPointType::RestSite => next_has_rest = true,
+                    sts2_core::map::MapPointType::Elite => next_has_elite = true,
+                    sts2_core::map::MapPointType::Shop => next_has_shop = true,
+                    sts2_core::map::MapPointType::Unknown => next_has_event = true,
+                    _ => {}
+                }
                 best_floors = best_floors.max(1 + topo.dp_floors[rem_after][v]);
                 for k in 0..5 {
                     lo[k] = lo[k].min(topo.self_flags[v][k] + topo.dp_min[rem_after][v][k]);
@@ -607,7 +620,7 @@ fn build_static_map_from_topology(
                 }
                 if !visited_state[v][rem_after] {
                     visited_state[v][rem_after] = true;
-                    bfs.push_back((v, rem_after));
+                    bfs.push_back((v, rem_after, 1));
                 }
             }
             summary_floors_to_boss = best_floors;
@@ -631,6 +644,13 @@ fn build_static_map_from_topology(
         let mut hi = [0u32; 5];
         let mut boss_id: Option<String> = None;
         for &r in &candidates {
+            match topo.point_types[r] {
+                sts2_core::map::MapPointType::RestSite => next_has_rest = true,
+                sts2_core::map::MapPointType::Elite => next_has_elite = true,
+                sts2_core::map::MapPointType::Shop => next_has_shop = true,
+                sts2_core::map::MapPointType::Unknown => next_has_event = true,
+                _ => {}
+            }
             best_floors = best_floors.max(topo.dp_floors[boots_remaining][r]);
             for k in 0..5 {
                 lo[k] = lo[k].min(topo.self_flags[r][k] + topo.dp_min[boots_remaining][r][k]);
@@ -641,7 +661,7 @@ fn build_static_map_from_topology(
             }
             if !visited_state[r][boots_remaining] {
                 visited_state[r][boots_remaining] = true;
-                bfs.push_back((r, boots_remaining));
+                bfs.push_back((r, boots_remaining, 1));
             }
         }
         summary_floors_to_boss = best_floors;
@@ -650,11 +670,24 @@ fn build_static_map_from_topology(
             summary.insert("encounter".into(), Value::from(boss));
         }
     }
-    while let Some((u, rem)) = bfs.pop_front() {
+    let mut floors_to_next_rest = u32::MAX;
+    let mut floors_to_next_elite = u32::MAX;
+    while let Some((u, rem, dist)) = bfs.pop_front() {
+        if !run.visited_map_coords.contains(&topo.coords[u]) {
+            match topo.point_types[u] {
+                sts2_core::map::MapPointType::RestSite => {
+                    floors_to_next_rest = floors_to_next_rest.min(dist);
+                }
+                sts2_core::map::MapPointType::Elite => {
+                    floors_to_next_elite = floors_to_next_elite.min(dist);
+                }
+                _ => {}
+            }
+        }
         for &v in &topo.children[u] {
             if !visited_state[v][rem] {
                 visited_state[v][rem] = true;
-                bfs.push_back((v, rem));
+                bfs.push_back((v, rem, dist + 1));
             }
         }
         if rem > 0 && topo.can_fly_from(u) {
@@ -662,11 +695,21 @@ fn build_static_map_from_topology(
                 for &v in next_row {
                     if !topo.children[u].contains(&v) && !visited_state[v][rem - 1] {
                         visited_state[v][rem - 1] = true;
-                        bfs.push_back((v, rem - 1));
+                        bfs.push_back((v, rem - 1, dist + 1));
                     }
                 }
             }
         }
+    }
+    summary.insert("next_has_rest".into(), Value::from(next_has_rest));
+    summary.insert("next_has_elite".into(), Value::from(next_has_elite));
+    summary.insert("next_has_shop".into(), Value::from(next_has_shop));
+    summary.insert("next_has_event".into(), Value::from(next_has_event));
+    if floors_to_next_rest < u32::MAX {
+        summary.insert("floors_to_next_rest".into(), Value::from(floors_to_next_rest));
+    }
+    if floors_to_next_elite < u32::MAX {
+        summary.insert("floors_to_next_elite".into(), Value::from(floors_to_next_elite));
     }
     let mut reachable: Vec<bool> = visited_state
         .iter()
@@ -2279,5 +2322,225 @@ mod training_tests {
             panic!("Expected PlayCard consequence");
         };
         assert_eq!(c_without.cards_drawn, Some(0));
+    }
+
+    #[test]
+    fn map_summary_emits_next_hop_flags_and_nearest_room_distances() {
+        use sts2_core::{
+            map::{ActMap, MapCoord, MapPoint, MapPointIdx, MapPointType},
+            RelicId,
+        };
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("IRONCLAD", "MAP-LOOKAHEAD", 0).unwrap();
+        let rs = &mut engine.current.as_mut().unwrap().game.run_state;
+
+        // Build a tiny deterministic ActMap:
+        // start(0,0) -> m1(0,1 Monster) -> r2(0,2 RestSite) -> boss(0,3 Boss)
+        //            -> s1(1,1 Shop)    -> e2(1,2 Elite)    -> boss(0,3 Boss)
+        let mut map = ActMap::default();
+        let mut push_pt = |col: i32, row: i32, pt_type: MapPointType| -> MapPointIdx {
+            let idx = map.points.len() as MapPointIdx;
+            let mut p = MapPoint::new(MapCoord::new(col, row));
+            p.point_type = pt_type;
+            map.points.push(p);
+            idx
+        };
+        let start = push_pt(0, 0, MapPointType::Ancient);
+        let m1 = push_pt(0, 1, MapPointType::Monster);
+        let s1 = push_pt(1, 1, MapPointType::Shop);
+        let r2 = push_pt(0, 2, MapPointType::RestSite);
+        let e2 = push_pt(1, 2, MapPointType::Elite);
+        let boss = push_pt(0, 3, MapPointType::Boss);
+        map.points[usize::from(start)].children.push(m1);
+        map.points[usize::from(start)].children.push(s1);
+        map.points[usize::from(m1)].children.push(r2);
+        map.points[usize::from(s1)].children.push(e2);
+        map.points[usize::from(r2)].children.push(boss);
+        map.points[usize::from(e2)].children.push(boss);
+        map.start = Some(start);
+        map.boss = Some(boss);
+        map.grid.insert(MapCoord::new(0, 1), m1);
+        map.grid.insert(MapCoord::new(1, 1), s1);
+        map.grid.insert(MapCoord::new(0, 2), r2);
+        map.grid.insert(MapCoord::new(1, 2), e2);
+        rs.current_act_map = Some(map);
+        rs.current_room = None;
+        rs.visited_map_coords = vec![MapCoord::new(0, 1)];
+
+        // Without WingedBoots at m1(0,1): only child is r2(0,2 RestSite); no elite reachable.
+        let sm = build_static_map_from_run(rs, 1);
+        let summary = sm.summary.as_ref().expect("map_summary");
+        assert_eq!(summary.get("next_has_rest").and_then(Value::as_bool), Some(true));
+        assert_eq!(summary.get("next_has_elite").and_then(Value::as_bool), Some(false));
+        assert_eq!(summary.get("next_has_shop").and_then(Value::as_bool), Some(false));
+        assert_eq!(summary.get("next_has_event").and_then(Value::as_bool), Some(false));
+        assert_eq!(summary.get("floors_to_next_rest").and_then(Value::as_u64), Some(1));
+        assert!(summary.get("floors_to_next_elite").is_none());
+
+        // With WingedBoots at m1(0,1): can fly off-path to e2(1,2 Elite) in 1 hop!
+        rs.relics.push(RelicId::WingedBoots);
+        rs.winged_boots_off_path_used = 0;
+        let sm_boots = build_static_map_from_run(rs, 2);
+        let summary_boots = sm_boots.summary.as_ref().expect("map_summary with boots");
+        assert_eq!(summary_boots.get("next_has_rest").and_then(Value::as_bool), Some(true));
+        assert_eq!(summary_boots.get("next_has_elite").and_then(Value::as_bool), Some(true));
+        assert_eq!(summary_boots.get("floors_to_next_rest").and_then(Value::as_u64), Some(1));
+        assert_eq!(summary_boots.get("floors_to_next_elite").and_then(Value::as_u64), Some(1));
+
+        // Act 2 opening (act_floor=0, visited_map_coords=[], origin_idx=None):
+        // summary still uses start(0,0) as origin -> row-1 shop at next_has_shop=true, rest/elite at dist=2!
+        rs.relics.retain(|r| *r != RelicId::WingedBoots);
+        rs.act_index = 2;
+        rs.act_floor = 0;
+        rs.visited_map_coords.clear();
+        let sm_act2 = build_static_map_from_run(rs, 3);
+        assert!(sm_act2.current_idx.is_none());
+        let summary_act2 = sm_act2.summary.as_ref().expect("act2 start map_summary");
+        assert_eq!(summary_act2.get("next_has_shop").and_then(Value::as_bool), Some(true));
+        assert_eq!(summary_act2.get("next_has_rest").and_then(Value::as_bool), Some(false));
+        assert_eq!(summary_act2.get("floors_to_next_rest").and_then(Value::as_u64), Some(2));
+        assert_eq!(summary_act2.get("floors_to_next_elite").and_then(Value::as_u64), Some(2));
+    }
+
+    #[test]
+    fn run_memory_encodes_seen_elites_in_place_without_extra_rows_or_future_leak() {
+        use crate::training::{frame::encode, schema::build_default_vocabulary};
+        let fork_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("campaign").is_dir() && p.join("versions").is_dir())
+            .expect("spire-sim root");
+        let (vocab, _) = build_default_vocabulary(fork_dir, None, None).unwrap();
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("IRONCLAD", "SEEN-ELITE", 0).unwrap();
+
+        let (e0, e1) = {
+            let rs = &mut engine.current.as_mut().unwrap().game.run_state;
+            let elites = &rs.generated_rooms[0].elite_encounters;
+            assert!(elites.len() >= 2);
+            (elites[0], elites[1])
+        };
+
+        // 0 elites fought: single run_memory row, no seen elite tokens.
+        let TrainingStep::Observed(obs0) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
+            panic!("Expected map observation");
+        };
+        let frame0 = encode(&obs0, &vocab).unwrap();
+        let rm_sec = vocab.sections["run_memory"];
+        let rm_count_0 = frame0
+            .sections
+            .iter()
+            .find(|&&[s, _]| s == rm_sec)
+            .map(|&[_, n]| n)
+            .expect("run_memory section present");
+        assert!(rm_count_0 >= 1);
+
+        // Mark 1 elite fought: e0 is seen & last_elite; e1 (future) must NOT appear!
+        engine.current.as_mut().unwrap().game.run_state.elite_combats_this_act = 1;
+        let TrainingStep::Observed(obs1) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
+            panic!("Expected map observation");
+        };
+        let frame1 = encode(&obs1, &vocab).unwrap();
+        assert_eq!(
+            frame1.sections.iter().find(|&&[s, _]| s == rm_sec).map(|&[_, n]| n),
+            Some(rm_count_0),
+            "seen elites must fold into existing run_memory row (0 extra rows)"
+        );
+        let e0_def = vocab.ids[&format!("def:ENCOUNTER.{e0}")];
+        let e0_last = vocab.ids[&format!("cat:last_elite:ENCOUNTER.{e0}")];
+        let e1_def = vocab.ids[&format!("def:ENCOUNTER.{e1}")];
+        assert!(frame1.rows.indices.contains(&e0_def));
+        assert!(frame1.rows.indices.contains(&e0_last));
+        assert!(!frame0.rows.indices.contains(&e0_def));
+        assert!(!frame1.rows.indices.contains(&e1_def), "future unvisited elite must never leak");
+    }
+
+    #[test]
+    fn enemy_previous_intent_keeps_three_turns_and_folds_with_zero_extra_backbone_rows() {
+        use crate::training::{frame::encode, scene::Layout, schema::build_default_vocabulary};
+        use sts2_core::{
+            monster_ai::{observe_enemy_acting, promote_enemy_memory},
+            Intent,
+        };
+
+        let fork_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("campaign").is_dir() && p.join("versions").is_dir())
+            .expect("spire-sim root");
+        let (vocab, _) = build_default_vocabulary(fork_dir, None, None).unwrap();
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("IRONCLAD", "PREV-INTENT-3", 0).unwrap();
+        // Step through Neow blessing + map travel into floor-1 Monster combat
+        let mut obs0 = None;
+        for _ in 0..8 {
+            if let TrainingStep::Observed(obs) = engine.step_training(0).unwrap() {
+                if obs.in_combat {
+                    obs0 = Some(obs);
+                    break;
+                }
+            }
+        }
+        let obs0 = obs0.expect("Expected floor-1 combat observation");
+        assert!(obs0.in_combat);
+        let e0 = engine
+            .current
+            .as_ref()
+            .unwrap()
+            .game
+            .combat
+            .as_ref()
+            .unwrap()
+            .enemy_uids[0];
+
+        let frame0 = encode(&obs0, &vocab).unwrap();
+        let layout0 = Layout::new(&frame0, &vocab.scene_policy(), 0);
+        let base_backbone = layout0
+            .retained
+            .as_ref()
+            .map_or(layout0.actor_inputs.as_ref().map_or(frame0.rows.offsets.len() - 1, Vec::len), Vec::len);
+
+        // Simulate 4 enemy turns acting -> recent_turns retains latest 3 turns (pos 0, 1, 2)
+        for dmg in [5, 8, 11, 14] {
+            let c = engine.current.as_mut().unwrap().game.combat.as_mut().unwrap();
+            c.creatures.iter_mut().find(|cr| cr.id == e0.0).unwrap().intent =
+                Some(Intent::Attack { damage: dmg });
+            observe_enemy_acting(c, e0);
+            promote_enemy_memory(c);
+        }
+
+        let TrainingStep::Observed(obs3) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
+            panic!("Expected combat observation");
+        };
+        let prev_positions: Vec<Option<usize>> = obs3
+            .typed_entities
+            .iter()
+            .filter_map(|e| match e {
+                crate::sim::typed::TypedEntity::PreviousIntent(pi) if pi.applicable => Some(pi.position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prev_positions, vec![Some(0), Some(1), Some(2)]);
+
+        let frame3 = encode(&obs3, &vocab).unwrap();
+        let layout3 = Layout::new(&frame3, &vocab.scene_policy(), 0);
+        let backbone3 = layout3
+            .retained
+            .as_ref()
+            .map_or(layout3.actor_inputs.as_ref().map_or(frame3.rows.offsets.len() - 1, Vec::len), Vec::len);
+        assert_eq!(
+            backbone3, base_backbone,
+            "3-turn PreviousIntent must leaf-fold with strictly 0 extra backbone tokens"
+        );
+        // Baseline had 1 non-applicable placeholder PreviousIntent; 3 applicable turns adds +2 folds
+        assert_eq!(layout3.graph.folds.len(), layout0.graph.folds.len() + 2);
     }
 }

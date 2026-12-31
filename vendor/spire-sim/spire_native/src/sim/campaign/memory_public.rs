@@ -140,6 +140,27 @@ pub(super) fn public_rows(game: &RunManager) -> (Vec<Value>, Vec<Value>) {
             "elite_combats_this_act",
             rs.elite_combats_this_act as f32,
         ));
+        if let Some(act_rooms) = rs
+            .generated_rooms
+            .get(usize::from(rs.act_index.saturating_sub(1)))
+        {
+            let seen_n = (rs.elite_combats_this_act as usize).min(act_rooms.elite_encounters.len());
+            if seen_n > 0 {
+                let last_enc = act_rooms.elite_encounters[seen_n - 1];
+                let mut emitted = Vec::new();
+                for &enc in &act_rooms.elite_encounters[..seen_n] {
+                    if !emitted.contains(&enc) {
+                        emitted.push(enc);
+                        rows.push(json!({
+                            "entity_type": "history_rule",
+                            "content_id": "seen_elite_this_act",
+                            "encounter": format!("ENCOUNTER.{enc}"),
+                            "last": enc == last_enc,
+                        }));
+                    }
+                }
+            }
+        }
     }
     if rs.pael_state.level > 0 {
         rows.push(probability(
@@ -262,21 +283,34 @@ pub(super) fn public_rows(game: &RunManager) -> (Vec<Value>, Vec<Value>) {
             }
             let owner = format!("creature:{}", position + 1);
             let first = rows.len();
-            if let Some(previous) = memory.previous.get(&uid) {
+            if let Some(recent) = memory.recent_turns.get(&uid).filter(|t| !t.is_empty()) {
+                for (turns_ago, turn_intents) in recent.iter().take(3).enumerate() {
+                    for intent in turn_intents {
+                        let mut item = intent.clone();
+                        item["entity_type"] = json!("previous_intent");
+                        item["owner_ref"] = json!(owner);
+                        item["known"] = json!(true);
+                        item["applicable"] = json!(true);
+                        item["position"] = json!(turns_ago);
+                        rows.push(item);
+                    }
+                }
+            } else if let Some(previous) = memory.previous.get(&uid) {
                 for intent in previous {
                     let mut item = intent.clone();
                     item["entity_type"] = json!("previous_intent");
                     item["owner_ref"] = json!(owner);
                     item["known"] = json!(true);
                     item["applicable"] = json!(true);
+                    item["position"] = json!(0);
                     rows.push(item);
                 }
             }
             if first == rows.len() {
                 rows.push(json!({"entity_type":"previous_intent","owner_ref":owner,"known":true,"applicable":false}));
             }
-            let last = rows.last_mut().unwrap();
-            last["history_from_start"] = json!(true);
+            let head = &mut rows[first];
+            head["history_from_start"] = json!(true);
             let encounter = match &rs.event_combat {
                 Some(req) => Some(named_event(req.encounter)),
                 None => rs
@@ -285,16 +319,16 @@ pub(super) fn public_rows(game: &RunManager) -> (Vec<Value>, Vec<Value>) {
                     .map(|enc| enc.id),
             };
             if let Some(slot) = encounter.and_then(|enc| slot(c, uid, enc)) {
-                last["intent_origin_slot"] = json!(slot);
+                head["intent_origin_slot"] = json!(slot);
             }
             if let Some(old) = memory.replaced.get(&uid) {
-                last["replaced_intent"] = json!(old);
+                head["replaced_intent"] = json!(old);
             }
             if let Some(sources) = memory.causes.get(&uid) {
-                last["stun_sources"] = json!(sources);
+                head["stun_sources"] = json!(sources);
             }
             if let Some(history) = memory.displays.get(&uid) {
-                last["intent_history"] = json!(history);
+                head["intent_history"] = json!(history);
             }
         }
     }
@@ -311,7 +345,7 @@ pub(super) fn public_rows_typed(
     game: &RunManager,
 ) -> (Vec<crate::sim::typed::TypedEntity>, Vec<(u64, usize, usize)>) {
     use crate::sim::typed::{
-        TypedEntity, TypedHistoryProbability, TypedHistoryRule, TypedPreviousIntent,
+        TypedEntity, TypedHistoryProbability, TypedHistoryRule, TypedPreviousIntent, TypedSeenElite,
     };
     let rs = &game.run_state;
     let mut rows = Vec::with_capacity(20);
@@ -406,6 +440,25 @@ pub(super) fn public_rows_typed(
             scope: "elite_combats_this_act".to_owned(),
             probability: f64::from(rs.elite_combats_this_act),
         }));
+        if let Some(act_rooms) = rs
+            .generated_rooms
+            .get(usize::from(rs.act_index.saturating_sub(1)))
+        {
+            let seen_n = (rs.elite_combats_this_act as usize).min(act_rooms.elite_encounters.len());
+            if seen_n > 0 {
+                let last_enc = act_rooms.elite_encounters[seen_n - 1];
+                let mut emitted = Vec::new();
+                for &enc in &act_rooms.elite_encounters[..seen_n] {
+                    if !emitted.contains(&enc) {
+                        emitted.push(enc);
+                        rows.push(TypedEntity::SeenElite(TypedSeenElite {
+                            encounter_id: format!("ENCOUNTER.{enc}"),
+                            is_last: enc == last_enc,
+                        }));
+                    }
+                }
+            }
+        }
     }
     if rs.pael_state.level > 0 {
         rows.push(TypedEntity::HistoryProbability(TypedHistoryProbability {
@@ -551,12 +604,36 @@ pub(super) fn public_rows_typed(
             }
             let owner = format!("creature:{}", position + 1);
             let first = rows.len();
-            if let Some(previous) = memory.previous.get(&uid) {
+            if let Some(recent) = memory.recent_turns.get(&uid).filter(|t| !t.is_empty()) {
+                for (turns_ago, turn_intents) in recent.iter().take(3).enumerate() {
+                    for intent in turn_intents {
+                        rows.push(TypedEntity::PreviousIntent(TypedPreviousIntent {
+                            owner_ref: owner.clone(),
+                            known: true,
+                            applicable: true,
+                            position: Some(turns_ago),
+                            intent: intent.get("intent").and_then(Value::as_str).map(str::to_owned),
+                            damage: intent.get("damage").and_then(Value::as_i64).map(|n| n as i32),
+                            hits: intent.get("hits").and_then(Value::as_i64).map(|n| n as i32),
+                            total_damage: intent
+                                .get("total_damage")
+                                .and_then(Value::as_i64)
+                                .map(|n| n as i32),
+                            history_from_start: false,
+                            intent_origin_slot: None,
+                            replaced_intent: None,
+                            stun_sources: Vec::new(),
+                            intent_history: Vec::new(),
+                        }));
+                    }
+                }
+            } else if let Some(previous) = memory.previous.get(&uid) {
                 for intent in previous {
                     rows.push(TypedEntity::PreviousIntent(TypedPreviousIntent {
                         owner_ref: owner.clone(),
                         known: true,
                         applicable: true,
+                        position: Some(0),
                         intent: intent.get("intent").and_then(Value::as_str).map(str::to_owned),
                         damage: intent.get("damage").and_then(Value::as_i64).map(|n| n as i32),
                         hits: intent.get("hits").and_then(Value::as_i64).map(|n| n as i32),
@@ -577,6 +654,7 @@ pub(super) fn public_rows_typed(
                     owner_ref: owner,
                     known: true,
                     applicable: false,
+                    position: None,
                     intent: None,
                     damage: None,
                     hits: None,
@@ -588,10 +666,10 @@ pub(super) fn public_rows_typed(
                     intent_history: Vec::new(),
                 }));
             }
-            let Some(TypedEntity::PreviousIntent(last)) = rows.last_mut() else {
+            let Some(TypedEntity::PreviousIntent(head)) = rows.get_mut(first) else {
                 unreachable!()
             };
-            last.history_from_start = true;
+            head.history_from_start = true;
             let encounter = match &rs.event_combat {
                 Some(req) => Some(named_event(req.encounter)),
                 None => rs
@@ -600,16 +678,16 @@ pub(super) fn public_rows_typed(
                     .map(|enc| enc.id),
             };
             if let Some(slot) = encounter.and_then(|enc| slot(c, uid, enc)) {
-                last.intent_origin_slot = Some(slot);
+                head.intent_origin_slot = Some(slot);
             }
             if let Some(old) = memory.replaced.get(&uid) {
-                last.replaced_intent = Some(old.clone());
+                head.replaced_intent = Some(old.clone());
             }
             if let Some(sources) = memory.causes.get(&uid) {
-                last.stun_sources = sources.clone();
+                head.stun_sources = sources.clone();
             }
             if let Some(history) = memory.displays.get(&uid) {
-                last.intent_history = history.clone();
+                head.intent_history = history.clone();
             }
         }
     }

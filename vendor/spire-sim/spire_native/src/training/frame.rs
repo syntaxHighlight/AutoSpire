@@ -472,7 +472,10 @@ fn section(e: &Entity) -> Result<&'static str, String> {
             "displayed_variable" => "parameters",
             "history_probability" => "run_memory",
             "history_rule" => {
-                if e.get("content_id").and_then(Value::as_str) == Some("question_previous_shop") {
+                if matches!(
+                    e.get("content_id").and_then(Value::as_str),
+                    Some("question_previous_shop" | "seen_elite_this_act")
+                ) {
                     "run_memory"
                 } else {
                     "memory"
@@ -1567,7 +1570,13 @@ pub(super) fn encode_after(
         let row = refs.row(i);
         if let Record::Typed(e) = records[i] {
             if let Some((owner, relation)) = e.owner_relation() {
-                out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+                let pos = match e {
+                    crate::sim::typed::TypedEntity::PreviousIntent(pi) => {
+                        pi.position.map_or(-1, |p| p as i32)
+                    }
+                    _ => -1,
+                };
+                out.edge(v, resolve(&refs, owner)?, row as u32, relation, pos)?;
             }
             continue;
         }
@@ -1583,7 +1592,12 @@ pub(super) fn encode_after(
                     "summon" => "pet",
                     _ => "owner",
                 };
-                out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+                let pos = if kind == "previous_intent" {
+                    e.get("position").and_then(Value::as_i64).map_or(-1, |p| p as i32)
+                } else {
+                    -1
+                };
+                out.edge(v, resolve(&refs, owner)?, row as u32, relation, pos)?;
             }
         } else if kind == "summon" {
             out.edge(v, player, row as u32, "pet", -1)?;
@@ -2432,7 +2446,12 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
                     "summon" => "pet",
                     _ => "owner",
                 };
-                out.edge(v, resolve(&refs, owner)?, row, relation, -1)?;
+                let pos = if kind == "previous_intent" {
+                    e.get("position").and_then(Value::as_i64).map_or(-1, |p| p as i32)
+                } else {
+                    -1
+                };
+                out.edge(v, resolve(&refs, owner)?, row, relation, pos)?;
             }
         } else if kind == "summon" && !explicit_pet_rows.contains(&row) {
             out.edge(v, player_row, row, "pet", -1)?;

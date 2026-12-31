@@ -7,7 +7,9 @@ using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
+using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -294,6 +296,78 @@ public static class PublicStateExporter
                         relations.Add([eref, iref, "intent"]);
                     }
                 }
+
+                // Up to 3 recent executed enemy turns from public MoveStateMachine.StateLog
+                // (C# logs NextMove upon rolling; also cap by completed turns = RoundNumber - 1
+                // so a stunned/forced SetMoveImmediate never exposes the current unexecuted roll).
+                var stateLog = e.Monster?.MoveStateMachine?.StateLog;
+                int emittedPrev = 0;
+                if (stateLog != null && stateLog.Count > 0)
+                {
+                    var nextMove = e.Monster?.NextMove;
+                    var pastMoves = new List<MoveState>();
+                    for (int li = 0; li < stateLog.Count; li++)
+                    {
+                        if (stateLog[li] is MoveState ms)
+                            pastMoves.Add(ms);
+                    }
+                    if (pastMoves.Count > 0 && nextMove != null && ReferenceEquals(pastMoves[^1], nextMove))
+                    {
+                        pastMoves.RemoveAt(pastMoves.Count - 1);
+                    }
+                    int maxCompletedTurns = Math.Max(0, combat.RoundNumber - 1);
+                    if (pastMoves.Count > maxCompletedTurns)
+                    {
+                        pastMoves.RemoveRange(maxCompletedTurns, pastMoves.Count - maxCompletedTurns);
+                    }
+                    int turnsAgo = 0;
+                    for (int mi = pastMoves.Count - 1; mi >= 0 && turnsAgo < 3; mi--, turnsAgo++)
+                    {
+                        var moveIntents = pastMoves[mi].Intents;
+                        if (moveIntents == null) continue;
+                        for (int ii = 0; ii < moveIntents.Count; ii++)
+                        {
+                            var intent = moveIntents[ii];
+                            var prevDict = new Dictionary<string, object?>
+                            {
+                                ["entity_type"] = "previous_intent",
+                                ["owner_ref"] = eref,
+                                ["known"] = true,
+                                ["applicable"] = true,
+                                ["position"] = turnsAgo,
+                                ["intent"] = intent.IntentType.ToString(),
+                            };
+                            if (intent is AttackIntent prevAttack)
+                            {
+                                try
+                                {
+                                    var single = prevAttack.GetSingleDamage(intentTargets, e);
+                                    var hits = Math.Max(1, prevAttack.Repeats);
+                                    var total = prevAttack.GetTotalDamage(intentTargets, e);
+                                    prevDict["damage"] = single;
+                                    prevDict["hits"] = hits;
+                                    prevDict["total_damage"] = total;
+                                }
+                                catch (Exception)
+                                {
+                                    // Leave numeric damage absent if dynamic calculation fails.
+                                }
+                            }
+                            entities.Add(prevDict);
+                            emittedPrev++;
+                        }
+                    }
+                }
+                if (emittedPrev == 0)
+                {
+                    entities.Add(new Dictionary<string, object?>
+                    {
+                        ["entity_type"] = "previous_intent",
+                        ["owner_ref"] = eref,
+                        ["known"] = true,
+                        ["applicable"] = false,
+                    });
+                }
             }
 
             EmitPowers(entities, relations, "player", creature.Powers);
@@ -382,6 +456,40 @@ public static class PublicStateExporter
             }
         }
 
+        // 5b. Public seen elites in current act (grab-bag elimination + no-consecutive-repeat)
+        if (runState.MapPointHistory != null
+            && runState.CurrentActIndex >= 0
+            && runState.CurrentActIndex < runState.MapPointHistory.Count)
+        {
+            var actHistory = runState.MapPointHistory[runState.CurrentActIndex];
+            var seenElites = new List<string>();
+            string? lastElite = null;
+            foreach (var entry in actHistory)
+            {
+                if (entry == null || entry.MapPointType != MapPointType.Elite || entry.Rooms == null) continue;
+                foreach (var r in entry.Rooms)
+                {
+                    if (r.RoomType == RoomType.Elite && r.ModelId != null)
+                    {
+                        var enc = r.ModelId.ToString();
+                        lastElite = enc;
+                        if (!seenElites.Contains(enc))
+                            seenElites.Add(enc);
+                    }
+                }
+            }
+            foreach (var enc in seenElites)
+            {
+                entities.Add(new Dictionary<string, object?>
+                {
+                    ["entity_type"] = "history_rule",
+                    ["content_id"] = "seen_elite_this_act",
+                    ["encounter"] = enc,
+                    ["last"] = enc == lastElite,
+                });
+            }
+        }
+
         // 6. Deck snapshot
         var deck = new List<Dictionary<string, object?>>();
         for (int i = 0; i < player.Deck.Cards.Count; i++)
@@ -444,6 +552,29 @@ public static class PublicStateExporter
             if (curPoint != null)
             {
                 mapRelations.Add(["player", MapNodeRef(curPoint.coord), "map_origin"]);
+            }
+
+            var bootsRemaining = 0;
+            foreach (var relic in player.Relics)
+            {
+                if (relic is WingedBoots wb && !wb.IsUsedUp)
+                {
+                    bootsRemaining = Math.Max(0, wb.DisplayAmount);
+                    break;
+                }
+            }
+            var bossEnc = runState.Act?.BossEncounter?.Id.ToString();
+            if (curPoint != null
+                && runState.Map.BossMapPoint != null
+                && curPoint.coord.Equals(runState.Map.BossMapPoint.coord)
+                && runState.Act?.SecondBossEncounter != null)
+            {
+                bossEnc = runState.Act.SecondBossEncounter.Id.ToString();
+            }
+            var summary = BuildMapSummary(runState.Map, curCoord, bootsRemaining, bossEnc);
+            if (summary != null)
+            {
+                mapEntities.Add(summary);
             }
 
             mapObj = new Dictionary<string, object?>
@@ -528,6 +659,268 @@ public static class PublicStateExporter
     }
 
     private static string MapNodeRef(MapCoord coord) => $"map:{coord.col}:{coord.row}";
+
+    public static Dictionary<string, object?>? BuildMapSummary(
+        ActMap map,
+        MapCoord? curCoord,
+        int bootsRemaining,
+        string? bossEncounter = null)
+    {
+        var ordered = new List<MapPoint>();
+        var coordToIdx = new Dictionary<MapCoord, int>();
+        void AddPt(MapPoint? p)
+        {
+            if (p == null) return;
+            if (!coordToIdx.ContainsKey(p.coord))
+            {
+                coordToIdx[p.coord] = ordered.Count;
+                ordered.Add(p);
+            }
+        }
+        AddPt(map.StartingMapPoint);
+        foreach (var pt in map.GetAllMapPoints())
+            AddPt(pt);
+        AddPt(map.BossMapPoint);
+        AddPt(map.SecondBossMapPoint);
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            foreach (var child in ordered[i].Children)
+                AddPt(child);
+        }
+        int n = ordered.Count;
+        if (n == 0) return null;
+
+        var startCoord = map.StartingMapPoint?.coord;
+        var rowNodes = new Dictionary<int, List<int>>();
+        var isGridLive = new bool[n];
+        for (int u = 0; u < n; u++)
+        {
+            var pt = ordered[u];
+            bool live = pt.PointType != MapPointType.Boss && (!startCoord.HasValue || !pt.coord.Equals(startCoord.Value));
+            isGridLive[u] = live;
+            if (live)
+            {
+                if (!rowNodes.TryGetValue(pt.coord.row, out var list))
+                {
+                    list = [];
+                    rowNodes[pt.coord.row] = list;
+                }
+                list.Add(u);
+            }
+        }
+
+        var children = new List<int>[n];
+        var selfFlags = new int[n][];
+        for (int u = 0; u < n; u++)
+        {
+            children[u] = [];
+            foreach (var c in ordered[u].Children)
+            {
+                if (coordToIdx.TryGetValue(c.coord, out int v) && v != u && !children[u].Contains(v))
+                    children[u].Add(v);
+            }
+            selfFlags[u] = ordered[u].PointType switch
+            {
+                MapPointType.Elite => [1, 0, 0, 0, 0],
+                MapPointType.RestSite => [0, 1, 0, 0, 0],
+                MapPointType.Shop => [0, 0, 1, 0, 0],
+                MapPointType.Unknown => [0, 0, 0, 1, 0],
+                MapPointType.Treasure => [0, 0, 0, 0, 1],
+                _ => [0, 0, 0, 0, 0],
+            };
+        }
+
+        bool CanFlyFrom(int u) => isGridLive[u] && rowNodes.ContainsKey(ordered[u].coord.row + 1);
+
+        int boots = Math.Max(0, bootsRemaining);
+        var rowDesc = Enumerable.Range(0, n)
+            .OrderByDescending(u => ordered[u].coord.row)
+            .ThenBy(u => u)
+            .ToArray();
+
+        var dpFloors = new int[boots + 1][];
+        var dpMin = new int[boots + 1][][];
+        var dpMax = new int[boots + 1][][];
+        for (int b = 0; b <= boots; b++)
+        {
+            dpFloors[b] = new int[n];
+            dpMin[b] = new int[n][];
+            dpMax[b] = new int[n][];
+            for (int u = 0; u < n; u++)
+            {
+                dpMin[b][u] = new int[5];
+                dpMax[b][u] = new int[5];
+            }
+            foreach (int u in rowDesc)
+            {
+                int bestFloors = 0;
+                var lo = new[] { int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue };
+                var hi = new int[5];
+                bool hasEdge = false;
+                foreach (int v in children[u])
+                {
+                    hasEdge = true;
+                    bestFloors = Math.Max(bestFloors, 1 + dpFloors[b][v]);
+                    for (int k = 0; k < 5; k++)
+                    {
+                        lo[k] = Math.Min(lo[k], selfFlags[v][k] + dpMin[b][v][k]);
+                        hi[k] = Math.Max(hi[k], selfFlags[v][k] + dpMax[b][v][k]);
+                    }
+                }
+                if (b > 0 && CanFlyFrom(u) && rowNodes.TryGetValue(ordered[u].coord.row + 1, out var nextRow))
+                {
+                    foreach (int v in nextRow)
+                    {
+                        if (children[u].Contains(v)) continue;
+                        hasEdge = true;
+                        bestFloors = Math.Max(bestFloors, 1 + dpFloors[b - 1][v]);
+                        for (int k = 0; k < 5; k++)
+                        {
+                            lo[k] = Math.Min(lo[k], selfFlags[v][k] + dpMin[b - 1][v][k]);
+                            hi[k] = Math.Max(hi[k], selfFlags[v][k] + dpMax[b - 1][v][k]);
+                        }
+                    }
+                }
+                if (hasEdge)
+                {
+                    dpFloors[b][u] = bestFloors;
+                    dpMin[b][u] = lo;
+                    dpMax[b][u] = hi;
+                }
+            }
+        }
+
+        int? originIdx = null;
+        if (curCoord.HasValue && coordToIdx.TryGetValue(curCoord.Value, out int ci))
+            originIdx = ci;
+        else if (startCoord.HasValue && coordToIdx.TryGetValue(startCoord.Value, out int si))
+            originIdx = si;
+
+        var firstHops = new List<(int Node, int RemBoots)>();
+        if (originIdx.HasValue)
+        {
+            int o = originIdx.Value;
+            foreach (int v in children[o])
+                firstHops.Add((v, boots));
+            if (boots > 0 && CanFlyFrom(o) && rowNodes.TryGetValue(ordered[o].coord.row + 1, out var nextRow))
+            {
+                foreach (int v in nextRow)
+                {
+                    if (!children[o].Contains(v))
+                        firstHops.Add((v, boots - 1));
+                }
+            }
+        }
+        else if (rowNodes.Count > 0 && rowNodes.TryGetValue(rowNodes.Keys.Min(), out var firstRow))
+        {
+            foreach (int v in firstRow)
+                firstHops.Add((v, boots));
+        }
+
+        int summaryFloors = 0;
+        var summaryMin = new int[5];
+        var summaryMax = new int[5];
+        bool nextHasRest = false, nextHasElite = false, nextHasShop = false, nextHasEvent = false;
+        int? floorsToNextRest = null;
+        int? floorsToNextElite = null;
+
+        var visitedState = new bool[n, boots + 1];
+        var bfs = new Queue<(int Node, int RemBoots, int Dist)>();
+
+        if (firstHops.Count > 0)
+        {
+            summaryMin = [int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue];
+            foreach (var (v, rem) in firstHops)
+            {
+                switch (ordered[v].PointType)
+                {
+                    case MapPointType.RestSite: nextHasRest = true; break;
+                    case MapPointType.Elite: nextHasElite = true; break;
+                    case MapPointType.Shop: nextHasShop = true; break;
+                    case MapPointType.Unknown: nextHasEvent = true; break;
+                }
+                summaryFloors = Math.Max(summaryFloors, 1 + dpFloors[rem][v]);
+                for (int k = 0; k < 5; k++)
+                {
+                    summaryMin[k] = Math.Min(summaryMin[k], selfFlags[v][k] + dpMin[rem][v][k]);
+                    summaryMax[k] = Math.Max(summaryMax[k], selfFlags[v][k] + dpMax[rem][v][k]);
+                }
+                if (!visitedState[v, rem])
+                {
+                    visitedState[v, rem] = true;
+                    bfs.Enqueue((v, rem, 1));
+                }
+            }
+        }
+        else if (originIdx.HasValue)
+        {
+            int o = originIdx.Value;
+            summaryFloors = dpFloors[boots][o];
+            summaryMin = dpMin[boots][o];
+            summaryMax = dpMax[boots][o];
+        }
+
+        while (bfs.Count > 0)
+        {
+            var (u, rem, dist) = bfs.Dequeue();
+            if (!floorsToNextRest.HasValue && ordered[u].PointType == MapPointType.RestSite)
+                floorsToNextRest = dist;
+            if (!floorsToNextElite.HasValue && ordered[u].PointType == MapPointType.Elite)
+                floorsToNextElite = dist;
+            if (floorsToNextRest.HasValue && floorsToNextElite.HasValue)
+                break;
+
+            foreach (int v in children[u])
+            {
+                if (!visitedState[v, rem])
+                {
+                    visitedState[v, rem] = true;
+                    bfs.Enqueue((v, rem, dist + 1));
+                }
+            }
+            if (rem > 0 && CanFlyFrom(u) && rowNodes.TryGetValue(ordered[u].coord.row + 1, out var nextRow))
+            {
+                foreach (int v in nextRow)
+                {
+                    if (!visitedState[v, rem - 1])
+                    {
+                        visitedState[v, rem - 1] = true;
+                        bfs.Enqueue((v, rem - 1, dist + 1));
+                    }
+                }
+            }
+        }
+
+        var summary = new Dictionary<string, object?>
+        {
+            ["ref"] = "map_summary",
+            ["entity_type"] = "map_summary",
+            ["floors_to_boss"] = summaryFloors,
+            ["min_elites"] = summaryMin[0],
+            ["max_elites"] = summaryMax[0],
+            ["min_rests"] = summaryMin[1],
+            ["max_rests"] = summaryMax[1],
+            ["min_shops"] = summaryMin[2],
+            ["max_shops"] = summaryMax[2],
+            ["min_events"] = summaryMin[3],
+            ["max_events"] = summaryMax[3],
+            ["min_treasures"] = summaryMin[4],
+            ["max_treasures"] = summaryMax[4],
+            ["next_has_rest"] = nextHasRest,
+            ["next_has_elite"] = nextHasElite,
+            ["next_has_shop"] = nextHasShop,
+            ["next_has_event"] = nextHasEvent,
+        };
+        if (originIdx.HasValue)
+            summary["floor"] = ordered[originIdx.Value].coord.row;
+        if (floorsToNextRest.HasValue)
+            summary["floors_to_next_rest"] = floorsToNextRest.Value;
+        if (floorsToNextElite.HasValue)
+            summary["floors_to_next_elite"] = floorsToNextElite.Value;
+        if (!string.IsNullOrEmpty(bossEncounter))
+            summary["encounter"] = bossEncounter;
+        return summary;
+    }
 
     private static void EmitCombatCardCandidates(
         List<CandidateAction> candidates,

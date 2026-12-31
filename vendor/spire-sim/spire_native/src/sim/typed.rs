@@ -204,10 +204,17 @@ pub struct TypedHistoryProbability {
 }
 
 #[derive(Clone, Debug)]
+pub struct TypedSeenElite {
+    pub encounter_id: String,
+    pub is_last: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct TypedPreviousIntent {
     pub owner_ref: String,
     pub known: bool,
     pub applicable: bool,
+    pub position: Option<usize>,
     pub intent: Option<String>,
     pub damage: Option<i32>,
     pub hits: Option<i32>,
@@ -243,6 +250,7 @@ pub enum TypedEntity {
     Potion(TypedPotion),
     HistoryRule(TypedHistoryRule),
     HistoryProbability(TypedHistoryProbability),
+    SeenElite(TypedSeenElite),
     PreviousIntent(TypedPreviousIntent),
     KnownDrawPosition(TypedKnownDrawPosition),
 }
@@ -259,7 +267,7 @@ impl TypedEntity {
             Self::Orb(_) | Self::OrbSlots(_) => "orbs",
             Self::Relic(_) => "relics",
             Self::Potion(_) => "potions",
-            Self::HistoryProbability(_) => "run_memory",
+            Self::HistoryProbability(_) | Self::SeenElite(_) => "run_memory",
             Self::HistoryRule(r) => {
                 if r.content_id.as_deref() == Some("question_previous_shop") {
                     "run_memory"

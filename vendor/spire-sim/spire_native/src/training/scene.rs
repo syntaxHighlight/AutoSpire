@@ -194,7 +194,7 @@ fn visible_map(
 }
 
 impl Layout {
-    pub(super) fn new(frame: &Frame, policy: &ScenePolicy, depth: usize) -> Self {
+    pub(crate) fn new(frame: &Frame, policy: &ScenePolicy, depth: usize) -> Self {
         let n = frame.rows.offsets.len().saturating_sub(1);
         let mut combat = false;
         let mut nodes = 0..0;

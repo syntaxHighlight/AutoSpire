@@ -283,6 +283,80 @@ def test_encode_public_frame_rejects_invalid_references_and_stale_aliases() -> N
         ext.encode_public_frame(vocab._raw, json.dumps(self_targeted))
 
 
+def test_encode_public_frame_supports_new_zero_token_public_inputs() -> None:
+    """Verify Bridge JSON parity for map_summary lookahead, seen_elite_this_act, and 3-turn previous_intent."""
+    bundle = json.loads(FROZEN_FIXTURE.read_text(encoding="utf-8"))
+    map_state = copy.deepcopy(bundle["map_decision"])
+    combat_state = copy.deepcopy(bundle["combat_decision"])
+    ext = load_native_extension(FORK)
+    vocab = InstalledVocabulary.load(ext, ROOT, FORK)
+    meta = json.loads(ext.schema_metadata())
+    sec_by_id = {i: name for i, name in enumerate(meta["sections"])}
+
+    # 1. map_summary lookahead fields survive combat encoding and remain visible in combat
+    base_combat_frame = ext.encode_public_frame(vocab._raw, json.dumps(combat_state))
+    base_combat_vis = _visible_section_counts(base_combat_frame, sec_by_id)
+    base_folds = base_combat_frame.scene(0).actor.fold_count
+
+    enriched_combat = copy.deepcopy(combat_state)
+    enriched_combat["map"]["entities"].append(
+        {
+            "ref": "map_summary",
+            "entity_type": "map_summary",
+            "floors_to_boss": 12,
+            "min_elites": 1,
+            "max_elites": 3,
+            "min_rests": 2,
+            "max_rests": 4,
+            "min_shops": 1,
+            "max_shops": 2,
+            "min_events": 1,
+            "max_events": 4,
+            "min_treasures": 1,
+            "max_treasures": 1,
+            "next_has_rest": True,
+            "next_has_elite": False,
+            "next_has_shop": False,
+            "next_has_event": True,
+            "floors_to_next_rest": 1,
+            "floors_to_next_elite": 3,
+        }
+    )
+    # 2. 3-turn previous_intent folds into enemy:0 with strictly 0 extra backbone tokens
+    for turns_ago, dmg in [(0, 9), (1, 6), (2, 12)]:
+        enriched_combat["entities"].append(
+            {
+                "entity_type": "previous_intent",
+                "owner_ref": "enemy:0",
+                "known": True,
+                "applicable": True,
+                "position": turns_ago,
+                "intent": "Attack",
+                "damage": dmg,
+                "hits": 1,
+                "total_damage": dmg,
+            }
+        )
+    enriched_combat_frame = ext.encode_public_frame(vocab._raw, json.dumps(enriched_combat))
+    enriched_vis = _visible_section_counts(enriched_combat_frame, sec_by_id)
+    assert enriched_vis == {**base_combat_vis, "map_summary": 1}
+    assert enriched_combat_frame.scene(0).actor.fold_count == base_folds + 3
+
+    # 3. seen_elite_this_act folds into single run_memory row on non-combat frame
+    enriched_map = copy.deepcopy(map_state)
+    enriched_map["entities"].append(
+        {
+            "entity_type": "history_rule",
+            "content_id": "seen_elite_this_act",
+            "encounter": "ENCOUNTER.KNIGHTS_ELITE",
+            "last": True,
+        }
+    )
+    map_frame = ext.encode_public_frame(vocab._raw, json.dumps(enriched_map))
+    map_vis = _visible_section_counts(map_frame, sec_by_id)
+    assert map_vis["run_memory"] == 1
+
+
 @pytest.mark.skipif(not _HAS_BRIDGE, reason="Requires local dotnet + tools/sts2-bridge/lib/sts2.dll")
 def test_sts2_bridge_static_catalog_matches_v0115() -> None:
     proc = subprocess.run(
@@ -344,8 +418,13 @@ def test_sts2_bridge_headless_start_run_parity(character: str) -> None:
     assert player_ents[0]["ascension"] == 0
 
     map_obj = state.get("map") or {}
-    assert len(map_obj.get("entities", [])) > 0
-    assert all("floor" in node and "row" not in node and "content_id" in node for node in map_obj["entities"])
+    map_nodes = [e for e in map_obj.get("entities", []) if e.get("entity_type") == "map_node"]
+    map_summaries = [e for e in map_obj.get("entities", []) if e.get("entity_type") == "map_summary"]
+    assert len(map_nodes) > 0
+    assert len(map_summaries) == 1
+    assert "next_has_rest" in map_summaries[0]
+    assert "floors_to_boss" in map_summaries[0]
+    assert all("floor" in node and "row" not in node and "content_id" in node for node in map_nodes)
     rel_kinds = {r[2] for r in map_obj.get("relations", [])}
     assert "map_child" in rel_kinds
 

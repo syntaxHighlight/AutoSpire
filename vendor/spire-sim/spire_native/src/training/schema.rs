@@ -343,6 +343,10 @@ pub(crate) const FLAGS: &[&str] = &[
     "needs_power",
     "used",
     "resolving_post_play",
+    "next_has_rest",
+    "next_has_elite",
+    "next_has_shop",
+    "next_has_event",
     "history_from_start",
     "applicable",
 ];
@@ -597,6 +601,8 @@ pub(crate) const DEFAULT_NUMERIC_RULES: &[(&str, &str)] = &[
     ("flashes_this_round", "two_hot:small_cost"),
     ("stats.Cards", "two_hot:small_cost"),
     ("floors_to_boss", "two_hot:small_cost"),
+    ("floors_to_next_rest", "two_hot:small_cost"),
+    ("floors_to_next_elite", "two_hot:small_cost"),
     ("min_elites", "two_hot:small_cost"),
     ("max_elites", "two_hot:small_cost"),
     ("min_rests", "two_hot:small_cost"),
@@ -755,6 +761,8 @@ pub(crate) const NUMERIC_FIELDS: &[&str] = &[
     "hp_loss_events_this_combat",
     "player_turn_number",
     "floors_to_boss",
+    "floors_to_next_rest",
+    "floors_to_next_elite",
     "min_elites",
     "max_elites",
     "min_rests",
@@ -1362,6 +1370,14 @@ pub(crate) fn build_default_vocabulary(
                 .entry("option".into())
                 .or_default()
                 .insert(title.clone());
+        }
+    }
+    for def in &def_set {
+        if def.starts_with("ENCOUNTER.") {
+            categories
+                .entry("last_elite".into())
+                .or_default()
+                .insert(def.clone());
         }
     }
 

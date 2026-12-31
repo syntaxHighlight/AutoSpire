@@ -625,11 +625,18 @@ enum MemoryValue {
 pub(super) struct RunMemory<'a> {
     projection: &'a Projection,
     fields: [Option<(&'a Number, MemoryValue)>; MEMORY_FIELDS.len()],
+    seen_elites: Vec<String>,
+    last_elite: Option<String>,
 }
 
 impl<'a> RunMemory<'a> {
     pub(super) fn new(v: &'a Vocabulary) -> Self {
-        Self { projection: v.projection(), fields: [None; MEMORY_FIELDS.len()] }
+        Self {
+            projection: v.projection(),
+            fields: [None; MEMORY_FIELDS.len()],
+            seen_elites: Vec::new(),
+            last_elite: None,
+        }
     }
 
     fn insert(&mut self, content: &str, scope: &str, value: MemoryValue) -> Result<(), String> {
@@ -655,6 +662,15 @@ impl<'a> RunMemory<'a> {
                 };
                 self.insert("history_rule", "question_previous_shop", value)
             }
+            TypedEntity::SeenElite(se) => {
+                if !self.seen_elites.contains(&se.encounter_id) {
+                    self.seen_elites.push(se.encounter_id.clone());
+                }
+                if se.is_last {
+                    self.last_elite = Some(se.encounter_id.clone());
+                }
+                Ok(())
+            }
             _ => Err("Unexpected run memory entity".into()),
         }
     }
@@ -662,6 +678,18 @@ impl<'a> RunMemory<'a> {
     pub(super) fn json(&mut self, e: &Entity) -> Result<(), String> {
         let reader = Reader::new(e);
         let rule = e["entity_type"] == "history_rule";
+        if rule && e.get("content_id").and_then(Value::as_str) == Some("seen_elite_this_act") {
+            let Some(enc) = e.get("encounter").and_then(Value::as_str) else {
+                return Err("Missing encounter on seen_elite_this_act run memory fact".into());
+            };
+            if !self.seen_elites.iter().any(|s| s == enc) {
+                self.seen_elites.push(enc.to_owned());
+            }
+            if e.get("last").and_then(Value::as_bool).unwrap_or(false) {
+                self.last_elite = Some(enc.to_owned());
+            }
+            return Ok(());
+        }
         let (content, scope, field) = if rule {
             ("history_rule", "question_previous_shop", "enabled")
         } else {
@@ -691,9 +719,20 @@ impl<'a> RunMemory<'a> {
 
     pub(super) fn emit(self, rows: &mut Rows) -> Result<(), String> {
         let mut current = None;
+        let has_elites = !self.seen_elites.is_empty() || self.last_elite.is_some();
+        let mut emitted_elites = false;
         for (&(kind, _, _), field) in MEMORY_FIELDS.iter().zip(self.fields) {
             let Some((number, value)) = field else { continue };
             if current != Some(kind) {
+                if current == Some("memory.run_state") && has_elites && !emitted_elites {
+                    for enc in &self.seen_elites {
+                        rows.symbol(&self.projection.definitions, "def:", enc)?;
+                    }
+                    if let Some(ref last) = self.last_elite {
+                        rows.category(self.projection, "last_elite", last);
+                    }
+                    emitted_elites = true;
+                }
                 if current.is_some() {
                     rows.finish()?;
                 }
@@ -704,6 +743,21 @@ impl<'a> RunMemory<'a> {
                 MemoryValue::Value(x) => rows.number_value(number, x)?,
                 MemoryValue::Na => rows.number(number, Reading::Na)?,
                 MemoryValue::Unknown => rows.number(number, Reading::Unknown)?,
+            }
+        }
+        if has_elites && !emitted_elites {
+            if current != Some("memory.run_state") {
+                if current.is_some() {
+                    rows.finish()?;
+                }
+                rows.symbol(&self.projection.kinds, "kind:", "memory.run_state")?;
+                current = Some("memory.run_state");
+            }
+            for enc in &self.seen_elites {
+                rows.symbol(&self.projection.definitions, "def:", enc)?;
+            }
+            if let Some(ref last) = self.last_elite {
+                rows.category(self.projection, "last_elite", last);
             }
         }
         if current.is_some() {
@@ -1813,6 +1867,9 @@ impl Rows {
         if !pi.applicable {
             return self.finish();
         }
+        if let Some(pos) = pi.position {
+            self.emit_num(p, "position", pos as f64)?;
+        }
         if let Some(ref intent) = pi.intent {
             self.emit_cat(v, p, "intent", intent);
         }
@@ -1863,6 +1920,7 @@ impl Rows {
             TypedEntity::Potion(pt) => self.potion(v, pt),
             TypedEntity::HistoryRule(r) => self.history_rule(v, r),
             TypedEntity::HistoryProbability(hp) => self.history_probability(v, hp),
+            TypedEntity::SeenElite(_) => Err("SeenElite must be encoded via RunMemory".into()),
             TypedEntity::PreviousIntent(pi) => self.previous_intent(v, pi),
             TypedEntity::KnownDrawPosition(kd) => self.known_draw_position(v, kd),
         }

@@ -1,6 +1,6 @@
 --- a/sts2-core/src/monster_ai.rs
 +++ b/sts2-core/src/monster_ai.rs
-@@ -18,6 +18,94 @@
+@@ -18,6 +18,103 @@
  /// transition check (the memcmp cost in the 2026-08-17 playout callgrind).
  /// Constructors still ACCEPT a `BTreeMap` (the content builders are
  /// unchanged); it is compiled into this table at spawn.
@@ -17,6 +17,7 @@
 +    pub damaged: std::collections::BTreeSet<CreatureUid>,
 +    pub killed: std::collections::BTreeSet<CreatureUid>,
 +    pub previous: std::collections::BTreeMap<CreatureUid, Vec<serde_json::Value>>,
++    pub recent_turns: std::collections::BTreeMap<CreatureUid, Vec<Vec<serde_json::Value>>>,
 +    pub displays: std::collections::BTreeMap<CreatureUid, Vec<String>>,
 +}
 +
@@ -85,7 +86,15 @@
 +pub fn promote_enemy_memory(state: &mut CombatState) {
 +    let memory = &mut state.combat_log.public_enemy_memory;
 +    if memory.pending.is_empty() {return;}
-+    memory.previous = std::mem::take(&mut memory.pending);
++    let promoted = std::mem::take(&mut memory.pending);
++    for (uid, rows) in &promoted {
++        let hist = memory.recent_turns.entry(*uid).or_default();
++        hist.insert(0, rows.clone());
++        if hist.len() > 3 {
++            hist.truncate(3);
++        }
++    }
++    memory.previous = promoted;
 +    for (uid,mut displays) in std::mem::take(&mut memory.pending_displays) {
 +        memory.displays.entry(uid).or_default().append(&mut displays);
 +    }
@@ -95,7 +104,7 @@
  #[derive(Clone, Debug, Default)]
  pub struct StateTable {
      /// Sorted by id — exactly a `BTreeMap`'s iteration order.
-@@ -1825,9 +1913,45 @@
+@@ -1825,9 +1922,45 @@
      fn resolve_to_move_with_combat(&mut self, rng: &mut DotNetRng, combat: &CombatState) {
          let target = self.resolve_from(self.current, rng, combat, self.owner_uid);
          self.set_current_at(target);
@@ -141,7 +150,7 @@
          // C# works in `float` throughout (RandomBranchState.cs:114-128): the
          // `Func<float>` weights, their `Sum`, `NextFloat(max)` and the
          // `num -= weight` walk. A draw within an ulp of a branch boundary
-@@ -1836,7 +1960,7 @@
+@@ -1836,7 +1969,7 @@
          let weights: SmallVec<[f32; 4]> = rb
              .branches
              .iter()

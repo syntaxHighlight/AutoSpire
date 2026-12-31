@@ -56,6 +56,9 @@ static async Task<int> RunAsync(string[] args)
     TestWingedBootsLegalMapPoints();
     Console.WriteLine("PASS: WingedBootsLegalMapPoints");
 
+    TestMapSummaryLookaheadWithAndWithoutBoots();
+    Console.WriteLine("PASS: MapSummaryLookaheadWithAndWithoutBoots");
+
     await TestCrossRunExecutorRebindIdleWaitAndDisposeAsync();
     Console.WriteLine("PASS: CrossRunExecutorRebindIdleWaitAndDispose");
 
@@ -399,6 +402,37 @@ static void TestWingedBootsLegalMapPoints()
     var finalRowWithBoots = PublicStateExporter.GetLegalNextMapPoints(map, mainChild.coord, allowFreeTravel: true);
     Assert(finalRowWithBoots.Count == 1 && finalRowWithBoots[0].coord == boss.coord,
         "Final row with WingedBoots should still fall back to boss child");
+}
+
+static void TestMapSummaryLookaheadWithAndWithoutBoots()
+{
+    var map = new FakeActMap();
+    var m1 = map.AddPoint(0, 1, MapPointType.Monster);
+    var s1 = map.AddPoint(1, 1, MapPointType.Shop);
+    var r2 = map.AddPoint(0, 2, MapPointType.RestSite);
+    var e2 = map.AddPoint(1, 2, MapPointType.Elite);
+    var boss = map.AddPoint(0, 3, MapPointType.Boss);
+    map.StartingMapPoint.AddChildPoint(m1);
+    map.StartingMapPoint.AddChildPoint(s1);
+    m1.AddChildPoint(r2);
+    s1.AddChildPoint(e2);
+    r2.AddChildPoint(boss);
+    e2.AddChildPoint(boss);
+    map.SetBoss(boss);
+
+    var noBoots = PublicStateExporter.BuildMapSummary(map, m1.coord, bootsRemaining: 0, bossEncounter: "ENCOUNTER.TEST_BOSS");
+    Assert(noBoots != null, "BuildMapSummary must return summary");
+    Assert((bool)noBoots!["next_has_rest"]! == true, "RestSite child sets next_has_rest=true");
+    Assert((bool)noBoots["next_has_elite"]! == false, "Without boots off-path Elite is not next hop");
+    Assert((int)noBoots["floors_to_next_rest"]! == 1, "Nearest rest is 1 hop away");
+    Assert(!noBoots.ContainsKey("floors_to_next_elite"), "Unreachable elite omits floors_to_next_elite");
+    Assert((string)noBoots["encounter"]! == "ENCOUNTER.TEST_BOSS", "Boss encounter propagated");
+
+    var withBoots = PublicStateExporter.BuildMapSummary(map, m1.coord, bootsRemaining: 1, bossEncounter: "ENCOUNTER.TEST_BOSS");
+    Assert(withBoots != null, "BuildMapSummary with boots must return summary");
+    Assert((bool)withBoots!["next_has_rest"]! == true, "RestSite remains reachable");
+    Assert((bool)withBoots["next_has_elite"]! == true, "With boots off-path Elite becomes next hop");
+    Assert((int)withBoots["floors_to_next_elite"]! == 1, "With boots nearest elite is 1 hop away");
 }
 
 static async Task TestCrossRunExecutorRebindIdleWaitAndDisposeAsync()
