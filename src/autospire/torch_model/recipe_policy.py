@@ -426,6 +426,7 @@ class RecipePolicy(SamplingPolicy):
         prepared: PreparedTrainingBatch | None = None,
         policy_grad: bool = True,
         critic_trunk_grad: bool = True,
+        compute_entropy: bool = True,
         compute_tail_barrier: bool = False,
         tail_uniform_mass: float = 0.02,
     ) -> TrainingBatchLosses[torch.Tensor]:
@@ -480,7 +481,8 @@ class RecipePolicy(SamplingPolicy):
                     batch.actions, device=device, compute_dtype=self.entities.compute_dtype, final_norm=self.scene.final_norm,
                     operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
                     scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-                    packed_keys=encoded_entities, packed_output=packed_output, compute_entropy=True, uploaded=uploaded,
+                    packed_keys=encoded_entities, packed_output=packed_output,
+                    compute_entropy=compute_entropy, uploaded=uploaded,
                     scene_kinds=batch.policy_scene_kinds,
                     compute_tail_barrier=compute_tail_barrier,
                     tail_uniform_mass=tail_uniform_mass,
@@ -495,8 +497,11 @@ class RecipePolicy(SamplingPolicy):
                 indices, starts = pack_indices_to_device((batch.root_indices, batch.actions.root_starts), device)
                 starts = starts.to(torch.int32)
             selected_lp = scores.log_probs.index_select(0, indices)
-            assert scores.entropies is not None
-            entropy = scores.entropies
+            if compute_entropy:
+                assert scores.entropies is not None
+                entropy = scores.entropies
+            else:
+                entropy = torch.empty(0, dtype=torch.float32, device=device)
             choice_counts = starts.diff()
             tail_barrier = scores.tail_barrier
             raw_max_gap = scores.raw_max_gap

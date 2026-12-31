@@ -95,46 +95,99 @@ def _compute_proximal_logps(
     mb_plans: Sequence[tuple[Sequence[_Episode[RecipeStep]], _RecipeMemoryPlan]],
     *,
     device: torch.device,
+    host_executor: ThreadPoolExecutor | None = None,
+    start_minibatch: int = 0,
 ) -> dict[int, NDArray[np.float32]]:
-    """Snapshot frozen proximal log ν(a|s) once before MB0 so D_lag and D_update stay decoupled."""
+    """Snapshot frozen proximal log ν(a|s) once before MB0 so D_lag and D_update stay decoupled.
+
+    Skips minibatches before ``start_minibatch`` (for single-epoch PPO, MB0 runs at θ == ν so
+    ``current.detach()`` already gives exact log ν), overlaps CPU slab packing via ``host_executor``,
+    skips entropy computation, and coalesces all log-probs into a single D2H transfer.
+    """
+    target_plans = mb_plans[start_minibatch:]
+    if not target_plans:
+        return {}
+
     result: dict[int, NDArray[np.float32]] = {}
-    for mb_eps, _ in mb_plans:
+    work_items: list[tuple[_ActorBatch, list[tuple[int, NDArray[np.intp]]]]] = []
+    for mb_eps, plan in target_plans:
         for ep in mb_eps:
             if ep.index not in result:
                 result[ep.index] = np.zeros(len(ep.steps), dtype=np.float32)
+        for batch in plan.shared_batches:
+            chosen_entries: list[tuple[int, NDArray[np.intp]]] = []
+            for block in batch.blocks:
+                chosen_pos = np.fromiter(
+                    (pos for pos in block.positions if block.episode.choices[pos]),
+                    dtype=np.intp,
+                )
+                if chosen_pos.size:
+                    chosen_entries.append((block.episode.index, chosen_pos))
+            if chosen_entries:
+                work_items.append((batch, chosen_entries))
 
-    with model.frozen_weights():
-        for _, plan in mb_plans:
-            for batch in plan.shared_batches:
-                chosen_entries: list[tuple[int, NDArray[np.intp]]] = []
-                total_chosen = 0
-                for block in batch.blocks:
-                    chosen_pos = np.fromiter(
-                        (pos for pos in block.positions if block.episode.choices[pos]),
-                        dtype=np.intp,
-                    )
-                    if chosen_pos.size:
-                        chosen_entries.append((block.episode.index, chosen_pos))
-                        total_chosen += int(chosen_pos.size)
-                if total_chosen == 0:
-                    continue
-                prepared = model.prepare_training_batch(
-                    batch.requests,
+    if not work_items:
+        return result
+
+    pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
+    prefetch_depth = 3
+    next_prefetch = 0
+    gpu_chunks: list[torch.Tensor] = []
+
+    try:
+        if host_executor is not None:
+            if device.type == "cuda":
+                from autospire.engine.native import load_native_extension
+
+                load_native_extension()
+            upfront = min(prefetch_depth, len(work_items))
+            for idx in range(upfront):
+                pending_futures.append(host_executor.submit(
+                    model.prepare_training_batch,
+                    work_items[idx][0].requests,
                     critic_inputs=None,
-                ).bind_device(device)
+                ))
+            next_prefetch = upfront
+
+        with model.frozen_weights():
+            for batch, _ in work_items:
+                if host_executor is not None:
+                    prepared = pending_futures.popleft().result()
+                    while next_prefetch < len(work_items) and len(pending_futures) < prefetch_depth:
+                        pending_futures.append(host_executor.submit(
+                            model.prepare_training_batch,
+                            work_items[next_prefetch][0].requests,
+                            critic_inputs=None,
+                        ))
+                        next_prefetch += 1
+                else:
+                    prepared = model.prepare_training_batch(
+                        batch.requests,
+                        critic_inputs=None,
+                    )
+                bound = prepared.bind_device(device)
                 losses = model.training_batch_losses(
                     batch.requests,
                     critic_inputs=None,
-                    prepared=prepared,
+                    prepared=bound,
                     policy_grad=False,
                     critic_trunk_grad=False,
+                    compute_entropy=False,
                 )
-                lp_np = np.asarray(losses.log_probs.detach().float().cpu().numpy(), dtype=np.float32)
-                cursor = 0
-                for ep_idx, chosen_pos in chosen_entries:
-                    m = int(chosen_pos.size)
-                    result[ep_idx][chosen_pos] = lp_np[cursor:cursor + m]
-                    cursor += m
+                gpu_chunks.append(losses.log_probs.detach().float())
+    finally:
+        for fut in pending_futures:
+            fut.cancel()
+
+    if gpu_chunks:
+        all_logps = gpu_chunks[0] if len(gpu_chunks) == 1 else torch.cat(gpu_chunks, dim=0)
+        lp_np = np.asarray(all_logps.cpu().numpy(), dtype=np.float32)
+        cursor = 0
+        for _, chosen_entries in work_items:
+            for ep_idx, chosen_pos in chosen_entries:
+                m = int(chosen_pos.size)
+                result[ep_idx][chosen_pos] = lp_np[cursor:cursor + m]
+                cursor += m
     return result
 
 
@@ -187,6 +240,7 @@ def _accumulate_batches(
     debug_validation: bool,
     audit_behavior: bool,
     off_policy: bool,
+    at_proximal: bool = False,
     advantages_by_episode: Mapping[int, AdvantageSequence],
     lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
     macro_returns_by_episode: Mapping[int, NDArray[np.float64]],
@@ -297,7 +351,7 @@ def _accumulate_batches(
                 batch, options, model,
                 minibatch_critic_step_count=minibatch_critic_step_count, reports=reports,
                 debug_validation=debug_validation, audit_behavior=audit_behavior,
-                off_policy=off_policy, prepared_batch=prepared_batch,
+                off_policy=off_policy, at_proximal=at_proximal, prepared_batch=prepared_batch,
                 critic_trunk_grad=critic_trunk_grad,
             )
             if sample_mem and calibrator is not None:
@@ -518,10 +572,6 @@ def train_rloo(
     advantages = build_policy_advantage_arrays(
         episodes, credit.advantages, std_floor=options.advantage_std_floor,
     )
-    proximal_logps: dict[int, NDArray[np.float32]] | None = None
-    if off_policy and options.policy_update_enabled and policy_decisions > 0:
-        proximal_logps = _compute_proximal_logps(model, mb_plans, device=device)
-
     mb_scales = [compute_policy_scales(mb_eps, options) for mb_eps, _ in mb_plans]
     mb_cached_prepared: list[list[PreparedTrainingBatch | None] | None] = [
         [None] * len(plan.shared_batches) if options.ppo_epochs > 1 else None for _, plan in mb_plans
@@ -530,6 +580,7 @@ def train_rloo(
     if host_executor is None and device.type == "cuda" and full_blocks:
         scoped_pool = ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-host")
     active_executor = host_executor if host_executor is not None else scoped_pool
+    proximal_logps: dict[int, NDArray[np.float32]] | None = None
     last_metrics: RLOOMetrics | None = None
     first_behavior_error = None
     steps_performed = 0
@@ -537,6 +588,14 @@ def train_rloo(
     stop_kl = stop_clip = None
     actor_stopped = False
     try:
+        if off_policy and options.policy_update_enabled and policy_decisions > 0:
+            start_mb = 1 if options.ppo_epochs == 1 else 0
+            if start_mb < len(mb_plans):
+                proximal_logps = _compute_proximal_logps(
+                    model, mb_plans, device=device,
+                    host_executor=active_executor,
+                    start_minibatch=start_mb,
+                )
         optimizer.zero_grad(set_to_none=True)
         for _ in range(options.ppo_epochs):
             policy_row = [0.0] * POLICY_REPORT_WIDTH
@@ -550,6 +609,7 @@ def train_rloo(
             policy_executed = 0
             for index, (mb_eps, plan) in enumerate(mb_plans):
                 lagged = off_policy or optimizer.actor_step_count != initial_actor_steps
+                at_proximal = off_policy and optimizer.actor_step_count == initial_actor_steps
                 mb_step_count = float(sum(len(ep.steps) for ep in mb_eps if ep.steps)) or 1.0
                 mb_options = replace(options, policy_update_enabled=False) if actor_stopped else options
                 mb_critic_trunk_grad = (not actor_stopped) and mb_options.policy_update_enabled
@@ -559,7 +619,7 @@ def train_rloo(
                     ) = _accumulate_batches(
                         model, plan.shared_batches, options=mb_options, debug_validation=debug_validation,
                         audit_behavior=debug_validation and not lagged and not actor_stopped and policy_decisions > 0,
-                        off_policy=lagged, advantages_by_episode=advantages,
+                        off_policy=lagged, at_proximal=at_proximal, advantages_by_episode=advantages,
                         lambda_returns_by_episode=credit.lambda_returns,
                         macro_returns_by_episode=credit.macro_returns,
                         policy_scales=mb_scales[index],

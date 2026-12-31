@@ -143,6 +143,7 @@ def _build_policy_report_host(
 def _batch_report(
     losses: _ModelLosses, options: RLOOOptions,
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
+    at_proximal: bool = False,
     prepared: PolicyReportHost, uploaded: DeviceColumns | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     device = losses.log_probs.device
@@ -219,9 +220,11 @@ def _batch_report(
                 # Decoupled asynchronous PPO (Hilton et al. 2022):
                 # w_t = clip(nu / mu, 0, c).detach() absorbs sampling lag;
                 # r_t = pi_theta / nu measures intra-round optimization step.
-                lag_log_ratio = (proximal_logp - behavior_logp).clamp(-20.0, 20.0)
+                # Before the first actor step in the round, pi_theta == nu identically.
+                eff_proximal_logp = current.detach() if at_proximal else proximal_logp
+                lag_log_ratio = (eff_proximal_logp - behavior_logp).clamp(-20.0, 20.0)
                 w_t = lag_log_ratio.exp().clamp(0.0, options.proximal_weight_clip).detach()
-                update_log_ratio = (current - proximal_logp).clamp(-20.0, 20.0)
+                update_log_ratio = (current - eff_proximal_logp).clamp(-20.0, 20.0)
                 ratio = update_log_ratio.exp()
                 clipped = ratio.clamp(1.0 - eps, 1.0 + eps)
                 surr = w_t * torch.minimum(ratio * adv, clipped * adv)
@@ -264,6 +267,7 @@ def _differentiate_device_batch(
     *,
     minibatch_critic_step_count: float,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
+    at_proximal: bool = False,
     prepared_batch: PreparedTrainingBatch,
     critic_trunk_grad: bool = True,
 ) -> tuple[bool, float | None]:
@@ -282,7 +286,8 @@ def _differentiate_device_batch(
         total, values, audit_errors = _batch_report(
             losses, options,
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
-            off_policy=off_policy, prepared=prepared_batch.policy_report, uploaded=uploaded,
+            off_policy=off_policy, at_proximal=at_proximal,
+            prepared=prepared_batch.policy_report, uploaded=uploaded,
         )
         reports.policy.append(values)
         if batch.private is not None:

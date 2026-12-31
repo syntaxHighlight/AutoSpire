@@ -206,3 +206,91 @@ def test_pure_v7_keeps_7_static_action_views_and_rejects_removed_fields() -> Non
     for key, val in (("exploration", {}), ("plateau", {}), ("neutralDistillWeight", 0.02)):
         with pytest.raises(ValueError, match=key):
             TrainingConfig.from_json(_base_training_fields(**{key: val}))
+
+
+def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_rloo import _LARGE_BUDGET, _make_group, _tiny_model, _tiny_optimizer
+
+    from autospire.training import rloo, rloo_update
+    from autospire.training.rloo import RLOOOptions, train_rloo
+
+    base = _tiny_model(seed=41)
+    # Build 4 lagged groups whose behavior_logp differs from current model weights (nu != mu).
+    groups = tuple(
+        _make_group(base, (1.0 if i % 2 == 0 else 0.0,), actions=((0, 1),), bad_logp=-1.5)
+        for i in range(4)
+    )
+    opts = RLOOOptions(ppo_epochs=1, update_minibatches=2, target_kl=None)
+
+    # 1. Optimized path: start_minibatch=1 skips MB0, uses host_executor prefetch + at_proximal on MB0.
+    m_opt = _tiny_model(seed=41)
+    opt_opt = _tiny_optimizer(m_opt, lr=0.01)
+    seen_starts: list[int] = []
+    orig_compute = rloo._compute_proximal_logps
+
+    def spy_compute(*args, **kwargs):
+        seen_starts.append(int(kwargs.get("start_minibatch", 0)))
+        return orig_compute(*args, **kwargs)
+
+    monkeypatch.setattr(rloo, "_compute_proximal_logps", spy_compute)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        metrics_opt = train_rloo(
+            m_opt, opt_opt, groups,
+            options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
+            off_policy=True, host_executor=pool, shuffle_seed=123,
+        )
+    assert seen_starts == [1]
+    assert metrics_opt.lag_kl is not None and metrics_opt.lag_kl > 0.0
+    assert metrics_opt.update_kl is not None and metrics_opt.update_kl > 0.0
+
+    # 2. Reference path: force full prepass (start_minibatch=0) and at_proximal=False on all batches.
+    m_ref = _tiny_model(seed=41)
+    opt_ref = _tiny_optimizer(m_ref, lr=0.01)
+    orig_diff = rloo_update._differentiate_device_batch
+
+    def force_full_prepass(*args, **kwargs):
+        kwargs["start_minibatch"] = 0
+        kwargs["host_executor"] = None
+        return orig_compute(*args, **kwargs)
+
+    def force_not_at_proximal(*args, **kwargs):
+        kwargs["at_proximal"] = False
+        return orig_diff(*args, **kwargs)
+
+    monkeypatch.setattr(rloo, "_compute_proximal_logps", force_full_prepass)
+    monkeypatch.setattr(rloo, "_differentiate_device_batch", force_not_at_proximal)
+    metrics_ref = train_rloo(
+        m_ref, opt_ref, groups,
+        options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
+        off_policy=True, shuffle_seed=123,
+    )
+
+    assert metrics_opt.lag_kl == pytest.approx(metrics_ref.lag_kl, rel=1e-5, abs=1e-6)
+    assert metrics_opt.update_kl == pytest.approx(metrics_ref.update_kl, rel=1e-5, abs=1e-6)
+    assert metrics_opt.policy_loss == pytest.approx(metrics_ref.policy_loss, rel=1e-5, abs=1e-6)
+    for (name, p_opt), (_, p_ref) in zip(m_opt.named_parameters(), m_ref.named_parameters(), strict=True):
+        torch.testing.assert_close(p_opt, p_ref, atol=1e-5, rtol=1e-5, msg=f"Parameter mismatch on {name}")
+
+    # 3. Single minibatch + single epoch skips _compute_proximal_logps completely yet preserves lag_kl.
+    m_single = _tiny_model(seed=41)
+    opt_single = _tiny_optimizer(m_single, lr=0.01)
+    calls = 0
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_compute(*args, **kwargs)
+
+    monkeypatch.setattr(rloo, "_compute_proximal_logps", fail_if_called)
+    monkeypatch.setattr(rloo, "_differentiate_device_batch", orig_diff)
+    metrics_single = train_rloo(
+        m_single, opt_single, groups,
+        options=RLOOOptions(ppo_epochs=1, update_minibatches=1, target_kl=None),
+        training_memory_budget_bytes=_LARGE_BUDGET,
+        off_policy=True, shuffle_seed=123,
+    )
+    assert calls == 0
+    assert metrics_single.lag_kl is not None and metrics_single.lag_kl > 0.0
+    assert metrics_single.update_kl == pytest.approx(0.0, abs=1e-7)
