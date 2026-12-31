@@ -1,0 +1,212 @@
+"""End-to-end V8 static packing parity (Rust pack_static_v8_into & pack_v8_batch vs eager SamplingPolicy)."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+import torch
+
+from autospire.config import CharacterExpertsConfig, CriticConfig, ModelConfig
+from autospire.engine.native import default_extension_path, load_native_extension
+from autospire.engine.rollout import NativeRollout
+from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids
+from autospire.representation.packing import pack_v8_decisions
+from autospire.representation.scene_layout import unpack_native_eager_batch
+from autospire.representation.scene_schema import (
+    V8_ACTION_REF_SLOTS,
+    V8_ACTION_SCALAR_DIM,
+    V8_CAT_SLOTS,
+    V8_NUM_SLOTS,
+    V8_TAG_SLOTS,
+)
+from autospire.torch_model.actor_graph import ActorGraphs, StaticRoot, _v8_bucket_layout
+from autospire.torch_model.recipe_runtime import recipe_policy
+from autospire.torch_model.static_buckets import StaticActorBucketSpec, default_actor_bucket
+
+ROOT = Path(__file__).resolve().parents[2]
+FORK = ROOT / "vendor/spire-sim"
+
+
+def _require_native() -> InstalledVocabulary:
+    if not default_extension_path(FORK).is_file():
+        pytest.skip("compiled Rust simulator not present")
+    return InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
+
+
+def _alloc_views(layout: tuple[tuple[int, torch.dtype], ...]) -> tuple[torch.Tensor, list[np.ndarray]]:
+    total = sum(length for length, _ in layout)
+    buf = torch.empty(total, dtype=torch.int32)
+    raw = buf.numpy()
+    views: list[np.ndarray] = []
+    offset = 0
+    for length, dtype in layout:
+        part = raw[offset : offset + length]
+        views.append(part.view(np.float32) if dtype == torch.float32 else part)
+        offset += length
+    return buf, views
+
+
+@pytest.mark.parametrize("use_char_experts", [False, True])
+@pytest.mark.parametrize("greedy", [False, True])
+def test_rust_pack_static_v8_forward_matches_eager_and_dynamic_v8(
+    use_char_experts: bool, greedy: bool,
+) -> None:
+    vocab = _require_native()
+    torch.manual_seed(20260801)
+    chars = ("Ironclad", "Silent", "Defect", "Fool")
+    cfg = ModelConfig(
+        width=32,
+        heads=4,
+        scene_schedule="AB",
+        precision="float32",
+        critic=CriticConfig(layers=1),
+        character_experts=(
+            CharacterExpertsConfig("B", 16, 16, chars) if use_char_experts else None
+        ),
+    )
+    model = recipe_policy(
+        vocab.table_size,
+        cfg,
+        critic_move_count=len(vocab.moves),
+        device="cpu",
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
+    ).eval()
+    with torch.no_grad():
+        for blk in model.scene.blocks:
+            if blk.character_experts is not None:
+                blk.character_experts.w_out.normal_(std=0.1)
+        model.action_head.scorer_out_w.normal_(std=0.2)
+        model.action_head.group_scorer_out_w.normal_(std=0.2)
+
+    starts = [
+        ("Ironclad", "v8-parity-ic", 0, "r0", 0, 101, True, False),
+        ("Silent", "v8-parity-si", 5, "r1", 1, 202, True, False),
+        ("Fool", "v8-parity-fl", 10, "r2", 2, 303, True, False),
+        ("Defect", "v8-parity-df", 2, "r3", 3, 404, True, False),
+    ]
+    run = NativeRollout.new_batched(
+        vocab, starts, workers=1, capacity=4, privileged=False, max_steps=16, timeout_ms=5000, scene_depth=5,
+    )
+    with closing(run):
+        batch_obj, _, _ = run.take_batch(4, 4, 65536, 5000)
+        assert batch_obj is not None and len(batch_obj) == 4
+        eager_items = unpack_native_eager_batch(batch_obj, scene_depth=5)
+        prepared = [
+            model.prepare_decision(it.decision, layout=it.layout, character=it.character)
+            for it in eager_items
+        ]
+        draw_keys = [it.draw_key for it in eager_items]
+
+        # 1) Eager dynamic V8 decisions + sampling.
+        with torch.inference_mode():
+            eager_decs = model.decisions(prepared, online=False)
+            eager_ords, eager_lps = model.sample_roots_arrays(eager_decs, draw_keys, greedy=greedy)
+            eager_ctx = torch.cat([d.context_tokens for d in eager_decs], dim=0)
+
+        # 2) Rust direct pack_static_v8_into + StaticRoot.forward on CPU.
+        with model.frozen_weights():
+            spec = StaticActorBucketSpec(batch=8, backbone_cap=512, action_k_cap=32)
+            layout_res = _v8_bucket_layout(model, spec)
+            assert layout_res is not None
+            layout, action_off = layout_res
+            buf, views = _alloc_views(layout)
+            char_index = (
+                {c: i for i, c in enumerate(chars)}
+                if use_char_experts
+                else None
+            )
+            ok = bool(batch_obj.pack_static_v8_into(
+                spec.batch, spec.backbone_cap, spec.action_k_cap, char_index, greedy, views,
+            ))
+            assert ok
+
+            from types import SimpleNamespace
+
+            static_root = StaticRoot(spec, SimpleNamespace(views=tuple(views)), layout, action_off)  # type: ignore[arg-type]
+            with torch.inference_mode():
+                packed_draws, visible_ctx = static_root.forward(model, buf)
+
+        static_ords = packed_draws[0, :4].long()
+        static_lps = packed_draws[1, :4]
+        assert static_ords.tolist() == eager_ords.tolist()
+        torch.testing.assert_close(static_lps, eager_lps, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(visible_ctx[: eager_ctx.shape[0]], eager_ctx, atol=1e-5, rtol=1e-5)
+
+        # 3) Verify Rust pack_v8_batch shapes & fixed widths.
+        packed, _ = pack_v8_decisions(
+            prepared,
+            [True] * 4,
+            characters=[it.character for it in eager_items] if use_char_experts else None,
+            character_order={c: i for i, c in enumerate(chars)} if use_char_experts else None,
+            noncombat_map_depth=5,
+            numeric_symbol_set=frozenset(numeric_symbol_ids(vocab)),
+        )
+        assert packed.cat_ids.shape[1] == V8_CAT_SLOTS
+        assert packed.num_ids.shape[1] == V8_NUM_SLOTS
+        assert packed.owner_tags.shape[1] == V8_TAG_SLOTS
+        assert packed.action_refs.shape[2] == V8_ACTION_REF_SLOTS
+        assert packed.action_scalars.shape[2] == V8_ACTION_SCALAR_DIM
+        assert packed.total_tokens == eager_ctx.shape[0]
+
+
+def test_actor_graphs_cache_seal_and_host_slot_ring() -> None:
+    cfg = ModelConfig(width=16, heads=2, scene_schedule="A", precision="bfloat16")
+    model = recipe_policy(16, cfg, critic_move_count=2, device="cpu")
+    graphs = ActorGraphs(model, host_slots=2)
+    spec = default_actor_bucket(4)
+    key = graphs._graph_key(spec)
+    assert key not in model.scene._cuda_graphs
+    model.scene._cuda_graphs.put(key, object())  # type: ignore[arg-type]
+    assert key in model.scene._cuda_graphs
+    assert not model.scene.graph_replay_only
+    model.scene.seal_cuda_graphs()
+    assert model.scene.graph_replay_only
+
+
+def test_evaluate_checkpoint_rejects_missing_character_expert_override(tmp_path: Path) -> None:
+    from autospire.training.checkpoint import CheckpointMetadata
+    from autospire.training.checkpoint_store import RestoredCheckpoint
+    from autospire.training.evaluate import evaluate_checkpoint
+
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    shutil.copy(Path(__file__).resolve().parent / "fixtures" / "rloo.json", store_dir / "training.json")
+    model_cfg = ModelConfig(
+        16, 2, "A",
+        character_experts=CharacterExpertsConfig(
+            layers="A",
+            shared_width=8,
+            expert_width=8,
+            characters=("Ironclad", "Silent"),
+        ),
+    )
+    metadata = CheckpointMetadata(
+        directory=store_dir,
+        completed_rounds=1,
+        model_configuration=model_cfg.to_json(),
+        vocabulary={},
+        optimizer_configuration={},
+        optimizer_updates=1,
+        online_policy_id="round-1",
+    )
+    restored = RestoredCheckpoint(metadata, store_dir)
+    out_dir = tmp_path / "eval_out"
+    with pytest.raises(ValueError, match="missing rollout characters: Defect"):
+        asyncio.run(evaluate_checkpoint(
+            restored,
+            out_dir,
+            characters=["Defect"],
+            ascension=0,
+            seed_prefix="eval",
+            count=1,
+            emit=lambda _event: None,
+        ))
+    assert not out_dir.exists()
+    # Ensure patch import is referenced cleanly if needed.
+    assert patch is not None

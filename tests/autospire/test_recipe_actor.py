@@ -144,7 +144,7 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         host = SimpleNamespace(views=(None,) * 7 + (starts,))
         return SimpleNamespace(
             batch=buckets[i], backbone_cap=buckets[i] * 64, bucket_label=str(buckets[i]),
-            host=host, slots=batch.slots,
+            valid_rows=rows[i], host=host, slots=batch.slots,
         )
 
     def launch(plan, count, *, capture_rows=0, read_logps=True):
@@ -184,7 +184,9 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         async with RecipeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:
             empty = actor.metrics()
             engine = SimpleNamespace(take_batch=take, submit_batch=submit)
-            graphs = SimpleNamespace(prepare_native_batch=prepare, launch_native=launch, finish_native=finish)
+            graphs = SimpleNamespace(
+                prepare_native_batch=prepare, launch_native=launch, finish_native=finish, release=lambda _plan: None,
+            )
             with monkeypatch.context() as patch:
                 patch.setattr(actor, "graphs", graphs)
                 patch.setattr(actor, "_sample_native_eager", eager)
@@ -213,7 +215,7 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
 
 
 def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.torch_model.actor_graph import _BUCKET_OVERFLOW, ActorGraphs
+    from autospire.torch_model.actor_graph import ActorGraphs
     from autospire.torch_model.static_buckets import ACTOR_GRAPH_BUCKETS, default_actor_bucket
 
     assert tuple(b.batch for b in ACTOR_GRAPH_BUCKETS[:4]) == (4, 8, 16, 24)
@@ -224,84 +226,45 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     monkeypatch.setattr("autospire.torch_model.actor_graph.cuda_graph_enabled", lambda: True)
     seen_buckets: list[str] = []
 
-    def fake_layout(bucket):
+    def fake_claim(bucket, _layout):
         seen_buckets.append(bucket.label)
-        return None  # Stop after bucket selection without touching CUDA buffers.
+        return SimpleNamespace(views=[], busy=True), 0
 
-    monkeypatch.setattr(graphs, "_bucket_layout", fake_layout)
+    monkeypatch.setattr(graphs, "_claim_host", fake_claim)
 
-    def fake_root(size: int, span: int, row_count: int):
-        from unittest.mock import Mock
+    def fake_batch(count: int, scene_span: int, max_actions: int = 8, *, fail_buckets: set[str] | None = None):
+        def pack_static_v8_into(b, cap, k_cap, *_args):
+            label = f"{b}@{cap}" if cap != b * 64 else str(b)
+            if k_cap != 32:
+                label = f"{label}:k{k_cap}"
+            return label not in (fail_buckets or set())
 
-        root = Mock()
-        root.entities.indices.size = size
-        root.entities.row_count = row_count
-        root.plan.starts = (0, span)
-        root.raw_settled = None
-        root.settled = None
-        return root
+        return SimpleNamespace(
+            slots=list(range(count)),
+            scene_span=scene_span,
+            max_scene_len=min(scene_span + 1, 256),
+            action_counts=[max_actions] * count,
+            pack_static_v8_into=pack_static_v8_into,
+        )
 
-    # Verify bucket selection stops at first valid bucket when _prepare_bucket succeeds.
-    sentinel = object()
-    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, bucket: (
-        seen_buckets.append(bucket.label) or sentinel  # type: ignore[func-returns-value]
-    ))
+    assert graphs.prepare_native_batch(fake_batch(3, 125)) is not None
+    assert graphs.prepare_native_batch(fake_batch(3, 126)) is not None
+    assert graphs.prepare_native_batch(fake_batch(64, 2500)) is not None
+    assert graphs.prepare_native_batch(fake_batch(64, 2500, max_actions=40)) is not None
+    assert graphs.prepare_native_batch(fake_batch(96, 3800)) is not None
+    assert graphs.prepare_native_batch(fake_batch(128, 5600)) is not None
+    assert seen_buckets == ["4@128", "8@256", "64@3072", "64:k64", "128@4096", "128@6144"]
 
-    def fake_root_n(size: int, span: int, row_count: int, count: int):
-        r = fake_root(size=size, span=span, row_count=row_count)
-        r.plan.output_spans = [(0, 1)] * count
-        r.sampling.uniforms = np.zeros(count, dtype=np.float32)
-        return r
-
-    # The last row fits, including summaries. One extra row promotes the entire batch.
-    assert graphs.prepare(fake_root_n(size=500, span=128, row_count=128, count=3)) is sentinel
-    assert graphs.prepare(fake_root_n(size=500, span=129, row_count=129, count=3)) is sentinel
-    # Dense 5-slot batch exceeding bucket 8 terms (8*1536=12288) promotes to bucket 16.
-    assert graphs.prepare(fake_root_n(size=13_000, span=100, row_count=64, count=5)) is sentinel
-    # Folded entities exceeding bucket 4 rows (4*144=576) with tiny span promote to bucket 8.
-    assert graphs.prepare(fake_root_n(size=500, span=16, row_count=600, count=4)) is sentinel
-    # Late-game 64-slot batch with dense raw rows (8500) and compact span (2600) hits 64@3072, not 128.
-    assert graphs.prepare(fake_root_n(size=75_000, span=2600, row_count=8500, count=64)) is sentinel
-    # Wide 96/128-slot batches route directly into compact 128@4096 / 128@6144 buckets instead of eager fallback.
-    assert graphs.prepare(fake_root_n(size=100_000, span=3800, row_count=10_000, count=96)) is sentinel
-    assert graphs.prepare(fake_root_n(size=150_000, span=5600, row_count=15_000, count=128)) is sentinel
-    assert seen_buckets == ["4@128", "8@256", "16@512", "8@256", "64@3072", "128@4096", "128@6144"]
-    # Large raw scenes can stay in the compact batch. A longer backbone promotes by actual span.
+    # If a small bucket fails internal packing, prepare_native_batch promotes to the next bucket.
     seen_buckets.clear()
-    for span in (1536, 1537, 2049, 3073, 4097, 6145):
-        assert graphs.prepare(fake_root_n(size=40_000, span=span, row_count=5100, count=48)) is sentinel
-    assert seen_buckets == ["48@1536", "64@2048", "64@3072", "64", "128@6144", "128"]
-    seen_buckets.clear()
-    # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
-    tried: list[str] = []
-
-    def fail_bucket_4(root, parts, bucket):
-        tried.append(bucket.label)
-        return _BUCKET_OVERFLOW if bucket.batch == 4 else sentinel
-
-    monkeypatch.setattr(graphs, "_prepare_bucket", fail_bucket_4)
-    assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
-    assert tried == ["4@128", "8@256"]
-
-    # Dense batch exceeding bucket 64@3072 span (3184) tries 64 before falling back to 128@4096.
-    tried.clear()
-
-    def dense_columns(root, parts, bucket):
-        tried.append(bucket.label)
-        return _BUCKET_OVERFLOW if bucket.label == "64" else sentinel
-
-    monkeypatch.setattr(graphs, "_prepare_bucket", dense_columns)
-    dense = fake_root_n(size=40_000, span=3184, row_count=3851, count=56)
-    assert graphs.prepare(dense) is sentinel
-    assert tried == ["64", "128@4096"]
+    assert graphs.prepare_native_batch(fake_batch(3, 60, fail_buckets={"4@128"})) is not None
+    assert seen_buckets == ["4@128", "8@256"]
 
     # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
-    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, parts, bucket: (
-        seen_buckets.append(bucket.label) or sentinel  # type: ignore[func-returns-value]
-    ))
+    seen_buckets.clear()
     model.scene._cuda_graphs.put(graphs._graph_key(default_actor_bucket(16)), object())
     model.scene.seal_cuda_graphs()
-    assert graphs.prepare(fake_root_n(size=500, span=64, row_count=64, count=3)) is sentinel
+    assert graphs.prepare_native_batch(fake_batch(3, 60)) is not None
     assert seen_buckets == ["16@512"]
 
 
@@ -445,6 +408,7 @@ def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failu
             batch=4,
             backbone_cap=256,
             bucket_label="4",
+            valid_rows=16,
             host=SimpleNamespace(views=(None,) * 7 + (starts,)),
             slots=batch.slots,
             tag=slot,

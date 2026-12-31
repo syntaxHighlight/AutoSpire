@@ -9,13 +9,9 @@ import torch
 from autospire.config import CriticConfig, ModelConfig, RewardConfig, TrainingConfig
 from autospire.recipes import RecipeAction
 from autospire.representation.critic_inputs import CriticInputs
-from autospire.torch_model.action_head import (
-    ActionHead,
-    _centered_segment_softcap,
-    _compute_tail_barrier_and_diagnostics,
-)
+from autospire.torch_model.action_head import ActionHead
 from autospire.torch_model.recipe_runtime import recipe_policy
-from autospire.torch_model.static_actions import static_actions_layout
+from autospire.torch_model.static_buckets import default_actor_bucket
 from autospire.training.critic_credit import (
     CriticCreditStep,
     continuous_gae_numpy,
@@ -83,78 +79,100 @@ def test_conservative_pbrs_has_exact_zero_telescoping_sum() -> None:
 
 
 def test_centered_softcap_is_shift_invariant_and_tail_barrier_revives_buried_options() -> None:
-    owners = torch.tensor([0, 0, 0, 1, 1], dtype=torch.long)
-    scores = torch.tensor([2.0, -1.0, 0.5, 4.0, -4.0], dtype=torch.float32)
-    c1, _ = _centered_segment_softcap(scores, owners, 2, 12.0)
-    c2, _ = _centered_segment_softcap(scores + 100.0, owners, 2, 12.0)
-    torch.testing.assert_close(c1, c2, atol=1e-5, rtol=1e-5)
-
     # Test L_tail: buried strategic option (p << 0.02/3) gets positive barrier & leaf gradient,
-    # while group-level prior projection (group_scorer_out_w) receives strictly zero gradient.
+    # while group-level prior projection (group_scorer_out_w) receives strictly zero gradient,
+    # and adding a constant bias (+100.0) to raw leaf/group logits leaves centered-softcap log_probs invariant.
     torch.manual_seed(7)
     head = ActionHead(
         8, 2,
+        num_operations=4,
         logit_softcap=24.0,
         scene_logit_softcaps={"combat": 24.0, "card_select": 12.0, "map": 12.0, "meta": 12.0},
         group_logit_softcap=16.0,
     )
     # 1 strategic card_select decision with 2 groups: group 0 has 3 options, group 1 has 1 (skip).
-    actions = torch.zeros(4, 8)
-    actions[0, 0] = 3.0
-    actions[1, 1] = 3.0
-    actions[2, 1] = 3.0
+    context = torch.ones((4, 8), dtype=torch.float32)
+    context[1, 0] = 3.0
+    context[2, 1] = 3.0
+    context[3, 1] = 3.0
     with torch.no_grad():
-        for m in (head.cross_attn, head.cross_attn2):
+        for m in (head.cross_attn, head.cross_attn2, head.group_attn):
             for p in m.parameters():
                 p.zero_()
+        head.operation_embeddings.weight.zero_()
+        head.ref_role_embeddings.weight.zero_()
+        head.scalar_proj.weight.zero_()
         head.scene_film.weight.zero_()
         head.scorer_in.weight.zero_()
         head.scorer_in.weight[0, 0] = 1.0
         head.scorer_in.weight[8, 0] = 5.0
         head.scorer_out_w.zero_()
-        head.scorer_out_w[1, 0] = 0.35  # card_select row: raw_gap ~13, buries options 1 & 2 (p < 1e-4) within softcap=12
+        head.scorer_out_w[1, 0] = 0.7  # card_select row: buries options 1 & 2 (p < 1e-4) within softcap=12
 
-    groups = torch.tensor([0, 0, 0, 1], dtype=torch.long)
-    owners_dec = torch.zeros(4, dtype=torch.long)
-    strat_kinds = torch.ones(4, dtype=torch.long)  # card_select (strategic)
-    _, raw_leaf, centered_leaf, cond_logp, leaf_caps = head.score_with_details(
-        actions,
-        torch.ones_like(actions),
-        strat_kinds,
-        root_starts=(0, 4),
-        action_groups=groups,
-        group_starts=(0, 2),
+    action_ops = torch.zeros((1, 4), dtype=torch.int32)
+    action_groups = torch.tensor([[0, 0, 0, 1]], dtype=torch.int32)
+    action_refs = torch.tensor([[[1, -1, -1], [2, -1, -1], [3, -1, -1], [2, -1, -1]]], dtype=torch.int32)
+    action_scalars = torch.zeros((1, 4, 15), dtype=torch.float32)
+    summary_indices = torch.zeros((1,), dtype=torch.int32)
+
+    strat_scores = head.score_dense(
+        context,
+        action_ops=action_ops,
+        action_groups=action_groups,
+        action_refs=action_refs,
+        action_scalars=action_scalars,
+        decision_scene_kinds=torch.ones((1,), dtype=torch.int32),
+        summary_indices=summary_indices,
         compute_dtype=torch.float32,
+        compute_entropy=False,
+        compute_tail_barrier=True,
+        tail_uniform_mass=0.02,
     )
-    tail_barrier, raw_max_gap, _, dead_option, has_strat_multi = _compute_tail_barrier_and_diagnostics(
-        raw_leaf, centered_leaf, cond_logp, groups, 2, strat_kinds, owners_dec, 1, leaf_caps, 0.02,
-    )
-    assert tail_barrier.item() > 0.0
-    assert dead_option.item() > 0.0
-    assert raw_max_gap.item() > 10.0
-    assert has_strat_multi.item() == 1.0
+    # Shift-invariance check: adding +100.0 to scorer_out_b and group_scorer_out_b must not change log_probs.
+    with torch.no_grad():
+        head.scorer_out_b.add_(100.0)
+        head.group_scorer_out_b.add_(100.0)
+        shifted_scores = head.score_dense(
+            context,
+            action_ops=action_ops,
+            action_groups=action_groups,
+            action_refs=action_refs,
+            action_scalars=action_scalars,
+            decision_scene_kinds=torch.ones((1,), dtype=torch.int32),
+            summary_indices=summary_indices,
+            compute_dtype=torch.float32,
+            compute_entropy=False,
+        )
+        head.scorer_out_b.sub_(100.0)
+        head.group_scorer_out_b.sub_(100.0)
+    torch.testing.assert_close(shifted_scores.log_probs, strat_scores.log_probs.detach(), atol=1e-5, rtol=1e-5)
+    assert strat_scores.tail_barrier is not None and strat_scores.tail_barrier.item() > 0.0
+    assert strat_scores.dead_option is not None and strat_scores.dead_option.item() > 0.0
+    assert strat_scores.raw_max_gap is not None and strat_scores.raw_max_gap.item() > 10.0
+    assert strat_scores.strat_multi_mask is not None and strat_scores.strat_multi_mask.item() == 1.0
 
     leaf_grad, group_grad = torch.autograd.grad(
-        tail_barrier.sum(), (head.scorer_out_w, head.group_scorer_out_w), allow_unused=True,
+        strat_scores.tail_barrier.sum(), (head.scorer_out_w, head.group_scorer_out_w), allow_unused=True,
     )
     assert leaf_grad is not None and leaf_grad.abs().sum().item() > 0.0
     assert group_grad is None or group_grad.abs().sum().item() == 0.0
 
     # Combat scene (scene_kind == 0) never incurs strategic L_tail barrier.
-    combat_kinds = torch.zeros(4, dtype=torch.long)
-    _, c_raw, c_centered, c_cond, c_caps = head.score_with_details(
-        actions,
-        torch.ones_like(actions),
-        combat_kinds,
-        root_starts=(0, 4),
-        action_groups=groups,
-        group_starts=(0, 2),
+    combat_scores = head.score_dense(
+        context,
+        action_ops=action_ops,
+        action_groups=action_groups,
+        action_refs=action_refs,
+        action_scalars=action_scalars,
+        decision_scene_kinds=torch.zeros((1,), dtype=torch.int32),
+        summary_indices=summary_indices,
         compute_dtype=torch.float32,
+        compute_entropy=False,
+        compute_tail_barrier=True,
+        tail_uniform_mass=0.02,
     )
-    c_tail, _, _, _, c_has_strat = _compute_tail_barrier_and_diagnostics(
-        c_raw, c_centered, c_cond, groups, 2, combat_kinds, owners_dec, 1, c_caps, 0.02,
-    )
-    assert c_tail.item() == 0.0 and c_has_strat.item() == 0.0
+    assert combat_scores.tail_barrier is not None and combat_scores.tail_barrier.item() == 0.0
+    assert combat_scores.strat_multi_mask is not None and combat_scores.strat_multi_mask.item() == 0.0
 
 
 def test_critic_trunk_grad_scale_scales_only_shared_trunk_gradients() -> None:
@@ -197,10 +215,11 @@ def test_critic_trunk_grad_scale_scales_only_shared_trunk_gradients() -> None:
     torch.testing.assert_close(critic_g_scaled, critic_g_full, atol=1e-5, rtol=1e-4)
 
 
-def test_pure_v7_keeps_7_static_action_views_and_rejects_removed_fields() -> None:
-    assert len(static_actions_layout(4)) == 7
+def test_v8_static_bucket_spec_and_rejects_removed_fields() -> None:
+    spec = default_actor_bucket(4)
+    assert spec.batch == 4 and spec.action_k_cap == 32
     base_model = {"width": 32, "heads": 2, "sceneLayers": "A", "precision": "float32"}
-    for key, val in (("strategyAdapterRank", 16), ("explorationStyles", 4)):
+    for key, val in (("strategyAdapterRank", 16), ("explorationStyles", 4), ("sceneExperts", {"layers": "A", "expertWidth": 16})):
         with pytest.raises(ValueError, match=key):
             ModelConfig.from_json({**base_model, key: val})
     for key, val in (("exploration", {}), ("plateau", {}), ("neutralDistillWeight", 0.02)):

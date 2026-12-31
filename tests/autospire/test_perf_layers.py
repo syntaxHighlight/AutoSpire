@@ -17,26 +17,8 @@ from autospire.torch_model.layers import (
     refresh_training_weights,
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.sampling_policy import SamplingPolicy, _gather_training_scene
+from autospire.torch_model.sampling_policy import SamplingPolicy
 from kernels.v4_ops import fused_residual_norm, liger_swiglu
-
-
-@pytest.mark.parametrize("device", [
-    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
-])
-def test_training_scene_summary_reduces_in_fp32_and_preserves_duplicate_entities(device: str) -> None:
-    count, width = 1071, 16
-    summary = torch.randn((1, width), device=device, requires_grad=True)
-    entities = torch.randn((4, width), device=device, dtype=torch.bfloat16, requires_grad=True)
-    indices = torch.tensor([0, 4, 3, 0, 4, 1] + [0] * (count - 2), device=device, dtype=torch.int32)
-    tokens = _gather_training_scene(summary, entities, indices, count)
-    expected = torch.cat((summary.bfloat16(), entities)).index_select(0, indices)
-    assert torch.equal(tokens, expected)
-    assert tokens.dtype == entities.dtype
-    tokens.sum().backward()
-    assert summary.grad is not None and torch.equal(summary.grad, torch.full_like(summary, count))
-    expected_rows = entities.new_tensor([1, 0, 1, 2])[:, None].expand_as(entities)
-    assert entities.grad is not None and torch.equal(entities.grad, expected_rows)
 
 
 def _attend(
@@ -138,7 +120,7 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
         t.data_ptr()
         for t in (*[w for w in cur_qkvs if w is not None], actor_ce.frozen_w_in, actor_ce.frozen_w_out)
     ]
-    assert torch.equal(actor.scene_summary, learner.scene_summary)
+    assert torch.equal(actor.entities.scene_summary_embed.weight, learner.entities.scene_summary_embed.weight)
     assert actor.entities._embedding_buf.tensor is not None
     assert torch.equal(actor.entities._embedding_buf.tensor, learner.entities.embedding.weight.bfloat16())
     torch.testing.assert_close(actor_ce.frozen_w_in, block.character_experts.w_in.bfloat16(), rtol=0, atol=0)
@@ -266,10 +248,9 @@ def test_forward_branches_mixed_character_parity(total_rows: int) -> None:
 
     tokens = torch.randn(total_rows, 16, dtype=torch.bfloat16, requires_grad=True)
     normalized = torch.randn(total_rows, 16, dtype=torch.bfloat16, requires_grad=True)
-    out_tok, out_delta, out_scene = layer_actual.forward_branches(
+    out_tok, out_delta = layer_actual.forward_branches(
         tokens, _attend, normalized, character_slices=slices,
     )
-    assert out_scene is None
 
     ref_tokens = tokens.detach().clone().requires_grad_()
     ref_norm = normalized.detach().clone().requires_grad_()

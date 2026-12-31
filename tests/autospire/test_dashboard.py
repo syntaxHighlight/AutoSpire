@@ -900,11 +900,8 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
     rl_events = tmp_path / "rl-run" / "events.jsonl"
-    scene_experts = {
-        "layers": "IJKL", "sharedWidth": 896, "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"],
-    }
     start = {
-        "type": "rloo_started", "rounds": 4096, "scene_experts": scene_experts,
+        "type": "rloo_started", "rounds": 4096,
         "target_kl": 0.02, "rollout_ascensions": {"Ironclad": 9, "Regent": 10},
     }
     _write_events(rl_events, [
@@ -914,7 +911,7 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
             "model_configuration": {
                 "width": 384, "heads": 6, "sceneLayers": "[A-L]",
                 "characterExperts": {"layers": "[A-D]", "sharedWidth": 640, "expertWidth": 512},
-                "sceneExperts": scene_experts, "critic": {"layers": 4},
+                "critic": {"layers": 4},
             },
         },
         {"type": "rloo_round_committed", "round": 1, "summary": {
@@ -936,8 +933,7 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert cache.refresh()
     config = cache.summary_payload(now=0.0)["config"]
     assert config["model_spec"] == "L12·D384·H6"
-    assert config["model_moe_layers"] == config["model_scene_moe_layers"] == config["model_critic_layers"] == 4
-    assert config["scene_experts"] == scene_experts
+    assert config["model_moe_layers"] == config["model_critic_layers"] == 4
     assert config["target_kl"] == 0.015
     assert config["rollout_ascensions"] == {"Ironclad": 10, "Regent": 10}
     metrics = cache.series_payload(max_points=None)["round_metrics"]

@@ -18,7 +18,6 @@ from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import SECTIONS, FrozenVocabulary, InstalledVocabulary
 from autospire.recipes import DecisionRecipes, RecipeRows, RecipeVocabulary
 from autospire.representation.scene_layout import SceneEncoding, scene_layout, unpack_native_eager_batch
-from autospire.torch_model.scene_encoder import _compile_scene_edges
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"
@@ -301,7 +300,7 @@ def test_scene_kind_and_cleared_act3_first_boss_exposure_and_fallback(
 
 def _check_encoding(actual: SceneEncoding) -> None:
     compiled = actual._compiled_edges
-    assert compiled is not None and compiled is _compile_scene_edges(actual)
+    assert compiled is not None
     for field in fields(compiled):
         value = getattr(compiled, field.name)
         if field.name == "fold" and value is not None:

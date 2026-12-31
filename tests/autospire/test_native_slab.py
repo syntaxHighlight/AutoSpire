@@ -135,9 +135,7 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     )
 
     # 1. Batched slab path under test.
-    root = model.prepare_root_batch((item_a, item_b), (1, 2)).bind(model.device)
-    assert root.uploaded is not None
-    states = model.decisions((item_a, item_b), root=root)
+    states = model.decisions((item_a, item_b))
     requests = (((step_a, step_b), (0, 1), (True, True)),)
     prepared = model.prepare_training_batch(requests, critic_inputs=(private_a, private_b))
     assert prepared.transfer is not None

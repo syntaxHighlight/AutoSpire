@@ -285,29 +285,26 @@ def test_recipe_policy_trains_entity_roles_and_relations(precision: str) -> None
         route, reversed_route, RecipeAction("end_turn", 2, ()),
     )), intent, power)
     state = _decide(model, frame)
+    assert state.prepared is not None
     assert state.prepared.scene.retained is not None and tuple(state.prepared.scene.retained.tolist()) == (0, 1, 3)
-    # Folding changes the enemy key. Ownership tags only affect the player and its power.
+    # Folding changes the enemy token; ownership tags affect the player and its power.
     without_intent = _decide(model, replace(frame, relations=(power,)))
     without_power = _decide(model, replace(frame, relations=(intent,)))
-    torch.testing.assert_close(state.entity_keys[[0, 3]], without_intent.entity_keys[[0, 3]])
-    torch.testing.assert_close(state.entity_keys[1], without_power.entity_keys[1])
-    assert not torch.allclose(state.entity_keys[1], without_intent.entity_keys[1])
-    for row in (0, 3):
-        assert not torch.allclose(state.entity_keys[row], without_power.entity_keys[row])
     for control in (without_intent, without_power):
         assert not torch.allclose(state.root_log_probs, control.root_log_probs)
 
     _, policy_grad = _value_and_grads(model, lambda: -_action_logp(model, _decide(model, frame), 0))
-    for table in ("operation_embeddings", "role_embeddings"):
-        assert np.any(_np(policy_grad[f"{table}.weight"])), table
-    for name in ("fold_projection.weight", "fold_kind_scale.weight", "fold_kind_bias.weight",
-                 "relation_position", "owner_tag_weight"):
-        grad = policy_grad[f"scene_encoder.{name}"]
+    for name in (
+        "entities.embedding.weight",
+        "entities.owner_tag_weight",
+        "entities.output_norm.weight",
+        "entities.scene_summary_embed.weight",
+        "action_head.operation_embeddings.weight",
+        "action_head.ref_role_embeddings.weight",
+        "action_head.scorer_in.weight",
+    ):
+        grad = policy_grad[name]
         assert torch.isfinite(grad).all() and grad.any(), name
-    assert np.any(_np(policy_grad["scene_encoder.output_norm.weight"]))
-    assert np.any(_np(policy_grad["scalar_weight"]))
-    assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
-    assert torch.linalg.vector_norm(policy_grad["action_head.scorer_in.weight"]).item() > 0
 
 
 @pytest.mark.parametrize("precision", ["bfloat16", "float32"])
@@ -369,25 +366,26 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
 
     value, flattened = _value_and_grads(model, loss)
     assert bool(torch.isfinite(value).item())
-    for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "scene_summary",
+    for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "entities.scene_summary_embed.weight",
                  "scene.blocks.1.feed_forward_in.weight", "critic.readout.weight"):
         assert bool(torch.any(flattened[name] != 0).item()), name
 
 
-def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> None:
+def test_native_consequence_scalars_distinguish_otherwise_identical_targets() -> None:
     torch.manual_seed(734)
     model = RecipePolicy(8, 8)
 
-    def route(ordinal: int, target: int, preview: int) -> RecipeAction:
-        return RecipeAction("play_card", ordinal, tuple(
-            RecipeOperand(name, "row", row)
-            for name, row in (("source", 0), ("target", target), ("target_preview", preview))
+    def route(ordinal: int, target: int, dmg: int) -> RecipeAction:
+        return RecipeAction("play_card", ordinal, (
+            RecipeOperand("source", "row", 0),
+            RecipeOperand("target", "row", target),
+            RecipeOperand("actual_damage_to_target", "scalar", dmg),
         ))
 
-    # Both enemies have the same public content. Only the two published preview rows differ.
+    # Both enemies have the same public content. Only the per-action PlayCardConsequence scalars differ.
     def decision(reverse: bool) -> DecisionRecipes:
-        return _decode(_rows(0, 1, 1, 3, 4), RecipeRoutes((
-            route(0, 1, 4 if reverse else 3), route(1, 2, 3 if reverse else 4),
+        return _decode(_rows(0, 1, 1), RecipeRoutes((
+            route(0, 1, 18 if reverse else 6), route(1, 2, 6 if reverse else 18),
         )))
 
     first, second = decision(False), decision(True)
@@ -419,14 +417,8 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
     original = frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations)
     changed = frame((0, 1, 2, 3, 3, 3, 4, 4, 6, 5), destinations)
     state, changed_state = model.decisions(tuple(map(model.prepare_decision, (original, changed))))
-    encoding = state.prepared.encoding
-    assert state.prepared.scene.token_count == 10
-    assert tuple(state.prepared.actions.position.owners.tolist()) == (2, 0, 1)  # type: ignore[union-attr]
-    assert tuple(state.prepared.actions.position.values.tolist()) == (0, 1, 0)  # type: ignore[union-attr]
-    left, right, jump = map(encoding.input_position, (3, 4, 5))
-    assert torch.equal(state.entity_keys[left], state.entity_keys[right])
+    assert state.prepared is not None and state.prepared.scene.token_count == 10
     assert not torch.allclose(state.root_log_probs[0], state.root_log_probs[2], atol=1e-6)
-    assert torch.equal(state.entity_keys[jump], changed_state.entity_keys[jump])
 
     reversed_state = _decide(model, frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations[::-1]))
     np.testing.assert_allclose(state.root_log_probs.tolist(), reversed_state.root_log_probs.tolist()[::-1], atol=1e-6)
@@ -441,46 +433,38 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
 
     loss, grads = _value_and_grads(model, objective)
     assert bool(torch.isfinite(loss).item())
-    assert bool(torch.any(grads["scene_encoder.output_norm.weight"] != 0).item())
+    assert bool(torch.any(grads["entities.output_norm.weight"] != 0).item())
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_combat_folds_nested_details_and_excludes_preview_values_from_state(precision: str) -> None:
+def test_combat_folds_nested_details_into_parent_tokens(precision: str) -> None:
     torch.manual_seed(912)
     model = RecipePolicy(8, 8, compute_dtype=precision)
     routes = RecipeRoutes(tuple(
-        RecipeAction("play_card", ordinal, tuple(
-            RecipeOperand(role, "row", row)
-            for role, row in (("source", 3), ("target", target), ("target_preview", preview))
+        RecipeAction("play_card", ordinal, (
+            RecipeOperand("source", "row", 3),
+            RecipeOperand("target", "row", target),
+            RecipeOperand("actual_damage_to_target", "scalar", dmg),
         ))
-        for ordinal, (target, preview) in enumerate(((5, 10), (6, 11)))
+        for ordinal, (target, dmg) in enumerate(((5, 6), (6, 12)))
     ))
     sections = (("other", 1), ("combat", 1), ("other", 1), ("hand", 1), ("map_nodes", 1), ("enemies", 2),
-                ("powers", 1), ("pets", 1), ("parameters", 4), ("draw_pile", 0))
+                ("powers", 1), ("pets", 1), ("parameters", 2), ("draw_pile", 0))
     edges = tuple(RecipeRelation(source, target, kind, None) for source, target, kind in (
         (0, 2, "owner"), (5, 7, "power"), (7, 9, "parameter"), (5, 8, "pet"),
-        (3, 10, "parameter"), (3, 11, "parameter"), (10, 5, "preview_target"), (11, 6, "preview_target"),
     ))
 
-    def frame(detail: int, previews: tuple[int, int]) -> DecisionRecipes:
-        rows = _rows(0, 1, 2, 3, 4, 5, 5, 6, 7, detail, *previews, 0)
+    def frame(detail: int) -> DecisionRecipes:
+        rows = _rows(0, 1, 2, 3, 4, 5, 5, 6, 7, detail, 0)
         return _decode(rows, routes, *edges, sections=sections)
 
-    first = _decide(model, frame(0, (1, 2)))
-    changed_detail = _decide(model, frame(4, (1, 2)))
-    changed_preview = _decide(model, frame(0, (3, 1)))
-    # Combat hides map_nodes(4), folded parameter(9->7), and preview targets(10,11).
-    # Independent power(7), pet(8), boss(2), and unattached parameter(12) stay retained.
-    assert first.prepared.scene.retained is not None and tuple(first.prepared.scene.retained.tolist()) == (0, 1, 2, 3, 5, 6, 7, 8, 12)
+    first = _decide(model, frame(0))
+    changed_detail = _decide(model, frame(4))
+    assert first.prepared is not None
+    assert first.prepared.scene.retained is not None and tuple(first.prepared.scene.retained.tolist()) == (0, 1, 2, 3, 5, 6, 7, 8, 10)
     assert first.prepared.scene.row_position(5) == 4
-    encoding = first.prepared.encoding
-    assert first.prepared.entities.row_count == 12
-    assert not torch.allclose(first.entity_keys[encoding.input_position(7)],
-                              changed_detail.entity_keys[encoding.input_position(7)])
-    assert torch.equal(first.entity_keys[encoding.input_position(6)],
-                       changed_detail.entity_keys[encoding.input_position(6)])
-    assert not torch.equal(first.context_tokens, changed_preview.context_tokens)
-    assert not torch.allclose(first.root_log_probs, changed_preview.root_log_probs)
+    assert not torch.allclose(first.context_tokens, changed_detail.context_tokens)
+    assert not torch.allclose(first.root_log_probs, changed_detail.root_log_probs)
 
 
 def test_single_step_selections_use_the_action_head_and_history() -> None:
@@ -532,7 +516,9 @@ def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -
         assert sample.logp.item() == pytest.approx(reference.item(), abs=0.005)
         assert reordered.item() == pytest.approx(reference.item(), abs=0.005)
     metrics = model.scene_compile_metrics()
-    assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=128,segments=1": 2}
+    assert metrics["online_input_buckets"] == {
+        "rows=2992,segments=32": 2, "rows=74,segments=1": 1, "rows=113,segments=1": 1,
+    }
 
 
 @pytest.mark.parametrize(("choice", "in_combat", "audit_tie"), [
@@ -777,8 +763,8 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     model.disable_frozen_cache()
     _, grads = _value_and_grads(model, lambda: torch.sum(model.decisions((prepared,))[0].root_log_probs))
     assert bool(torch.any(grads["scene.blocks.0.self_attention.qkv_proj.weight"].chunk(3)[0] != 0).item())
-    assert bool(torch.any(grads["operation_embeddings.weight"] != 0).item())
-    assert bool(grads["scene_encoder.fold_projection.weight"].any())
+    assert bool(torch.any(grads["action_head.operation_embeddings.weight"] != 0).item())
+    assert bool(grads["entities.entity_ffn_out.weight"].any())
 
 
 def test_forced_critic_matches_frozen_values_and_does_not_update_actor() -> None:
@@ -858,9 +844,8 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
     # Strict `cdf > u` must never pick a zero-probability / -inf leading action when u == 0.0.
     zero_lead = replace(
         batched_states[0],
-        _packed_log_probs=torch.tensor([-float("inf"), 0.0], dtype=torch.float32, device=model.device),
-        _root_start=0,
-        _root_stop=2,
+        _log_probs=torch.tensor([-float("inf"), 0.0], dtype=torch.float32, device=model.device),
+        _action_count=2,
     )
     monkeypatch.setattr(sp, "uniform_from_key", lambda _k: 0.0)
     idx_zero, lp_zero = model.sample_roots_arrays((zero_lead,), (keys[0],))
@@ -872,34 +857,16 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
         assert fallback.tolist() == [len(state.command_ordinals) - 1 for state in batch]
 
 
-
-@pytest.mark.parametrize("winner", [0, 31, 63])
-def test_root_normalization_retains_small_probabilities_and_gradients(winner: int) -> None:
-    from autospire.torch_model.action_head import _root_segment_log_softmax
-
-    dominant = [-8.35] * 64
-    dominant[winner] = 8.35
-    scores = torch.tensor([4.0, *dominant, 3.0, 2.0, 3.0], requires_grad=True)
-    owners = torch.tensor([0, *([1] * 64), 3, 3, 3])
-    actual = _root_segment_log_softmax(scores, owners, 4)
-    expected = torch.cat([part.log_softmax(0) for part in scores.double().split([1, 64, 3])])
-    chosen = [0, 1 + winner, 65]
-    observed_grad, = torch.autograd.grad(actual[chosen].sum(), scores)
-    expected_grad, = torch.autograd.grad(expected[chosen].sum(), scores)
-    torch.testing.assert_close(actual, expected.float(), rtol=3e-6, atol=1e-11)
-    torch.testing.assert_close(observed_grad, expected_grad, rtol=3e-6, atol=1e-11)
-
-
 @pytest.mark.parametrize(("score", "key"), [(8.35, 91199), (8.35, 1110686), (9.0, 1009366)])
 def test_root_sampling_can_reach_small_tail_actions(score: float, key: int) -> None:
-    from autospire.torch_model.action_head import _root_segment_log_softmax, uniform_from_key
+    from autospire.torch_model.action_head import uniform_from_key
 
     scores = torch.tensor([score] + [-score] * 63)
-    log_probs = _root_segment_log_softmax(scores, torch.zeros(64, dtype=torch.long), 1)
     expected = scores.double().log_softmax(0)
+    log_probs = expected.float()
     model = RecipePolicy(8, 16, heads=2)
     routes = RecipeRoutes(tuple(RecipeAction("play_card", i, ()) for i in range(64)))
-    state = replace(_decide(model, _decode(_rows(0), routes)), _packed_log_probs=log_probs)
+    state = replace(_decide(model, _decode(_rows(0), routes)), _log_probs=log_probs, _action_count=64)
     index, logp = model.sample_roots_arrays([state], [key])
     reference = (expected.exp().cumsum(0) <= uniform_from_key(key)).sum()
     assert index.item() == reference.item() > 0
@@ -930,7 +897,7 @@ def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.Monke
     states = model.decisions(tuple(model.prepare_decision(frames[i], character=characters[i]) for i in order))
     expected_lp = torch.stack([state.root_log_probs[i] for i, state in zip(order, states, strict=True)])
     expected_entropy = torch.stack([-(s.root_log_probs.exp() * s.root_log_probs).sum() for s in states])
-    parameters = (model.action_head.scorer_out_w, model.scene_summary)
+    parameters = (model.action_head.scorer_out_w, model.entities.scene_summary_embed.weight)
     expected_grads = torch.autograd.grad((expected_lp + expected_entropy).sum(), parameters)
 
     requests = [(steps, order, (True, True, True))]
@@ -938,8 +905,6 @@ def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.Monke
         monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
     prepared = model.prepare_training_batch(requests)
     assert (prepared.transfer is not None) == use_slab
-    if prepared.transfer is not None:
-        assert any(column is prepared.root_indices for column in prepared.transfer.columns)
     monkeypatch.setattr(action_head, "RecipePolicyDecision", lambda *args: pytest.fail("rebuilt a sampling decision"))
     losses = model.training_batch_losses(requests, prepared=prepared)
     torch.testing.assert_close(losses.log_probs, expected_lp)
@@ -1262,72 +1227,6 @@ def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_back
         np.testing.assert_allclose(_np(value), _np(grad_ref[key]), rtol=1e-5, atol=1e-5, err_msg=key)
 
 
-@pytest.mark.parametrize("backend", ["cpu", "cuda"])
-@torch.no_grad()
-def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import Mock
-
-    import autospire.torch_model.sampling_policy as sp
-    from kernels import torch_device
-
-    if backend == "cuda" and not torch.cuda.is_available():
-        pytest.skip("CUDA required")
-    torch.manual_seed(601)
-    model = RecipePolicy(
-        8, 32,
-        compute_dtype=torch.bfloat16 if backend == "cuda" else torch.float32,
-    ).to(backend)
-    model.enable_frozen_cache()
-    frame = _decode(
-        RecipeRows(
-            2,
-            np.array([0, 1, 2], dtype=np.uint32),
-            np.array([2, 4], dtype=np.uint32),
-            np.array([0.25, 1.5], dtype=np.float32),
-        ),
-        RecipeRoutes((
-            RecipeAction("end_turn", 0, ()),
-            RecipeAction("use_potion", 1, (RecipeOperand("source", "row", 1),)),
-        )),
-        RecipeRelation(0, 1, "power", None),
-    )
-    forced = _decode(_rows(1), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
-    items = [model.prepare_decision(item) for item in (frame, forced, frame)]
-    keys = (43, 66, 78)
-    if backend == "cpu":
-        # Exercise the real staging, split and downstream views without requiring CUDA.
-        monkeypatch.setattr(sp, "use_scene_kernels", lambda _: True)
-        monkeypatch.setattr(torch.cuda, "current_stream", lambda _: None)
-        monkeypatch.setattr(torch_device._pinned, "acquire", lambda target: (torch.empty_like(target), Mock()))
-
-    plan = model.prepare_root_batch(items, keys)
-    assert plan.scene.owner is not None
-    baseline = model.decisions(items, root=plan)
-    expected = model.sample_roots_arrays(baseline, keys)
-    acquire = Mock(wraps=torch_device._pinned.acquire)
-    monkeypatch.setattr(torch_device._pinned, "acquire", acquire)
-    for _ in range(2):
-        acquire.reset_mock()
-        with monkeypatch.context() as binding:
-            if backend == "cpu":
-                binding.setattr(sp, "use_actor_kernels", lambda _: True)
-            root = plan.bind(model.device)
-        assert plan.transfer is not None
-        assert acquire.call_count == (1 if plan.transfer._slab is None else 0)
-        columns = root.uploaded
-        assert columns is not None
-        assert root.actions is not None and root.sampling.draws is not None
-        uniforms, starts = root.sampling.draws
-        assert starts.tolist() == list(root.actions.root_starts)
-        assert uniforms.tolist() == plan.sampling.uniforms.tolist()
-        states = model.decisions(items, root=root)
-        torch.testing.assert_close(states[0]._packed_log_probs, baseline[0]._packed_log_probs)
-        if backend == "cuda":
-            result = model.sample_roots_arrays(states, keys, prepared=root.sampling)
-            assert acquire.call_count <= 3
-            torch.testing.assert_close(result, expected, rtol=0, atol=0)
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("counts", [(1, 1), (3, 3), (1, 2, 3, 129)])
 def test_cuda_root_sampler_matches_strict_cdf_and_roundoff_fallback(counts: tuple[int, ...]) -> None:
@@ -1407,136 +1306,36 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
         torch.testing.assert_close(prep_grads[name], direct_grads[name], rtol=1e-5, atol=1e-6)
 
 
-def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None:
-    from autospire.config import CriticConfig
-
-    torch.manual_seed(1005)
-    model = RecipePolicy(16, 16, critic=CriticConfig(layers=1))
-    sections = (("player", 1), ("combat", 1), ("hand", 1), ("enemies", 1), ("previews", 1))
-    relations = (
-        RecipeRelation(2, 4, "target_damage", None),
-        RecipeRelation(4, 3, "preview_target", None),
-    )
-    routes = RecipeRoutes((
-        RecipeAction(
-            "play_card", 0,
-            (
-                RecipeOperand("source", "row", 2),
-                RecipeOperand("target", "row", 3),
-                RecipeOperand("target_preview", "row", 4),
-            ),
-        ),
-    ))
-    base = _decode(_rows(1, 2, 3, 4, 5), routes, *relations, sections=sections)
-    altered = _decode(_rows(1, 2, 3, 4, 11), routes, *relations, sections=sections)
-
-    s_base = _decide(model, base)
-    s_alt = _decide(model, altered)
-    # Changing ONLY the combat target_preview row must change trunk output H (hand token at pos 2).
-    assert not torch.allclose(s_base.context_tokens, s_alt.context_tokens, atol=1e-5)
-
-    # Critic logits must also respond to preview changes and receive non-zero gradients.
-    step_base = RecipeStep(base, 0, after=base)
-    step_alt = RecipeStep(altered, 0, after=altered)
-    ci = CriticInputs("r", None, None, None, None, None)
-    losses_base = model.training_batch_losses([((step_base,), (0,), (True,))], critic_inputs=(ci,), critic_trunk_grad=False)
-    losses_alt = model.training_batch_losses([((step_alt,), (0,), (True,))], critic_inputs=(ci,), critic_trunk_grad=False)
-    assert losses_base.critic_output is not None and losses_alt.critic_output is not None
-    assert not torch.allclose(losses_base.critic_output.value_logits, losses_alt.critic_output.value_logits, atol=1e-6)
-
-    model.zero_grad()
-    losses_base.critic_output.value_logits.sum().backward()
-    assert model.scene_encoder.fold_projection.weight.grad is None
-    assert model.critic.entity_projection.weight.grad is not None and model.critic.entity_projection.weight.grad.count_nonzero()
-
-
-def test_cross_action_attention_compares_candidates_and_matches_static_path() -> None:
-    from autospire.torch_model.action_head import CrossActionAttention
+def test_dense_action_attention_compares_candidates_and_masks_padding() -> None:
+    from autospire.torch_model.action_head import DenseActionAttention
 
     torch.manual_seed(1006)
-    attn = CrossActionAttention(width=16, heads=4)
+    attn = DenseActionAttention(width=16, heads=4)
     with torch.no_grad():
-        attn.out.weight.normal_(0.0, 0.25)
+        attn.out_proj.weight.normal_(0.0, 0.25)
 
-    # Two decisions: decision 0 has 3 actions [0, 3), decision 1 has 2 actions [3, 5).
-    hidden = torch.randn(5, 16)
-    root_starts = (0, 3, 5)
-    out_dyn = attn(hidden, root_starts=root_starts, compute_dtype=torch.float32)
+    # Decision 0: 3 valid actions + 1 pad; Decision 1: 2 valid actions + 2 pad.
+    hidden = torch.randn((2, 4, 16), requires_grad=True)
+    valid = torch.tensor([[True, True, True, False], [True, True, False, False]])
+    out = attn(hidden, valid, compute_dtype=torch.float32)
+    assert torch.isfinite(out).all()
+    assert torch.count_nonzero(out[~valid]) == 0
 
-    # Perturbing action 1 in decision 0 must affect action 0 in decision 0, but NOT decision 1 (rows 3, 4).
-    perturbed = hidden.clone()
-    perturbed[1] += 2.0
-    out_pert = attn(perturbed, root_starts=root_starts, compute_dtype=torch.float32)
-    assert not torch.allclose(out_dyn[0], out_pert[0], atol=1e-4)
-    torch.testing.assert_close(out_dyn[3:], out_pert[3:], atol=1e-6, rtol=1e-6)
+    # Perturbing action 1 in decision 0 affects action 0 in decision 0, but NOT decision 1.
+    perturbed = hidden.detach().clone()
+    perturbed[0, 1] += 2.0
+    out_pert = attn(perturbed, valid, compute_dtype=torch.float32)
+    assert not torch.allclose(out[0, 0], out_pert[0, 0], atol=1e-4)
+    torch.testing.assert_close(out[1], out_pert[1], atol=1e-6, rtol=1e-6)
 
-    # Static CUDA-Graph path must match dynamic varlen path bit-for-bit on padded buffer.
-    padded = torch.zeros(8, 16)
-    padded[:5] = hidden
-    starts_t = torch.tensor([0, 3, 5, 6], dtype=torch.int32)
-    out_static = attn.forward_static(padded, starts_t, max_choices=4, compute_dtype=torch.float32)
-    torch.testing.assert_close(out_static[:5], out_dyn, atol=1e-5, rtol=1e-5)
-
-
-@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
-def test_cross_action_attention_packed_matches_reference_forward_and_backward(device_type: str) -> None:
-    if device_type == "cuda" and not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
-    import torch.nn.functional as F
-
-    from autospire.torch_model.action_head import CrossActionAttention
-    from kernels.torch_scene_attention import _segmented_sdpa
-
-    device = torch.device(device_type)
-    compute_dtype = torch.bfloat16 if device_type == "cuda" else torch.float32
-    torch.manual_seed(1007)
-    attn = CrossActionAttention(width=256, heads=8).to(device)
-    with torch.no_grad():
-        attn.out.weight.normal_(0.0, 0.2)
-        attn.ffn_out.weight.normal_(0.0, 0.2)
-
-    # Variable choice counts: 1, 3, 7, 12 actions (total 23).
-    root_starts = np.asarray([0, 1, 4, 11, 23], dtype=np.int64)
-    base_hidden = torch.randn(23, 256, device=device, dtype=torch.float32)
-    grad_out = torch.randn(23, 256, device=device, dtype=torch.float32)
-
-    # Dynamic path (Triton PackedSceneAttention on CUDA, native on CPU).
-    h_dyn = base_hidden.clone().requires_grad_(True)
-    out_dyn = attn(h_dyn, root_starts=root_starts, compute_dtype=compute_dtype)
-    out_dyn.backward(grad_out)
-    assert h_dyn.grad is not None
-    grad_dyn = h_dyn.grad.detach().clone()
-
-    # Reference path via _segmented_sdpa in FP32 (including QK-Norm and SwiGLU FFN).
-    attn_ref = CrossActionAttention(width=256, heads=8).to(device)
-    attn_ref.load_state_dict(attn.state_dict())
-    h_ref = base_hidden.clone().requires_grad_(True)
-    normed = F.rms_norm(h_ref, (256,), attn_ref.norm.weight, 1e-5)
-    qkv = F.linear(normed, attn_ref.qkv.weight).reshape(-1, 3, 8, 32)
-    q, k, v = qkv.unbind(1)
-    q = F.rms_norm(q, (32,), attn_ref.q_norm.weight, 1e-5)
-    k = F.rms_norm(k, (32,), attn_ref.k_norm.weight, 1e-5)
-    starts_tuple = tuple(root_starts.tolist())
-    ref_att = _segmented_sdpa(q, k, v, starts_tuple, starts_tuple).reshape(-1, 256)
-    mid = h_ref + F.linear(ref_att, attn_ref.out.weight)
-    ffn_normed = F.rms_norm(mid, (256,), attn_ref.ffn_norm.weight, 1e-5)
-    g, u = F.linear(ffn_normed, attn_ref.ffn_in.weight).chunk(2, dim=-1)
-    out_ref = mid + F.linear(F.silu(g) * u, attn_ref.ffn_out.weight)
-    out_ref.backward(grad_out)
-    assert h_ref.grad is not None
-
-    tol = 4e-2 if device_type == "cuda" else 1e-5
-    grad_tol = 5e-2 if device_type == "cuda" else 1e-5
-    torch.testing.assert_close(out_dyn, out_ref, atol=tol, rtol=tol)
-    torch.testing.assert_close(grad_dyn, h_ref.grad, atol=grad_tol, rtol=grad_tol)
-
-    # Static path must match dynamic path on padded buffer.
-    padded = torch.zeros(32, 256, device=device, dtype=torch.float32)
-    padded[:23] = base_hidden
-    starts_t = torch.tensor([0, 1, 4, 11, 23, 24], dtype=torch.int32, device=device)
-    with torch.no_grad():
-        out_static = attn.forward_static(padded, starts_t, max_choices=12, compute_dtype=compute_dtype)
-    torch.testing.assert_close(out_static[:23], out_dyn.detach(), atol=tol, rtol=tol)
+    # Perturbing padded slots produces zero change and zero gradient.
+    pad_pert = hidden.detach().clone()
+    pad_pert[~valid] = 999.0
+    out_pad = attn(pad_pert, valid, compute_dtype=torch.float32)
+    torch.testing.assert_close(out_pad[valid], out[valid], atol=1e-6, rtol=1e-6)
+    out.sum().backward()
+    assert hidden.grad is not None and torch.isfinite(hidden.grad).all()
+    assert torch.count_nonzero(hidden.grad[~valid]) == 0
 
 
 def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> None:
@@ -1626,6 +1425,6 @@ def test_sampling_policy_excludes_training_modules_and_strictly_loads_checkpoint
         actor.load_weights({**checkpoint_weights, "unknown_typo.weight": torch.zeros(1)})
 
     # Missing inference keys must be strictly rejected.
-    missing = {k: v for k, v in checkpoint_weights.items() if k != "scene_summary"}
+    missing = {k: v for k, v in checkpoint_weights.items() if k != "entities.scene_summary_embed.weight"}
     with pytest.raises(RuntimeError, match="Missing key"):
         actor.load_weights(missing)

@@ -325,10 +325,11 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
     steps = [_step(frame, frame, 0, prepared=item)
              for frame, item in zip(frames, prepared, strict=True)]
     work = model.training_memory_work(steps, include_policy=(True, True))
-    pack_data, _, _ = model._scene_pack_encoded(prepared, model._encoded_entities(prepared))
-    assert pack_data.starts == (0, 256, 513)
+    batch = model.prepare_training_batch(((steps, (0, 1), (True, True)),))
+    assert batch.packed is not None
+    assert batch.packed.token_starts == (0, 256, 513)
     assert tuple(item.scene_rows for item in work) == (256, 257)
-    assert len(pack_data.tokens) == scene_capacity(sum(item.scene_rows for item in work)) == 576
+    assert scene_capacity(sum(item.scene_rows for item in work)) == 576
 
 
 def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:

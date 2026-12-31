@@ -116,7 +116,7 @@ def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
     assert args.command == "bootstrap"
     assert args.experiment == "v5-bs"
     assert args.dataset == ["ds1", "ds2"]
-    assert args.model == Path("configs/models/scene-l8-d256-v6.yaml")
+    assert args.model == Path("configs/models/scene-l8-d256-dense-v8.yaml")
     assert args.epochs == 2
     assert args.lr == pytest.approx(0.001)
     assert args.combat_policy_share == pytest.approx(0.65)
@@ -130,7 +130,7 @@ def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
         "bootstrap", "v5-bs-full",
         "--dataset", "v2-r8192-a0a9-2400",
         "--dataset", "v2-r8192-a0a9-9600",
-        "--model", "configs/models/scene-l8-d256-v6.yaml",
+        "--model", "configs/models/scene-l8-d256-dense-v8.yaml",
         "--epochs", "3",
         "--lr", "0.0005",
         "--combat-policy-share", "0.7",
@@ -248,7 +248,7 @@ def test_bootstrap_cli_end_to_end_export_bootstrap_and_train_init_from(
     # A bootstrap checkpoint can initialize a fresh online run.
     ckpt_round = storage_root / "v5-bs" / "checkpoints" / "round-2"
     manifest = json.loads((ckpt_round / "checkpoint.json").read_text(encoding="utf-8"))
-    assert manifest["format"] == "autospire-checkpoint-v9"
+    assert manifest["format"] == "autospire-checkpoint-v10"
     assert manifest["experimentKind"] == "bootstrap"
     assert manifest["archived"] is True
     assert "curriculum_state" not in manifest
@@ -314,7 +314,7 @@ def test_bootstrap_cli_end_to_end_export_bootstrap_and_train_init_from(
     assert isinstance(init_meta, CheckpointMetadata)
     assert captured["restored"] is None
     assert captured["init_from_source"] == "v5-bs"
-    assert init_meta.format == "autospire-checkpoint-v9"
+    assert init_meta.format == "autospire-checkpoint-v10"
     assert init_meta.experiment_kind == "bootstrap"
     assert init_meta.completed_rounds == 2
 
@@ -461,7 +461,7 @@ def test_resume_rejects_bootstrap_checkpoint_even_with_training_override(
         training_configuration=BootstrapConfig(epochs=2).to_json(),
     )
     (ckpt_dir / "model.json").write_text(json.dumps(model_cfg.to_json()), encoding="utf-8")
-    override_training = Path("configs/training/ppo-256x1-g4-v6.yaml")
+    override_training = Path("configs/training/ppo-256x1-g4-v8.yaml")
 
     assert main(["resume", str(exp_dir)]) != 0
     err1 = capsys.readouterr().err

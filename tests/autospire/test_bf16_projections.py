@@ -8,10 +8,8 @@ import torch.nn.functional as F
 from autospire.config import CriticConfig
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation
 from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
-from autospire.representation.scene_layout import SceneEncoding
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
-from kernels.torch_device import ColumnTransfer, cuda_graph_capture
 
 pytestmark = pytest.mark.parametrize("device", [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
@@ -100,7 +98,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
         "entities.embedding.weight", "entities.entity_ffn_out.weight",
-        "scene_encoder.output_norm.weight", "scene_encoder.fold_projection.weight",
+        "entities.output_norm.weight", "entities.scene_summary_embed.weight",
         "critic.entity_projection.weight",
         "critic.readout_blocks.1.weight", "critic.readout.weight",
         "action_head.scorer_in.weight", "action_head.scorer_out_w", "action_head.group_scorer_out_w",
@@ -110,7 +108,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 
 
 @torch.no_grad()
-def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients(device: str) -> None:
+def test_token_encoder_snapshot_refresh_preserves_graph_addresses_and_training_gradients(device: str) -> None:
     from autospire.torch_model.sampling_policy import SamplingPolicy
 
     torch.manual_seed(268)
@@ -122,18 +120,24 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     ).to(device)
     actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
-    layout = SceneEncoding(4, None, None, (RecipeRelation(0, 3, "intent", 1),))
-    plan = actor.scene_encoder.prepare([layout])
-    columns = ColumnTransfer((plan.indices,), (plan.weights,)).bind(actor.device) if device == "cuda" else None
-    inputs = torch.randn(4, 32, device=device, dtype=torch.bfloat16)
+
+    cat_ids = torch.zeros((4, 32), device=device, dtype=torch.int32)
+    cat_ids[1:, 0] = torch.tensor([1, 2, 3], device=device, dtype=torch.int32)
+    num_ids = torch.zeros((4, 32), device=device, dtype=torch.int32)
+    num_vals = torch.zeros((4, 32), device=device, dtype=torch.float32)
+    owner_tags = torch.full((4, 4), -1, device=device, dtype=torch.int32)
+    owner_slots = torch.full((4, 4), -1, device=device, dtype=torch.int32)
+    owner_pos = torch.zeros((4, 4), device=device, dtype=torch.float32)
+    summary_scene_kinds = torch.tensor([0, -1, -1, -1], device=device, dtype=torch.int32)
 
     def snapshot_pointers() -> list[int]:
         copies = []
         for layer in (
-            actor.scene_encoder.fold_projection,
+            actor.entities.entity_ffn_in,
+            actor.entities.entity_ffn_out,
             actor.action_head.scorer_in,
             actor.action_head.scene_film,
-            actor.action_head.group_attn.qkv,
+            actor.action_head.group_attn.qkv_proj,
         ):
             assert layer.weight.dtype == torch.float32
             if device == "cuda":
@@ -143,32 +147,20 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
         return copies
 
     pointers = snapshot_pointers()
-    initial = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
-    if device == "cuda":
-        graph = torch.cuda.CUDAGraph()
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            actor.scene_encoder.encode_prepared(plan, inputs, columns)
-        torch.cuda.current_stream().wait_stream(stream)
-        with cuda_graph_capture(), torch.cuda.graph(graph, stream=stream):
-            actual = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+    initial = actor.entities(cat_ids, num_ids, num_vals, owner_tags, owner_slots, owner_pos, summary_scene_kinds)
 
-    learner.scene_encoder.fold_projection.weight.neg_()
+    learner.entities.entity_ffn_out.weight.add_(0.25)
     learner.refresh_training_weights()
     install_actor_weights(actor, learner)
     assert snapshot_pointers() == pointers
-    if device == "cuda":
-        graph.replay()
-    else:
-        actual = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
-    expected = learner.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+    actual = actor.entities(cat_ids, num_ids, num_vals, owner_tags, owner_slots, owner_pos, summary_scene_kinds)
+    expected = learner.entities(cat_ids, num_ids, num_vals, owner_tags, owner_slots, owner_pos, summary_scene_kinds)
     assert not torch.equal(expected, initial)
     torch.testing.assert_close(actual, expected)
 
     with torch.enable_grad():
-        encoded, _ = actor.scene_encoder.encode_prepared(plan, inputs, columns)
+        encoded = actor.entities(cat_ids, num_ids, num_vals, owner_tags, owner_slots, owner_pos, summary_scene_kinds)
         loss = (encoded * torch.randn_like(encoded)).sum()
         loss.backward()
-    grad = actor.scene_encoder.fold_projection.weight.grad
+    grad = actor.entities.entity_ffn_out.weight.grad
     assert grad is not None and grad.dtype == torch.float32 and grad.any()

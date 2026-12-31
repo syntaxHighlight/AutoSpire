@@ -179,7 +179,7 @@ def test_model_info_uses_project_model_without_training(
 
     assert main(["model-info"]) == 0
     output = capsys.readouterr().out
-    for field in ("Model", "known parameters", "float32", "Scene encoding", "Critic"):
+    for field in ("Model", "known parameters", "float32", "Structured token encoder", "Critic"):
         assert field in output
     assert "Visibility · scene-scoped · noncombatMapDepth 3 · norm rmsnorm" in output
     assert set(tmp_path.rglob("*")) == before

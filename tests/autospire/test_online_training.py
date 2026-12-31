@@ -1923,7 +1923,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/ppo-256x1-g4-v6.yaml")
+    fields = read_config(repo / "configs/training/ppo-256x1-g4-v8.yaml")
     fields.update(
         criticWarmupRounds=0, trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], rolloutAscensions={"Ironclad": 9, "Silent": 9},
@@ -1983,7 +1983,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/ppo-256x1-g4-v6.yaml")
+    fields = read_config(repo / "configs/training/ppo-256x1-g4-v8.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, criticWarmupRounds=1, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
@@ -2070,7 +2070,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/ppo-256x1-g4-v6.yaml")
+    fields = read_config(repo / "configs/training/ppo-256x1-g4-v8.yaml")
     fields.update(
         rounds=3,
         criticWarmupRounds=0,

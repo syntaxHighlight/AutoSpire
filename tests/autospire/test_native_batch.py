@@ -13,7 +13,6 @@ from autospire.recipes import (
     RecipeAction,
     RecipeError,
     RecipeOperand,
-    RecipeRelation,
     RecipeRows,
 )
 from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
@@ -27,7 +26,6 @@ from autospire.representation.packing import (
 )
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.scene_encoder import SceneEncoder
 
 
 @pytest.fixture(autouse=True)
@@ -117,23 +115,6 @@ def test_action_rows_and_previews_use_distinct_reordered_spans() -> None:
     assert list(batch.routes.scalar.roles) == [roles["col"], roles["col"]]
     with pytest.raises(RecipeError, match="outside local span"):
         pack_decision_actions((long, short), ((0, 2), (2, 3)), outputs[1:], entity_offset=2)
-
-
-def test_relation_fold_and_map_relocation_matches_separate_scenes() -> None:
-    model = SceneEncoder(8)
-    child = SceneEncoding(
-        4, None, None, (RecipeRelation(0, 1, "intent", 0),),
-        ((1, 0, 12, -1), (2, 0, 13, 0)),
-    )
-    lone = SceneEncoding(1, None, None, ())
-    inputs = torch.arange(72, dtype=torch.float32).reshape(9, 8) / 17
-    layouts = (child, lone, child)
-    actual, starts = model.encode_prepared(model.prepare(layouts), inputs)
-    assert starts == (0, 4, 5, 9)
-    for i, layout in enumerate(layouts):
-        sl = slice(starts[i], starts[i + 1])
-        expected, _ = model.encode_prepared(model.prepare((layout,)), inputs[sl])
-        torch.testing.assert_close(actual[sl], expected)
 
 
 def test_critic_unknown_draw_retains_original_positions() -> None:

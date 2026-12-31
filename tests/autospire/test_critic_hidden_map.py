@@ -79,7 +79,7 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
     requests = ((steps, tuple(range(5)), (True,) * 5),)
     prepared = model.prepare_training_batch(requests, critic_inputs=private)
     assert prepared.critic is not None
-    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 76, 76, 77]
+    assert prepared.critic.layout.packed.lengths.tolist() == [93, 89, 78, 78, 79]
     anchors = prepared.critic.anchors
     assert anchors.hidden_map_counts.tolist() == [44, 0, 38, 38, 38]
     assert anchors.hidden_map_batch is not None

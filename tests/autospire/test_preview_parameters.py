@@ -15,7 +15,10 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     assert "history" not in fixed
     assert "embedding.entity_ffn" in fixed_sub and fixed_sub["embedding.entity_ffn"] == 3 * 24 * 24
     assert (
-        fixed_sub["embedding.bag"] + fixed_sub["embedding.norm"] + fixed_sub["embedding.entity_ffn"]
+        fixed_sub["embedding.bag"]
+        + fixed_sub["embedding.norm"]
+        + fixed_sub["embedding.entity_ffn"]
+        + fixed_sub["embedding.owner_bind"]
         == fixed["embedding"]
     )
     resolved = parameter_breakdown(config, training=True, vocabulary_size=5100, critic_move_count=21)
@@ -50,14 +53,8 @@ def test_parameter_breakdown_matches_model_weights(
 
     groups = {
         "embedding": ("entities.",),
-        "scene_encoding": ("scene_encoder.",),
-        "action_slots": ("scene_summary",),
         "actor_scene": ("scene.",),
-        "action_scoring": (
-            "operation_embeddings.", "role_embeddings.",
-            "scalar_weight", "position_weight",
-            "action_head.",
-        ),
+        "action_scoring": ("action_head.",),
         "critic": ("critic.",),
     }
     assert {group: sum(size for name, size in weights.items() if name.startswith(prefixes))
@@ -111,13 +108,17 @@ def test_architecture_digest_and_preview_win_logit() -> None:
 
 
 def test_static_bucket_specs_propagate_to_layout() -> None:
-    from autospire.torch_model.static_actions import static_actions_layout
-    from autospire.torch_model.static_buckets import StaticActionBucketSpec, default_scene_bucket
+    from autospire.torch_model.actor_graph import _v8_bucket_layout
+    from autospire.torch_model.sampling_policy import SamplingPolicy
+    from autospire.torch_model.static_buckets import StaticActorBucketSpec, default_actor_bucket
 
-    custom = StaticActionBucketSpec(batch=2, action_cap=10, operand_cap=20, max_choices=8)
-    layout = static_actions_layout(2, spec=custom)
-    assert layout[0][0] == 10 * 4
-    assert layout[1][0] == 20 * 3
+    model = SamplingPolicy(16, 16, heads=2, schedule="A")
+    custom = StaticActorBucketSpec(batch=2, backbone_cap=40, action_k_cap=16)
+    res = _v8_bucket_layout(model, custom)
+    assert res is not None
+    layout, action_off = res
+    assert layout[0][0] == 40 * 32
+    assert layout[action_off][0] == 2 * 16
 
-    scene_spec = default_scene_bucket(128)
-    assert scene_spec.owner_tags == 64
+    spec = default_actor_bucket(128, action_k_cap=64)
+    assert spec.backbone_cap == 128 * 64 and spec.action_k_cap == 64

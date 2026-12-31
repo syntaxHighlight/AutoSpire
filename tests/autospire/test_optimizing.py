@@ -334,22 +334,14 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
             self.scene.character_experts = nn.ModuleDict({
                 "Ironclad": nn.Linear(2, 2),
                 "Silent": nn.Linear(2, 2),
-            })
-            self.scene.scene_experts = nn.ModuleDict({
-                "combat": nn.Linear(2, 2),
-                "map": nn.Linear(2, 2),
-                "meta": nn.Linear(2, 2),
+                "Defect": nn.Linear(2, 2),
             })
             self.critic = nn.Module()
             self.critic.shared = nn.Linear(2, 2)
             self.critic.character_experts = nn.ModuleDict({
                 "Ironclad": nn.Linear(2, 2),
                 "Silent": nn.Linear(2, 2),
-            })
-            self.critic.scene_experts = nn.ModuleDict({
-                "combat": nn.Linear(2, 2),
-                "map": nn.Linear(2, 2),
-                "meta": nn.Linear(2, 2),
+                "Defect": nn.Linear(2, 2),
             })
 
     config = _optimizer_settings({"learningRate": 0.01})
@@ -358,21 +350,16 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
     optimizer = make_optimizer(model, config)
 
     expected_keys = (
+        ("actor", "character_experts", "Defect"),
         ("actor", "character_experts", "Ironclad"),
         ("actor", "character_experts", "Silent"),
-        ("actor", "scene_experts", "combat"),
-        ("actor", "scene_experts", "map"),
-        ("actor", "scene_experts", "meta"),
+        ("critic", "character_experts", "Defect"),
         ("critic", "character_experts", "Ironclad"),
         ("critic", "character_experts", "Silent"),
-        ("critic", "scene_experts", "combat"),
-        ("critic", "scene_experts", "map"),
-        ("critic", "scene_experts", "meta"),
     )
     assert optimizer.expert_keys == expected_keys
 
-    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor;
-    # combat gets actor+critic; map gets ONLY actor; meta gets neither.
+    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor; Defect gets neither.
     def step_selected(target: nn.Module, opt: MoonlightOptimizer, active_keys: set[tuple[str, str, str]]) -> None:
         from autospire.training.optimizing import expert_key_for_parameter
 
@@ -387,16 +374,13 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
         ("actor", "character_experts", "Ironclad"),
         ("critic", "character_experts", "Ironclad"),
         ("actor", "character_experts", "Silent"),
-        ("actor", "scene_experts", "combat"),
-        ("critic", "scene_experts", "combat"),
-        ("actor", "scene_experts", "map"),
     }
     step_selected(model, optimizer, round1_keys)
     state = _training_optimizer_state(model, optimizer)
     assert state["optimizer.active_experts"].tolist() == [k in round1_keys for k in expected_keys]
     assert state["optimizer.expert_steps"].tolist() == [1 if k in round1_keys else 0 for k in expected_keys]
 
-    # Restore into a fresh model + optimizer cleanly despite Silent/map only activating on actor side.
+    # Restore into a fresh model + optimizer cleanly despite Silent only activating on actor side.
     restored_model = _DualExpertModel()
     restored_model.load_state_dict(model.state_dict())
     restored_opt = _optimizer(restored_model, config, state, expected_updates=1)
@@ -404,12 +388,6 @@ def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -
     torch.testing.assert_close(_training_optimizer_state(restored_model, restored_opt), state, rtol=0, atol=0)
 
     # Strict error detection: losing an entire active group or single slot is rejected.
-    with pytest.raises(OptimizerConfigError, match="scene_experts"):
-        _optimizer(
-            restored_model, config,
-            {k: v for k, v in state.items() if "scene.scene_experts.map." not in k},
-            expected_updates=1,
-        )
     with pytest.raises(OptimizerConfigError, match="character_experts"):
         _optimizer(
             restored_model, config,
@@ -669,7 +647,6 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
 
     torch.manual_seed(2026)
     chars = ("ironclad", "silent", "defect")
-    scenes = ("combat", "map")
 
     class _MoEModel(nn.Module):
         def __init__(self) -> None:
@@ -677,7 +654,6 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
             self.scene = nn.Module()
             self.scene.shared = nn.Linear(8, 8, bias=False)
             self.scene.character_experts = StaticMoEBranch(len(chars), 8, 6, names=chars)
-            self.scene.scene_experts = StaticMoEBranch(len(scenes), 8, 6, names=scenes)
 
     model = _MoEModel()
     # Reference 2D per-expert parameters cloned from model's 3D StaticMoEBranch.
@@ -702,15 +678,15 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
         for p in ref_char_out
     ]
 
-    # Step 1: ironclad (0) active with zero-init w_out -> w_in.grad[0] == 0, w_out.grad[0] != 0; combat (0) active.
-    # Step 2: ironclad (0) + silent (1) active; both combat (0) & map (1) active.
-    # Step 3: ironclad (0) active; combat (0) active. Defect (2) is NEVER active!
+    # Step 1: ironclad (0) active with zero-init w_out -> w_in.grad[0] == 0, w_out.grad[0] != 0.
+    # Step 2: ironclad (0) + silent (1) active.
+    # Step 3: ironclad (0) active. Defect (2) is NEVER active!
     schedule = (
-        ([0], [0], True),
-        ([0, 1], [0, 1], False),
-        ([0], [0], False),
+        ([0], True),
+        ([0, 1], False),
+        ([0], False),
     )
-    for active_chars, active_scenes, zero_in_grad in schedule:
+    for active_chars, zero_in_grad in schedule:
         opt.zero_grad()
         model.scene.shared.weight.grad = torch.randn_like(model.scene.shared.weight)
         char_in_g = torch.zeros_like(model.scene.character_experts.w_in)
@@ -727,14 +703,6 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
         model.scene.character_experts.w_in.grad = char_in_g
         model.scene.character_experts.w_out.grad = char_out_g
 
-        scene_in_g = torch.zeros_like(model.scene.scene_experts.w_in)
-        scene_out_g = torch.zeros_like(model.scene.scene_experts.w_out)
-        for si in active_scenes:
-            scene_in_g[si] = torch.randn_like(scene_in_g[si])
-            scene_out_g[si] = torch.randn_like(scene_out_g[si])
-        model.scene.scene_experts.w_in.grad = scene_in_g
-        model.scene.scene_experts.w_out.grad = scene_out_g
-
         opt.step()
 
     # 1) Active slices match independent 2D Muon steps; absent slice (defect=2) is 100% untouched!
@@ -745,10 +713,10 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
     assert torch.equal(model.scene.character_experts.w_out[2].detach(), absent_out_snap)
 
     # 2) Active markers & local expert steps are sorted by (branch, group, name):
-    #    (defect=0, ironclad=3, silent=1) + (combat=3, map=1).
+    #    (defect=0, ironclad=3, silent=1).
     state = _training_optimizer_state(model, opt)
-    assert state["optimizer.active_experts"].tolist() == [False, True, True, True, True]
-    assert state["optimizer.expert_steps"].tolist() == [0, 3, 1, 3, 1]
+    assert state["optimizer.active_experts"].tolist() == [False, True, True]
+    assert state["optimizer.expert_steps"].tolist() == [0, 3, 1]
     buf_key = "muon.scene.character_experts.w_in.momentum_buffer"
     assert torch.count_nonzero(state[buf_key][2]) == 0
 

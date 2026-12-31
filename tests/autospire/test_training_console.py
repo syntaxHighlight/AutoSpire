@@ -120,7 +120,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert stdout.getvalue() == '{"type":"rloo_round_started"}\n'
 
 
-def test_console_shows_shared_width_for_separate_scene_expert_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_console_shows_character_expert_layers(monkeypatch: pytest.MonkeyPatch) -> None:
     stderr = _Terminal()
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setenv("TERM", "xterm")
@@ -129,13 +129,11 @@ def test_console_shows_shared_width_for_separate_scene_expert_layers(monkeypatch
     model: JSONObject = {
         "width": 384, "heads": 6, "sceneLayers": "ABCDEFGHIJKL", "precision": "bfloat16", "critic": {"layers": 4},
         "characterExperts": {"layers": "ABCD", "sharedWidth": 640, "expertWidth": 512, "characters": ["Silent", "Defect"]},
-        "sceneExperts": {"layers": "IJKL", "sharedWidth": 896, "expertWidth": 256, "scenes": ["combat", "card_select", "map", "meta"]},
     }
     with TrainingConsole() as console:
         console.handle({**_START, "model_configuration": model})
     frame = _last_frame(stderr)
     assert "角色专家 ABCD (640+512×2)" in frame
-    assert "场景专家 IJKL (896+256×4)" in frame
 
 
 def test_console_labels_curriculum_and_shows_new_ascension(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,10 +9,10 @@ from autospire.engine.native import default_extension_path, load_native_extensio
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary, native_inventory
 from autospire.recipes import RecipeRelation
+from autospire.representation.packing import pack_v8_decisions
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
 from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES
-from autospire.torch_model.recipe_embedding import EntityRecipeEncoder
-from autospire.torch_model.scene_encoder import SceneEncoder
+from autospire.torch_model.token_encoder import StructuredTokenEncoder
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"
@@ -61,8 +61,7 @@ def test_native_fields_preserve_distinct_public_facts(installed: InstalledVocabu
 def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabulary) -> None:
     ids = json.loads(installed.plan.payload)["ids"]
     card = {"entity_type": "card", "content_id": "CARD.BASH", "cost": 2}
-    encoder = EntityRecipeEncoder(installed.plan.table_size, 16)
-    scene = SceneEncoder(16)
+    encoder = StructuredTokenEncoder(installed.plan.table_size, 16)
     for damage, vulnerable in ((8, 2), (2, 8), (10, 3)):
         rows = installed.inspect({**card, "stats": {"Damage": damage, "VulnerablePower": vulnerable}})
         assert rows.row_count == 3
@@ -83,11 +82,22 @@ def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabu
         from tests.autospire._native_support import native_decision
 
         edges = (RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "effect", 1))
-        layout = scene_layout(native_decision("r", rows, sections=(("hand", 1), ("effects", 2)), relations=edges))
+        dec = native_decision("r", rows, sections=(("hand", 1), ("effects", 2)), relations=edges)
+        layout = scene_layout(dec)
         assert layout.token_count == 1
-        encoded = encoder.encode_prepared(encoder.prepare_batch([rows]))
-        result, _ = scene.encode_prepared(scene.prepare([layout.actor_encoding()]), encoded)
-        result[0, 0].backward()
+        packed, _ = pack_v8_decisions([dec], [False])
+        assert packed.total_tokens == 2  # CLS + 1 folded card token
+        encoder.zero_grad(set_to_none=True)
+        out = encoder(
+            torch.tensor(packed.cat_ids),
+            torch.tensor(packed.num_ids),
+            torch.tensor(packed.num_vals),
+            torch.tensor(packed.owner_tags),
+            torch.tensor(packed.owner_slots),
+            torch.tensor(packed.owner_pos),
+            torch.tensor(packed.summary_scene_kinds),
+        )
+        out[1, 0].backward()
         grad = encoder.embedding.weight.grad
         assert grad is not None
         assert torch.count_nonzero(grad[ids["effect:operation:damage"]])
@@ -182,7 +192,7 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     ):
         assert f"num:{field}" in ids
     assert len(RELATIONS) == 19
-    assert len(LEAF_FOLD_KINDS) == 5
+    assert len(LEAF_FOLD_KINDS) == 4
     memory = {k.removeprefix("num:") for k in ids if k.startswith("num:memory.")}
     assert len(memory) == 33
     assert {k for k in ids if k.startswith("state:") and k.endswith(":na")} == {

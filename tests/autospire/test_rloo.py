@@ -488,10 +488,9 @@ def test_frozen_actor_calibration_advances_only_critic_clock() -> None:
             assert torch.equal(param, before[name])
 
 
-def test_rloo_actor_scene_experts_and_checkpoint_roundtrip() -> None:
-    from autospire.config import CharacterExpertsConfig, SceneExpertsConfig
+def test_rloo_actor_character_experts_and_checkpoint_roundtrip() -> None:
+    from autospire.config import CharacterExpertsConfig
     from autospire.recipes import RecipeOperand
-    from autospire.representation.scene_schema import SCENE_KINDS
     from autospire.training._support import _optimizer, _training_optimizer_state
     from tests.autospire.conftest import native_decision
 
@@ -503,7 +502,6 @@ def test_rloo_actor_scene_experts_and_checkpoint_roundtrip() -> None:
         heads=2, schedule="AB",
         critic=CriticConfig(layers=2, readout_layers=1),
         character_experts=CharacterExpertsConfig(layers="AB", shared_width=8, expert_width=8, characters=chars),
-        scene_experts=SceneExpertsConfig(layers="AB", expert_width=8, scenes=SCENE_KINDS),
     )
     opt = _tiny_optimizer(model, lr=0.005)
 
@@ -561,12 +559,9 @@ def test_rloo_actor_scene_experts_and_checkpoint_roundtrip() -> None:
     )
 
     actor_char = model.scene.blocks[0].character_experts
-    actor_scene = model.scene.blocks[0].scene_experts
-    assert actor_char is not None and actor_scene is not None
+    assert actor_char is not None
     absent_char_idx = actor_char.name_to_index["Silent"]
-    absent_scene_idx = actor_scene.name_to_index["meta"]
     absent_char_before = actor_char.w_in[absent_char_idx].detach().clone()
-    absent_scene_before = actor_scene.w_in[absent_scene_idx].detach().clone()
 
     metrics = train_rloo(
         model, opt, (group,),
@@ -577,13 +572,8 @@ def test_rloo_actor_scene_experts_and_checkpoint_roundtrip() -> None:
     assert metrics.did_update
     assert metrics.critic_value_loss is not None and metrics.critic_value_loss > 0.0
     torch.testing.assert_close(actor_char.w_in[absent_char_idx], absent_char_before)
-    torch.testing.assert_close(actor_scene.w_in[absent_scene_idx], absent_scene_before)
     assert opt.expert_steps[("actor", "character_experts", "Ironclad")] == 1
     assert opt.expert_steps[("actor", "character_experts", "Silent")] == 0
-    assert opt.expert_steps[("actor", "scene_experts", "combat")] == 1
-    assert opt.expert_steps[("actor", "scene_experts", "map")] == 1
-    assert opt.expert_steps[("actor", "scene_experts", "card_select")] == 0
-    assert opt.expert_steps[("actor", "scene_experts", "meta")] == 0
 
     saved_opt = _training_optimizer_state(model, opt)
     assert not any(k.startswith("scene_encoder_ema.") for k in saved_opt)

@@ -14,11 +14,10 @@ from autospire.config import (
     CharacterExpertsConfig,
     CriticConfig,
     OptimizerConfig,
-    SceneExpertsConfig,
 )
 from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes
 from autospire.representation.critic_inputs import CriticInputs
-from autospire.representation.scene_schema import OPERATIONS, ROLES, SCENE_KINDS
+from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model import critic as critic_mod
 from autospire.torch_model import layers as layers_mod
 from autospire.torch_model.layers import (
@@ -65,9 +64,6 @@ def _learner_model(seed: int = 31, *, schedule: str = "AB") -> RecipePolicy:
         critic=CriticConfig(layers=1),
         character_experts=CharacterExpertsConfig(
             layers="AB", shared_width=16, expert_width=8, characters=("ironclad", "silent"),
-        ),
-        scene_experts=SceneExpertsConfig(
-            layers="AB", expert_width=8, scenes=SCENE_KINDS,
         ),
     )
 
@@ -123,54 +119,38 @@ def _make_learner_group(
 
 @pytest.mark.parametrize("use_training", [True, False])
 @pytest.mark.parametrize("with_readout", [False, True])
-def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_preserves_final_fp32(
+def test_transformer_stack_packed_uses_residual_norm_between_layers_and_preserves_final_fp32(
     use_training: bool, with_readout: bool,
 ) -> None:
     torch.manual_seed(703)
     chars = ("A", "B")
-    scenes = ("combat", "map")
     stack = TransformerStack(
         16, 2, 3, 32,
         expert_layers=(0, 1, 2), shared_hidden=16, expert_hidden=8, characters=chars,
-        scene_expert_layers=(0, 1, 2), scene_expert_hidden=8, scenes=scenes,
     )
     with torch.no_grad():
         for block in stack.blocks:
-            assert block.character_experts is not None and block.scene_experts is not None
+            assert block.character_experts is not None
             block.character_experts.w_out.normal_(std=0.1)
-            block.scene_experts.w_out.normal_(std=0.1)
     reference = deepcopy(stack)
     if use_training:
         refresh_training_weights(stack)
         refresh_training_weights(reference)
 
     char_slices = (("A", 0, 5), ("B", 5, 10))
-    scene_slices = (("combat", 0, 4), ("map", 4, 10))
     readout = (
         PackedReadout(torch.tensor([0, 6]), lambda q, k, v: q + k.mean(0) + v.mean(0))
         if with_readout else None
     )
     r_char_slices = (("A", 0, 1), ("B", 1, 2)) if with_readout else None
-    r_scene_slices = (("combat", 0, 1), ("map", 1, 2)) if with_readout else None
-
-    add2_calls = 0
-    real_add2 = layers_mod.fused_residual_norm_add2
-
-    def spy_add2(*args, **kwargs):
-        nonlocal add2_calls
-        add2_calls += 1
-        return real_add2(*args, **kwargs)
 
     x = torch.randn(10, 16, requires_grad=True)
     x_ref = x.detach().clone().requires_grad_(True)
-    with patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2):
-        actual = stack.packed(
-            x, _attend, compute_dtype=torch.bfloat16,
-            character_slices=char_slices, scene_slices=scene_slices,
-            readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
-        )
-    # V4 fuses body[-1] -> readout as well, so 3 layers always perform 2 inter-layer add2 transitions.
-    assert add2_calls == 2
+    actual = stack.packed(
+        x, _attend, compute_dtype=torch.bfloat16,
+        character_slices=char_slices,
+        readout=readout, readout_character_slices=r_char_slices,
+    )
     assert actual.dtype == torch.float32
 
     # Build unfused reference output manually using forward_branches.
@@ -179,24 +159,20 @@ def test_transformer_stack_packed_uses_residual_norm_add2_between_layers_and_pre
     norm_ref = layers_mod.policy_norm(reference.blocks[0].self_norm, tokens_ref, out_dtype=torch.bfloat16)
     for pos, idx in enumerate(body):
         blk = reference.blocks[idx]
-        tokens_ref, base_ref, scene_ref = blk.forward_branches(
-            tokens_ref, _attend, norm_ref,
-            character_slices=char_slices, scene_slices=scene_slices,
+        tokens_ref, base_ref = blk.forward_branches(
+            tokens_ref, _attend, norm_ref, character_slices=char_slices,
         )
-        assert scene_ref is not None
         next_idx = body[pos + 1] if pos + 1 < len(body) else (2 if with_readout else None)
         if next_idx is not None:
-            tokens_ref = tokens_ref + (base_ref + scene_ref)
+            tokens_ref = tokens_ref + base_ref
             norm_ref = layers_mod.policy_norm(reference.blocks[next_idx].self_norm, tokens_ref, out_dtype=torch.bfloat16)
         else:
-            tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
+            tokens_ref = tokens_ref.float() + base_ref
     if readout is not None:
-        tokens_ref, base_ref, scene_ref = reference.blocks[2].forward_branches(
-            tokens_ref, readout, norm_ref,
-            character_slices=r_char_slices, scene_slices=r_scene_slices,
+        tokens_ref, base_ref = reference.blocks[2].forward_branches(
+            tokens_ref, readout, norm_ref, character_slices=r_char_slices,
         )
-        assert scene_ref is not None
-        tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
+        tokens_ref = tokens_ref.float() + base_ref
     expected = layers_mod.policy_norm(reference.final_norm, tokens_ref.float())
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -348,9 +324,10 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
     private = (CriticInputs(frame.revision, _draw((2, 5), (0, 1)), _encounters(6), None, None, None),)
     requests = (((step,), (0,), (True,)),)
 
+    from autospire.torch_model.sampling_policy import v8_slab_columns
+
     batch = model.prepare_training_batch(requests, critic_inputs=private)
-    assert batch.scene is not None and batch.plan is not None and batch.entities is not None
-    assert batch.actions is not None and batch.root_indices is not None and batch.critic is not None
+    assert batch.packed is not None and batch.critic is not None
 
     # Construct CPU-backed ColumnTransfer slabs to verify bind_device + reuse without requiring CUDA.
     def _cpu_transfer(integers, floats) -> ColumnTransfer:
@@ -358,35 +335,10 @@ def test_prepared_training_batch_bind_device_reuses_uploaded_slabs() -> None:
         slab = torch.from_numpy(raw._buffer.copy())
         return ColumnTransfer(integers, floats, slab=slab)
 
-    actor_transfer = _cpu_transfer(
-        (
-            batch.scene.indices,
-            batch.plan.gather,
-            batch.actions.output_starts,
-            batch.actions.root_owners,
-            batch.actions.root_starts,
-            batch.actions.routes.packed,
-            batch.root_indices,
-            batch.actions.action_scene_kinds,
-            batch.actions.action_groups,
-            batch.actions.group_starts,
-            batch.entities.indices,
-            batch.entities.offsets,
-        ),
-        (batch.scene.weights, batch.entities.coefficients),
-    )
-    anchors = batch.critic.anchors
-    critic_transfer = _cpu_transfer(
-        (
-            *batch.critic.layout.integers,
-            anchors.visible_gather,
-            anchors.enemy_indices,
-            anchors.room_visible_src,
-            anchors.room_order,
-            anchors.hidden_gather,
-        ),
-        (batch.critic.layout.packed.availability,),
-    )
+    v8_ints, v8_floats = v8_slab_columns(batch.packed)
+    actor_transfer = _cpu_transfer(v8_ints, v8_floats)
+    critic_ints, critic_floats = critic_mod.critic_plan_slab_columns(batch.critic)
+    critic_transfer = _cpu_transfer(critic_ints, critic_floats)
     batch_with_transfers = replace(
         batch,
         transfer=actor_transfer,
@@ -449,7 +401,7 @@ def test_joint_final_norm_dedup_preserves_exact_trunk_and_final_norm_gradients()
             return real_action_norm(layer, inputs, out_dtype=out_dtype)
 
         with (
-            patch("autospire.torch_model.action_head.policy_norm", side_effect=counting_norm),
+            patch("autospire.torch_model.recipe_policy.policy_norm", side_effect=counting_norm),
             patch("autospire.torch_model.critic.policy_norm", side_effect=counting_norm),
         ):
             req = (((step,), (0,), (include_policy,)),)
@@ -756,257 +708,7 @@ def test_cuda_static_moe_branch_grouped_matches_eager_fwd_and_bwd(tail_pad: int)
     assert torch.count_nonzero(branch.w_out.grad[4]) == 0
 
 
-@pytest.mark.parametrize("use_training", [True, False])
-@pytest.mark.parametrize("with_readout", [False, True])
-@pytest.mark.parametrize("tail_pad", [0, 4])
-@pytest.mark.parametrize("include_absent", [False, True])
-def test_scene_perm_plan_and_v4_8layer_transformer_stack_packed_parity(
-    use_training: bool,
-    with_readout: bool,
-    tail_pad: int,
-    include_absent: bool,
-) -> None:
-    chars, scenes, char_slices, scene_slices, total_rows = _make_8layer_layout(
-        include_absent=include_absent, tail_pad=tail_pad,
-    )
-    scene_to_idx = {name: i for i, name in enumerate(scenes)}
-
-    # 1) Verify _ScenePermPlan directly on contiguous-unique and 24-segment layouts.
-    uniq_plan = layers_mod._build_scene_perm_plan(
-        (("combat", 0, 5), ("map", 5, 11)), 13, torch.device("cpu"),
-        expert_names=scenes, name_to_index=scene_to_idx,
-    )
-    assert uniq_plan.perm is None and uniq_plan.inv is None and uniq_plan.inv_active is None
-    assert uniq_plan.canonical_starts == (0, 5, 11, 11, 11) and uniq_plan.active_rows == 11
-
-    active_rows = total_rows - tail_pad
-    if not include_absent:
-        assert len(char_slices) == 6 and len(scene_slices) == 24
-    multi_plan = layers_mod._build_scene_perm_plan(
-        scene_slices, total_rows, torch.device("cpu"),
-        expert_names=scenes, name_to_index=scene_to_idx,
-    )
-    assert multi_plan.perm is not None and multi_plan.inv is not None and multi_plan.inv_active is not None
-    assert multi_plan.perm.dtype == torch.int64 and multi_plan.perm.shape == (active_rows,)
-    assert multi_plan.inv.dtype == torch.int32 and multi_plan.inv.shape == (total_rows,)
-    assert multi_plan.inv_active.dtype == torch.int64 and multi_plan.inv_active.shape == (active_rows,)
-    # Bijection on 0..active_rows-1 and -1 sentinel on tail padding.
-    assert torch.equal(multi_plan.perm[multi_plan.inv_active], torch.arange(active_rows))
-    if tail_pad:
-        assert torch.all(multi_plan.inv[active_rows:] == -1)
-
-    # 2) End-to-end 8-layer V4 TransformerStack.packed parity (6 char experts + 4 scene experts + 24 segments).
-    torch.manual_seed(20261231)
-    stack = TransformerStack(
-        16, 2, 8, 32,
-        expert_layers=tuple(range(8)), shared_hidden=12, expert_hidden=6, characters=chars,
-        scene_expert_layers=tuple(range(8)), scene_expert_hidden=8, scenes=scenes,
-    )
-    with torch.no_grad():
-        for block in stack.blocks:
-            assert block.character_experts is not None and block.scene_experts is not None
-            block.character_experts.w_out.normal_(std=0.1)
-            block.scene_experts.w_out.normal_(std=0.1)
-    reference = deepcopy(stack)
-    if use_training:
-        refresh_training_weights(stack)
-        refresh_training_weights(reference)
-
-    readout = (
-        PackedReadout(torch.tensor([0, 3, active_rows - 1]), lambda q, k, v: q + k.mean(0) + v.mean(0))
-        if with_readout else None
-    )
-    r_char_slices = ((char_slices[0][0], 0, 2), (char_slices[-1][0], 2, 3)) if with_readout else None
-    r_scene_slices = ((scene_slices[0][0], 0, 1), (scene_slices[-1][0], 1, 3)) if with_readout else None
-
-    x = torch.randn((total_rows, 16), requires_grad=True)
-    x_ref = x.detach().clone().requires_grad_(True)
-
-    # Manual unpermuted layer-by-layer reference using forward_branches.
-    tokens_ref = x_ref.float()
-    body = tuple(range(7)) if with_readout else tuple(range(8))
-    norm_ref = layers_mod.policy_norm(reference.blocks[0].self_norm, tokens_ref, out_dtype=torch.bfloat16)
-    ref_scene_plan = layers_mod._build_scene_perm_plan(
-        scene_slices, total_rows, x_ref.device,
-        expert_names=scenes, name_to_index=scene_to_idx,
-    )
-    for pos, idx in enumerate(body):
-        blk = reference.blocks[idx]
-        tokens_ref, base_ref, scene_ref = blk.forward_branches(
-            tokens_ref, _attend, norm_ref,
-            character_slices=char_slices, scene_slices=scene_slices,
-            scene_perm_plan=ref_scene_plan, keep_scene_permuted=False,
-        )
-        assert scene_ref is not None
-        next_idx = body[pos + 1] if pos + 1 < len(body) else (7 if with_readout else None)
-        if next_idx is not None:
-            tokens_ref = tokens_ref + (base_ref + scene_ref)
-            norm_ref = layers_mod.policy_norm(reference.blocks[next_idx].self_norm, tokens_ref, out_dtype=torch.bfloat16)
-        else:
-            tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
-    if readout is not None:
-        tokens_ref, base_ref, scene_ref = reference.blocks[7].forward_branches(
-            tokens_ref, readout, norm_ref,
-            character_slices=r_char_slices, scene_slices=r_scene_slices,
-        )
-        assert scene_ref is not None
-        tokens_ref = tokens_ref.float() + (base_ref + scene_ref)
-    expected = layers_mod.policy_norm(reference.final_norm, tokens_ref.float())
-
-    plan_calls = 0
-    moe_calls = 0
-    add2_invs: list[torch.Tensor | None] = []
-    real_build_plan = layers_mod._build_scene_perm_plan
-    real_moe = layers_mod.grouped_moe_ffn
-    real_add2 = layers_mod.fused_residual_norm_add2
-
-    def spy_plan(*args, **kwargs):
-        nonlocal plan_calls
-        plan_calls += 1
-        return real_build_plan(*args, **kwargs)
-
-    def spy_moe(*args, **kwargs):
-        nonlocal moe_calls
-        moe_calls += 1
-        return real_moe(*args, **kwargs)
-
-    def spy_add2(*args, **kwargs):
-        add2_invs.append(kwargs.get("branch2_inv"))
-        return real_add2(*args, **kwargs)
-
-    with (
-        patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
-        patch.object(layers_mod, "grouped_moe_ffn", side_effect=spy_moe),
-        patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2),
-    ):
-        actual = stack.packed(
-            x, _attend, compute_dtype=torch.bfloat16,
-            character_slices=char_slices, scene_slices=scene_slices,
-            readout=readout, readout_character_slices=r_char_slices, readout_scene_slices=r_scene_slices,
-        )
-
-    # 1 plan for body + 1 plan for readout when with_readout=True.
-    assert plan_calls == (2 if with_readout else 1)
-    # All 8 layers (including readout!) route both char & scene through grouped_moe_ffn.
-    assert moe_calls == 16
-    # All 7 inter-layer transitions (including body[-1] -> readout) use fused_residual_norm_add2 with inv!
-    assert len(add2_invs) == 7
-    assert all(inv is not None and inv.dtype == torch.int32 and inv.shape == (total_rows,) for inv in add2_invs)
-
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
-    cot = torch.randn_like(actual)
-    actual.backward(cot)
-    expected.backward(cot)
-    assert x.grad is not None and x_ref.grad is not None
-    torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-4, atol=1e-4)
-    for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
-        assert p.grad is not None and ref_p.grad is not None
-        torch.testing.assert_close(p.grad, ref_p.grad, rtol=1e-4, atol=1e-4, msg=name)
-    if include_absent:
-        assert stack.blocks[0].character_experts is not None
-        assert stack.blocks[0].scene_experts is not None
-        assert stack.blocks[0].character_experts.w_in.grad is not None
-        assert stack.blocks[0].scene_experts.w_in.grad is not None
-        assert torch.count_nonzero(stack.blocks[0].character_experts.w_in.grad[5]) == 0
-        assert torch.count_nonzero(stack.blocks[0].scene_experts.w_in.grad[3]) == 0
-
-
-@_CUDA
-@pytest.mark.parametrize("use_training", [True, False])
-@pytest.mark.parametrize("tail_pad", [0, 11])
-def test_cuda_v4_8layer_transformer_stack_packed_fwd_and_bwd_parity(
-    use_training: bool, tail_pad: int,
-) -> None:
-    torch.manual_seed(20261231)
-    chars, scenes, char_slices, scene_slices, total_rows = _make_8layer_layout(
-        include_absent=False, tail_pad=tail_pad,
-    )
-    assert len(char_slices) == 6 and len(scene_slices) == 24
-
-    stack = TransformerStack(
-        64, 4, 8, 128,
-        expert_layers=tuple(range(8)), shared_hidden=64, expert_hidden=32, characters=chars,
-        scene_expert_layers=tuple(range(8)), scene_expert_hidden=32, scenes=scenes,
-    ).cuda()
-    with torch.no_grad():
-        for block in stack.blocks:
-            assert block.character_experts is not None and block.scene_experts is not None
-            block.character_experts.w_out.normal_(std=0.05)
-            block.scene_experts.w_out.normal_(std=0.05)
-    reference = deepcopy(stack)
-    if use_training:
-        refresh_training_weights(stack)
-        refresh_training_weights(reference)
-
-    x = torch.randn((total_rows, 64), device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    x_ref = x.detach().clone().requires_grad_(True)
-
-    # Reference uses eager per-expert torch.mm loop to compare F.grouped_mm vs eager loop parity.
-    def _eager_moe_ffn(
-        x_in: torch.Tensor,
-        w_in_t: torch.Tensor,
-        w_out_t: torch.Tensor,
-        starts: tuple[int, ...],
-        *,
-        offs: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        del offs
-        active = starts[-1]
-        if active == 0:
-            return torch.zeros_like(x_in)
-        chunks = [
-            torch.mm(layers_mod.liger_swiglu(torch.mm(x_in[s:e], w_in_t[i])), w_out_t[i])
-            for i, (s, e) in enumerate(zip(starts[:-1], starts[1:], strict=True))
-            if s != e
-        ]
-        y_act = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
-        return y_act if active == x_in.shape[0] else torch.nn.functional.pad(y_act, (0, 0, 0, x_in.shape[0] - active))
-
-    with patch.object(layers_mod, "grouped_moe_ffn", side_effect=_eager_moe_ffn):
-        expected = reference.packed(
-            x_ref, _attend, compute_dtype=torch.bfloat16,
-            character_slices=char_slices, scene_slices=scene_slices,
-        )
-
-    plan_calls = 0
-    add2_invs: list[torch.Tensor | None] = []
-    real_build_plan = layers_mod._build_scene_perm_plan
-    real_add2 = layers_mod.fused_residual_norm_add2
-
-    def spy_plan(*args, **kwargs):
-        nonlocal plan_calls
-        plan_calls += 1
-        return real_build_plan(*args, **kwargs)
-
-    def spy_add2(*args, **kwargs):
-        add2_invs.append(kwargs.get("branch2_inv"))
-        return real_add2(*args, **kwargs)
-
-    with (
-        patch.object(layers_mod, "_build_scene_perm_plan", side_effect=spy_plan),
-        patch.object(layers_mod, "fused_residual_norm_add2", side_effect=spy_add2),
-    ):
-        actual = stack.packed(
-            x, _attend, compute_dtype=torch.bfloat16,
-            character_slices=char_slices, scene_slices=scene_slices,
-        )
-
-    assert plan_calls == 1
-    assert len(add2_invs) == 7
-    assert all(inv is not None and inv.is_cuda and inv.dtype == torch.int32 for inv in add2_invs)
-    torch.testing.assert_close(actual, expected, rtol=2e-2, atol=2e-2)
-
-    cot = torch.randn_like(actual)
-    actual.backward(cot)
-    expected.backward(cot)
-    assert x.grad is not None and x_ref.grad is not None
-    torch.testing.assert_close(x.grad, x_ref.grad, rtol=2e-2, atol=2e-2)
-    for (name, p), ref_p in zip(stack.named_parameters(), reference.parameters(), strict=True):
-        assert p.grad is not None and ref_p.grad is not None
-        torch.testing.assert_close(p.grad, ref_p.grad, rtol=2e-2, atol=2e-2, msg=name)
-
-
-def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears() -> None:
+def test_v8_refresh_training_weights_covers_all_peripheral_frozen_linears() -> None:
     from autospire.torch_model.frozen_weights import FrozenLinear
     from autospire.torch_model.layers import clear_training_weights
 
@@ -1022,9 +724,6 @@ def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears() -> N
         character_experts=CharacterExpertsConfig(
             layers="AB", shared_width=16, expert_width=8, characters=("ironclad", "silent"),
         ),
-        scene_experts=SceneExpertsConfig(
-            layers="AB", expert_width=8, scenes=SCENE_KINDS,
-        ),
     )
     # Include peripheral projections as well as the backbone and routed experts.
     refresh_training_weights(model)
@@ -1033,9 +732,8 @@ def test_v4_refresh_training_weights_covers_all_peripheral_frozen_linears() -> N
     assert len(frozen_linears) > 0 and len(moe_branches) > 0
     assert all(m.training_cached and m.frozen_weight is not None and m.frozen_weight.dtype == torch.bfloat16 for m in frozen_linears)
     assert all(m.training_cached and m.frozen_w_in is not None and m.frozen_w_in.dtype == torch.bfloat16 for m in moe_branches)
-    # Specifically verify peripheral modules: entities, scene_encoder, action_head, critic.
+    # Specifically verify peripheral modules: entities, action_head, critic.
     assert model.entities.entity_ffn_in.training_cached
-    assert model.scene_encoder.fold_projection.training_cached
     assert model.action_head.scorer_in.training_cached
     assert model.action_head.scene_film.training_cached
     assert model.critic.entity_projection.training_cached

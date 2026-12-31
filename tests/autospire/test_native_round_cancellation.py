@@ -209,6 +209,7 @@ def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_w
             batch=4,
             backbone_cap=256,
             bucket_label="4",
+            valid_rows=16,
             host=SimpleNamespace(views=(None,) * 7 + (starts,)),
             slots=batch.slots,
         )

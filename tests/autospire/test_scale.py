@@ -33,24 +33,23 @@ def test_scale_plan(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Monk
     monkeypatch.setattr(scale, "_machine", lambda: pytest.fail("queried GPU"))
     assert cli.main(["bench", "scale", "g4", "--dry-run", "--storage", "s3://unused"]) == 0
     output = capsys.readouterr().out
-    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d384-v6.yaml")))
+    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d512-v8.yaml")))
     models = scale.models()
     assert models["A"] == base
     assert [(m.scene_layers, m.width) for m in models.values()] == [
-        (12, 384), (8, 384), (12, 256), (8, 256), (12, 384), (8, 512),
+        (12, 512), (8, 384), (12, 256), (8, 256), (12, 512), (8, 512),
     ]
     for name, model in models.items():
         assert f"{name} L{model.scene_layers} D{model.width}" in output
         assert model.width // model.heads == 64
         assert model.critic == base.critic
         assert ModelConfig.from_json(model.to_json()) == model
-        ch, sc = model.character_experts, model.scene_experts
+        ch = model.character_experts
         if name == "E":
-            assert ch is sc is None
+            assert ch is None
         else:
-            assert ch and sc and set(ch.layers).isdisjoint(sc.layers)
+            assert ch is not None
             assert ch.shared_width + ch.expert_width == 3 * model.width
-            assert sc.shared_width and sc.shared_width + sc.expert_width == 3 * model.width
 
 
 def test_resume_only_successful_steps_and_protect_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

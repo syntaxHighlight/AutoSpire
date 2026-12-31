@@ -5,16 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 import pytest
 import torch
 
 from autospire.config import ModelConfig, OptimizerConfig
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.training_vocabulary import InstalledVocabulary, vocabulary_symbols
-from autospire.recipes import RecipeRows
-from autospire.torch_model.recipe_embedding import EntityRecipeEncoder
 from autospire.torch_model.recipe_runtime import recipe_policy
+from autospire.torch_model.token_encoder import StructuredTokenEncoder
 from autospire.training._support import _optimizer, _training_optimizer_state
 from autospire.training.checkpoint import CheckpointError, remap_checkpoint_vocabulary, verify_checkpoint_tensors
 from autospire.training.optimizing import make_optimizer
@@ -108,21 +106,28 @@ def test_remap_checkpoint_vocabulary_preserves_shifted_rows_and_zero_shock_forwa
     assert torch.equal(remapped_w["critic.enemy_move.weight"][2], old_weights["critic.enemy_move.weight"][1])
 
     # Zero-shock forward pass equivalence: entity with FOOLISH_SHOT + new Shoot tag has identical embedding!
-    old_enc = EntityRecipeEncoder(len(old_symbols) + 1, 16)
+    old_enc = StructuredTokenEncoder(len(old_symbols) + 1, 16)
     old_enc.load_state_dict({"embedding.weight": old_emb}, strict=False)
-    new_enc = EntityRecipeEncoder(len(new_symbols) + 1, 16)
-    new_enc.load_state_dict({"embedding.weight": new_emb, "normalization.weight": old_enc.normalization.weight.detach()}, strict=False)
-    old_rows = RecipeRows(1, np.array([0, 2], np.uint32), np.array([2, 3], np.uint32), np.array([1.0, 1.0], np.float32))
-    new_rows = RecipeRows(1, np.array([0, 3], np.uint32), np.array([2, 3, 4], np.uint32), np.array([1.0, 1.0, 1.0], np.float32))
-    out_old = old_enc.encode_prepared(old_enc.prepare_batch([old_rows]))
-    out_new = new_enc.encode_prepared(new_enc.prepare_batch([new_rows]))
+    new_enc = StructuredTokenEncoder(len(new_symbols) + 1, 16)
+    new_enc.load_state_dict(
+        {k: (new_emb if k == "embedding.weight" else v.detach().clone()) for k, v in old_enc.state_dict().items()},
+        strict=False,
+    )
+    old_cat = torch.zeros((1, 32), dtype=torch.int32)
+    old_cat[0, :2] = torch.tensor([2, 3], dtype=torch.int32)
+    new_cat = torch.zeros((1, 32), dtype=torch.int32)
+    new_cat[0, :3] = torch.tensor([2, 3, 4], dtype=torch.int32)
+    zeros_id = torch.zeros((1, 32), dtype=torch.int32)
+    zeros_val = torch.zeros((1, 32), dtype=torch.float32)
+    out_old = old_enc.encode_flat(old_cat, zeros_id, zeros_val)
+    out_new = new_enc.encode_flat(new_cat, zeros_id, zeros_val)
     assert torch.allclose(out_old, out_new, atol=1e-6)
 
     # Load into new model + optimizer and confirm new Shoot row receives non-zero gradient & updates
     new_model.load_weights(remapped_w)
     new_opt = make_optimizer(new_model, opt_cfg)
     new_opt.load_state_tensors(remapped_opt, expected_updates=1)
-    y = new_model.entities.encode_prepared(new_model.entities.prepare_batch([new_rows]))
+    y = new_model.entities.encode_flat(new_cat, zeros_id, zeros_val)
     y.sum().backward()
     assert new_model.entities.embedding.weight.grad is not None
     assert torch.count_nonzero(new_model.entities.embedding.weight.grad[2]) > 0

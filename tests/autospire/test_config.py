@@ -59,7 +59,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
+    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v8.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -121,9 +121,9 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_is_l12_d512_v7_with_hl_gauss_critic_and_experts() -> None:
+def test_project_model_is_l12_d512_v8_with_hl_gauss_critic_and_character_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l12-d512-v7.yaml"
+    assert path.name == "scene-l12-d512-v8.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (512, 8)
@@ -150,16 +150,11 @@ def test_project_model_is_l12_d512_v7_with_hl_gauss_critic_and_experts() -> None
     assert model.character_experts.layers == "ABCDEFGH"
     assert (model.character_experts.shared_width, model.character_experts.expert_width) == (512, 1024)
     assert model.character_experts.characters == _ALL_CHARACTERS
-    assert model.scene_experts is not None
-    assert model.scene_experts.layers == "IJKL"
-    assert model.scene_experts.shared_width == 1152
-    assert model.scene_experts.expert_width == 384
-    assert model.scene_experts.scenes == ("combat", "card_select", "map", "meta")
     assert ModelConfig.from_json(model.to_json()) == model
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
+    training_fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v8.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -168,7 +163,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v6.yaml")
+    fields = read_config(_CONFIGS / "training/ppo-256x1-g4-v8.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -327,40 +322,10 @@ def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
         ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": schedule})
 
 
-def test_overlapping_experts_must_agree_on_explicit_shared_width() -> None:
-    fields: JSONObject = {
-        **_MODEL_FIELDS,
-        "characterExperts": {"layers": "A", "sharedWidth": 64, "expertWidth": 16},
-        "sceneExperts": {"layers": "AB", "expertWidth": 16},
-    }
-    implicit = ModelConfig.from_json(fields)
-    assert implicit.scene_experts is not None
-    assert "sharedWidth" not in implicit.scene_experts.to_json()
-    fields["sceneExperts"] = {"layers": "AB", "expertWidth": 16, "sharedWidth": 64}
-    explicit = ModelConfig.from_json(fields)
-    assert ModelConfig.from_json(explicit.to_json()) == explicit
-    assert explicit.architecture_digest != implicit.architecture_digest
-    fields["sceneExperts"] = {"layers": "AB", "expertWidth": 16, "sharedWidth": 32}
-    with pytest.raises(ValueError, match="sharedWidth"):
-        ModelConfig.from_json(fields)
-
-
-def test_model_config_validates_scene_experts() -> None:
+def test_model_config_rejects_removed_scene_experts_and_unknown_fields() -> None:
     base = {**_MODEL_FIELDS, "sceneLayers": "[A-D]"}
-    for bad, error in (
-        ({"layers": "E", "expertWidth": 32}, "subset of sceneLayers"),
-        ({"layers": "CC", "expertWidth": 32}, "distinct uppercase"),
-        ({"layers": "A", "expertWidth": 0}, "expertWidth"),
-        ({"layers": "A", "expertWidth": 32, "sharedWidth": 0}, "sharedWidth"),
-        ({"layers": "A", "expertWidth": 32, "scenes": []}, "nonempty"),
-        ({"layers": "A", "expertWidth": 32, "scenes": ["combat"]}, "cover all 4 scenes"),
-        ({"layers": "A", "expertWidth": 32, "scenes": ["combat", "map"]}, "cover all 4 scenes"),
-        ({"layers": "A", "expertWidth": 32, "scenes": ["combat", "combat"]}, "distinct"),
-        ({"layers": "A", "expertWidth": 32, "scenes": ["bogus"]}, "known scene"),
-        ({"layers": "A", "expertWidth": 32, "extra": 1}, "Unknown sceneExperts"),
-    ):
-        with pytest.raises(ValueError, match=error):
-            ModelConfig.from_json({**base, "sceneExperts": bad})
+    with pytest.raises(ValueError, match="Unknown model fields: sceneExperts"):
+        ModelConfig.from_json({**base, "sceneExperts": {"layers": "AB", "expertWidth": 16}})
     with pytest.raises(ValueError, match="Unknown critic fields"):
         ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 4}})
     with pytest.raises(ValueError, match="Unknown critic fields"):
@@ -373,8 +338,8 @@ def test_default_project_config_passes_rl_validation() -> None:
     from autospire.config import validate_rl_training_config
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l12-d512-v7.yaml"
-    assert defaults["training"].name == "ppo-256x1-g4-v7.yaml"
+    assert defaults["model"].name == "scene-l12-d512-v8.yaml"
+    assert defaults["training"].name == "ppo-256x1-g4-v8.yaml"
 
     model = ModelConfig.from_json(read_config(defaults["model"]))
     training = TrainingConfig.from_json(read_config(defaults["training"]))
@@ -411,10 +376,10 @@ def test_training_defaults_to_moonlight_muon() -> None:
     }
 
 
-def test_project_preset_collects_full_groups_and_uses_v7_defaults() -> None:
+def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l12-d512-v7.yaml"
-    assert paths["training"].name == "ppo-256x1-g4-v7.yaml"
+    assert paths["model"].name == "scene-l12-d512-v8.yaml"
+    assert paths["training"].name == "ppo-256x1-g4-v8.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -620,7 +585,7 @@ def test_fixed_credit_settings_are_configurable() -> None:
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "ppo-256x1-g4-v6.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "ppo-256x1-g4-v8.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
     assert cfg.rollout_concurrency == 192  # 256 planned, 64 reserved
@@ -709,30 +674,25 @@ def test_rloo_options_explicit_null_disables_target_kl_and_max_grad_norm() -> No
     assert roundtripped.max_grad_norm is None
 
 
-def test_async_pipeline_lag_validation_and_l8_d384_preset() -> None:
+def test_async_pipeline_lag_validation() -> None:
     assert TrainingConfig.from_json(_base_training_fields()).async_pipeline_lag == 1
     assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=0)).async_pipeline_lag == 0
     assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=1)).async_pipeline_lag == 1
     for bad in (-1, 2, True, 0.5):
         with pytest.raises(ValueError, match="asyncPipelineLag"):
             TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=bad))
-    l8_d384 = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d384-v6.yaml"))
-    assert (l8_d384.width, l8_d384.heads, l8_d384.scene_layers) == (384, 6, 8)
-    assert l8_d384.character_experts is not None and l8_d384.character_experts.layers == "AB"
-    assert l8_d384.scene_experts is not None and l8_d384.scene_experts.layers == "GH"
 
 
-def test_fool_fast_v7_presets_are_valid_and_dense() -> None:
+def test_fool_fast_v8_presets_are_valid_and_dense() -> None:
     from autospire.config import validate_rl_training_config
 
-    model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d256-dense-v7.yaml"))
-    training = TrainingConfig.from_json(read_config(_CONFIGS / "training/ppo-256x1-fool-fast-v7.yaml"))
+    model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d256-dense-v8.yaml"))
+    training = TrainingConfig.from_json(read_config(_CONFIGS / "training/ppo-256x1-fool-fast-v8.yaml"))
     validate_rl_training_config(model, training)
 
     assert (model.width, model.heads) == (256, 4)
     assert model.actor_scene_layers == "ABCDEFGH"
     assert model.character_experts is None
-    assert model.scene_experts is not None and model.scene_experts.layers == "GH"
     assert model.critic.trunk_grad_scale == pytest.approx(0.2)
     assert model.critic.macro_value_loss_weight == pytest.approx(0.5)
     assert training.rollout_characters == ("Fool",)

@@ -269,11 +269,11 @@ def test_load_sampling_policy_prefers_ema_weights_and_falls_back_cleanly(
     live = sampling_policy(installed_vocab.table_size, model_cfg, device="cpu")
     ema = EMAWeights(live, decay=0.999)
     with torch.no_grad():
-        live.scene_summary.fill_(1.0)
+        live.entities.scene_summary_embed.weight.fill_(1.0)
     ema.update(live)
     assert ema.step == 1
     with torch.no_grad():
-        live.scene_summary.fill_(5.0)
+        live.entities.scene_summary_embed.weight.fill_(5.0)
     saved = save_checkpoint(
         tmp_path,
         1,
@@ -288,9 +288,10 @@ def test_load_sampling_policy_prefers_ema_weights_and_falls_back_cleanly(
     assert saved.has_ema and saved.ema_step == 1
     reloaded = load_checkpoint(tmp_path, 1)
     assert reloaded.ema_weights is not None
-    torch.testing.assert_close(reloaded.ema_weights["scene_summary"], ema.state_dict()["scene_summary"])
+    key = "entities.scene_summary_embed.weight"
+    torch.testing.assert_close(reloaded.ema_weights[key], ema.state_dict()[key])
 
     loaded_ema = load_sampling_policy(saved, installed_vocab, use_ema=True)
-    torch.testing.assert_close(loaded_ema.scene_summary, ema.state_dict()["scene_summary"])
+    torch.testing.assert_close(loaded_ema.entities.scene_summary_embed.weight, ema.state_dict()[key])
     loaded_live = load_sampling_policy(saved, installed_vocab, use_ema=False)
-    torch.testing.assert_close(loaded_live.scene_summary, live.scene_summary)
+    torch.testing.assert_close(loaded_live.entities.scene_summary_embed.weight, live.entities.scene_summary_embed.weight)

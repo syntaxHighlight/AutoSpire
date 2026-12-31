@@ -68,7 +68,7 @@ def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
     keys = set(policy.state_dict())
     with torch.no_grad(), _WeightCasts(policy) as eager:
         reference = _forwards(policy, step)
-    assert (32, 16) in eager.casts and (48, 16) in eager.casts
+    assert (48, 16) in eager.casts and (16, 48) in eager.casts
     with torch.inference_mode(), policy.frozen_weights(), _WeightCasts(policy) as frozen:
         torch.testing.assert_close(_forwards(policy, step), reference)
     assert not frozen.casts
@@ -337,8 +337,8 @@ def test_refresh_training_weights_tracks_adamw_updates_for_zero_init_action_head
     policy.refresh_training_weights()
 
     film = policy.action_head.scene_film
-    cross_out = policy.action_head.cross_attn.out
-    cross_qkv = policy.action_head.cross_attn.qkv
+    cross_out = policy.action_head.cross_attn.out_proj
+    cross_qkv = policy.action_head.cross_attn.qkv_proj
     v0_film = film.weight._version
     v0_out = cross_out.weight._version
 

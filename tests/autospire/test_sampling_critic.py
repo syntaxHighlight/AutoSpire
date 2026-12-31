@@ -16,7 +16,6 @@ from autospire.config import (
     CriticConfig,
     ModelConfig,
     OptimizerConfig,
-    SceneExpertsConfig,
     TrainingConfig,
 )
 from autospire.engine.native import default_extension_path, load_native_extension
@@ -57,7 +56,6 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
         precision="float32",
         critic=CriticConfig(layers=2),
         character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
-        scene_experts=SceneExpertsConfig("B", 8),
     )
     model = recipe_policy(
         vocab.plan.table_size, cfg, critic_move_count=len(vocab.moves), device="cpu",
@@ -236,7 +234,6 @@ def test_install_actor_weights_refreshes_3_layer_critic_bf16_weights_in_place() 
         precision="bfloat16",
         critic=CriticConfig(layers=3),
         character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
-        scene_experts=SceneExpertsConfig("B", 8),
     )
     learner = recipe_policy(32, cfg, critic_move_count=4, device="cpu")
     actor = recipe_policy(32, cfg, critic_move_count=4, device="cpu").eval()
@@ -362,7 +359,6 @@ def test_actor_groups_clusters_by_character_and_scene_under_budget_cuts() -> Non
     model = RecipePolicy(
         8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
         character_experts=CharacterExpertsConfig("A", 8, 8, ("Ironclad", "Silent")),
-        scene_experts=SceneExpertsConfig("A", 8),
     )
     combat_frame = _decode(_rows(0, 1, 2), RecipeRoutes((RecipeAction("end_turn", 0, ()),)), sections=(("combat", 1), ("hand", 2)))
     meta_frame = _decode(_rows(0, 1, 2), RecipeRoutes((RecipeAction("leave_room", 0, ()),)), sections=(("player", 1), ("hand", 2)))
@@ -418,7 +414,7 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=1e-3, weight_decay=0.0))
     from autospire.config import read_config
 
-    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/ppo-256x1-g4-v6.yaml"))
+    train_cfg = TrainingConfig.from_json(read_config(ROOT / "configs/training/ppo-256x1-g4-v8.yaml"))
     with ThreadPoolExecutor(max_workers=1) as pool:
         publisher = CheckpointPublisher(
             directory=tmp_path / "checkpoints",
@@ -441,6 +437,6 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
 
         # Corrupt a model parameter with NaN -> rejected before checkpoint write!
         with torch.no_grad():
-            model.scene_summary.fill_(float("nan"))
+            model.entities.scene_summary_embed.weight.fill_(float("nan"))
         with pytest.raises(CheckpointError, match="Nonfinite tensor in model weights"):
             publisher._snapshot_state(state)

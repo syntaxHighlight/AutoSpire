@@ -322,7 +322,7 @@ def test_encode_public_frame_supports_new_zero_token_public_inputs() -> None:
             "floors_to_next_elite": 3,
         }
     )
-    # 2. 3-turn previous_intent folds into enemy:0 with strictly 0 extra backbone tokens
+    # 2. V8: 3-turn previous_intent binds directly to enemy:0 as explicit owner-bound tokens (collision-free without GNN)
     for turns_ago, dmg in [(0, 9), (1, 6), (2, 12)]:
         enriched_combat["entities"].append(
             {
@@ -339,8 +339,12 @@ def test_encode_public_frame_supports_new_zero_token_public_inputs() -> None:
         )
     enriched_combat_frame = ext.encode_public_frame(vocab._raw, json.dumps(enriched_combat))
     enriched_vis = _visible_section_counts(enriched_combat_frame, sec_by_id)
-    assert enriched_vis == {**base_combat_vis, "map_summary": 1}
-    assert enriched_combat_frame.scene(0).actor.fold_count == base_folds + 3
+    assert enriched_vis == {
+        **base_combat_vis,
+        "map_summary": 1,
+        "memory": base_combat_vis.get("memory", 0) + 3,
+    }
+    assert enriched_combat_frame.scene(0).actor.fold_count == base_folds
 
     # 3. seen_elite_this_act folds into single run_memory row on non-combat frame
     enriched_map = copy.deepcopy(map_state)

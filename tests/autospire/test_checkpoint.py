@@ -78,7 +78,7 @@ def test_checkpoint_without_curriculum_persists_optimizer_updates(tmp_path: Path
     assert loaded.optimizer_updates == 2
     assert loaded.online_policy_id == "session:2"
     manifest = json.loads((saved.directory / "checkpoint.json").read_bytes())
-    assert manifest["format"] == "autospire-checkpoint-v9"
+    assert manifest["format"] == "autospire-checkpoint-v10"
     assert not any(key.startswith(("adaptive", "curriculum")) for key in manifest)
 
 
@@ -418,14 +418,14 @@ def test_latest_ignores_abandoned_stages(tmp_path: Path) -> None:
     ("missing_step", False, "optimizer.step"),
     ("wrong_step", True, "optimizer.step"),
     ("missing_muon", False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.momentum_buffer"),
-    ("missing_adamw", True, "adamw.scene_summary"),
+    ("missing_adamw", True, "adamw.entities.scene_summary_embed.weight"),
     ("weight_dtype", True, "entities.embedding.weight"),
     ("weight_shape", False, "entities.embedding.weight"),
     (float("nan"), False, "entities.embedding.weight"),
     (float("inf"), False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.momentum_buffer"),
-    (float("nan"), True, "adamw.scene_summary.exp_avg"),
-    (float("inf"), False, "adamw.scene_summary.exp_avg_sq"),
-    (-1.0, True, "adamw.scene_summary.exp_avg_sq"),
+    (float("nan"), True, "adamw.entities.scene_summary_embed.weight.exp_avg"),
+    (float("inf"), False, "adamw.entities.scene_summary_embed.weight.exp_avg_sq"),
+    (-1.0, True, "adamw.entities.scene_summary_embed.weight.exp_avg_sq"),
 ])
 def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | float, restored: bool, key: str,
@@ -1008,12 +1008,12 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
         evaluated_round=2,
         evaluated_openings=(("Ironclad", 0), ("Silent", 3)),
     )
-    assert saved.format == "autospire-checkpoint-v9"
+    assert saved.format == "autospire-checkpoint-v10"
     assert saved.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     reread = read_checkpoint_metadata(tmp_path, 2)
     assert reread.evaluated_openings == (("Ironclad", 0), ("Silent", 3))
     raw = json.loads((saved.directory / "checkpoint.json").read_text(encoding="utf-8"))
-    assert raw["format"] == "autospire-checkpoint-v9"
+    assert raw["format"] == "autospire-checkpoint-v10"
     assert "actClearRates" not in raw
     assert raw["evaluated_openings"] == [
         {"character": "Ironclad", "ascension": 0},

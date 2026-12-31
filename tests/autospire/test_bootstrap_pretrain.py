@@ -241,7 +241,7 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
 
     # Verify standard autospire-checkpoint-v8 metadata & reloadability.
     ckpt_meta = result.checkpoint
-    assert ckpt_meta.format == "autospire-checkpoint-v9"
+    assert ckpt_meta.format == "autospire-checkpoint-v10"
     assert ckpt_meta.experiment_kind == "bootstrap"
     assert ckpt_meta.completed_rounds == 2
     assert ckpt_meta.archived is True

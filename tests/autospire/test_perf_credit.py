@@ -98,7 +98,7 @@ def test_production_publish_skips_full_state_finite_sync_and_debug_rolls_back() 
 
     model = _model()
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.001))
-    weight = model.scene_summary
+    weight = model.entities.scene_summary_embed.weight
     with (
         patch.object(rloo_update, "_snapshot", side_effect=AssertionError("Production snapshot")),
         patch.object(rloo_update, "_all_finite", side_effect=AssertionError("Production _all_finite sync")),

@@ -35,41 +35,28 @@ def test_preview_resolves_the_network_without_importing_training(
     module, = graph["modules"]
     nodes = {node["name"]: node for node in module["nodes"]}
     attributes = {name: {item["name"]: item["value"] for item in node["attributes"]} for name, node in nodes.items()}
-    assert attributes["Public entities"]["embedding_width"] == 64
-    assert attributes["Public entities"]["output_width"] == 64
-    assert attributes["Public entities"]["unbound_parameters"] == "64 × entity vocabulary rows"
+    assert attributes["Structured Token Encoder"]["embedding_width"] == 64
+    assert attributes["Structured Token Encoder"]["output_width"] == 64
+    assert attributes["Structured Token Encoder"]["unbound_parameters"] == "64 × entity vocabulary rows"
     entity_subnodes = {
         sub["name"]: {item["name"]: item["value"] for item in sub["attributes"]}
-        for sub in nodes["Public entities"]["subnodes"]
+        for sub in nodes["Structured Token Encoder"]["subnodes"]
     }
-    assert set(entity_subnodes) == {"Entity EmbeddingBag", "Entity normalization", "Entity FFN"}
-    assert sum(int(sub["parameter_count"].replace(",", "")) for sub in entity_subnodes.values()) == int(
-        attributes["Public entities"]["parameter_count"].replace(",", "")
-    )
+    assert set(entity_subnodes) == {"Fixed-width Dual Bag", "Token Norm & FFN", "4-Slot Owner Binding & Scene CLS"}
     assert "Settled decision history" not in nodes
-    encoder = attributes["Public scene encoding"]
-    assert encoder["noncombat_map_depth"] == 3
-    assert set(encoder["leaf_folds"]) == {"effect", "intent", "parameter", "previous_intent", "target_damage"}
-    assert "owner bindings" in encoder["relations"]
-    assert "map_summary" in encoder["map_propagation"]
-    assert "run_memory" in encoder["combat_hidden_sections"]
-    assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
-        "scene_tokens", "preview_keys",
-    ]
     assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
     assert attributes["Public scene"]["weight_set"] == "scene"
     assert attributes["Public scene"]["schedule"] == "ABA"
     assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert attributes["Scene summary slot"]["slots"] == ["summary"]
     assert attributes["Public scene"]["feed_forward_width"] == 192
     assert attributes["Public scene"]["activation"] == "SwiGLU"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
-    assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
-        "actor_residual", "preview_keys", "legal_action_routes",
+    assert {port["value"][0] for port in nodes["Dense Action Head"]["inputs"]} == {
+        "actor_residual", "legal_action_routes",
     }
-    assert nodes["Action route scoring"]["type"]["name"] == "Hierarchical Action Head"
+    assert nodes["Dense Action Head"]["type"]["name"] == "Hierarchical Action Head"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
     assert attributes["Privileged value estimation"]["readout"] == "Linear"
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
@@ -105,17 +92,12 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     raw_nodes = {node["name"]: node for node in graph["modules"][0]["nodes"]}
     layers = {name: {item["name"]: item["value"] for item in node["attributes"]}
               for name, node in raw_nodes.items()}
-    assert layers["Public entities"]["parameter_count"] == "2,880"
-    entity_subnodes = raw_nodes["Public entities"]["subnodes"]
-    assert {sub["name"] for sub in entity_subnodes} == {"Entity EmbeddingBag", "Entity normalization", "Entity FFN"}
-    entity_subnode_sum = sum(
-        int({item["name"]: item["value"] for item in sub["attributes"]}["parameter_count"].replace(",", ""))
-        for sub in entity_subnodes
-    )
-    assert entity_subnode_sum == int(layers["Public entities"]["parameter_count"].replace(",", ""))
+    entity_subnodes = raw_nodes["Structured Token Encoder"]["subnodes"]
+    assert {sub["name"] for sub in entity_subnodes} == {
+        "Fixed-width Dual Bag", "Token Norm & FFN", "4-Slot Owner Binding & Scene CLS",
+    }
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
-    assert layers["Public entities"]["parameter_share"] == f"{2880 / total:.2%}"
 
 
 @pytest.mark.parametrize(("view", "expected"), [
@@ -201,19 +183,19 @@ def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
         attrs = {a["name"]: a["value"] for a in n["attributes"]}
         reflected_sum += int(attrs["parameter_count"].replace(",", ""))
     assert reflected_sum == expected_total
-    assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead"} <= kinds
+    assert {"StructuredTokenEncoder", "TransformerStack", "ActionHead", "CriticHead"} <= kinds
 
 
-def test_preview_renders_v6_with_separate_expert_layers_and_hl_gauss_critic(tmp_path: Path) -> None:
+def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp_path: Path) -> None:
     from autospire.config import ModelConfig, read_config
     from autospire.representation.preview import reflect_model_graph
     from autospire.torch_model.recipe_runtime import recipe_policy
 
-    v6_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l12-d384-v6.yaml"
-    out_train = tmp_path / "v6-train.json"
-    out_sample = tmp_path / "v6-sample.json"
-    assert main(["preview", "--model", str(v6_yaml), "--view", "training", "--output", str(out_train)]) == 0
-    assert main(["preview", "--model", str(v6_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
+    v8_yaml = Path(__file__).resolve().parents[2] / "configs/models/scene-l12-d512-v8.yaml"
+    out_train = tmp_path / "v8-train.json"
+    out_sample = tmp_path / "v8-sample.json"
+    assert main(["preview", "--model", str(v8_yaml), "--view", "training", "--output", str(out_train)]) == 0
+    assert main(["preview", "--model", str(v8_yaml), "--view", "sampling", "--output", str(out_sample)]) == 0
 
     graph = json.loads(out_train.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
@@ -228,41 +210,35 @@ def test_preview_renders_v6_with_separate_expert_layers_and_hl_gauss_critic(tmp_
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]} for node in module["nodes"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
-    assert nodes["Public scene"]["scene_experts"] == ["combat", "card_select", "map", "meta"]
-    assert nodes["Public scene"]["active_feed_forward_width"] == 1152
-    assert nodes["Public scene"]["character_expert_layers"] == "ABCD"
-    assert nodes["Public scene"]["character_expert_shared_width"] == 640
-    assert nodes["Public scene"]["scene_expert_layers"] == "IJKL"
-    assert nodes["Public scene"]["scene_expert_shared_width"] == 896
-    assert nodes["Public scene"]["dense_layers"] == "EFGH"
-    assert nodes["Action route scoring"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
-    assert nodes["Action route scoring"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
-    assert nodes["Action route scoring"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
-    assert nodes["Action route scoring"]["scalar_projection"] == "per-role"
+    assert nodes["Public scene"]["active_feed_forward_width"] == 1536
+    assert nodes["Public scene"]["character_expert_layers"] == "ABCDEFGH"
+    assert nodes["Public scene"]["character_expert_shared_width"] == 512
+    assert nodes["Public scene"]["dense_layers"] == "IJKL"
+    assert nodes["Dense Action Head"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
+    assert nodes["Dense Action Head"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["Dense Action Head"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
     critic_node = nodes["Privileged value estimation"]
     assert "domain_readouts" not in critic_node
     assert "HL-Gauss" in critic_node["heads_output"]
-    assert critic_node["feed_forward_width"] == 1152
+    assert critic_node["feed_forward_width"] == 1536
     assert critic_node["readout_out_features"] == 128
     assert not any("expert" in key for key in critic_node)
     assert critic_node["draw_next_turn_embedding"] is True
 
-    cfg = ModelConfig.from_json(read_config(v6_yaml))
+    cfg = ModelConfig.from_json(read_config(v8_yaml))
     import torch
 
     with torch.device("meta"):
         model = recipe_policy(128, cfg, critic_move_count=16, device=torch.device("meta"))
     assert critic_node["feed_forward_width"] == model.critic.transformer.blocks[0].active_feed_forward_width
-    doc = json.loads(reflect_model_graph(model, "v6-test"))
+    doc = json.loads(reflect_model_graph(model, "v8-test"))
     reflected = doc["modules"][0]
     reflected_kinds = {n["type"]["name"] for n in reflected["nodes"]}
     live = {n["name"]: {a["name"]: a["value"] for a in n["attributes"]} for n in reflected["nodes"]}
     assert [p["name"] for p in reflected["outputs"]] == ["action_scores", "win_logit"]
-    assert live["scene"]["dense_layers"] == "EFGH"
-    assert live["scene"]["character_expert_layers"] == "ABCD"
-    assert live["scene"]["scene_expert_layers"] == "IJKL"
-    assert live["scene"]["scene_expert_shared_width"] == 896
-    assert live["action_head"]["joint_log_probability"] == nodes["Action route scoring"]["joint_log_probability"]
+    assert live["scene"]["dense_layers"] == "IJKL"
+    assert live["scene"]["character_expert_layers"] == "ABCDEFGH"
+    assert live["action_head"]["joint_log_probability"] == nodes["Dense Action Head"]["joint_log_probability"]
     assert live["critic"]["readout_out_features"] == 128
     assert "SuccessorHead" not in reflected_kinds
     assert "ActionHead" in reflected_kinds
@@ -270,7 +246,7 @@ def test_preview_renders_v6_with_separate_expert_layers_and_hl_gauss_critic(tmp_
     assert "CriticHead" in reflected_kinds
 
 
-def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_critic(tmp_path: Path) -> None:
+def test_preview_heterogeneous_character_expert_layers_and_dense_critic(tmp_path: Path) -> None:
     import torch
 
     from autospire.config import ModelConfig
@@ -286,11 +262,6 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_criti
             "sharedWidth": 256,
             "expertWidth": 384,
             "characters": ["Ironclad", "Silent", "Defect"],
-        },
-        "sceneExperts": {
-            "layers": "[E-H]",
-            "expertWidth": 256,
-            "scenes": ["combat", "card_select", "map", "meta"],
         },
         "critic": {
             "layers": 2,
@@ -318,7 +289,7 @@ def test_preview_heterogeneous_character_and_scene_expert_layers_and_dense_criti
     }
     assert expected_layer_widths == {
         "A": 640, "B": 640, "C": 640, "D": 640,
-        "E": 1024, "F": 1024, "G": 1024, "H": 1024,
+        "E": 768, "F": 768, "G": 768, "H": 768,
     }
     scene_node = nodes["Public scene"]
     assert scene_node["layer_active_feed_forward_widths"] == expected_layer_widths
@@ -345,7 +316,7 @@ def test_reflect_model_graph_emits_expandable_subnodes_for_compound_modules() ->
     model = recipe_policy(64, cfg, critic_move_count=16)
     doc = json.loads(reflect_model_graph(model, "subnodes-test"))
     by_name = {n["name"]: n for n in doc["modules"][0]["nodes"]}
-    for compound in ("entities", "scene_encoder", "scene", "action_head", "critic"):
+    for compound in ("entities", "scene", "action_head", "critic"):
         subnodes = by_name[compound].get("subnodes")
         assert isinstance(subnodes, list) and len(subnodes) >= 2, f"{compound} missing subnodes"
         assert subnodes[0]["inputs"] == by_name[compound]["inputs"]

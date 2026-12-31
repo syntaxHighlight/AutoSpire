@@ -32,7 +32,6 @@ from autospire.torch_model.critic import (
     CriticHead,
     PreparedCriticBatch,
 )
-from autospire.torch_model.layers import policy_norm
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
 from kernels.torch_device import default_device
 
@@ -513,15 +512,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     requests = (((step,), (0,), (False,)),)
     assert step.scene.token_count == 4
     item = model.prepare_decision(frame)
-    pack_data, _, _ = model._scene_pack_encoded((item,), model._encoded_entities((item,)))
-    expected_context = policy_norm(
-        model.scene.final_norm, model._scene_forward_packed(pack_data, count=1, online=False).float(),
-    )
-    out_start, out_stop = pack_data.output_spans[0]
-    expected_visible = torch.cat((
-        expected_context[out_start:out_start + 1],
-        expected_context[out_start + model._entity_offset:out_stop],
-    ), dim=0)
+    expected_visible = model.decisions((item,), online=False)[0].context_tokens
     evaluate_packed = CriticHead.forward_prepared
     seen_visible_rows: list[bool] = []
 
@@ -699,7 +690,11 @@ def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:
     )
     with model.frozen_weights():
         packed = model._prepare_critic_inputs((step,), (private,))
-        entities = model.entities.encode_prepared(model.entities.prepare_batch((frame.entities,))).float()
+        cat_ids = torch.zeros((6, 32), device=device, dtype=torch.int32)
+        cat_ids[:, 0] = torch.arange(6, device=device, dtype=torch.int32)
+        zeros_id = torch.zeros((6, 32), device=device, dtype=torch.int32)
+        zeros_val = torch.zeros((6, 32), device=device, dtype=torch.float32)
+        entities = model.entities.encode_flat(cat_ids, zeros_id, zeros_val).float()
     visible = packed.packed_visible
     assert visible.shape == (5, 16)
     assert packed.enemy_indices is not None and packed.room_visible_src is not None
