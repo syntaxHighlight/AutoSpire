@@ -1,5 +1,6 @@
-# Pure V7 Blackwell 宽模型 + 重角色 MoE（L12 D512）：
-# 组内去中心化分场景 Softcap + 双时间尺度 HL-Gauss Critic（micro + macro 128-bin）+ 主干梯度限幅 0.2× + 三辅助头。
+# V8 规整化架构主线模型（L12 D512 H8 + 角色 MoE）：
+# Rust 定宽 32+32 编译 + 4-slot 归属绑定 + 稠密 [B, K_max] SDPA ActionHead + 单角色齐次纯稠密 GEMM Learner。
+# 移除 sceneExperts，通过按场景 CLS 摘要嵌入与 ActionHead Scene FiLM 提供场景条件化；完整保留 V7 双时间尺度 HL-Gauss Critic 与分场景去中心化 Softcap。
 width: 512
 heads: 8
 sceneLayers: "[A-L]"
@@ -9,11 +10,6 @@ characterExperts:
   sharedWidth: 512
   expertWidth: 1024
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
-sceneExperts:
-  layers: "[I-L]"
-  sharedWidth: 1152
-  expertWidth: 384
-  scenes: [combat, card_select, map, meta]
 noncombatMapDepth: 5
 logitSoftcap: 24.0
 sceneLogitSoftcaps:

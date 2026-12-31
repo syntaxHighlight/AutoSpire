@@ -4,7 +4,7 @@ date: 2026-12-31
 status: accepted
 deciders: [user, antigravity, astra-max]
 supersedes: [ADR-0008]
-superseded_by: null
+superseded_by: ADR-0010
 ---
 
 # ADR-0009：AutoSpire Pure V7 双时间尺度信用分配、防死锁动作头、异步滞后解耦与零成本公开输入增强

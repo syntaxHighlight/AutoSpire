@@ -331,7 +331,7 @@
     {
       "id": "rollout",
       "label": "采样、架构与资源",
-      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "async_pipeline_lag", "rollout_characters", "scene_experts", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
+      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "async_pipeline_lag", "rollout_characters", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
     }
   ],
   "config_layout": [
@@ -350,7 +350,6 @@
     "rollout_concurrency",
     { "label": "每轮组数 × 局数", "keys": ["groups_per_round", "group_size"], "sep": "×" },
     "init_from",
-    "scene_experts",
     "gamma",
     "gae_lambda",
     "ema_decay",
@@ -625,7 +624,7 @@
     ],
     "type_labels": {
       "Entity Embedding": "实体嵌入层",
-      "EntityRecipeEncoder": "实体配方编码器",
+      "StructuredTokenEncoder": "结构化定宽编码器",
       "EmbeddingBag": "EmbeddingBag",
       "Embedding": "嵌入表",
       "Linear": "线性投影",

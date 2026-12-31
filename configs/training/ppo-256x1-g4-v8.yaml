@@ -1,12 +1,11 @@
-# Pure V7 愚者单角色快速验证预设（256×1 独立种子 · 128 宽静态图 · 1024 轮 ≈ 26.2 万局愚者）。
-# 完整保持 Pure V7 双时间尺度 SMDP GAE、截断尾屏障、解耦自适应 KL 与纯通关奖励，用于 1–3 小时内验证算法改动。
-rounds: 1024
+# V8 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 纯通关奖励。
+rounds: 4096
 groupsPerRound: 256
 groupSize: 1
 trainingSeed: 20261231
 checkpointEveryRounds: 64
-checkpointArchiveEveryRounds: 512
-rolloutCharacters: [Fool]
+checkpointArchiveEveryRounds: 1024
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 
 curriculum:
   initialAscension: 0
@@ -36,21 +35,26 @@ rewards:
 
 # 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
 rolloutAscensions:
+  Ironclad: 10
+  Silent: 10
+  Defect: 10
+  Regent: 10
+  Necrobinder: 10
   Fool: 10
 
 rolloutConcurrency: 256
-rolloutBatchSize: 128
-rolloutBatchWorkLimit: 262144
+rolloutBatchSize: 64
+rolloutBatchWorkLimit: 131072
 
 # 解耦优化：Actor 由 D_update = KL(ν‖π_θ) 驱动慢升快降自适应 LR；Critic 使用独立学习率。
 criticWarmupRounds: 0
-learningRate: 0.00006
-criticLearningRate: 0.00009
+learningRate: 0.00004
+criticLearningRate: 0.00006
 learningRateSchedule: adaptive_kl
 warmupUpdates: 32
 adaptiveKlTarget: 0.0035
 adaptiveKlMinLearningRate: 0.000015
-adaptiveKlMaxLearningRate: 0.00016
+adaptiveKlMaxLearningRate: 0.00009
 adaptiveKlFactor: 1.08
 adaptiveKlIncreaseFactor: 1.03
 adaptiveKlEmaDecay: 0.85
@@ -76,11 +80,11 @@ emaDecay: 0.999
 
 engine:
   fork: vendor/spire-sim
-  character: Fool
+  character: Ironclad
   decisionBudget: 1500
   timeoutSeconds: 120
 
 evaluation:
-  everyRounds: 32
+  everyRounds: 64
   greedy: true
-  seeds: {prefix: rloo-all-characters, count: 128}
+  seeds: {prefix: rloo-all-characters, count: 256}
