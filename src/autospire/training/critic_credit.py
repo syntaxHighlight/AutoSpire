@@ -1,4 +1,4 @@
-"""Unified cross-battle continuous GAE and milestone reward computation."""
+"""Dual-timescale SMDP + continuous GAE and victory-dominant / conservative PBRS rewards."""
 
 from __future__ import annotations
 
@@ -79,8 +79,9 @@ def step_milestone_rewards_numpy(
     victory: bool,
     ascension: int,
     config: RewardConfig,
+    gamma: float = 1.0,
 ) -> NDArray[np.float64]:
-    """Compute victory-dominant per-step milestone shaping rewards (zero HP/relic/upgrade terms)."""
+    """Compute victory-dominant rewards with optional milestone shaping or conservative PBRS."""
     n = len(arrays)
     if n == 0:
         return np.empty(0, dtype=np.float64)
@@ -97,10 +98,29 @@ def step_milestone_rewards_numpy(
         rewards = np.zeros(n, dtype=np.float64)
         if victory:
             rewards[-1] = float(progress.sum()) + config.victory_reward
-        return rewards
-    if victory:
-        progress[-1] += config.victory_reward
-    return progress
+    else:
+        rewards = progress
+        if victory:
+            rewards[-1] += config.victory_reward
+    if config.pbrs_scale > 0.0:
+        # Conservative Potential-Based Reward Shaping (Ng et al., 1999):
+        # Phi(s_t) reflects progress BEFORE step t; Phi(s_terminal) = 0 strictly on win OR death,
+        # so telescoping sum over any complete episode equals -Phi(s_0) = 0 at gamma = 1.
+        b1_before = np.zeros(n, dtype=np.float64)
+        b2_before = np.zeros(n, dtype=np.float64)
+        if n > 1:
+            b1_before[1:] = np.minimum(1.0, np.cumsum(arrays.act1_boss_delta[:-1], dtype=np.float64))
+            b2_before[1:] = np.minimum(1.0, np.cumsum(arrays.act2_boss_delta[:-1], dtype=np.float64))
+        phi = config.pbrs_scale * (
+            np.clip(arrays.floors_so_far.astype(np.float64) / 50.0, 0.0, 1.0)
+            + 0.15 * b1_before
+            + 0.35 * b2_before
+        )
+        phi_next = np.zeros(n, dtype=np.float64)
+        if n > 1:
+            phi_next[:-1] = phi[1:]
+        rewards = rewards + (gamma * phi_next - phi)
+    return rewards
 
 
 def auxiliary_targets_numpy(
@@ -176,3 +196,91 @@ def continuous_gae_numpy(
     else:
         advantages = gae
     return advantages, lambda_returns
+
+
+def dual_timescale_gae_numpy(
+    rewards: NDArray[np.floating],
+    v_micro: NDArray[np.floating],
+    v_macro: NDArray[np.floating],
+    in_combat: NDArray[np.bool_],
+    *,
+    gamma: float = 1.0,
+    combat_lambda: float = 0.99,
+    macro_lambda: float = 0.97,
+    combat_mc_mix: float = 0.0,
+    strategic_mc_mix: float = 0.15,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """V7 Dual-Timescale SMDP + Micro-Combat GAE.
+
+    - Micro chain: continuous cross-battle GAE over every step using v_micro and combat_lambda
+      (never truncated at battle boundaries). Assigned to combat steps.
+    - Macro SMDP chain: subsequence of strategic (non-combat) decision nodes t_0 < ... < t_{M-1},
+      accumulating exact discounted interval rewards R_j = sum_{k=t_j}^{t_{j+1}-1} gamma^{k-t_j} r_k
+      and recurring A_j^M = delta_j^M + gamma^{Delta_j} * macro_lambda * A_{j+1}^M with optional
+      terminal MC blending. Assigned to strategic steps.
+
+    Returns (combined_advantages, micro_lambda_returns, macro_lambda_returns).
+    """
+    r = np.asarray(rewards, dtype=np.float64)
+    vm = np.asarray(v_micro, dtype=np.float64)
+    vM = np.asarray(v_macro, dtype=np.float64)
+    combat = np.asarray(in_combat, dtype=np.bool_)
+    if vm.ndim != 1 or r.shape != vm.shape or vM.shape != vm.shape or combat.shape != vm.shape:
+        raise ValueError("Expected aligned 1D arrays for rewards, v_micro, v_macro, and in_combat")
+    n = int(vm.shape[0])
+    if n == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty, empty
+
+    micro_adv, micro_returns = continuous_gae_numpy(
+        r, vm, gamma=gamma, gae_lambda=combat_lambda, monte_carlo_mix=combat_mc_mix,
+    )
+    advantages = micro_adv.copy()
+    macro_returns = micro_returns.copy()
+
+    strat_idx = np.flatnonzero(~combat)
+    m = int(strat_idx.shape[0])
+    if m == 0:
+        return advantages, micro_returns, macro_returns
+
+    # Discounted cumulative returns G_t for optional strategic MC mixing.
+    mc_returns = np.empty(n, dtype=np.float64)
+    g = 0.0
+    for t in range(n - 1, -1, -1):
+        g = float(r[t]) + gamma * g
+        mc_returns[t] = g
+
+    # Compute interval rewards and SMDP TD residuals over strategic nodes t_0 < ... < t_{m-1}.
+    deltas_m = np.empty(m, dtype=np.float64)
+    gammas_m = np.ones(m, dtype=np.float64)
+    for j in range(m):
+        start = int(strat_idx[j])
+        end = int(strat_idx[j + 1]) if j + 1 < m else n
+        interval_r = 0.0
+        disc = 1.0
+        for k in range(start, end):
+            interval_r += disc * float(r[k])
+            disc *= gamma
+        if j + 1 < m:
+            gammas_m[j] = disc
+            deltas_m[j] = interval_r + disc * float(vM[int(strat_idx[j + 1])]) - float(vM[start])
+        else:
+            gammas_m[j] = 0.0
+            deltas_m[j] = interval_r - float(vM[start])
+
+    macro_gae = np.empty(m, dtype=np.float64)
+    running = 0.0
+    for j in range(m - 1, -1, -1):
+        running = float(deltas_m[j]) + float(gammas_m[j]) * macro_lambda * running
+        macro_gae[j] = running
+
+    macro_v_nodes = vM[strat_idx]
+    macro_ret_nodes = macro_gae + macro_v_nodes
+    if strategic_mc_mix > 0.0:
+        strat_adv = (1.0 - strategic_mc_mix) * macro_gae + strategic_mc_mix * (mc_returns[strat_idx] - macro_v_nodes)
+    else:
+        strat_adv = macro_gae
+
+    advantages[strat_idx] = strat_adv
+    macro_returns[strat_idx] = macro_ret_nodes
+    return advantages, micro_returns, macro_returns

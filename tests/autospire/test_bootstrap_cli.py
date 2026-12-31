@@ -248,7 +248,7 @@ def test_bootstrap_cli_end_to_end_export_bootstrap_and_train_init_from(
     # A bootstrap checkpoint can initialize a fresh online run.
     ckpt_round = storage_root / "v5-bs" / "checkpoints" / "round-2"
     manifest = json.loads((ckpt_round / "checkpoint.json").read_text(encoding="utf-8"))
-    assert manifest["format"] == "autospire-checkpoint-v8"
+    assert manifest["format"] == "autospire-checkpoint-v9"
     assert manifest["experimentKind"] == "bootstrap"
     assert manifest["archived"] is True
     assert "curriculum_state" not in manifest
@@ -314,7 +314,7 @@ def test_bootstrap_cli_end_to_end_export_bootstrap_and_train_init_from(
     assert isinstance(init_meta, CheckpointMetadata)
     assert captured["restored"] is None
     assert captured["init_from_source"] == "v5-bs"
-    assert init_meta.format == "autospire-checkpoint-v8"
+    assert init_meta.format == "autospire-checkpoint-v9"
     assert init_meta.experiment_kind == "bootstrap"
     assert init_meta.completed_rounds == 2
 

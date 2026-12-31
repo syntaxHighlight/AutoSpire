@@ -447,6 +447,7 @@ def test_autospire_bench_inherits_project_defaults(
     json_object(fields["evaluation"], "evaluation")["everyRounds"] = 51
     fields["criticWarmupRounds"] = 0
     fields["curriculum"] = None
+    fields["plateau"] = None
     preset = TrainingConfig.from_json(fields)
     preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
 

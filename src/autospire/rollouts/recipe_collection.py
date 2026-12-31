@@ -164,6 +164,7 @@ class RecipeCollector:
             GroupPlan.create(
                 probe_start(self.options, seed, target=target),
                 policy_id=policy_id, group_size=group_size, policy_seed=policy_seed,
+                exploration_style=0 if target is None else target.exploration_style,
             )
             for seed, target in openings
         ]

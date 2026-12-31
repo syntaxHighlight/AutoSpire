@@ -139,6 +139,7 @@ class CheckpointPublisher:
         *,
         final: bool,
         promoted: bool = False,
+        force_weights: bool = False,
         training_configuration: JSONObject | None = None,
     ) -> tuple[Path | None, float]:
         reason: str | None = None
@@ -146,6 +147,8 @@ class CheckpointPublisher:
             reason = "final"
         elif promoted:
             reason = "curriculum"
+        elif force_weights:
+            reason = "plateau_reset"
         elif (
             (self.local is not None and state.version.completed_rounds == self.local.completed_rounds)
             or (state.version.completed_rounds == 0 and state.evaluated_openings is not None)
@@ -166,8 +169,14 @@ class CheckpointPublisher:
                     reason = "periodic"
         if reason is None:
             return None, 0.0
+        if training_configuration is not None and force_weights:
+            return await self.publish(
+                state, reason, training_configuration=training_configuration, force_weights=True,
+            )
         if training_configuration is not None:
             return await self.publish(state, reason, training_configuration=training_configuration)
+        if force_weights:
+            return await self.publish(state, reason, force_weights=True)
         return await self.publish(state, reason)
 
     def _protected_rounds(self) -> frozenset[int]:
@@ -275,11 +284,12 @@ class CheckpointPublisher:
         keep_rounds: frozenset[int] = frozenset(),
         *,
         training_configuration: JSONObject | None = None,
+        force_weights: bool = False,
     ) -> CheckpointMetadata:
         """Read model and optimizer only on their owning thread, and only for a new round."""
         version = state.version
         completed = version.completed_rounds
-        if self.local is not None and self.local.completed_rounds == completed:
+        if not force_weights and self.local is not None and self.local.completed_rounds == completed:
             archived = self.local.archived or self._is_archive_round(completed)
             updated = update_checkpoint_progress(
                 self.directory, completed, online_policy_id=version.policy_id,
@@ -502,11 +512,14 @@ class CheckpointPublisher:
         reason: str,
         *,
         training_configuration: JSONObject | None = None,
+        force_weights: bool = False,
     ) -> tuple[Path | None, float]:
         # A thread executing the rename or upload outlives cancellation of its asyncio future.
         # Record the outcome before the interrupt handler decides what remains to publish.
         pending = asyncio.create_task(
-            self._publish(state, reason, training_configuration=training_configuration),
+            self._publish(
+                state, reason, training_configuration=training_configuration, force_weights=force_weights,
+            ),
         )
         try:
             return await asyncio.shield(pending)
@@ -520,6 +533,7 @@ class CheckpointPublisher:
         reason: str,
         *,
         training_configuration: JSONObject | None = None,
+        force_weights: bool = False,
     ) -> tuple[Path | None, float]:
         loop = asyncio.get_running_loop()
         await self._drain_save_task()
@@ -531,7 +545,8 @@ class CheckpointPublisher:
         if self.mirror is not None and (should_archive or reason == "milestone"):
             self._protected_archives.add(state.version.completed_rounds)
         needs_save = (
-            local is None
+            force_weights
+            or local is None
             or local.completed_rounds != state.version.completed_rounds
             or local.evaluated_round != state.evaluated_round
             or local.evaluation_receipts != state.evaluation_receipts
@@ -539,7 +554,7 @@ class CheckpointPublisher:
             or (state.curriculum is not None and local.curriculum_state != state.curriculum.to_json())
             or (should_archive and not local.archived)
         )
-        if needs_save and reason == "periodic" and not should_archive and (
+        if needs_save and not force_weights and reason == "periodic" and not should_archive and (
             local is None or local.completed_rounds != state.version.completed_rounds
         ):
             if self._mirror_fatal_error is not None:
@@ -557,7 +572,10 @@ class CheckpointPublisher:
             start = perf_counter()
             local = await loop.run_in_executor(
                 self.learner,
-                partial(self._save, state, keep_rounds, training_configuration=training_configuration),
+                partial(
+                    self._save, state, keep_rounds,
+                    training_configuration=training_configuration, force_weights=force_weights,
+                ),
             )
             self.local = local
             seconds = perf_counter() - start

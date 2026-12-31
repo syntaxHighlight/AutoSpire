@@ -124,8 +124,12 @@ def _inference(
     with model.frozen_weights():
         actor_ms, decisions = _timed(lambda: model.decisions(items, root=root, online=False), repeats, device)
         context = decisions[0]._packed_context
-        critic_ms, values = _timed(lambda: model.evaluate_actor_critic_batch(critic, context), repeats, device)
-        if not torch.isfinite(decisions[0]._packed_log_probs).all() or not torch.isfinite(values).all():
+        critic_ms, (v_micro, v_macro) = _timed(lambda: model.evaluate_actor_critic_batch(critic, context), repeats, device)
+        if (
+            not torch.isfinite(decisions[0]._packed_log_probs).all()
+            or not torch.isfinite(v_micro).all()
+            or not torch.isfinite(v_macro).all()
+        ):
             raise RuntimeError("Non-finite Actor or Critic output")
     return actor_ms, critic_ms
 

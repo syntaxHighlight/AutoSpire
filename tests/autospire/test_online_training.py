@@ -1895,9 +1895,10 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     assert started["critic_max_grad_norm"] == 1.5
     assert started["gamma"] == 1.0
     assert started["gae_lambda"] == 0.99
-    assert started["combat_entropy_weight"] == 0.01
-    assert started["between_combat_entropy_weight"] == 0.01
-    assert started["between_entropy_ceiling"] == 0.35
+    assert started["macro_gae_lambda"] == 0.97
+    assert started["combat_entropy_weight"] == 0.005
+    assert started["between_combat_entropy_weight"] == 0.003
+    assert started["tail_barrier_weight"] == 0.005
     assert started["ema_decay"] == 0.999
     assert started["ppo_clip_eps"] == 0.2
     assert "critic_visible" not in summary
@@ -2031,31 +2032,32 @@ def test_lagged_first_minibatch_kl_stop_keeps_policy_and_next_round_uses_new_cap
     experiment = tmp_path / "lagged-stop"
     _install_stub_collector(
         monkeypatch, checkpoints=experiment / "checkpoints",
+        qualified_groups=frozenset({0, 1}),
         logp_bias=lambda round_index, *_: -2.0 if round_index == 2 else 0.0,
         frozen_value=lambda round_index: round_index / 4,
     )
     events: list[JSONValue] = []
     asyncio.run(train_configured_online(
-        _default_model_config(), TrainingConfig.from_json(_base_fields(rounds=3)), experiment, emit=events.append,
-        debug_validation=False,
+        _default_model_config(),
+        TrainingConfig.from_json(_base_fields(rounds=3, updateMinibatches=2, learningRate=0.05, targetKl=1e-6)),
+        experiment, emit=events.append, debug_validation=False,
     ))
     first, stopped, resumed = _events_of_type(events, "rloo_round_committed")
-    # V6 decouples KL early stop from Critic: round 2 freezes Actor (actor_steps_performed=0)
-    # while still committing a Critic-only step (optimizer_updates advances 1 -> 2 -> 3).
-    assert [event["optimizer_updates"] for event in (first, stopped, resumed)] == [1, 2, 3]
-    assert [event["behavior_optimizer_updates"] for event in (first, stopped, resumed)] == [0, 0, 1]
+    # V7 decoupled PPO: round 2's sampling lag (-2.0) goes into lag_kl + w_t without spurious MB0
+    # early stop; MB0 steps Actor once, then MB1's intra-round update_kl > targetKl stops Actor
+    # while Critic still completes all 2 minibatches (updates: 2 -> 4 -> 6).
+    assert [event["optimizer_updates"] for event in (first, stopped, resumed)] == [2, 4, 6]
     stopped_summary = json_object(stopped["summary"], "stopped")
+    assert stopped_summary["lag_kl"] is not None and float(stopped_summary["lag_kl"]) > 0.01
     assert stopped_summary["kl_early_stop"] is True and stopped_summary["did_update"] is True
-    assert stopped_summary["actor_steps_performed"] == 0
-    assert stopped_summary["optimizer_steps_performed"] == 1
-    assert stopped["committed_policy_decisions"] == 0
+    assert stopped_summary["actor_steps_performed"] == 1
+    assert stopped_summary["optimizer_steps_performed"] == 2
     resumed_summary = json_object(resumed["summary"], "resumed")
     assert resumed_summary["did_update"] is True
     assert resumed_summary["credit_diagnostics"]["combat"]["advantage_rms"] == pytest.approx(0.75)
     checkpoint = load_checkpoint(experiment / "checkpoints", 3)
-    assert checkpoint.metadata.optimizer_updates == 3
-    assert checkpoint.optimizer_state["optimizer.actor_step"].item() == 2
-    assert checkpoint.optimizer_state["optimizer.critic_step"].item() == 3
+    assert checkpoint.metadata.optimizer_updates == 6
+    assert checkpoint.optimizer_state["optimizer.critic_step"].item() == 6
 
 
 def test_online_training_lag1_policy_alignment_and_eval_drain(

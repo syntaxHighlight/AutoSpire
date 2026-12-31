@@ -133,7 +133,8 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         events.append(("submit", slots[0]))
         assert ordinals == slots and len(logps) == len(slots) and errors is None
 
-    def prepare(batch, *, greedy):
+    def prepare(batch, *, greedy, run_styles=None):
+        del run_styles
         nonlocal now
         now += 2
         i = batch.slots[0]
@@ -436,8 +437,8 @@ def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failu
         if failure_mode == "submit_error" and slots == [0]:
             raise RuntimeError("submit failed for batch 0")
 
-    def prepare(batch: SimpleNamespace, *, greedy: bool) -> SimpleNamespace:
-        del greedy
+    def prepare(batch: SimpleNamespace, *, greedy: bool, run_styles: object = None) -> SimpleNamespace:
+        del greedy, run_styles
         slot = batch.slots[0]
         starts = np.full(5, 16, dtype=np.int32)
         return SimpleNamespace(

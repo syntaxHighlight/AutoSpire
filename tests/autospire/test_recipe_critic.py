@@ -448,7 +448,7 @@ def test_critic_uses_current_step_metadata_even_when_actor_has_no_experts() -> N
     assert packed.batch.scene_kinds.tolist() == [3, 3]
     assert packed.batch.ascensions.tolist() == [10, 10]
     assert packed.batch.acts.tolist() == [2, 2]
-    frozen = model.training_critic_values(requests, critic_inputs=private)
+    frozen, _ = model.training_critic_values(requests, critic_inputs=private)
     out = model.training_batch_losses(requests, critic_inputs=private).critic_output
     assert out is not None
     expected_v = model.critic.expected_value(out)
@@ -473,7 +473,7 @@ def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
     steps = tuple(_self_step(frame, 0, character=name) for name in names)
     requests = ((steps, (0, 1, 2), (False,) * 3),)
     inputs = (CriticInputs(frame.revision, None, None, None, None, None),) * 3
-    frozen = model.training_critic_values(requests, critic_inputs=inputs)
+    frozen, _ = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
     out = model.training_batch_losses(requests, critic_inputs=inputs).critic_output
     assert out is not None
@@ -576,8 +576,8 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     s1 = _self_step(f1, 0)
     s2 = _self_step(f2, 0)
     c_in = CriticInputs("r", None, None, None, None, None)
-    v1 = swap_model.training_critic_values((((s1,), (0,), (False,)),), critic_inputs=(c_in,))
-    v2 = swap_model.training_critic_values((((s2,), (0,), (False,)),), critic_inputs=(c_in,))
+    v1, _ = swap_model.training_critic_values((((s1,), (0,), (False,)),), critic_inputs=(c_in,))
+    v2, _ = swap_model.training_critic_values((((s2,), (0,), (False,)),), critic_inputs=(c_in,))
     assert not torch.allclose(v1, v2, atol=1e-5)
 
 
@@ -631,7 +631,7 @@ def test_forced_decision_critic_loss_leaves_all_actor_gradients_absent() -> None
         ),
     )
     requests = (((step,), (0,), (False,)),)
-    frozen = model.training_critic_values(requests, critic_inputs=inputs)
+    frozen, _ = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
 
     out = model.training_batch_losses(requests, critic_inputs=inputs).critic_output

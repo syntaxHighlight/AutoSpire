@@ -207,10 +207,16 @@ async def train_configured_online(
             def make_model() -> RecipePolicy:
                 # Each owner starts construction with a local key graph. Sampling has per-slot keys.
                 torch.manual_seed(training_seed)
-                return recipe_policy(
+                policy = recipe_policy(
                     vocabulary.table_size, model_config, critic_move_count=critic_move_count,
                     numeric_symbol_ids=vocab_numeric_ids,
                 )
+                if model_config.exploration_styles > 1:
+                    policy.action_head.configure_exploration_sampling(
+                        configuration.exploration.temperatures,
+                        configuration.exploration.uniform_mix,
+                    )
+                return policy
 
             def policy_id(optimizer_updates: int) -> str:
                 return f"{learner_session}:{optimizer_updates}"
@@ -319,7 +325,7 @@ async def train_configured_online(
                     installed_event = await actor.run(load_ema)
 
                 async def evaluate() -> None:
-                    nonlocal training_state
+                    nonlocal training_state, installed
                     current = training_state
                     completed = current.version.completed_rounds
                     course = current.curriculum
@@ -335,6 +341,7 @@ async def train_configured_online(
                             await install_ema(current)
                         else:
                             await install(current)
+                        actor.set_run_styles({})
                         actor.stop_critic_recording()
                         saved_perm = installed_perm if installed_perm is not None else identity_perm
                         await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(identity_perm))
@@ -407,9 +414,29 @@ async def train_configured_online(
                         emit(summary)
                         evaluated = _evaluated_state(current, final_targets)
                         promoted = False
+                        mutated_weights = False
                         if advanced is not None and decisions is not None:
                             promoted = any(row["promoted"] for row in decisions)
                             evaluated = replace(evaluated, curriculum=advanced)
+                            reset_chars = [
+                                str(row["character"]) for row in decisions if row.get("plateau_adapter_reset")
+                            ]
+                            if reset_chars:
+                                def _apply_adapter_resets() -> None:
+                                    for char_name in reset_chars:
+                                        char_idx = model.character_adapter_index(char_name)
+                                        model.action_head.shrink_and_perturb_character_adapter(
+                                            char_idx, rho=configuration.plateau.adapter_shrink_rho,
+                                        )
+                                        optimizer.reset_character_adapter_state(model, char_idx)
+                                        if ema is not None:
+                                            ema.sync_character_adapter(model, char_idx)
+                                    model.refresh_training_weights()
+
+                                await run_learner(_apply_adapter_resets)
+                                evaluated = replace(evaluated, ready=learner.ready())
+                                installed = None
+                                mutated_weights = True
                             emit({
                                 "type": "rloo_curriculum", "round": completed,
                                 "characters": list[JSONValue](decisions),
@@ -421,7 +448,9 @@ async def train_configured_online(
                         if not isinstance(error, asyncio.CancelledError):
                             await publisher.publish(training_state, "evaluation_error")
                         raise
-                    await publisher.publish_if_due(training_state, final=completed == rounds, promoted=promoted)
+                    await publisher.publish_if_due(
+                        training_state, final=completed == rounds, promoted=promoted, force_weights=mutated_weights,
+                    )
 
                 process_peak = memory_peak()
                 opening_length_ema: dict[tuple[str, int], float] = {}
@@ -454,6 +483,11 @@ async def train_configured_online(
                         plans = await collector.prepare_round(
                             openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
                         )
+                        run_styles = {
+                            slot.run_id: slot.exploration_style
+                            for plan in plans for slot in plan.slots if slot.exploration_style > 0
+                        }
+                        actor.set_run_styles(run_styles)
                         plan_options = _round_options(round_index, options)
                         def _on_slot(completed: int, round_index: int = round_index) -> None:
                             emit({
@@ -476,6 +510,7 @@ async def train_configured_online(
                         raise
                     finally:
                         actor.record_critic_values = False
+                        actor.set_run_styles({})
                     batch_stats = actor.metrics()
                     batch_stats["native_pool_cumulative"] = collection.native_stats
                     return _CaptureOutput(
@@ -497,7 +532,7 @@ async def train_configured_online(
                         groups, sources, summary = _round_objectives(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append,
-                            rewards=configuration.rewards,
+                            rewards=configuration.rewards, gamma=options.gamma,
                         )
                         precomputed: object | None = None
                         if groups:
@@ -550,6 +585,11 @@ async def train_configured_online(
                     wait_event = installed_event
                     installed_event = None
 
+                    burst_chars = (
+                        state.curriculum.burst_characters(round_index)
+                        if state.curriculum is not None else frozenset()
+                    )
+
                     def _run_update() -> _RoundUpdate:
                         if wait_event is not None:
                             torch.cuda.current_stream().wait_event(wait_event)
@@ -557,6 +597,7 @@ async def train_configured_online(
                             model.scene_encoder.set_owner_tag_perm(batch.owner_tag_perm)
                         return executor.update(
                             round_index, batch, off_policy=off_policy, round_options=round_opts,
+                            burst_characters=burst_chars,
                         )
 
                     result = await run_learner(_run_update)

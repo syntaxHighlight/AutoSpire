@@ -163,8 +163,8 @@ def test_changing_only_private_draw_order_preserves_policy() -> None:
     def evaluate(cards: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
         draw = CriticDrawOrder(np.array(cards, np.uint32), np.zeros(3, np.uint32))
         private = CriticInputs("r", draw, None, None, None, None)
-        critic = model.training_critic_values((((step,), (0,), (False,)),),
-                                              critic_inputs=(private,))
+        critic, _ = model.training_critic_values((((step,), (0,), (False,)),),
+                                                 critic_inputs=(private,))
         policy, = model.decisions((prepared,))
         return critic, policy.root_log_probs
 

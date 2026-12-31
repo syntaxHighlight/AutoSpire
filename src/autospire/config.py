@@ -332,7 +332,9 @@ class CriticConfig:
     value_max: float = _codec_field("real", default=7.5, minimum=-1000.0, omit_default=True)
     hl_gauss_sigma_ratio: float = _codec_field("real", default=0.75, omit_default=True)
     stop_gradient: bool = _codec_field("bool", default=False, omit_default=True)
+    trunk_grad_scale: float = _codec_field("real", default=0.2, omit_default=True)
     value_loss_weight: float = _codec_field("real", default=0.5, omit_default=True)
+    macro_value_loss_weight: float = _codec_field("real", default=0.5, omit_default=True)
     win_aux_weight: float = _codec_field("real", default=0.25, omit_default=True)
     floors_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
     hp_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
@@ -356,14 +358,21 @@ class CriticConfig:
             raise ValueError("critic.hlGaussSigmaRatio must be positive and finite")
         if not isinstance(self.stop_gradient, bool):
             raise ValueError("critic.stopGradient must be a boolean")
+        if isinstance(self.trunk_grad_scale, bool) or not isfinite(self.trunk_grad_scale) or not 0.0 <= self.trunk_grad_scale <= 1.0:
+            raise ValueError("critic.trunkGradScale must be in [0, 1]")
         for key, value in (
             ("critic.valueLossWeight", self.value_loss_weight),
+            ("critic.macroValueLossWeight", self.macro_value_loss_weight),
             ("critic.winAuxWeight", self.win_aux_weight),
             ("critic.floorsAuxWeight", self.floors_aux_weight),
             ("critic.hpAuxWeight", self.hp_aux_weight),
         ):
             if isinstance(value, bool) or not isfinite(value) or value < 0:
                 raise ValueError(f"{key} must be finite and nonnegative")
+
+    @property
+    def effective_trunk_grad_scale(self) -> float:
+        return 0.0 if self.stop_gradient else float(self.trunk_grad_scale)
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -497,6 +506,22 @@ class CharacterExpertsConfig:
         return _encode_dataclass(self)
 
 
+def _decode_scene_logit_softcaps(raw: JSONObject, key: str) -> dict[str, float] | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value:
+        raise ValueError("sceneLogitSoftcaps must be a nonempty mapping of scene name to positive float")
+    parsed: dict[str, float] = {}
+    for scene, cap in value.items():
+        if not isinstance(scene, str) or scene not in _KNOWN_SCENES:
+            raise ValueError(f"sceneLogitSoftcaps contains unknown scene: {scene!r}")
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not isfinite(cap) or cap <= 0:
+            raise ValueError(f"sceneLogitSoftcaps.{scene} must be positive and finite")
+        parsed[scene] = float(cap)
+    return parsed
+
+
 @dataclass(frozen=True, slots=True)
 class ModelConfig:
     width: int = _codec_field("int")
@@ -512,6 +537,14 @@ class ModelConfig:
     )
     noncombat_map_depth: int = _codec_field("int", default=DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
     logit_softcap: float | None = _codec_field("real", default=None, optional=True)
+    scene_logit_softcaps: dict[str, float] | None = _codec_field(
+        "custom", default=None, optional=True,
+        decoder=_decode_scene_logit_softcaps,
+        encoder=lambda caps: dict(caps) if caps is not None else None,
+    )
+    group_logit_softcap: float | None = _codec_field("real", default=None, optional=True)
+    strategy_adapter_rank: int = _codec_field("int", default=0, minimum=0, omit_default=True)
+    exploration_styles: int = _codec_field("int", default=1, minimum=1, omit_default=True)
 
     def __post_init__(self) -> None:
         actor = parse_scene_schedule(self.scene_schedule)
@@ -534,6 +567,20 @@ class ModelConfig:
             isinstance(self.logit_softcap, bool) or not isfinite(self.logit_softcap) or self.logit_softcap <= 0
         ):
             raise ValueError("logitSoftcap must be a positive finite number")
+        if self.scene_logit_softcaps is not None:
+            for scene, cap in self.scene_logit_softcaps.items():
+                if scene not in _KNOWN_SCENES or isinstance(cap, bool) or not isfinite(cap) or cap <= 0:
+                    raise ValueError(f"Invalid sceneLogitSoftcaps entry: {scene!r}={cap!r}")
+        if self.group_logit_softcap is not None and (
+            isinstance(self.group_logit_softcap, bool)
+            or not isfinite(self.group_logit_softcap)
+            or self.group_logit_softcap <= 0
+        ):
+            raise ValueError("groupLogitSoftcap must be a positive finite number")
+        if type(self.strategy_adapter_rank) is not int or self.strategy_adapter_rank < 0:
+            raise ValueError("strategyAdapterRank must be a nonnegative integer")
+        if type(self.exploration_styles) is not int or self.exploration_styles < 1:
+            raise ValueError("explorationStyles must be an integer of at least 1")
 
     @property
     def scene_layers(self) -> int:
@@ -639,6 +686,7 @@ class OptimizerConfig:
     learning_rate: float
     weight_decay: float = 0.01
     critic_learning_rate_multiplier: float = 1.0
+    critic_learning_rate: float | None = None
     learning_rate_schedule: LearningRateSchedule = "constant"
     warmup_updates: int = 0
     decay_updates: int | None = None
@@ -648,6 +696,9 @@ class OptimizerConfig:
     adaptive_kl_max_learning_rate: float | None = None
     adaptive_kl_factor: float | None = None
     adaptive_kl_ema_decay: float | None = None
+    adaptive_kl_increase_factor: float | None = None
+    adaptive_kl_cooldown_rounds: int | None = None
+    adaptive_kl_increase_patience: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -665,6 +716,12 @@ class OptimizerConfig:
             or self.learning_rate * self.critic_learning_rate_multiplier > _FLOAT32_MAX
         ):
             raise ValueError("criticLearningRateMultiplier must be positive")
+        if self.critic_learning_rate is not None and (
+            isinstance(self.critic_learning_rate, bool)
+            or not isfinite(self.critic_learning_rate)
+            or not 0 < self.critic_learning_rate <= _FLOAT32_MAX
+        ):
+            raise ValueError("criticLearningRate must be positive and finite")
         if self.learning_rate_schedule not in ("constant", "linear", "cosine", "cosine_restarts", "adaptive_kl"):
             raise ValueError("learningRateSchedule must be constant, linear, cosine, cosine_restarts or adaptive_kl")
         if type(self.warmup_updates) is not int or self.warmup_updates < 0:
@@ -675,6 +732,9 @@ class OptimizerConfig:
             self.adaptive_kl_max_learning_rate,
             self.adaptive_kl_factor,
             self.adaptive_kl_ema_decay,
+            self.adaptive_kl_increase_factor,
+            self.adaptive_kl_cooldown_rounds,
+            self.adaptive_kl_increase_patience,
         )
         if self.learning_rate_schedule == "adaptive_kl":
             if self.decay_updates is not None or self.min_learning_rate_ratio is not None:
@@ -707,11 +767,27 @@ class OptimizerConfig:
             ema_decay = 0.85 if self.adaptive_kl_ema_decay is None else self.adaptive_kl_ema_decay
             if isinstance(ema_decay, bool) or not isfinite(ema_decay) or not 0.0 <= ema_decay < 1.0:
                 raise ValueError("adaptiveKlEmaDecay must be in [0, 1)")
+            inc_factor = (
+                min(factor, 1.03)
+                if self.adaptive_kl_increase_factor is None
+                else self.adaptive_kl_increase_factor
+            )
+            if isinstance(inc_factor, bool) or not isfinite(inc_factor) or not 1.0 < inc_factor <= 2.0:
+                raise ValueError("adaptiveKlIncreaseFactor must be in (1, 2]")
+            cooldown = 8 if self.adaptive_kl_cooldown_rounds is None else self.adaptive_kl_cooldown_rounds
+            if type(cooldown) is not int or cooldown < 0:
+                raise ValueError("adaptiveKlCooldownRounds must be a nonnegative integer")
+            patience = 4 if self.adaptive_kl_increase_patience is None else self.adaptive_kl_increase_patience
+            if type(patience) is not int or patience < 1:
+                raise ValueError("adaptiveKlIncreasePatience must be a positive integer")
             object.__setattr__(self, "adaptive_kl_target", float(target))
             object.__setattr__(self, "adaptive_kl_min_learning_rate", float(min_lr))
             object.__setattr__(self, "adaptive_kl_max_learning_rate", float(max_lr))
             object.__setattr__(self, "adaptive_kl_factor", float(factor))
             object.__setattr__(self, "adaptive_kl_ema_decay", float(ema_decay))
+            object.__setattr__(self, "adaptive_kl_increase_factor", float(inc_factor))
+            object.__setattr__(self, "adaptive_kl_cooldown_rounds", int(cooldown))
+            object.__setattr__(self, "adaptive_kl_increase_patience", int(patience))
         else:
             if any(v is not None for v in adaptive_fields):
                 raise ValueError("adaptiveKl* settings require an adaptive_kl learningRateSchedule")
@@ -737,6 +813,9 @@ class OptimizerConfig:
             learning_rate=real(fields, "learningRate"),
             weight_decay=real(fields, "weightDecay", 0.01),
             critic_learning_rate_multiplier=real(fields, "criticLearningRateMultiplier", 1.0),
+            critic_learning_rate=(
+                real(fields, "criticLearningRate") if fields.get("criticLearningRate") is not None else None
+            ),
             learning_rate_schedule=schedule,
             warmup_updates=integer(fields, "warmupUpdates", 0, minimum=0),
             decay_updates=decay_updates,
@@ -752,6 +831,11 @@ class OptimizerConfig:
             adaptive_kl_ema_decay=(
                 real(fields, "adaptiveKlEmaDecay") if fields.get("adaptiveKlEmaDecay") is not None else None
             ),
+            adaptive_kl_increase_factor=(
+                real(fields, "adaptiveKlIncreaseFactor") if fields.get("adaptiveKlIncreaseFactor") is not None else None
+            ),
+            adaptive_kl_cooldown_rounds=_optional_integer(fields, "adaptiveKlCooldownRounds", minimum=0),
+            adaptive_kl_increase_patience=_optional_integer(fields, "adaptiveKlIncreasePatience", minimum=1),
         )
 
     def to_json(self) -> JSONObject:
@@ -761,18 +845,26 @@ class OptimizerConfig:
         }
         if self.critic_learning_rate_multiplier != 1.0:
             result["criticLearningRateMultiplier"] = self.critic_learning_rate_multiplier
+        if self.critic_learning_rate is not None:
+            result["criticLearningRate"] = self.critic_learning_rate
         if self.learning_rate_schedule == "adaptive_kl":
             assert self.adaptive_kl_target is not None
             assert self.adaptive_kl_min_learning_rate is not None
             assert self.adaptive_kl_max_learning_rate is not None
             assert self.adaptive_kl_factor is not None
             assert self.adaptive_kl_ema_decay is not None
+            assert self.adaptive_kl_increase_factor is not None
+            assert self.adaptive_kl_cooldown_rounds is not None
+            assert self.adaptive_kl_increase_patience is not None
             result.update(
                 adaptiveKlTarget=self.adaptive_kl_target,
                 adaptiveKlMinLearningRate=self.adaptive_kl_min_learning_rate,
                 adaptiveKlMaxLearningRate=self.adaptive_kl_max_learning_rate,
                 adaptiveKlFactor=self.adaptive_kl_factor,
                 adaptiveKlEmaDecay=self.adaptive_kl_ema_decay,
+                adaptiveKlIncreaseFactor=self.adaptive_kl_increase_factor,
+                adaptiveKlCooldownRounds=self.adaptive_kl_cooldown_rounds,
+                adaptiveKlIncreasePatience=self.adaptive_kl_increase_patience,
             )
         elif self.learning_rate_schedule != "constant":
             assert self.decay_updates is not None
@@ -821,14 +913,15 @@ class RolloutBatchConfig:
 
 @dataclass(frozen=True, slots=True)
 class RewardConfig:
-    """Victory-dominant milestone shaping rewards (zero HP/relic/upgrade shaping)."""
+    """Victory-dominant task rewards with optional conservative potential-based shaping (PBRS)."""
 
     floor_reward: float = _codec_field("real", default=0.02)
     act1_boss_reward: float = _codec_field("real", default=0.10)
     act2_boss_reward: float = _codec_field("real", default=0.50)
     act3_first_boss_reward: float = _codec_field("real", default=1.50)
     victory_reward: float = _codec_field("real", default=4.00)
-    progress_scale: float = _codec_field("real", default=1.0)
+    progress_scale: float = _codec_field("real", default=0.0)
+    pbrs_scale: float = _codec_field("real", default=0.0, omit_default=True)
     withhold_progress_until_win: bool = _codec_field("bool", default=False)
 
     def __post_init__(self) -> None:
@@ -839,6 +932,7 @@ class RewardConfig:
             ("rewards.act3FirstBossReward", self.act3_first_boss_reward),
             ("rewards.victoryReward", self.victory_reward),
             ("rewards.progressScale", self.progress_scale),
+            ("rewards.pbrsScale", self.pbrs_scale),
         ):
             if isinstance(value, bool) or not isfinite(value) or value < 0:
                 raise ValueError(f"{key} must be finite and nonnegative")
@@ -848,6 +942,113 @@ class RewardConfig:
     @classmethod
     def from_json(cls, fields: JSONObject) -> RewardConfig:
         return _decode_dataclass(cls, fields, reject_unknown=True, label="rewards")
+
+    def to_json(self) -> JSONObject:
+        return _encode_dataclass(self)
+
+
+def _decode_float_tuple(default: tuple[float, ...], *, positive: bool = False) -> Callable[[JSONObject, str], tuple[float, ...]]:
+    def _decode(raw: JSONObject, key: str) -> tuple[float, ...]:
+        val = raw.get(key)
+        if val is None:
+            return default
+        if not isinstance(val, list) or not val:
+            raise ValueError(f"{key} must be a nonempty list of numbers")
+        out: list[float] = []
+        for item in val:
+            if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
+                raise ValueError(f"{key} entries must be finite numbers")
+            if positive and item <= 0:
+                raise ValueError(f"{key} entries must be positive")
+            if not positive and item < 0:
+                raise ValueError(f"{key} entries must be nonnegative")
+            out.append(float(item))
+        return tuple(out)
+    return _decode
+
+
+@dataclass(frozen=True, slots=True)
+class ExplorationConfig:
+    """Episode-coherent exploration style family (Agent57-inspired UCB slot allocation)."""
+
+    explore_fraction: float = _codec_field("real", default=0.0)
+    burst_explore_fraction: float = _codec_field("real", default=0.25)
+    temperatures: tuple[float, ...] = _codec_field(
+        "custom", default=(1.0, 1.6, 1.3, 1.3),
+        decoder=_decode_float_tuple((1.0, 1.6, 1.3, 1.3), positive=True),
+        encoder=lambda vals: list(vals),
+    )
+    uniform_mix: tuple[float, ...] = _codec_field(
+        "custom", default=(0.0, 0.02, 0.01, 0.01),
+        decoder=_decode_float_tuple((0.0, 0.02, 0.01, 0.01), positive=False),
+        encoder=lambda vals: list(vals),
+    )
+    ucb_c: float = _codec_field("real", default=0.5)
+    window_size: int = _codec_field("int", default=64, minimum=1)
+
+    def __post_init__(self) -> None:
+        for key, value in (
+            ("exploration.exploreFraction", self.explore_fraction),
+            ("exploration.burstExploreFraction", self.burst_explore_fraction),
+        ):
+            if isinstance(value, bool) or not isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{key} must be in [0, 1]")
+        if isinstance(self.ucb_c, bool) or not isfinite(self.ucb_c) or self.ucb_c < 0:
+            raise ValueError("exploration.ucbC must be finite and nonnegative")
+        if type(self.window_size) is not int or self.window_size < 1:
+            raise ValueError("exploration.windowSize must be a positive integer")
+        if not self.temperatures or len(self.temperatures) != len(self.uniform_mix):
+            raise ValueError("exploration.temperatures and exploration.uniformMix must have equal nonempty length")
+        if any(not isfinite(t) or t <= 0 for t in self.temperatures):
+            raise ValueError("exploration.temperatures must be positive and finite")
+        if any(not isfinite(e) or not 0.0 <= e < 1.0 for e in self.uniform_mix):
+            raise ValueError("exploration.uniformMix must be in [0, 1)")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> ExplorationConfig:
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="exploration")
+
+    def to_json(self) -> JSONObject:
+        return _encode_dataclass(self)
+
+
+@dataclass(frozen=True, slots=True)
+class PlateauConfig:
+    """Low-frequency event-driven per-character plateau detection and recovery state machine."""
+
+    enabled: bool = _codec_field("bool", default=False)
+    stagnation_evals: int = _codec_field("int", default=6, minimum=1)
+    min_improvement: float = _codec_field("real", default=0.02)
+    dead_option_threshold: float = _codec_field("real", default=0.15)
+    burst_rounds: int = _codec_field("int", default=48, minimum=1)
+    recover_rounds: int = _codec_field("int", default=192, minimum=1)
+    cooldown_rounds: int = _codec_field("int", default=256, minimum=0)
+    adapter_shrink_rho: float = _codec_field("real", default=0.25)
+    max_bursts_before_reset: int = _codec_field("int", default=2, minimum=1)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("plateau.enabled must be a boolean")
+        for key, value, lo in (
+            ("plateau.stagnationEvals", self.stagnation_evals, 1),
+            ("plateau.burstRounds", self.burst_rounds, 1),
+            ("plateau.recoverRounds", self.recover_rounds, 1),
+            ("plateau.cooldownRounds", self.cooldown_rounds, 0),
+            ("plateau.maxBurstsBeforeReset", self.max_bursts_before_reset, 1),
+        ):
+            if type(value) is not int or value < lo:
+                raise ValueError(f"{key} must be an integer >= {lo}")
+        for key, value in (
+            ("plateau.minImprovement", self.min_improvement),
+            ("plateau.deadOptionThreshold", self.dead_option_threshold),
+            ("plateau.adapterShrinkRho", self.adapter_shrink_rho),
+        ):
+            if isinstance(value, bool) or not isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{key} must be in [0, 1]")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> PlateauConfig:
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="plateau")
 
     def to_json(self) -> JSONObject:
         return _encode_dataclass(self)
@@ -965,15 +1166,17 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
+    "exploration", "plateau",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
-    "learningRate", "criticLearningRateMultiplier", "weightDecay",
+    "learningRate", "criticLearningRateMultiplier", "criticLearningRate", "weightDecay",
     "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "adaptiveKlTarget", "adaptiveKlMinLearningRate", "adaptiveKlMaxLearningRate", "adaptiveKlFactor",
-    "adaptiveKlEmaDecay",
-    "gamma", "gaeLambda", "monteCarloMix", "advantageStdFloor",
-    "combatEntropyWeight", "betweenCombatEntropyWeight", "betweenEntropyCeiling",
+    "adaptiveKlEmaDecay", "adaptiveKlIncreaseFactor", "adaptiveKlCooldownRounds", "adaptiveKlIncreasePatience",
+    "gamma", "gaeLambda", "macroGaeLambda", "monteCarloMix", "strategicMonteCarloMix", "advantageStdFloor",
+    "combatEntropyWeight", "betweenCombatEntropyWeight",
+    "tailBarrierWeight", "tailUniformMass", "proximalWeightClip", "neutralDistillWeight",
     "emaDecay",
     "ppoEpochs", "updateMinibatches", "targetKl", "ppoClipEps",
     "engine", "evaluation",
@@ -988,7 +1191,9 @@ class RLOOError(ValueError):
 class RLOOOptions:
     gamma: float = _codec_field("real", default=1.0)
     gae_lambda: float = _codec_field("real", default=0.99)
+    macro_gae_lambda: float = _codec_field("real", default=0.97)
     monte_carlo_mix: float = _codec_field("real", default=0.0)
+    strategic_monte_carlo_mix: float = _codec_field("real", default=0.15)
     advantage_std_floor: float = _codec_field("real", default=0.1)
     max_grad_norm: float | None = _codec_field("real", default=DEFAULT_MAX_GRAD_NORM, optional=True)
     critic_max_grad_norm: float = _codec_field("real", default=DEFAULT_CRITIC_MAX_GRAD_NORM)
@@ -997,9 +1202,12 @@ class RLOOOptions:
     ppo_epochs: int = _codec_field("int", default=1)
     update_minibatches: int = _codec_field("int", default=2)
     target_kl: float | None = _codec_field("real", default=0.015, optional=True)
-    combat_entropy_weight: float = _codec_field("real", default=0.01)
-    between_combat_entropy_weight: float = _codec_field("real", default=0.01)
-    between_entropy_ceiling: float | None = _codec_field("real", default=0.35, optional=True)
+    combat_entropy_weight: float = _codec_field("real", default=0.005)
+    between_combat_entropy_weight: float = _codec_field("real", default=0.003)
+    tail_barrier_weight: float = _codec_field("real", default=0.005)
+    tail_uniform_mass: float = _codec_field("real", default=0.02)
+    proximal_weight_clip: float = _codec_field("real", default=2.0)
+    neutral_distill_weight: float = _codec_field("real", default=0.02)
     ema_decay: float = _codec_field("real", default=0.999)
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
     ppo_clip_eps: float = _codec_field("real", default=DEFAULT_PPO_CLIP_EPS)
@@ -1009,24 +1217,27 @@ class RLOOOptions:
             ("behaviorLogProbabilityTolerance", self.behavior_log_probability_tolerance),
             ("combatEntropyWeight", self.combat_entropy_weight),
             ("betweenCombatEntropyWeight", self.between_combat_entropy_weight),
+            ("tailBarrierWeight", self.tail_barrier_weight),
+            ("neutralDistillWeight", self.neutral_distill_weight),
         ):
             if isinstance(value, bool) or not 0 <= value <= _FLOAT32_MAX:
                 raise RLOOError(f"{key} must be finite and nonnegative")
         for key, value in (
             ("gamma", self.gamma),
             ("gaeLambda", self.gae_lambda),
+            ("macroGaeLambda", self.macro_gae_lambda),
             ("monteCarloMix", self.monte_carlo_mix),
+            ("strategicMonteCarloMix", self.strategic_monte_carlo_mix),
             ("emaDecay", self.ema_decay),
         ):
             if isinstance(value, bool) or not 0 <= value <= 1:
                 raise RLOOError(f"{key} must be in [0, 1]")
+        if isinstance(self.tail_uniform_mass, bool) or not isfinite(self.tail_uniform_mass) or not 0.0 < self.tail_uniform_mass <= 1.0:
+            raise RLOOError("tailUniformMass must be in (0, 1]")
+        if isinstance(self.proximal_weight_clip, bool) or not isfinite(self.proximal_weight_clip) or self.proximal_weight_clip < 1.0:
+            raise RLOOError("proximalWeightClip must be >= 1.0 and finite")
         if isinstance(self.advantage_std_floor, bool) or not isfinite(self.advantage_std_floor) or self.advantage_std_floor <= 0:
             raise RLOOError("advantageStdFloor must be positive and finite")
-        if self.between_entropy_ceiling is not None and (
-            isinstance(self.between_entropy_ceiling, bool)
-            or not 0 < self.between_entropy_ceiling <= 1
-        ):
-            raise RLOOError("betweenEntropyCeiling must be in (0, 1]")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
             raise RLOOError("maxGradNorm must be positive and finite")
         if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
@@ -1075,6 +1286,8 @@ class TrainingConfig:
     rloo_options: RLOOOptions
     rewards: RewardConfig = RewardConfig()
     curriculum: CurriculumConfig | None = None
+    exploration: ExplorationConfig = ExplorationConfig()
+    plateau: PlateauConfig = PlateauConfig()
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
     async_pipeline_lag: int = 1
@@ -1131,6 +1344,18 @@ class TrainingConfig:
             if raw_rewards is not None
             else RewardConfig()
         )
+        raw_exploration = fields.get("exploration")
+        exploration = (
+            ExplorationConfig.from_json(json_object(raw_exploration, "exploration"))
+            if raw_exploration is not None
+            else ExplorationConfig()
+        )
+        raw_plateau = fields.get("plateau")
+        plateau = (
+            PlateauConfig.from_json(json_object(raw_plateau, "plateau"))
+            if raw_plateau is not None
+            else PlateauConfig()
+        )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -1146,6 +1371,8 @@ class TrainingConfig:
             rollout_ascensions=_rollout_ascensions(fields.get("rolloutAscensions"), characters),
             curriculum=curriculum,
             rewards=rewards,
+            exploration=exploration,
+            plateau=plateau,
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
@@ -1178,3 +1405,15 @@ def validate_character_experts(model_config: ModelConfig, characters: Sequence[s
 def validate_rl_training_config(model_config: ModelConfig, configuration: TrainingConfig) -> None:
     """Validate static compatibility between model architecture and RL training options before collector startup."""
     validate_character_experts(model_config, configuration.rollout_characters)
+    exp = configuration.exploration
+    plateau = configuration.plateau
+    if plateau.enabled and configuration.curriculum is None:
+        raise ValueError("plateau.enabled requires an active curriculum configuration")
+    uses_styles = exp.explore_fraction > 0.0 or (plateau.enabled and exp.burst_explore_fraction > 0.0)
+    if uses_styles:
+        required_styles = len(exp.temperatures)
+        if model_config.exploration_styles < max(2, required_styles):
+            raise ValueError(
+                f"exploration requires model.explorationStyles >= {max(2, required_styles)}, "
+                f"got {model_config.exploration_styles}"
+            )

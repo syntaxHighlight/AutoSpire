@@ -57,10 +57,12 @@ def test_compute_round_credit_consumes_sampled_critic_values_with_zero_gpu_forwa
     # Reference via offline fallback.
     expected = rloo._compute_round_credit(model, plan, options)
     with torch.no_grad():
-        values = model.training_critic_values(
+        v_micro, v_macro = model.training_critic_values(
             ((steps, (0, 1), (True, True)),), critic_inputs=private,
-        ).float().cpu().numpy()
-    sampled = {101: float(values[0]), 102: float(values[1])}
+        )
+        vm_np = v_micro.float().cpu().numpy()
+        vM_np = v_macro.float().cpu().numpy()
+    sampled = {101: (float(vm_np[0]), float(vM_np[0])), 102: (float(vm_np[1]), float(vM_np[1]))}
 
     with patch.object(
         model, "training_critic_values", side_effect=AssertionError("Offline critic GPU forward must not run"),
@@ -162,6 +164,7 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
                 model, split_plan.shared_batches, options=options, debug_validation=False,
                 audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
                 lambda_returns_by_episode=credit.lambda_returns,
+                macro_returns_by_episode=credit.macro_returns,
                 policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_step_count=4.0,
                 device=model.device, calibrator=None, cached_prepared=None, host_executor=pool,
             )

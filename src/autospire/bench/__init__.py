@@ -210,6 +210,7 @@ def run_benchmark(
         groupsPerRound=args.groups,
         criticWarmupRounds=0,
         curriculum=None,
+        plateau=None,
     )
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib

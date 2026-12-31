@@ -101,11 +101,15 @@ def active_parameter_numel(name: str, param: torch.Tensor) -> int:
         or ".scene_experts." in name
         or name in (
             "action_head.scene_embed.weight",
+            "action_head.style_embed.weight",
             "action_head.group_pool_w",
             "action_head.scorer_out_w",
             "action_head.scorer_out_b",
             "action_head.group_scorer_out_w",
             "action_head.group_scorer_out_b",
+            "action_head.strategy_adapter_down",
+            "action_head.strategy_adapter_up",
+            "action_head.strategy_adapter_score",
         )
     ):
         return param.numel() // param.shape[0]
@@ -195,6 +199,10 @@ class SamplingPolicy(nn.Module):
         scene_experts: SceneExpertsConfig | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
+        scene_logit_softcaps: Mapping[str, float] | None = None,
+        group_logit_softcap: float | None = None,
+        strategy_adapter_rank: int = 0,
+        exploration_styles: int = 1,
         numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
@@ -210,13 +218,12 @@ class SamplingPolicy(nn.Module):
         self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
+        self.exploration_styles = max(1, int(exploration_styles))
         self.scene_encoder = SceneEncoder(width)
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
         self.scalar_weight = nn.Parameter(torch.randn((len(roles), width)) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
-
-        self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
 
         actor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -237,6 +244,23 @@ class SamplingPolicy(nn.Module):
             self._character_order = {}
             self._character_by_normalized = {}
             self._expert_block_indices = frozenset()
+
+        from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
+
+        adapter_characters = self._character_names or DEFAULT_CHARACTER_EXPERT_CHARACTERS
+        self._adapter_character_order = {
+            normalize_character_name(name): i for i, name in enumerate(adapter_characters)
+        }
+        self.action_head = ActionHead(
+            width,
+            heads,
+            logit_softcap=logit_softcap,
+            scene_logit_softcaps=scene_logit_softcaps,
+            group_logit_softcap=group_logit_softcap,
+            num_characters=len(adapter_characters),
+            strategy_adapter_rank=strategy_adapter_rank,
+            exploration_styles=self.exploration_styles,
+        )
 
         self._scene_experts = scene_experts
         if scene_experts is not None:
@@ -583,9 +607,15 @@ class SamplingPolicy(nn.Module):
         )
         return output[:pack.starts[-1]]
 
+    def character_adapter_index(self, character: str | None) -> int:
+        if character is None:
+            return -1
+        return self._adapter_character_order.get(normalize_character_name(character), -1)
+
     def decisions(
         self, prepared: Sequence[PreparedRecipeDecision],
         *, root: PreparedRootBatch | None = None, online: bool = True,
+        exploration_styles: Sequence[int] | None = None,
     ) -> tuple[RecipePolicyDecision, ...]:
         if not prepared:
             return ()
@@ -593,6 +623,10 @@ class SamplingPolicy(nn.Module):
             prepared, self._encoded_entities(prepared, root), root,
         )
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
+        char_ids = (
+            tuple(self.character_adapter_index(item.character) for item in prepared)
+            if self.action_head.strategy_adapter_down is not None else None
+        )
         return score_decisions(
             self.action_head,
             prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
@@ -602,6 +636,8 @@ class SamplingPolicy(nn.Module):
             packed_keys=encoded_entities, key_spans=tuple(pairwise(key_starts)),
             packed_output=packed_output, output_spans=pack.output_spans,
             packed_actions=None if root is None else root.actions, uploaded=None if root is None else root.uploaded,
+            character_ids=char_ids,
+            exploration_styles=exploration_styles,
         )
 
     def sample_roots_arrays(

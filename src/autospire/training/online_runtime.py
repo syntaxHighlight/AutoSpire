@@ -136,7 +136,7 @@ class _CaptureOutput:
     groups: Sequence[RecipeGroupResult]
     round_plans: list[GroupPlan]
     plan_options: RLOOOptions
-    sampled_critic_values: Mapping[int, float]
+    sampled_critic_values: Mapping[int, float | tuple[float, float]]
     owner_tag_perm: torch.Tensor | None = None
 
 
@@ -151,7 +151,7 @@ class _OnlineBatch:
     scene_compile: JSONObject
     groups: list[list[Rollout[RecipeStep]]]
     sources: list[str]
-    sampled_critic_values: Mapping[int, float] | None = None
+    sampled_critic_values: Mapping[int, float | tuple[float, float]] | None = None
     precomputed: object | None = None
     owner_tag_perm: torch.Tensor | None = None
 
@@ -246,7 +246,13 @@ class _RoundExecutor:
     training_seed: int = 0
 
     def update(
-        self, round_index: int, batch: _OnlineBatch, *, off_policy: bool, round_options: RLOOOptions,
+        self,
+        round_index: int,
+        batch: _OnlineBatch,
+        *,
+        off_policy: bool,
+        round_options: RLOOOptions,
+        burst_characters: frozenset[str] = frozenset(),
     ) -> _RoundUpdate:
         started = perf_counter()
         shuffle_seed = (self.training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFF
@@ -261,6 +267,7 @@ class _RoundExecutor:
                 host_executor=self.host_executor,
                 shuffle_seed=shuffle_seed,
                 on_actor_step=on_actor_step,
+                burst_characters=burst_characters,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
@@ -278,7 +285,9 @@ class _RoundExecutor:
             and (metrics.actor_steps_performed > 0 or metrics.kl_early_stop)
             and hasattr(self.optimizer, "observe_kl")
         ):
-            self.optimizer.observe_kl(metrics.approx_kl, kl_early_stop=metrics.kl_early_stop)
+            # Feed decoupled intra-round update_kl (excluding D_lag and rejected stop peaks).
+            observed_kl = metrics.update_kl if metrics.update_kl is not None else metrics.approx_kl
+            self.optimizer.observe_kl(observed_kl, kl_early_stop=metrics.kl_early_stop)
         return _RoundUpdate(metrics, seconds, self.model.scene_compile_metrics(), rates)
 
 
@@ -343,17 +352,25 @@ def _started_event(
         **optimizer_settings,
         "weight_decay": configuration.optimizer.weight_decay,
         "critic_learning_rate_multiplier": configuration.optimizer.critic_learning_rate_multiplier,
+        **({"critic_learning_rate": configuration.optimizer.critic_learning_rate} if configuration.optimizer.critic_learning_rate is not None else {}),
         "max_grad_norm": options.max_grad_norm,
         "critic_max_grad_norm": options.critic_max_grad_norm,
         "critic_move_vocabulary_id": move_id,
         "critic_move_count": critic_move_count,
         "gamma": options.gamma,
         "gae_lambda": options.gae_lambda,
+        "macro_gae_lambda": options.macro_gae_lambda,
         "monte_carlo_mix": options.monte_carlo_mix,
+        "strategic_monte_carlo_mix": options.strategic_monte_carlo_mix,
         "advantage_std_floor": options.advantage_std_floor,
         "combat_entropy_weight": options.combat_entropy_weight,
         "between_combat_entropy_weight": options.between_combat_entropy_weight,
-        **({"between_entropy_ceiling": options.between_entropy_ceiling} if options.between_entropy_ceiling is not None else {}),
+        "tail_barrier_weight": options.tail_barrier_weight,
+        "tail_uniform_mass": options.tail_uniform_mass,
+        "proximal_weight_clip": options.proximal_weight_clip,
+        "neutral_distill_weight": options.neutral_distill_weight,
+        "exploration": configuration.exploration.to_json(),
+        "plateau": configuration.plateau.to_json(),
         "ema_decay": options.ema_decay,
         "ppo_clip_eps": options.ppo_clip_eps,
         **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),

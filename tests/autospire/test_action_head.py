@@ -58,7 +58,9 @@ def test_group_and_leaf_projections_control_independent_odds_with_one_softcap() 
         head.scorer_in.weight[0, 4] = 1
         head.scorer_in.weight[4, 0] = (1 + math.exp(-1)) * math.sqrt(1 + 1e-5)
         head.group_scorer_out_w.zero_()
-        head.group_scorer_out_w[0, 0] = math.atanh(math.log(1.5))
+        # Centered softcap subtracts the 2-group mean (-w/2) before tanh, so raw gap w produces
+        # capped gap 2 * tanh(w / 2); choose w = 2 * atanh(0.5 * ln(1.5)) for exact 0.6 : 0.4 odds.
+        head.group_scorer_out_w[0, 0] = 2.0 * math.atanh(0.5 * math.log(1.5))
         head.scorer_out_w.zero_()
 
     actions = torch.tensor([[1.0] * 4, [-1.0] * 4, [-1.0] * 4])

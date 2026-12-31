@@ -35,7 +35,10 @@ LEARNING_RATE_SCHEDULE_FIELDS = (
     ("adaptiveKlMinLearningRate", "adaptive_kl_min_learning_rate"),
     ("adaptiveKlMaxLearningRate", "adaptive_kl_max_learning_rate"),
     ("adaptiveKlFactor", "adaptive_kl_factor"),
+    ("adaptiveKlIncreaseFactor", "adaptive_kl_increase_factor"),
     ("adaptiveKlEmaDecay", "adaptive_kl_ema_decay"),
+    ("adaptiveKlCooldownRounds", "adaptive_kl_cooldown_rounds"),
+    ("adaptiveKlIncreasePatience", "adaptive_kl_increase_patience"),
 )
 type _Schedule = Callable[[int], float]
 type ExpertKey = tuple[str, str, str]
@@ -312,13 +315,17 @@ class MoonlightOptimizer:
         betas: tuple[float, float],
         eps: float,
         critic_lr_multiplier: float = 1.0,
-        adaptive_kl: tuple[float, float, float, float, float] | None = None,
+        critic_base_lr: float | None = None,
+        adaptive_kl: tuple[float, float, float, float, float, float, int, int] | None = None,
     ) -> None:
         self._base_lr = float(base_lr)
         self._adaptive_kl = adaptive_kl
         self._adaptive_lr = float(base_lr)
         self._adaptive_kl_ema: float | None = None
+        self._adaptive_kl_cooldown = 0
+        self._adaptive_kl_low_streak = 0
         self._critic_lr_multiplier = float(critic_lr_multiplier)
+        self._critic_base_lr = None if critic_base_lr is None else float(critic_base_lr)
         self._ratio = ratio
         self.step_count = 0
         self.actor_step_count = 0
@@ -412,35 +419,78 @@ class MoonlightOptimizer:
         base = self._adaptive_lr if self._adaptive_kl is not None else self._base_lr
         return base if self._ratio is None else base * self._ratio(completed_updates)
 
+    def _scheduled_critic_lr(self, completed_updates: int) -> float:
+        if self._critic_base_lr is not None:
+            return self._critic_base_lr if self._ratio is None else self._critic_base_lr * self._ratio(completed_updates)
+        return self._scheduled_lr(completed_updates) * self._critic_lr_multiplier
+
     def observe_kl(self, approx_kl: float | None, *, kl_early_stop: bool = False) -> float | None:
-        """Adjust adaptive_kl base learning rate using EMA-smoothed approx_kl with phase-lead guards."""
+        """Adjust adaptive_kl Actor LR using accepted update_kl EMA (stop peaks excluded from EMA)."""
         if self._adaptive_kl is None:
             return None
-        target, min_lr, max_lr, factor, ema_decay = self._adaptive_kl
-        if approx_kl is None or not isfinite(approx_kl):
-            return self._adaptive_lr
-        raw_kl = float(approx_kl)
-        if self._adaptive_kl_ema is None or ema_decay == 0.0:
-            self._adaptive_kl_ema = raw_kl
-        else:
-            self._adaptive_kl_ema = ema_decay * self._adaptive_kl_ema + (1.0 - ema_decay) * raw_kl
-        smoothed_kl = self._adaptive_kl_ema
+        target, min_lr, max_lr, factor, ema_decay, inc_factor, cooldown_rounds, inc_patience = self._adaptive_kl
         lr = self._adaptive_lr
         if kl_early_stop:
+            # Never feed stop spikes into the accepted-update EMA; drop once and enforce rise cooldown.
             lr = max(min_lr, lr / (factor * factor))
-        elif smoothed_kl > 1.5 * target and raw_kl > target:
-            lr = max(min_lr, lr / factor)
-        elif smoothed_kl < 0.5 * target and raw_kl < target:
-            lr = min(max_lr, lr * factor)
+            self._adaptive_kl_cooldown = cooldown_rounds
+            self._adaptive_kl_low_streak = 0
+        elif approx_kl is not None and isfinite(approx_kl):
+            raw_kl = float(approx_kl)
+            if self._adaptive_kl_ema is None or ema_decay == 0.0:
+                self._adaptive_kl_ema = raw_kl
+            else:
+                self._adaptive_kl_ema = ema_decay * self._adaptive_kl_ema + (1.0 - ema_decay) * raw_kl
+            smoothed_kl = self._adaptive_kl_ema
+            in_cooldown = self._adaptive_kl_cooldown > 0
+            if in_cooldown:
+                self._adaptive_kl_cooldown -= 1
+            if smoothed_kl > 1.5 * target and raw_kl > target:
+                lr = max(min_lr, lr / factor)
+                self._adaptive_kl_low_streak = 0
+            elif not in_cooldown and smoothed_kl < 0.5 * target and raw_kl < target:
+                self._adaptive_kl_low_streak += 1
+                if self._adaptive_kl_low_streak >= inc_patience:
+                    lr = min(max_lr, lr * inc_factor)
+                    self._adaptive_kl_low_streak = 0
+            else:
+                self._adaptive_kl_low_streak = 0
         if lr != self._adaptive_lr:
             self._adaptive_lr = lr
             self._apply_rates(self.actor_step_count, self.critic_step_count)
         return self._adaptive_lr
 
+    @torch.no_grad()
+    def reset_character_adapter_state(self, model: nn.Module, character_index: int) -> int:
+        """Zero AdamW momentum slots ONLY for one character's strategic ActionHead adapter slices."""
+        action_head = getattr(model, "action_head", None)
+        if action_head is None or self.adamw is None:
+            return 0
+        if not hasattr(action_head, "character_adapter_slot_range"):
+            return 0
+        num_chars = int(getattr(action_head, "num_characters", 0))
+        if not 0 <= character_index < num_chars:
+            return 0
+        lo, hi = action_head.character_adapter_slot_range(character_index)
+        reset_count = 0
+        for attr in ("strategy_adapter_down", "strategy_adapter_up", "strategy_adapter_score"):
+            param = getattr(action_head, attr, None)
+            if param is None:
+                continue
+            state = self.adamw.state.get(param)
+            if not state:
+                continue
+            for slot_name in ("exp_avg", "exp_avg_sq"):
+                buf = state.get(slot_name)
+                if isinstance(buf, torch.Tensor) and buf.ndim >= 1 and 0 <= lo < hi <= buf.shape[0]:
+                    buf[lo:hi].zero_()
+            reset_count += 1
+        return reset_count
+
     def _apply_rates(self, actor_step: int, critic_step: int) -> None:
         """Use the one-based index of each branch's update. Before its first update show the initial rate."""
         self._last_lr = self._scheduled_lr(max(0, actor_step - 1))
-        self._last_critic_lr = self._scheduled_lr(max(0, critic_step - 1)) * self._critic_lr_multiplier
+        self._last_critic_lr = self._scheduled_critic_lr(max(0, critic_step - 1))
         for groups in (
             self.muon.param_groups if self.muon else (),
             self.adamw.param_groups if self.adamw else (),
@@ -651,6 +701,10 @@ class MoonlightOptimizer:
             tensors["optimizer.adaptive_lr"] = torch.tensor(self._adaptive_lr, dtype=torch.float64)
             if self._adaptive_kl_ema is not None:
                 tensors["optimizer.adaptive_kl_ema"] = torch.tensor(self._adaptive_kl_ema, dtype=torch.float64)
+            if self._adaptive_kl_cooldown:
+                tensors["optimizer.adaptive_kl_cooldown"] = torch.tensor(self._adaptive_kl_cooldown, dtype=torch.int64)
+            if self._adaptive_kl_low_streak:
+                tensors["optimizer.adaptive_kl_low_streak"] = torch.tensor(self._adaptive_kl_low_streak, dtype=torch.int64)
         if self.muon is not None:
             for param, state in self.muon.state.items():
                 name = self._param_to_name[id(param)]
@@ -701,6 +755,8 @@ class MoonlightOptimizer:
         del remaining["optimizer.step"], remaining["optimizer.actor_step"], remaining["optimizer.critic_step"]
         remaining.pop("optimizer.adaptive_lr", None)
         remaining.pop("optimizer.adaptive_kl_ema", None)
+        remaining.pop("optimizer.adaptive_kl_cooldown", None)
+        remaining.pop("optimizer.adaptive_kl_low_streak", None)
         active: set[ExpertKey] = set()
         restored_expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
         if self._expert_keys:
@@ -826,7 +882,7 @@ class MoonlightOptimizer:
         self.critic_step_count = critic_step
         self._expert_steps = restored_expert_steps
         if self._adaptive_kl is not None:
-            _, min_lr, max_lr, _, _ = self._adaptive_kl
+            _, min_lr, max_lr, _, _, _, _, _ = self._adaptive_kl
             saved_lr = tensors.get("optimizer.adaptive_lr")
             if saved_lr is not None:
                 if saved_lr.ndim != 0 or not saved_lr.is_floating_point():
@@ -847,6 +903,20 @@ class MoonlightOptimizer:
                 self._adaptive_kl_ema = ema_val
             else:
                 self._adaptive_kl_ema = None
+            for key, attr in (
+                ("optimizer.adaptive_kl_cooldown", "_adaptive_kl_cooldown"),
+                ("optimizer.adaptive_kl_low_streak", "_adaptive_kl_low_streak"),
+            ):
+                saved_int = tensors.get(key)
+                if saved_int is not None:
+                    if saved_int.ndim != 0 or saved_int.dtype != torch.int64:
+                        raise OptimizerConfigError(f"Expected {key} to be a scalar int64 tensor")
+                    iv = int(saved_int.item())
+                    if iv < 0:
+                        raise OptimizerConfigError(f"Invalid {key}={iv}")
+                    setattr(self, attr, iv)
+                else:
+                    setattr(self, attr, 0)
         for target, param, slots in groups:
             if isinstance(target, dict):
                 target[param] = slots
@@ -880,19 +950,25 @@ def make_optimizer(model: nn.Module, config: OptimizerConfig | JSONObject) -> Mo
             raise OptimizerConfigError(str(error)) from error
     ratio = _schedule_ratio(cfg)
     names = muon_parameter_names(model)
-    adaptive_kl: tuple[float, float, float, float, float] | None = None
+    adaptive_kl: tuple[float, float, float, float, float, float, int, int] | None = None
     if cfg.learning_rate_schedule == "adaptive_kl":
         assert cfg.adaptive_kl_target is not None
         assert cfg.adaptive_kl_min_learning_rate is not None
         assert cfg.adaptive_kl_max_learning_rate is not None
         assert cfg.adaptive_kl_factor is not None
         assert cfg.adaptive_kl_ema_decay is not None
+        assert cfg.adaptive_kl_increase_factor is not None
+        assert cfg.adaptive_kl_cooldown_rounds is not None
+        assert cfg.adaptive_kl_increase_patience is not None
         adaptive_kl = (
             cfg.adaptive_kl_target,
             cfg.adaptive_kl_min_learning_rate,
             cfg.adaptive_kl_max_learning_rate,
             cfg.adaptive_kl_factor,
             cfg.adaptive_kl_ema_decay,
+            cfg.adaptive_kl_increase_factor,
+            cfg.adaptive_kl_cooldown_rounds,
+            cfg.adaptive_kl_increase_patience,
         )
     return MoonlightOptimizer(
         model,
@@ -906,6 +982,7 @@ def make_optimizer(model: nn.Module, config: OptimizerConfig | JSONObject) -> Mo
         betas=DEFAULT_ADAM_BETAS,
         eps=DEFAULT_ADAM_EPSILON,
         critic_lr_multiplier=cfg.critic_learning_rate_multiplier,
+        critic_base_lr=cfg.critic_learning_rate,
         adaptive_kl=adaptive_kl,
     )
 

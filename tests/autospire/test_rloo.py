@@ -1,3 +1,4 @@
+from dataclasses import replace
 from math import inf, log, nextafter
 from unittest.mock import patch
 
@@ -98,12 +99,17 @@ def test_rloo_options_defaults_and_validation() -> None:
     defaults = RLOOOptions()
     assert defaults.gamma == 1.0
     assert defaults.gae_lambda == 0.99
+    assert defaults.macro_gae_lambda == 0.97
     assert defaults.monte_carlo_mix == 0.0
+    assert defaults.strategic_monte_carlo_mix == 0.15
     assert defaults.advantage_std_floor == 0.1
     assert defaults.update_minibatches == 2 and defaults.target_kl == 0.015
-    assert defaults.combat_entropy_weight == 0.01
-    assert defaults.between_combat_entropy_weight == 0.01
-    assert defaults.between_entropy_ceiling == 0.35
+    assert defaults.combat_entropy_weight == 0.005
+    assert defaults.between_combat_entropy_weight == 0.003
+    assert defaults.tail_barrier_weight == 0.005
+    assert defaults.tail_uniform_mass == 0.02
+    assert defaults.proximal_weight_clip == 2.0
+    assert defaults.neutral_distill_weight == 0.02
     assert defaults.ema_decay == 0.999
     assert defaults.ppo_epochs == 1
     assert defaults.max_grad_norm == 1.2
@@ -112,8 +118,13 @@ def test_rloo_options_defaults_and_validation() -> None:
 
     for bad_field in (
         {"advantageStdFloor": 0.0},
-        {"betweenEntropyCeiling": 1.5},
-        {"betweenEntropyCeiling": 0.0},
+        {"macroGaeLambda": 1.5},
+        {"strategicMonteCarloMix": -0.1},
+        {"tailBarrierWeight": -0.01},
+        {"tailUniformMass": 0.0},
+        {"tailUniformMass": 1.1},
+        {"proximalWeightClip": 0.5},
+        {"neutralDistillWeight": -0.1},
         {"emaDecay": 1.5},
         {"gamma": 1.5},
         {"maxGradNorm": 0.0},
@@ -268,33 +279,42 @@ def test_rloo_rejects_impossible_memory_budget_before_forward() -> None:
 
 
 def test_kl_early_stop_freezes_actor_and_trunk_while_updating_critic_on_all_minibatches() -> None:
-    # Even with stop_gradient=False (V6 default), KL exceed freezes Actor AND shared trunk
-    # while still updating model.critic independently across every minibatch.
+    # V7 decoupled PPO: stale sampling lag (bad_logp=-5.0) is absorbed into D_lag and clipped
+    # importance weight w_t, so MB0 updates safely without false stop; MB1 checks intra-round
+    # D_update = KL(nu || pi_theta) > target_kl and freezes Actor & trunk while Critic still updates.
     model = _tiny_model(seed=11, stop_gradient=False)
     optimizer = _tiny_optimizer(model, lr=0.05)
     ema = EMAWeights(model, decay=0.999)
     g1 = _make_group(model, (1.0, 0.0), bad_logp=-5.0)
     g2 = _make_group(model, (1.0, 0.0), bad_logp=-5.0)
+    g3 = _make_group(model, (1.0, 0.0), bad_logp=-5.0)
     before = {name: p.detach().clone() for name, p in model.named_parameters()}
+    after_mb0: dict[str, torch.Tensor] = {}
+
+    def on_step() -> None:
+        ema.update(model)
+        if ema.step == 1:
+            after_mb0.update({name: p.detach().clone() for name, p in model.named_parameters()})
 
     metrics = train_rloo(
-        model, optimizer, (g1, g2),
-        options=RLOOOptions(target_kl=0.015, update_minibatches=2),
+        model, optimizer, (g1, g2, g3),
+        options=RLOOOptions(target_kl=1e-6, update_minibatches=3),
         training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
         off_policy=True,
-        on_actor_step=lambda: ema.update(model),
+        on_actor_step=on_step,
     )
     assert metrics.did_update is True
+    assert metrics.lag_kl is not None and metrics.lag_kl > 0.015
     assert metrics.kl_early_stop is True
-    assert metrics.approx_kl is not None and metrics.approx_kl > 0.015
-    assert metrics.actor_steps_performed == 0
-    assert metrics.optimizer_steps_performed == 2
-    assert optimizer.actor_step_count == 0
-    assert optimizer.critic_step_count == 2
-    assert ema.step == 0
+    assert metrics.approx_kl is not None and metrics.approx_kl > 1e-6
+    assert metrics.actor_steps_performed == 1
+    assert metrics.optimizer_steps_performed == 3
+    assert optimizer.actor_step_count == 1
+    assert optimizer.critic_step_count == 3
+    assert ema.step == 1
     for name, param in model.named_parameters():
         if not name.startswith("critic."):
-            assert torch.equal(before[name], param), f"Shared/Actor param {name} mutated during KL early stop"
+            assert torch.equal(after_mb0[name], param), f"Shared/Actor param {name} mutated after KL early stop"
     assert any(
         not torch.equal(before[name], param)
         for name, param in model.named_parameters()
@@ -322,44 +342,58 @@ def test_stratified_shuffled_minibatches_distribute_retention_groups_evenly() ->
         assert front_count == 12
 
 
-def test_between_combat_entropy_ceiling_zeros_entropy_grad_above_threshold() -> None:
+def test_tail_barrier_and_neutral_distill_only_apply_to_strategic_steps() -> None:
     from autospire.training import rloo_update
     from autospire.training.rloo_math import TrainingBatchLosses, build_policy_advantage_arrays, compute_policy_scales
     from autospire.training.rloo_plan import Block
 
     model = _tiny_model()
     options = RLOOOptions(
-        combat_entropy_weight=0.01,
-        between_combat_entropy_weight=0.01,
-        between_entropy_ceiling=0.35,
+        combat_entropy_weight=0.005,
+        between_combat_entropy_weight=0.003,
+        tail_barrier_weight=0.008,
+        neutral_distill_weight=0.02,
     )
-    group = _make_group(model, (1.0, 0.0), in_combat=(True, False))
+    group = _make_group(model, (1.0, 0.0), in_combat=(True, False), character="Ironclad")
+    # Mark winning episode as exploration style 1; losing episode remains neutral style 0.
+    group = (replace(group[0], exploration_style=1), group[1])
     episodes, _, _ = rloo._prepare((group,), options, debug_validation=False)
     blocks = tuple(Block(episode, (0, 1)) for episode in episodes)
     advantages = build_policy_advantage_arrays(episodes, {0: (1.0, 1.0), 1: (-1.0, -1.0)}, std_floor=0.1)
     prepared = rloo_update._build_policy_report_host(
         blocks, advantages_by_episode=advantages,
         policy_scales=compute_policy_scales(episodes, options), include_behavior=True,
+        burst_characters=frozenset({"Ironclad"}),
     )
+    assert prepared.has_distill_signal is True
     old = torch.tensor([p for episode in episodes for p in episode.behavior_logs])
     current = old.clone().requires_grad_()
-    # Choice counts K=4 (log K ≈ 1.386):
-    # idx 0 (combat): H = 1.0 -> H_norm = 0.72 > 0.35 -> STILL rewarded (combat is uncapped).
-    # idx 1 (between): H = 0.2 -> H_norm = 0.144 <= 0.35 -> rewarded.
-    # idx 2 (combat): H = 0.2 -> rewarded.
-    # idx 3 (between): H = 0.8 -> H_norm = 0.577 > 0.35 -> CAPPED (grad == 0).
     entropies = torch.tensor([1.0, 0.2, 0.2, 0.8], requires_grad=True)
-    losses = TrainingBatchLosses(current, entropies, choice_counts=torch.tensor([4, 4, 4, 4]))
+    tail_barrier = torch.tensor([0.5, 0.5, 0.5, 0.5], requires_grad=True)
+    neutral_lp = torch.tensor([-0.5, -0.5, -0.5, -0.5], requires_grad=True)
+    losses = TrainingBatchLosses(
+        current, entropies, choice_counts=torch.tensor([4, 4, 4, 4]),
+        tail_barrier=tail_barrier, neutral_log_probs=neutral_lp,
+    )
     loss, _, _ = rloo_update._batch_report(
         losses, options, reports=rloo_update._Reports(), debug_validation=True, audit_behavior=False,
         off_policy=True, prepared=prepared, uploaded=None,
     )
     loss.backward()
     assert entropies.grad is not None
-    assert entropies.grad[0].item() == pytest.approx(-0.01 / 4.0)
-    assert entropies.grad[1].item() == pytest.approx(-0.01 / 4.0)
-    assert entropies.grad[2].item() == pytest.approx(-0.01 / 4.0)
-    assert entropies.grad[3].item() == 0.0
+    assert entropies.grad[0].item() == pytest.approx(-0.005 / 4.0)
+    assert entropies.grad[1].item() == pytest.approx(-0.003 / 4.0)
+    assert entropies.grad[3].item() == pytest.approx(-0.003 / 4.0)
+    assert tail_barrier.grad is not None
+    # Combat steps (0, 2) have 0 tail_scale; strategic steps (1, 3) have 2x burst tail_scale for Ironclad.
+    assert tail_barrier.grad[0].item() == 0.0 and tail_barrier.grad[2].item() == 0.0
+    assert tail_barrier.grad[1].item() == pytest.approx(2.0 * 0.008 / 4.0)
+    assert tail_barrier.grad[3].item() == pytest.approx(2.0 * 0.008 / 4.0)
+    assert neutral_lp.grad is not None
+    # Only winning exploration strategic step (idx 1) with positive adv receives neutral distillation grad.
+    assert neutral_lp.grad[0].item() == 0.0
+    assert neutral_lp.grad[1].item() < 0.0
+    assert neutral_lp.grad[2].item() == 0.0 and neutral_lp.grad[3].item() == 0.0
     assert 0.8 / log(4) > 0.35
 
 
@@ -435,13 +469,19 @@ def test_noncontiguous_report_keeps_lambda_return_win_and_domain_in_request_orde
         0: np.array([1.1, 1.2, 1.3, 1.4], dtype=np.float64),
         1: np.array([0.1, 0.2], dtype=np.float64),
     }
+    macro_returns = {
+        0: np.array([2.1, 2.2, 2.3, 2.4], dtype=np.float64),
+        1: np.array([0.3, 0.4], dtype=np.float64),
+    }
     report = rloo_credit._build_critic_report_host(
         (Block(episodes[0], (3, 0, 2)), Block(episodes[1], (1,))),
         lam_returns,
+        macro_returns,
     )
     assert report.metadata[0].tolist() == pytest.approx([1.4, 1.1, 1.3, 0.2])
-    assert report.metadata[1].tolist() == [1.0, 1.0, 1.0, 0.0]
-    assert report.metadata[4].tolist() == [0.0, 1.0, 1.0, 0.0]
+    assert report.metadata[1].tolist() == pytest.approx([2.4, 2.1, 2.3, 0.4])
+    assert report.metadata[2].tolist() == [1.0, 1.0, 1.0, 0.0]
+    assert report.metadata[5].tolist() == [0.0, 1.0, 1.0, 0.0]
 
 
 def test_frozen_actor_calibration_advances_only_critic_clock() -> None:

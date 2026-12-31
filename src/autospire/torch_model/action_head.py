@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, pairwise
 
@@ -87,6 +87,12 @@ class PackedActionScores:
     context: torch.Tensor
     entropies: torch.Tensor | None
     root_starts: torch.Tensor | None
+    tail_barrier: torch.Tensor | None = None
+    raw_max_gap: torch.Tensor | None = None
+    softcap_sat: torch.Tensor | None = None
+    dead_option: torch.Tensor | None = None
+    strat_multi_mask: torch.Tensor | None = None
+    neutral_log_probs: torch.Tensor | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -123,6 +129,148 @@ class RecipePolicyDecision:
 
 def _apply_logit_softcap(scores: torch.Tensor, cap: float | None) -> torch.Tensor:
     return scores if cap is None else cap * torch.tanh(scores / cap)
+
+
+def _centered_segment_softcap(
+    scores: torch.Tensor,
+    owners: torch.Tensor,
+    count: int,
+    caps: torch.Tensor | float | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Center scores within each legal distribution before applying per-item softcap.
+
+    Returns ``(capped, centered)`` in FP32. Zero host sync and CUDA-Graph-safe.
+    """
+    ones = torch.ones_like(scores)
+    seg_sum = torch.zeros((count,), dtype=scores.dtype, device=scores.device)
+    seg_cnt = torch.zeros((count,), dtype=scores.dtype, device=scores.device)
+    seg_sum.index_add_(0, owners, scores)
+    seg_cnt.index_add_(0, owners, ones)
+    seg_mean = seg_sum / seg_cnt.clamp_min(1.0)
+    centered = scores - select_rows(seg_mean, owners)
+    if caps is None:
+        return centered, centered
+    if isinstance(caps, (int, float)):
+        return (float(caps) * torch.tanh(centered / float(caps)) if caps > 0 else centered), centered
+    safe_caps = caps.clamp_min(1e-6)
+    capped = torch.where(caps > 0.0, safe_caps * torch.tanh(centered / safe_caps), centered)
+    return capped, centered
+
+
+def _apply_style_exploration_conditional(
+    conditional_logp: torch.Tensor,
+    groups: torch.Tensor,
+    group_count: int,
+    safe_kinds: torch.Tensor,
+    action_styles: torch.Tensor,
+    temperatures: torch.Tensor,
+    uniform_mix: torch.Tensor,
+) -> torch.Tensor:
+    """Apply style-conditioned temperature & uniform floor inside strategic multi-option groups.
+
+    Strictly a no-op for neutral style (``style_id == 0``), combat actions (``scene_kind == 0``),
+    or singleton groups (``group_size <= 1``). Same transform runs on Actor & Learner so PPO
+    ratios remain ~1 at identical weights.
+    """
+    ones = torch.ones_like(conditional_logp)
+    group_sizes = torch.zeros((group_count,), dtype=conditional_logp.dtype, device=conditional_logp.device)
+    group_sizes.index_add_(0, groups, ones)
+    m_i = select_rows(group_sizes, groups).clamp_min(1.0)
+
+    safe_styles = action_styles.clamp(0, len(temperatures) - 1).long()
+    temps = select_rows(temperatures, safe_styles)
+    eps = select_rows(uniform_mix, safe_styles)
+    active = (safe_kinds > 0) & (action_styles > 0) & (m_i >= 2.0)
+
+    eff_temp = torch.where(active, temps.clamp_min(1e-3), ones)
+    scaled_lp = _root_segment_log_softmax(conditional_logp / eff_temp, groups, group_count)
+
+    eff_eps = torch.where(active, eps.clamp(0.0, 0.999), torch.zeros_like(eps))
+    log_keep = torch.log((1.0 - eff_eps).clamp_min(1e-12)) + scaled_lp
+    log_uni = torch.log(eff_eps.clamp_min(1e-30)) - torch.log(m_i)
+    mixed = torch.where(eff_eps > 0.0, torch.logaddexp(log_keep, log_uni), scaled_lp)
+    return torch.where(active, mixed, conditional_logp)
+
+
+def _compute_tail_barrier_and_diagnostics(
+    raw_leaf: torch.Tensor,
+    centered_leaf: torch.Tensor,
+    conditional_logp: torch.Tensor,
+    groups: torch.Tensor,
+    group_count: int,
+    safe_kinds: torch.Tensor,
+    owners: torch.Tensor,
+    decision_count: int,
+    caps: torch.Tensor | float | None,
+    tail_uniform_mass: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute per-decision truncated within-group log-barrier L_tail, health diagnostics, and valid mask."""
+    device = raw_leaf.device
+    ones = torch.ones_like(conditional_logp)
+    group_sizes = torch.zeros((group_count,), dtype=conditional_logp.dtype, device=device)
+    group_sizes.index_add_(0, groups, ones)
+    m_i = select_rows(group_sizes, groups).clamp_min(1.0)
+
+    # Non-combat multi-option groups (card_select / map / meta with >= 2 options in the group).
+    strat_multi = (safe_kinds > 0) & (m_i >= 2.0)
+    log_thresh = math.log(max(tail_uniform_mass, 1e-8)) - torch.log(m_i)
+    violation = F.relu(log_thresh - conditional_logp) / m_i
+    weighted_violation = torch.where(strat_multi, violation, torch.zeros_like(violation))
+
+    # Average barrier across active multi-option groups within each decision.
+    group_active = torch.zeros((group_count,), dtype=torch.float32, device=device)
+    group_active.scatter_reduce_(0, groups, strat_multi.float(), reduce="amax", include_self=True)
+    group_owner = torch.zeros((group_count,), dtype=owners.dtype, device=device)
+    group_owner.scatter_reduce_(0, groups, owners, reduce="amax", include_self=True)
+    active_groups_per_dec = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+    active_groups_per_dec.index_add_(0, group_owner, group_active)
+
+    tail_barrier = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+    tail_barrier.index_add_(0, owners, weighted_violation)
+    tail_barrier = tail_barrier / active_groups_per_dec.clamp_min(1.0)
+
+    with torch.no_grad():
+        # Within-group raw leaf max gap across strategic multi-option groups (avoids cross-group offset skew).
+        raw_d = raw_leaf.detach()
+        grp_max = torch.full((group_count,), -float("inf"), dtype=torch.float32, device=device)
+        grp_min = torch.full((group_count,), float("inf"), dtype=torch.float32, device=device)
+        grp_max.scatter_reduce_(0, groups, raw_d, reduce="amax", include_self=True)
+        grp_min.scatter_reduce_(0, groups, raw_d, reduce="amin", include_self=True)
+        grp_gap = torch.where(
+            (group_active > 0.5) & torch.isfinite(grp_max) & torch.isfinite(grp_min),
+            (grp_max - grp_min).clamp_min(0.0),
+            torch.zeros_like(grp_max),
+        )
+        raw_max_gap = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+        raw_max_gap.scatter_reduce_(0, group_owner, grp_gap, reduce="amax", include_self=True)
+
+        # Strategic multi-option action count & decision mask (excludes singleton-only strategic decisions).
+        strat_multi_f = strat_multi.float()
+        strat_multi_cnt = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+        strat_multi_cnt.index_add_(0, owners, strat_multi_f)
+        has_strat_multi = (strat_multi_cnt > 0.0).float()
+
+        # Softcap saturation fraction over strategic multi-option actions (|centered| > 1.5 * cap).
+        if caps is None:
+            sat_flag = torch.zeros_like(centered_leaf)
+        elif isinstance(caps, (int, float)):
+            sat_flag = (
+                (strat_multi & (centered_leaf.detach().abs() > 1.5 * float(caps))).float()
+                if caps > 0 else torch.zeros_like(centered_leaf)
+            )
+        else:
+            sat_flag = (strat_multi & (caps > 0.0) & (centered_leaf.detach().abs() > 1.5 * caps)).float()
+        softcap_sat = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+        softcap_sat.index_add_(0, owners, sat_flag)
+        softcap_sat = torch.where(strat_multi_cnt > 0.0, softcap_sat / strat_multi_cnt.clamp_min(1.0), torch.zeros_like(softcap_sat))
+
+        # Dead option fraction in strategic multi-option groups (cond prob < 1e-4).
+        dead_flag = (strat_multi & (conditional_logp.detach() < math.log(1e-4))).float()
+        dead_option = torch.zeros((decision_count,), dtype=torch.float32, device=device)
+        dead_option.index_add_(0, owners, dead_flag)
+        dead_option = torch.where(strat_multi_cnt > 0.0, dead_option / strat_multi_cnt.clamp_min(1.0), torch.zeros_like(dead_option))
+
+    return tail_barrier, raw_max_gap, softcap_sat, dead_option, has_strat_multi
 
 
 def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
@@ -318,7 +466,11 @@ def encode_action_routes(
 
 
 class ActionHead(nn.Module):
-    """Independent category and conditional scores over the same public action encoding."""
+    """Independent category and conditional scores with V7 per-scene softcaps, strategy adapters, and style FiLM."""
+
+    scene_softcaps: torch.Tensor
+    _style_temps: torch.Tensor
+    _style_eps: torch.Tensor
 
     def __init__(
         self,
@@ -327,11 +479,34 @@ class ActionHead(nn.Module):
         *,
         num_scenes: int = len(SCENE_KINDS),
         logit_softcap: float | None = None,
+        scene_logit_softcaps: Mapping[str, float] | None = None,
+        group_logit_softcap: float | None = None,
+        num_characters: int = 0,
+        strategy_adapter_rank: int = 0,
+        exploration_styles: int = 1,
     ) -> None:
         super().__init__()
         self.width = width
         self.num_scenes = num_scenes
         self.logit_softcap = logit_softcap
+        self.group_logit_softcap = group_logit_softcap if group_logit_softcap is not None else logit_softcap
+        self.num_characters = max(0, int(num_characters))
+        self.strategy_adapter_rank = max(0, int(strategy_adapter_rank))
+        self.exploration_styles = max(1, int(exploration_styles))
+
+        caps = [
+            float(
+                scene_logit_softcaps[name]
+                if scene_logit_softcaps is not None and name in scene_logit_softcaps
+                else (logit_softcap if logit_softcap is not None else 0.0)
+            )
+            for name in SCENE_KINDS[:num_scenes]
+        ]
+        self._has_scene_softcaps = any(c > 0.0 for c in caps)
+        self.register_buffer("scene_softcaps", torch.tensor(caps, dtype=torch.float32), persistent=False)
+        self.register_buffer("_style_temps", torch.ones((self.exploration_styles,), dtype=torch.float32), persistent=False)
+        self.register_buffer("_style_eps", torch.zeros((self.exploration_styles,), dtype=torch.float32), persistent=False)
+
         self.action_norm = nn.RMSNorm(width, eps=1e-5)
         self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False, cuda_only=True)
         self.scene_embed = nn.Embedding(num_scenes, width)
@@ -345,6 +520,40 @@ class ActionHead(nn.Module):
         self.scorer_out_w = nn.Parameter(torch.empty((num_scenes, width)))
         self.scorer_out_b = nn.Parameter(torch.zeros((num_scenes,)))
         self._scene_embed_buf = ComputeBuffer()
+
+        # V7 Character x Strategic-Scene low-rank residual adapter (zero-init up/score => identity at start).
+        if self.strategy_adapter_rank > 0 and self.num_characters > 0:
+            num_strat_scenes = max(1, num_scenes - 1)
+            slots = self.num_characters * num_strat_scenes
+            self.strategy_adapter_down: nn.Parameter | None = nn.Parameter(
+                torch.empty((slots, self.strategy_adapter_rank, width)),
+            )
+            self.strategy_adapter_up: nn.Parameter | None = nn.Parameter(
+                torch.zeros((slots, self.strategy_adapter_rank, width)),
+            )
+            self.strategy_adapter_score: nn.Parameter | None = nn.Parameter(
+                torch.zeros((slots, width)),
+            )
+            with torch.no_grad():
+                nn.init.normal_(self.strategy_adapter_down, std=width**-0.5)
+        else:
+            self.register_parameter("strategy_adapter_down", None)
+            self.register_parameter("strategy_adapter_up", None)
+            self.register_parameter("strategy_adapter_score", None)
+
+        # V7 Episode-level exploration style FiLM (normal embed + zero FiLM => identity at cold start with live grads).
+        if self.exploration_styles > 1:
+            self.style_embed: nn.Embedding | None = nn.Embedding(self.exploration_styles, width)
+            self.style_film: FrozenLinear | None = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
+            self._style_embed_buf: ComputeBuffer | None = ComputeBuffer()
+            with torch.no_grad():
+                nn.init.normal_(self.style_embed.weight, std=width**-0.5)
+                self.style_film.weight.zero_()
+        else:
+            self.style_embed = None
+            self.style_film = None
+            self._style_embed_buf = None
+
         with torch.no_grad():
             nn.init.normal_(self.scene_embed.weight, std=width**-0.5)
             # Zero-init FiLM gives an exact identity modulation (scale=0, shift=0) at cold start.
@@ -353,8 +562,56 @@ class ActionHead(nn.Module):
                 nn.init.kaiming_uniform_(weight, a=math.sqrt(5))
                 weight.mul_(0.1)
 
+    def configure_exploration_sampling(
+        self, temperatures: Sequence[float], uniform_mix: Sequence[float],
+    ) -> None:
+        """Bind per-style sampling temperatures & uniform floor (style 0 forced neutral)."""
+        n = self.exploration_styles
+        temps = [1.0] * n
+        eps = [0.0] * n
+        for i in range(1, min(n, len(temperatures))):
+            temps[i] = float(temperatures[i])
+        for i in range(1, min(n, len(uniform_mix))):
+            eps[i] = float(uniform_mix[i])
+        self._style_temps.copy_(torch.tensor(temps, dtype=torch.float32, device=self._style_temps.device))
+        self._style_eps.copy_(torch.tensor(eps, dtype=torch.float32, device=self._style_eps.device))
+
+    @torch.no_grad()
+    def shrink_and_perturb_character_adapter(
+        self, character_index: int, rho: float, *, generator: torch.Generator | None = None,
+    ) -> bool:
+        """Softly shrink & perturb ONLY one character's strategic adapter slots (zero impact on combat/others)."""
+        if self.strategy_adapter_down is None or self.strategy_adapter_up is None or self.strategy_adapter_score is None:
+            return False
+        if not 0 <= character_index < self.num_characters:
+            raise ValueError(f"character_index {character_index} out of range 0..{self.num_characters - 1}")
+        num_strat = max(1, self.num_scenes - 1)
+        lo = character_index * num_strat
+        hi = lo + num_strat
+        keep = 1.0 - float(rho)
+        noise = torch.randn(
+            self.strategy_adapter_down[lo:hi].shape,
+            dtype=self.strategy_adapter_down.dtype,
+            device=self.strategy_adapter_down.device,
+            generator=generator,
+        ) * (self.width**-0.5)
+        self.strategy_adapter_down[lo:hi].mul_(keep).add_(noise, alpha=float(rho))
+        self.strategy_adapter_up[lo:hi].mul_(keep)
+        self.strategy_adapter_score[lo:hi].mul_(keep)
+        return True
+
+    def character_adapter_slot_range(self, character_index: int) -> tuple[int, int]:
+        num_strat = max(1, self.num_scenes - 1)
+        lo = character_index * num_strat
+        return lo, lo + num_strat
+
     def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
-        return (ComputeBinding(self._scene_embed_buf, self.scene_embed.weight, cuda_only=True),)
+        bindings: list[ComputeBinding] = [
+            ComputeBinding(self._scene_embed_buf, self.scene_embed.weight, cuda_only=True),
+        ]
+        if self._style_embed_buf is not None and self.style_embed is not None:
+            bindings.append(ComputeBinding(self._style_embed_buf, self.style_embed.weight, cuda_only=True))
+        return tuple(bindings)
 
     def publish_compute_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
         publish_compute_weights(self, dtype, check_versions=check_versions, include_cuda_only=True)
@@ -369,6 +626,7 @@ class ActionHead(nn.Module):
         action_scene_kinds: torch.Tensor,
         *,
         compute_dtype: torch.dtype,
+        action_styles: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         proj_dtype = compute_dtype if action_vecs.is_cuda else torch.float32
         normed_actions = policy_norm(self.action_norm, action_vecs, out_dtype=proj_dtype)
@@ -381,13 +639,69 @@ class ActionHead(nn.Module):
         emb_in = self._scene_embed_buf.get(self.scene_embed.weight, proj_dtype)
         film_table = policy_linear(self.scene_film, emb_in)
         scale, shift = _scene_film_rows(film_table, safe_kinds)
-        return hidden * (1.0 + scale) + shift, safe_kinds
+        hidden = hidden * (1.0 + scale) + shift
 
-    def _logits(
+        if action_styles is not None and self.style_embed is not None and self.style_film is not None and self._style_embed_buf is not None:
+            safe_styles = action_styles.clamp(0, self.exploration_styles - 1).long()
+            st_in = self._style_embed_buf.get(self.style_embed.weight, proj_dtype)
+            st_film = policy_linear(self.style_film, st_in)
+            st_scale, st_shift = _scene_film_rows(st_film, safe_styles)
+            non_neutral = (action_styles > 0).to(hidden.dtype)[:, None]
+            hidden = hidden * (1.0 + st_scale * non_neutral) + st_shift * non_neutral
+
+        return hidden, safe_kinds
+
+    def _apply_strategy_adapter(
+        self,
+        hidden: torch.Tensor,
+        safe_kinds: torch.Tensor,
+        action_char_ids: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Apply zero-initialized (character, strategic-scene) low-rank residual + direct score residual."""
+        if (
+            action_char_ids is None
+            or self.strategy_adapter_down is None
+            or self.strategy_adapter_up is None
+            or self.strategy_adapter_score is None
+        ):
+            return hidden, None
+        num_strat = max(1, self.num_scenes - 1)
+        active = (safe_kinds > 0) & (action_char_ids >= 0) & (action_char_ids < self.num_characters)
+        slots = (
+            action_char_ids.clamp(0, self.num_characters - 1).long() * num_strat
+            + (safe_kinds - 1).clamp(0, num_strat - 1).long()
+        )
+        h_fp32 = hidden.float()
+        n_rows, width = h_fp32.shape
+        num_slots, rank, _ = self.strategy_adapter_down.shape
+        # Zero-materialization low-rank projection: 2 dense GEMMs over [N, S*R] (~9 MiB vs 2+ GiB),
+        # CUDA-Graph-safe (fixed static shapes, zero host sync).
+        all_mid = F.linear(
+            h_fp32, self.strategy_adapter_down.float().reshape(num_slots * rank, width),
+        ).view(n_rows, num_slots, rank)
+        row_idx = torch.arange(n_rows, device=h_fp32.device)
+        mask_f = active.float()
+        mid = F.silu(all_mid[row_idx, slots]) * mask_f[:, None]
+        sparse_mid = torch.zeros((n_rows, num_slots, rank), dtype=h_fp32.dtype, device=h_fp32.device)
+        sparse_mid[row_idx, slots] = mid
+        delta = torch.matmul(
+            sparse_mid.reshape(n_rows, num_slots * rank),
+            self.strategy_adapter_up.float().reshape(num_slots * rank, width),
+        )
+        adapted = (h_fp32 + delta).to(hidden.dtype)
+        w_score = select_rows(self.strategy_adapter_score.float(), slots)
+        score_delta = (adapted.float() * w_score).sum(dim=-1) * mask_f
+        return adapted, score_delta
+
+    def _raw_scores(
         self, hidden: torch.Tensor, kinds: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor,
     ) -> torch.Tensor:
-        scores = (hidden.float() * select_rows(weight, kinds)).sum(dim=-1) + select_rows(bias, kinds)
-        return _apply_logit_softcap(scores, self.logit_softcap)
+        return (hidden.float() * select_rows(weight, kinds)).sum(dim=-1) + select_rows(bias, kinds)
+
+    def _leaf_caps(self, kinds: torch.Tensor) -> torch.Tensor | None:
+        if self._has_scene_softcaps:
+            return select_rows(self.scene_softcaps, kinds)
+        return None
 
     def _pool_groups(
         self, hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor, count: int,
@@ -403,19 +717,43 @@ class ActionHead(nn.Module):
         )
         return pooled, group_kinds
 
-    def _joint_log_probs(
-        self, hidden: torch.Tensor, kinds: torch.Tensor, groups: torch.Tensor,
-        pooled: torch.Tensor, group_kinds: torch.Tensor, group_starts: torch.Tensor,
-    ) -> torch.Tensor:
-        leaf_logits = self._logits(hidden, kinds, self.scorer_out_w, self.scorer_out_b)
-        group_logits = self._logits(pooled, group_kinds, self.group_scorer_out_w, self.group_scorer_out_b)
-        # Static buckets have an unused tail. Give it its own segment so it
-        # cannot contribute mass or gradients to a real decision.
+    def _joint_log_probs_detailed(
+        self,
+        hidden: torch.Tensor,
+        kinds: torch.Tensor,
+        groups: torch.Tensor,
+        pooled: torch.Tensor,
+        group_kinds: torch.Tensor,
+        group_starts: torch.Tensor,
+        *,
+        action_char_ids: torch.Tensor | None = None,
+        action_styles: torch.Tensor | None = None,
+        apply_style_exploration: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        adapted_hidden, score_delta = self._apply_strategy_adapter(hidden, kinds, action_char_ids)
+        raw_leaf = self._raw_scores(adapted_hidden, kinds, self.scorer_out_w, self.scorer_out_b)
+        if score_delta is not None:
+            raw_leaf = raw_leaf + score_delta
+        raw_group = self._raw_scores(pooled, group_kinds, self.group_scorer_out_w, self.group_scorer_out_b)
+
         rows = torch.arange(len(pooled), dtype=group_starts.dtype, device=pooled.device)
-        owners = torch.searchsorted(group_starts[1:], rows, right=True)
-        group_logp = _root_segment_log_softmax(group_logits, owners, len(group_starts))
-        conditional_logp = _root_segment_log_softmax(leaf_logits, groups, len(pooled))
-        return select_rows(group_logp, groups) + conditional_logp
+        group_owners = torch.searchsorted(group_starts[1:], rows, right=True)
+        group_logits, _ = _centered_segment_softcap(
+            raw_group, group_owners, len(group_starts), self.group_logit_softcap,
+        )
+        leaf_caps = self._leaf_caps(kinds)
+        leaf_logits, centered_leaf = _centered_segment_softcap(raw_leaf, groups, len(pooled), leaf_caps)
+
+        group_logp = _root_segment_log_softmax(group_logits, group_owners, len(group_starts))
+        cond_logp = _root_segment_log_softmax(leaf_logits, groups, len(pooled))
+        if apply_style_exploration and action_styles is not None and self.exploration_styles > 1:
+            eff_cond_logp = _apply_style_exploration_conditional(
+                cond_logp, groups, len(pooled), kinds, action_styles, self._style_temps, self._style_eps,
+            )
+        else:
+            eff_cond_logp = cond_logp
+        joint = select_rows(group_logp, groups) + eff_cond_logp
+        return joint, raw_leaf, centered_leaf, cond_logp, leaf_caps
 
     def score(
         self,
@@ -429,11 +767,48 @@ class ActionHead(nn.Module):
         compute_dtype: torch.dtype,
         cu_seqlens: torch.Tensor | None = None,
         cu_groups: torch.Tensor | None = None,
+        action_char_ids: torch.Tensor | None = None,
+        action_styles: torch.Tensor | None = None,
+        apply_style_exploration: bool = True,
     ) -> torch.Tensor:
+        joint, _, _, _, _ = self.score_with_details(
+            action_vecs,
+            summaries,
+            action_scene_kinds,
+            root_starts=root_starts,
+            action_groups=action_groups,
+            group_starts=group_starts,
+            compute_dtype=compute_dtype,
+            cu_seqlens=cu_seqlens,
+            cu_groups=cu_groups,
+            action_char_ids=action_char_ids,
+            action_styles=action_styles,
+            apply_style_exploration=apply_style_exploration,
+        )
+        return joint
+
+    def score_with_details(
+        self,
+        action_vecs: torch.Tensor,
+        summaries: torch.Tensor,
+        action_scene_kinds: torch.Tensor,
+        *,
+        root_starts: Sequence[int] | NDArray[np.int64],
+        action_groups: torch.Tensor,
+        group_starts: Sequence[int],
+        compute_dtype: torch.dtype,
+        cu_seqlens: torch.Tensor | None = None,
+        cu_groups: torch.Tensor | None = None,
+        action_char_ids: torch.Tensor | None = None,
+        action_styles: torch.Tensor | None = None,
+        apply_style_exploration: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         if action_vecs.shape[0] == 0:
-            return action_vecs.new_empty((0,), dtype=torch.float32)
+            empty = action_vecs.new_empty((0,), dtype=torch.float32)
+            return empty, empty, empty, empty, None
         hidden, safe_kinds = self._prepare_hidden(
-            action_vecs, summaries, action_scene_kinds, compute_dtype=compute_dtype,
+            action_vecs, summaries, action_scene_kinds,
+            compute_dtype=compute_dtype, action_styles=action_styles,
         )
         hidden = self.cross_attn(
             hidden, root_starts=root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_seqlens,
@@ -448,7 +823,11 @@ class ActionHead(nn.Module):
         pooled = self.group_attn(
             pooled, root_starts=group_starts, compute_dtype=compute_dtype, cu_seqlens=cu_groups,
         )
-        return self._joint_log_probs(hidden, safe_kinds, groups, pooled, group_kinds, cu_groups)
+        return self._joint_log_probs_detailed(
+            hidden, safe_kinds, groups, pooled, group_kinds, cu_groups,
+            action_char_ids=action_char_ids, action_styles=action_styles,
+            apply_style_exploration=apply_style_exploration,
+        )
 
     def score_static(
         self,
@@ -460,12 +839,16 @@ class ActionHead(nn.Module):
         group_starts: torch.Tensor,
         max_choices: int,
         compute_dtype: torch.dtype,
+        action_char_ids: torch.Tensor | None = None,
+        action_styles: torch.Tensor | None = None,
+        apply_style_exploration: bool = True,
     ) -> torch.Tensor:
         if inputs.shape[0] == 0:
             return inputs.new_empty((0,), dtype=torch.float32)
         action_vecs, summaries = inputs.split(self.width, dim=-1)
         hidden, safe_kinds = self._prepare_hidden(
-            action_vecs, summaries, action_scene_kinds, compute_dtype=compute_dtype,
+            action_vecs, summaries, action_scene_kinds,
+            compute_dtype=compute_dtype, action_styles=action_styles,
         )
         hidden = self.cross_attn.forward_static(
             hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
@@ -483,7 +866,11 @@ class ActionHead(nn.Module):
         pooled = self.group_attn.forward_static(
             pooled, group_starts, max_choices=max_choices, compute_dtype=compute_dtype,
         )
-        logp = self._joint_log_probs(hidden, safe_kinds, groups, pooled, group_kinds, group_starts)
+        logp, _, _, _, _ = self._joint_log_probs_detailed(
+            hidden, safe_kinds, groups, pooled, group_kinds, group_starts,
+            action_char_ids=action_char_ids, action_styles=action_styles,
+            apply_style_exploration=apply_style_exploration,
+        )
         return logp.masked_fill(unused, 0.0)
 
 
@@ -496,6 +883,12 @@ def _finalize_packed_scores(
     *,
     device: torch.device,
     compute_entropy: bool,
+    tail_barrier: torch.Tensor | None = None,
+    raw_max_gap: torch.Tensor | None = None,
+    softcap_sat: torch.Tensor | None = None,
+    dead_option: torch.Tensor | None = None,
+    strat_multi_mask: torch.Tensor | None = None,
+    neutral_log_probs: torch.Tensor | None = None,
 ) -> PackedActionScores:
     packed_entropies: torch.Tensor | None = None
     if compute_entropy:
@@ -504,7 +897,18 @@ def _finalize_packed_scores(
         neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
         packed_entropies = torch.zeros((count,), dtype=torch.float32, device=device)
         packed_entropies.index_add_(0, owners, neg_p_lp)
-    return PackedActionScores(packed_log_probs, context_packed, packed_entropies, cu_actions)
+    return PackedActionScores(
+        packed_log_probs,
+        context_packed,
+        packed_entropies,
+        cu_actions,
+        tail_barrier=tail_barrier,
+        raw_max_gap=raw_max_gap,
+        softcap_sat=softcap_sat,
+        dead_option=dead_option,
+        strat_multi_mask=strat_multi_mask,
+        neutral_log_probs=neutral_log_probs,
+    )
 
 
 def score_packed_actions(
@@ -523,6 +927,11 @@ def score_packed_actions(
     compute_entropy: bool,
     uploaded: DeviceColumns | None,
     scene_kinds: Sequence[int],
+    character_ids: Sequence[int] | None = None,
+    exploration_styles: Sequence[int] | None = None,
+    compute_tail_barrier: bool = False,
+    tail_uniform_mass: float = 0.02,
+    compute_neutral_log_probs: bool = False,
 ) -> PackedActionScores:
     """Score complete segments in request order using the shared scene-conditioned ActionHead."""
     count = len(packed_actions.root_starts) - 1
@@ -562,7 +971,22 @@ def score_packed_actions(
         expanded = np.repeat(np.asarray(scene_kinds, dtype=np.int32), counts)
         action_scene_kinds_t = to_device(expanded, device, dtype=torch.long)
 
-    log_probs = head.score(
+    action_char_ids_t: torch.Tensor | None = None
+    if character_ids is not None and head.strategy_adapter_down is not None:
+        counts = np.diff(np.asarray(packed_actions.root_starts, dtype=np.int64))
+        expanded_chars = np.repeat(np.asarray(character_ids, dtype=np.int64), counts)
+        action_char_ids_t = to_device(expanded_chars, device, dtype=torch.long)
+
+    action_styles_t: torch.Tensor | None = None
+    has_non_neutral = False
+    if exploration_styles is not None and head.exploration_styles > 1:
+        has_non_neutral = any(int(s) > 0 for s in exploration_styles)
+        if has_non_neutral:
+            counts = np.diff(np.asarray(packed_actions.root_starts, dtype=np.int64))
+            expanded_styles = np.repeat(np.asarray(exploration_styles, dtype=np.int64), counts)
+            action_styles_t = to_device(expanded_styles, device, dtype=torch.long)
+
+    log_probs, raw_leaf, centered_leaf, cond_logp, leaf_caps = head.score_with_details(
         action_vecs,
         action_summaries,
         action_scene_kinds_t,
@@ -572,10 +996,52 @@ def score_packed_actions(
         cu_groups=cu_groups,
         compute_dtype=compute_dtype,
         cu_seqlens=cu_actions,
+        action_char_ids=action_char_ids_t,
+        action_styles=action_styles_t,
+        apply_style_exploration=True,
     )
+
+    tail_barrier = raw_max_gap = softcap_sat = dead_option = strat_multi_mask = None
+    if compute_tail_barrier and log_probs.numel() > 0:
+        tail_barrier, raw_max_gap, softcap_sat, dead_option, strat_multi_mask = _compute_tail_barrier_and_diagnostics(
+            raw_leaf,
+            centered_leaf,
+            cond_logp,
+            groups.long(),
+            int(packed_actions.group_starts[-1]),
+            action_scene_kinds_t.clamp_min(0).long(),
+            owners.long(),
+            count,
+            leaf_caps,
+            tail_uniform_mass,
+        )
+
+    neutral_log_probs: torch.Tensor | None = None
+    if compute_neutral_log_probs and has_non_neutral:
+        neutral_log_probs = head.score(
+            action_vecs,
+            action_summaries,
+            action_scene_kinds_t,
+            root_starts=packed_actions.root_starts,
+            action_groups=groups,
+            group_starts=packed_actions.group_starts,
+            cu_groups=cu_groups,
+            compute_dtype=compute_dtype,
+            cu_seqlens=cu_actions,
+            action_char_ids=action_char_ids_t,
+            action_styles=None,
+            apply_style_exploration=False,
+        )
+
     return _finalize_packed_scores(
         log_probs, owners, count, context_packed, cu_actions,
         device=device, compute_entropy=compute_entropy,
+        tail_barrier=tail_barrier,
+        raw_max_gap=raw_max_gap,
+        softcap_sat=softcap_sat,
+        dead_option=dead_option,
+        strat_multi_mask=strat_multi_mask,
+        neutral_log_probs=neutral_log_probs,
     )
 
 
@@ -598,6 +1064,8 @@ def score_decisions(
     compute_entropy: bool = False,
     packed_actions: PackedActionBatch | None = None,
     uploaded: DeviceColumns | None = None,
+    character_ids: Sequence[int] | None = None,
+    exploration_styles: Sequence[int] | None = None,
 ) -> tuple[RecipePolicyDecision, ...]:
     if not items:
         return ()
@@ -623,6 +1091,7 @@ def score_decisions(
         scalar_weight=scalar_weight, position_weight=position_weight,
         packed_keys=packed_keys, packed_output=packed_output,
         compute_entropy=compute_entropy, uploaded=uploaded, scene_kinds=scene_kinds,
+        character_ids=character_ids, exploration_styles=exploration_styles,
     )
     root_starts = packed_actions.root_starts
     return tuple(

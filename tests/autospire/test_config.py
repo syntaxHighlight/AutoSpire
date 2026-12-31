@@ -121,9 +121,9 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_is_l12_d512_v6_with_hl_gauss_critic_and_experts() -> None:
+def test_project_model_is_l12_d512_v7_with_hl_gauss_critic_and_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l12-d512-v6.yaml"
+    assert path.name == "scene-l12-d512-v7.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (512, 8)
@@ -132,15 +132,21 @@ def test_project_model_is_l12_d512_v6_with_hl_gauss_critic_and_experts() -> None
     assert model.critic.readout_layers == 1
     assert model.critic.hl_gauss_bins == 128
     assert model.critic.value_min == pytest.approx(-0.5)
-    assert model.critic.value_max == pytest.approx(7.5)
+    assert model.critic.value_max == pytest.approx(5.0)
     assert model.critic.hl_gauss_sigma_ratio == pytest.approx(0.75)
     assert model.critic.stop_gradient is False
+    assert model.critic.trunk_grad_scale == pytest.approx(0.2)
     assert model.critic.value_loss_weight == pytest.approx(0.5)
+    assert model.critic.macro_value_loss_weight == pytest.approx(0.5)
     assert model.critic.win_aux_weight == pytest.approx(0.25)
     assert model.critic.floors_aux_weight == pytest.approx(0.10)
     assert model.critic.hp_aux_weight == pytest.approx(0.10)
     assert model.actor_scene_layers == "ABCDEFGHIJKL"
     assert model.logit_softcap == 24.0
+    assert model.scene_logit_softcaps == {"combat": 14.0, "card_select": 8.0, "map": 10.0, "meta": 10.0}
+    assert model.group_logit_softcap == pytest.approx(10.0)
+    assert model.strategy_adapter_rank == 16
+    assert model.exploration_styles == 4
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
     assert model.character_experts.layers == "ABCDEFGH"
@@ -369,15 +375,18 @@ def test_default_project_config_passes_rl_validation() -> None:
     from autospire.config import validate_rl_training_config
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l12-d512-v6.yaml"
-    assert defaults["training"].name == "ppo-256x1-g4-v6.yaml"
+    assert defaults["model"].name == "scene-l12-d512-v7.yaml"
+    assert defaults["training"].name == "ppo-256x1-g4-v7.yaml"
 
     model = ModelConfig.from_json(read_config(defaults["model"]))
     training = TrainingConfig.from_json(read_config(defaults["training"]))
     validate_rl_training_config(model, training)
 
-    # Removed V5 knobs are rejected as unknown training fields.
-    for removed in ("differenceGradCap", "betweenCausalBeta", "combatLambda", "combatPolicyShare", "forking"):
+    # Removed V5/V6 knobs are rejected as unknown training fields.
+    for removed in (
+        "differenceGradCap", "betweenCausalBeta", "combatLambda", "combatPolicyShare",
+        "forking", "betweenEntropyCeiling",
+    ):
         with pytest.raises(ValueError, match="Unknown training fields"):
             TrainingConfig.from_json({**_base_training_fields(), removed: 0.2})
 
@@ -404,10 +413,10 @@ def test_training_defaults_to_moonlight_muon() -> None:
     }
 
 
-def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
+def test_project_preset_collects_full_groups_and_uses_v7_defaults() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l12-d512-v6.yaml"
-    assert paths["training"].name == "ppo-256x1-g4-v6.yaml"
+    assert paths["model"].name == "scene-l12-d512-v7.yaml"
+    assert paths["training"].name == "ppo-256x1-g4-v7.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -416,7 +425,7 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.evaluation.every_rounds == 64
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
-    assert config.rounds == 2048
+    assert config.rounds == 4096
     assert config.groups_per_round == 256 and config.group_size == 1
     assert config.rollout_ascensions == {name: 10 for name in _ALL_CHARACTERS}
     assert config.rollout.concurrency == 256
@@ -425,7 +434,7 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.rloo_options.ppo_epochs == 1
     assert config.rloo_options.target_kl == pytest.approx(0.015)
     assert config.optimizer.learning_rate == pytest.approx(0.00004)
-    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(1.5)
+    assert config.optimizer.critic_learning_rate == pytest.approx(0.00006)
     assert config.checkpoint_archive_every_rounds == 1024
     assert config.optimizer.learning_rate_schedule == "adaptive_kl"
     assert config.optimizer.warmup_updates == 32
@@ -433,28 +442,41 @@ def test_project_preset_collects_full_groups_and_uses_v6_defaults() -> None:
     assert config.optimizer.min_learning_rate_ratio is None
     assert config.optimizer.adaptive_kl_target == pytest.approx(0.0035)
     assert config.optimizer.adaptive_kl_min_learning_rate == pytest.approx(0.000015)
-    assert config.optimizer.adaptive_kl_max_learning_rate == pytest.approx(0.00007)
+    assert config.optimizer.adaptive_kl_max_learning_rate == pytest.approx(0.00009)
     assert config.optimizer.adaptive_kl_factor == pytest.approx(1.08)
+    assert config.optimizer.adaptive_kl_increase_factor == pytest.approx(1.03)
     assert config.optimizer.adaptive_kl_ema_decay == pytest.approx(0.85)
+    assert config.optimizer.adaptive_kl_cooldown_rounds == 8
+    assert config.optimizer.adaptive_kl_increase_patience == 4
+    assert config.rewards.progress_scale == pytest.approx(0.0)
+    assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rloo_options.critic_warmup_rounds == 0
     assert config.rloo_options.gamma == pytest.approx(1.0)
     assert config.rloo_options.gae_lambda == pytest.approx(0.99)
+    assert config.rloo_options.macro_gae_lambda == pytest.approx(0.97)
     assert config.rloo_options.monte_carlo_mix == pytest.approx(0.0)
+    assert config.rloo_options.strategic_monte_carlo_mix == pytest.approx(0.15)
+    assert config.rloo_options.tail_barrier_weight == pytest.approx(0.005)
+    assert config.rloo_options.tail_uniform_mass == pytest.approx(0.02)
+    assert config.rloo_options.proximal_weight_clip == pytest.approx(2.0)
+    assert config.rloo_options.neutral_distill_weight == pytest.approx(0.02)
+    assert config.exploration.explore_fraction == pytest.approx(0.15)
+    assert config.plateau.enabled is True
     assert config.rloo_options.advantage_std_floor == pytest.approx(0.1)
     assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
     assert config.rloo_options.update_minibatches == 4
     assert config.rloo_options.ppo_clip_eps == pytest.approx(0.2)
-    assert config.rloo_options.combat_entropy_weight == pytest.approx(0.01)
-    assert config.rloo_options.between_combat_entropy_weight == pytest.approx(0.01)
-    assert config.rloo_options.between_entropy_ceiling == pytest.approx(0.35)
+    assert config.rloo_options.combat_entropy_weight == pytest.approx(0.005)
+    assert config.rloo_options.between_combat_entropy_weight == pytest.approx(0.003)
     assert config.rloo_options.ema_decay == pytest.approx(0.999)
     assert config.rewards.floor_reward == pytest.approx(0.02)
     assert config.rewards.act1_boss_reward == pytest.approx(0.10)
     assert config.rewards.act2_boss_reward == pytest.approx(0.50)
     assert config.rewards.act3_first_boss_reward == pytest.approx(1.50)
     assert config.rewards.victory_reward == pytest.approx(4.00)
-    assert config.rewards.progress_scale == pytest.approx(1.0)
+    assert config.rewards.progress_scale == pytest.approx(0.0)
+    assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rewards.withhold_progress_until_win is False
 
 
@@ -581,15 +603,22 @@ def test_fixed_credit_settings_are_configurable() -> None:
 
     assert RLOOOptions.from_config({}) == RLOOOptions()
     opts = TrainingConfig.from_json(_base_training_fields(
-        gamma=0.99, gaeLambda=0.95, monteCarloMix=0.1, advantageStdFloor=0.2,
-        combatEntropyWeight=0, betweenCombatEntropyWeight=0, betweenEntropyCeiling=None,
+        gamma=0.99, gaeLambda=0.95, macroGaeLambda=0.92, monteCarloMix=0.1,
+        strategicMonteCarloMix=0.25, advantageStdFloor=0.2,
+        combatEntropyWeight=0, betweenCombatEntropyWeight=0, tailBarrierWeight=0.01,
+        tailUniformMass=0.05, proximalWeightClip=3.0, neutralDistillWeight=0.04,
         emaDecay=0.995, ppoClipEps=0.1, criticWarmupRounds=3,
     )).rloo_options
     assert opts.gamma == pytest.approx(0.99)
     assert opts.gae_lambda == pytest.approx(0.95)
+    assert opts.macro_gae_lambda == pytest.approx(0.92)
     assert opts.monte_carlo_mix == pytest.approx(0.1)
+    assert opts.strategic_monte_carlo_mix == pytest.approx(0.25)
     assert opts.advantage_std_floor == pytest.approx(0.2)
-    assert opts.between_entropy_ceiling is None
+    assert opts.tail_barrier_weight == pytest.approx(0.01)
+    assert opts.tail_uniform_mass == pytest.approx(0.05)
+    assert opts.proximal_weight_clip == pytest.approx(3.0)
+    assert opts.neutral_distill_weight == pytest.approx(0.04)
     assert opts.ema_decay == pytest.approx(0.995)
     assert not opts.entropy_enabled
     assert opts.ppo_clip_eps == 0.1

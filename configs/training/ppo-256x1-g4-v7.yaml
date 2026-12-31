@@ -1,0 +1,110 @@
+# V7 解耦异步 PPO（256×1）+ 双时间尺度 SMDP GAE + 截断尾屏障 + 风格探索家族 + 通用平台期逃离。
+rounds: 4096
+groupsPerRound: 256
+groupSize: 1
+trainingSeed: 20261231
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 1024
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierFraction: 0.55
+  previousFraction: 0.20
+  previewFraction: 0.15
+  retentionFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  consecutivePasses: 2
+  cooldownRounds: 32
+  backoffWinRate: 0.10
+  backoffRecoveryWinRate: 0.18
+  backoffEvalDrop: 0.25
+  backoffMinVerified: 64
+
+rewards:
+  floorReward: 0.02
+  act1BossReward: 0.10
+  act2BossReward: 0.50
+  act3FirstBossReward: 1.50
+  victoryReward: 4.00
+  progressScale: 0.0
+  pbrsScale: 0.0
+  withholdProgressUntilWin: false
+
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Ironclad: 10
+  Silent: 10
+  Defect: 10
+  Regent: 10
+  Necrobinder: 10
+  Fool: 10
+
+rolloutConcurrency: 256
+rolloutBatchSize: 64
+rolloutBatchWorkLimit: 131072
+
+# 解耦优化：Actor 由 D_update = KL(ν‖π_θ) 驱动慢升快降自适应 LR；Critic 使用独立学习率。
+criticWarmupRounds: 0
+learningRate: 0.00004
+criticLearningRate: 0.00006
+learningRateSchedule: adaptive_kl
+warmupUpdates: 32
+adaptiveKlTarget: 0.0035
+adaptiveKlMinLearningRate: 0.000015
+adaptiveKlMaxLearningRate: 0.00009
+adaptiveKlFactor: 1.08
+adaptiveKlIncreaseFactor: 1.03
+adaptiveKlEmaDecay: 0.85
+adaptiveKlCooldownRounds: 8
+adaptiveKlIncreasePatience: 4
+
+ppoEpochs: 1
+updateMinibatches: 4
+ppoClipEps: 0.2
+targetKl: 0.015
+proximalWeightClip: 2.0
+gamma: 1.0
+gaeLambda: 0.99
+macroGaeLambda: 0.97
+monteCarloMix: 0.0
+strategicMonteCarloMix: 0.15
+advantageStdFloor: 0.1
+combatEntropyWeight: 0.005
+betweenCombatEntropyWeight: 0.003
+tailBarrierWeight: 0.005
+tailUniformMass: 0.02
+neutralDistillWeight: 0.02
+emaDecay: 0.999
+
+exploration:
+  exploreFraction: 0.15
+  burstExploreFraction: 0.25
+  temperatures: [1.0, 1.6, 1.3, 1.3]
+  uniformMix: [0.0, 0.02, 0.01, 0.01]
+  ucbC: 0.5
+  windowSize: 64
+
+plateau:
+  enabled: true
+  stagnationEvals: 6
+  minImprovement: 0.02
+  deadOptionThreshold: 0.15
+  burstRounds: 48
+  recoverRounds: 192
+  cooldownRounds: 256
+  adapterShrinkRho: 0.25
+  maxBurstsBeforeReset: 2
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 64
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 256}

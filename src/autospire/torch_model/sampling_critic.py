@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from time import perf_counter
@@ -23,7 +23,7 @@ DEFAULT_CRITIC_FLUSH_STEPS = 2048
 _MAX_INFLIGHT_CRITIC_FLUSHES = 4
 
 type _PendingCriticItem = tuple[Any, torch.Tensor, torch.cuda.Event | None]
-type _CriticFuture = Future[tuple[list[int], list[float], float]]
+type _CriticFuture = Future[tuple[list[int], list[tuple[float, float]], float]]
 
 
 class SamplingCriticRecorder:
@@ -49,7 +49,8 @@ class SamplingCriticRecorder:
         self._pending: list[_PendingCriticItem] = []
         self._pending_steps = 0
         self._inflight: deque[_CriticFuture] = deque()
-        self._values: dict[int, float] = {}
+        self._values: dict[int, tuple[float, float]] = {}
+        self._run_styles: Mapping[str, int] = {}
         self._executor: DeviceExecutor | None = None
         self._batches = 0
         self._steps = 0
@@ -103,22 +104,28 @@ class SamplingCriticRecorder:
             self._steps = 0
             self._service = 0.0
 
-    def _harvest(self, future: _CriticFuture) -> None:
-        visible_keys, win_probs, service = future.result()
+    def set_run_styles(self, run_styles: Mapping[str, int]) -> None:
         with self._lock:
-            self._values.update(zip(visible_keys, win_probs, strict=True))
+            self._run_styles = dict(run_styles)
+
+    def _harvest(self, future: _CriticFuture) -> None:
+        visible_keys, value_pairs, service = future.result()
+        with self._lock:
+            self._values.update(zip(visible_keys, value_pairs, strict=True))
             self._batches += 1
             self._steps += len(visible_keys)
             self._service += service
 
     def _pack_and_eval(
         self, items: list[_PendingCriticItem],
-    ) -> tuple[list[int], list[float], float]:
+    ) -> tuple[list[int], list[tuple[float, float]], float]:
         model = self._get_model()
         if not isinstance(model, RecipePolicy):
             raise RuntimeError(
                 f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(model).__name__}",
             )
+        with self._lock:
+            run_styles = self._run_styles
         batches: list[Any] = []
         ctx_tensors: list[torch.Tensor] = []
         ctx_events: list[torch.cuda.Event | None] = []
@@ -128,6 +135,7 @@ class SamplingCriticRecorder:
         scene_kinds: list[int] = []
         ascensions: list[int] = []
         acts: list[int] = []
+        styles: list[int] = []
         cursor = 0
         for batch_obj, ctx, ctx_ready in items:
             batches.append(batch_obj)
@@ -149,6 +157,10 @@ class SamplingCriticRecorder:
             scene_kinds.extend(batch_obj.scene_kinds)
             ascensions.extend(batch_obj.ascensions)
             acts.extend(batch_obj.acts)
+            if run_styles:
+                styles.extend(int(run_styles.get(rid, 0)) for rid in batch_obj.run_ids)
+            else:
+                styles.extend([0] * len(t_counts))
 
         plan = model.plan_actor_critic_batch(
             batches,
@@ -156,11 +168,12 @@ class SamplingCriticRecorder:
             characters=characters,
             ascensions=ascensions, acts=acts,
             scene_kinds=scene_kinds,
+            exploration_styles=styles,
         )
         critic_exec = self._executor if self._executor is not None else self._actor_executor
 
         @torch.no_grad()
-        def _run_on_device() -> tuple[list[float], float]:
+        def _run_on_device() -> tuple[list[tuple[float, float]], float]:
             started = perf_counter()
             if model.device.type == "cuda" and self._executor is not None:
                 stream = torch.cuda.current_stream()
@@ -170,12 +183,12 @@ class SamplingCriticRecorder:
                 for ctx_t in ctx_tensors:
                     ctx_t.record_stream(stream)
             all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
-            win_probs = model.evaluate_actor_critic_batch(plan, all_ctx)
-            probabilities = win_probs.cpu().tolist()
-            return probabilities, perf_counter() - started
+            v_micro, v_macro = model.evaluate_actor_critic_batch(plan, all_ctx)
+            pairs = list(zip(v_micro.cpu().tolist(), v_macro.cpu().tolist(), strict=True))
+            return pairs, perf_counter() - started
 
-        probabilities, service = critic_exec.submit(_run_on_device).result()
-        return visible_keys, probabilities, service
+        value_pairs, service = critic_exec.submit(_run_on_device).result()
+        return visible_keys, value_pairs, service
 
     def _submit_items(self, items: list[_PendingCriticItem]) -> None:
         if not items:
@@ -225,8 +238,8 @@ class SamplingCriticRecorder:
             self._pending_steps = 0
         self._submit_items(items)
 
-    def flush(self) -> dict[int, float]:
-        """Flush any buffered sampling-time Critic batches and return visible_key -> win probability."""
+    def flush(self) -> dict[int, tuple[float, float]]:
+        """Flush any buffered sampling-time Critic batches and return visible_key -> (v_micro, v_macro)."""
         self.submit_pending()
         while True:
             with self._lock:

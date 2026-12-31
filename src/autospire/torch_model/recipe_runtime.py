@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from time import perf_counter
@@ -46,6 +46,10 @@ def sampling_policy(
         scene_experts=config.scene_experts,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
+        scene_logit_softcaps=config.scene_logit_softcaps,
+        group_logit_softcap=config.group_logit_softcap,
+        strategy_adapter_rank=config.strategy_adapter_rank,
+        exploration_styles=config.exploration_styles,
         numeric_symbol_ids=numeric_symbol_ids,
     ).to(default_device() if device is None else device)
     model.configuration = config
@@ -65,6 +69,10 @@ def recipe_policy(
         scene_experts=config.scene_experts,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
+        scene_logit_softcaps=config.scene_logit_softcaps,
+        group_logit_softcap=config.group_logit_softcap,
+        strategy_adapter_rank=config.strategy_adapter_rank,
+        exploration_styles=config.exploration_styles,
         numeric_symbol_ids=numeric_symbol_ids,
     ).to(default_device() if device is None else device)
     model.configuration = config
@@ -120,7 +128,13 @@ class RecipeActor:
         self._graph_replays: Counter[str] = Counter()
         self._graph_rows: Counter[str] = Counter()
         self._graph_capacity: Counter[str] = Counter()
+        self._run_styles: dict[str, int] = {}
         self.reset_metrics()
+
+    def set_run_styles(self, run_styles: Mapping[str, int]) -> None:
+        with self._lock:
+            self._run_styles = dict(run_styles)
+        self._critic.set_run_styles(run_styles)
 
     async def __aenter__(self) -> Self:
         try:
@@ -270,8 +284,8 @@ class RecipeActor:
     ) -> None:
         self._critic.enqueue(batch_obj, ctx, ctx_ready)
 
-    def flush_critic_values(self) -> dict[int, float]:
-        """Flush any buffered sampling-time Critic batches and return visible_key -> win probability."""
+    def flush_critic_values(self) -> dict[int, tuple[float, float]]:
+        """Flush any buffered sampling-time Critic batches and return visible_key -> (v_micro, v_macro)."""
         return self._critic.flush()
 
     def _launch_native_static(
@@ -346,7 +360,14 @@ class RecipeActor:
             self._native_prepare += prepare
         packed = packed.bind(self.model.device)
 
-        decisions = self.model.decisions(root_items, root=packed, online=self.graphs is None)
+        styles = (
+            None
+            if self._greedy or not self._run_styles
+            else [int(self._run_styles.get(rid, 0)) for rid in batch_obj.run_ids]
+        )
+        decisions = self.model.decisions(
+            root_items, root=packed, online=self.graphs is None, exploration_styles=styles,
+        )
         ctx_slice: torch.Tensor | None = None
         if self.record_critic_values:
             ctx_slice = torch.cat(
@@ -489,7 +510,9 @@ class RecipeActor:
                 batch_slots: list[int] = batch.slots
                 if self.graphs is not None:
                     started = perf_counter()
-                    static = self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    static = self.graphs.prepare_native_batch(
+                        batch, greedy=self._greedy, run_styles=self._run_styles,
+                    )
                     elapsed = perf_counter() - started
                     with self._lock:
                         self._native_prepare += elapsed

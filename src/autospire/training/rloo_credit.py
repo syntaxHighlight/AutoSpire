@@ -15,7 +15,7 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.torch_model.critic import CriticHead, CriticOutput
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training.credit_diagnostics import CreditDiagnostics
-from autospire.training.critic_credit import continuous_gae_numpy
+from autospire.training.critic_credit import dual_timescale_gae_numpy
 from autospire.training.rloo_math import (
     CurriculumObservation,
     RLOOError,
@@ -88,28 +88,36 @@ class CriticReportHost:
 def _build_critic_report_host(
     blocks: Sequence[_Block],
     lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
+    macro_returns_by_episode: Mapping[int, NDArray[np.float64]] | None = None,
 ) -> CriticReportHost:
-    """Pack 5 equal-weight per-step Critic supervision columns:
+    """Pack 6 equal-weight per-step Critic supervision columns:
 
-    0: value_targets (GAE λ-return R_t = A_gae_t + V_frozen_t)
-    1: win_targets (binary terminal victory in {0, 1})
-    2: floors_targets (normalized remaining floors in [0, 1])
-    3: hp_targets (end-of-combat HP fraction in [0, 1])
-    4: in_combat mask (0/1; masks hp_aux to combat steps)
+    0: micro_targets (continuous cross-battle GAE λ-return)
+    1: macro_targets (strategic SMDP GAE λ-return)
+    2: win_targets (binary terminal victory in {0, 1})
+    3: floors_targets (normalized remaining floors in [0, 1])
+    4: hp_targets (end-of-combat HP fraction in [0, 1])
+    5: in_combat mask (0/1; masks hp_aux to combat steps & macro_hl to strategic steps)
     """
-    metadata = np.empty((5, sum(len(block.positions) for block in blocks)), dtype=np.float32)
+    metadata = np.empty((6, sum(len(block.positions) for block in blocks)), dtype=np.float32)
     offset = 0
     for block in blocks:
         data = block.episode.critic
         assert data is not None
         pos = np.asarray(block.positions, dtype=np.intp)
         end = offset + len(block.positions)
-        returns = lambda_returns_by_episode[block.episode.index]
-        metadata[0, offset:end] = returns[pos].astype(np.float32, copy=False)
-        metadata[1, offset:end] = data.terminal_y
-        metadata[2, offset:end] = data.remaining_floors[pos]
-        metadata[3, offset:end] = data.combat_exit_hp[pos]
-        metadata[4, offset:end] = data.step_arrays.in_combat[pos]
+        micro_ret = lambda_returns_by_episode[block.episode.index]
+        macro_ret = (
+            macro_returns_by_episode[block.episode.index]
+            if macro_returns_by_episode is not None
+            else micro_ret
+        )
+        metadata[0, offset:end] = micro_ret[pos].astype(np.float32, copy=False)
+        metadata[1, offset:end] = macro_ret[pos].astype(np.float32, copy=False)
+        metadata[2, offset:end] = data.terminal_y
+        metadata[3, offset:end] = data.remaining_floors[pos]
+        metadata[4, offset:end] = data.combat_exit_hp[pos]
+        metadata[5, offset:end] = data.step_arrays.in_combat[pos]
         offset = end
     return CriticReportHost(metadata)
 
@@ -121,12 +129,14 @@ def _critic_value_report(
     metadata: torch.Tensor,
     minibatch_step_count: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute equal-weight HL-Gauss CE + three auxiliary head losses and calibrated win stats."""
-    value_targets, win_targets, floors_targets, hp_targets, combat = metadata.unbind(0)
+    """Compute equal-weight micro + macro HL-Gauss CE + three auxiliary head losses."""
+    micro_targets, macro_targets, win_targets, floors_targets, hp_targets, combat = metadata.unbind(0)
     if output.win_logit.shape != win_targets.shape:
         raise RLOOError("Expected one Critic output per settled step")
 
-    hl_losses = critic.hl_gauss_loss(output.value_logits, value_targets)
+    between = 1.0 - combat
+    hl_losses = critic.hl_gauss_loss(output.value_logits, micro_targets)
+    macro_hl_losses = critic.hl_gauss_loss(output.macro_value_logits, macro_targets) * between
     win_logits = output.win_logit.float()
     win_losses = F.binary_cross_entropy_with_logits(win_logits, win_targets, reduction="none")
     floors_losses = F.smooth_l1_loss(output.floors_logit.float().sigmoid(), floors_targets, reduction="none")
@@ -134,6 +144,7 @@ def _critic_value_report(
 
     step_loss = (
         config.value_loss_weight * hl_losses
+        + config.macro_value_loss_weight * macro_hl_losses
         + config.win_aux_weight * win_losses
         + config.floors_aux_weight * floors_losses
         + config.hp_aux_weight * hp_losses
@@ -143,17 +154,17 @@ def _critic_value_report(
     with torch.no_grad():
         residual = win_logits.detach().sigmoid() - win_targets
         ones = torch.ones_like(win_targets)
+        reported_hl = hl_losses.detach() * combat + macro_hl_losses.detach() * between
         columns = torch.stack((
             ones,
             win_targets,
-            hl_losses.detach(),
+            reported_hl,
             win_losses.detach(),
             residual,
             residual.square(),
             floors_losses.detach(),
             hp_losses.detach(),
         ))
-        between = 1.0 - combat
         stats = torch.cat(((columns * combat).sum(dim=1), (columns * between).sum(dim=1)))
     return total_loss, stats.unsqueeze(0)
 
@@ -162,19 +173,28 @@ def _critic_value_report(
 class _RoundCredit:
     advantages: dict[int, NDArray[np.float64]] = field(default_factory=dict)
     lambda_returns: dict[int, NDArray[np.float64]] = field(default_factory=dict)
+    macro_returns: dict[int, NDArray[np.float64]] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
     curriculum_observations: tuple[CurriculumObservation, ...] = ()
     mean_abs_advantage: float | None = None
     nonzero_advantage_fraction: float | None = None
 
-    def add(self, blocks: Sequence[_Block], frozen_values: NDArray[np.floating], options: RLOOOptions) -> None:
-        if not np.isfinite(frozen_values).all():
+    def add(
+        self,
+        blocks: Sequence[_Block],
+        frozen_micro: NDArray[np.floating],
+        frozen_macro: NDArray[np.floating],
+        options: RLOOOptions,
+    ) -> None:
+        if not (np.isfinite(frozen_micro).all() and np.isfinite(frozen_macro).all()):
             raise RLOOError("Frozen Critic values must be finite")
         count = sum(len(block.episode.steps) for block in blocks)
-        if frozen_values.shape != (count,):
-            raise RLOOError("Expected one frozen Critic value per settled step")
-        values = np.asarray(frozen_values, dtype=np.float64)
+        if frozen_micro.shape != (count,) or frozen_macro.shape != (count,):
+            raise RLOOError("Expected one frozen Critic value pair per settled step")
+        v_micro_all = np.asarray(frozen_micro, dtype=np.float64)
+        v_macro_all = np.asarray(frozen_macro, dtype=np.float64)
         returns_all = np.empty(count, dtype=np.float64)
+        v_effective_all = np.empty(count, dtype=np.float64)
         combat = np.empty(count, dtype=np.bool_)
         choices = np.empty(count, dtype=np.bool_)
         advantages = np.empty(count, dtype=np.float64)
@@ -189,7 +209,8 @@ class _RoundCredit:
             steps = data.step_arrays
             n = len(steps)
             section = slice(offset, offset + n)
-            v_ep = values[section]
+            vm_ep = v_micro_all[section]
+            vM_ep = v_macro_all[section]
             combat[section] = steps.in_combat
             choices[section] = episode.choice_mask
             for local_idx, step in enumerate(episode.steps):
@@ -198,25 +219,31 @@ class _RoundCredit:
                     acts[offset + local_idx] = int(frame.act)
                     has_acts = True
 
-            adv_ep, lam_ret = continuous_gae_numpy(
+            adv_ep, micro_ret, macro_ret = dual_timescale_gae_numpy(
                 data.step_rewards,
-                v_ep,
+                vm_ep,
+                vM_ep,
+                steps.in_combat,
                 gamma=options.gamma,
-                gae_lambda=options.gae_lambda,
-                monte_carlo_mix=options.monte_carlo_mix,
+                combat_lambda=options.gae_lambda,
+                macro_lambda=options.macro_gae_lambda,
+                combat_mc_mix=options.monte_carlo_mix,
+                strategic_mc_mix=options.strategic_monte_carlo_mix,
             )
             advantages[section] = adv_ep
-            returns_all[section] = lam_ret
+            returns_all[section] = np.where(steps.in_combat, micro_ret, macro_ret)
+            v_effective_all[section] = np.where(steps.in_combat, vm_ep, vM_ep)
             if n > 1:
                 exits = steps.in_combat[:-1] & (~steps.in_combat[1:])
                 if bool(exits.any()):
-                    self.diagnostics.add_combat_exit_jumps(v_ep[1:][exits] - v_ep[:-1][exits])
+                    self.diagnostics.add_combat_exit_jumps(vm_ep[1:][exits] - vm_ep[:-1][exits])
             self.advantages[episode.index] = adv_ep
-            self.lambda_returns[episode.index] = lam_ret
+            self.lambda_returns[episode.index] = micro_ret
+            self.macro_returns[episode.index] = macro_ret
             offset += n
 
         self.diagnostics.add_arrays(
-            values=values, advantages=advantages, targets=returns_all, in_combat=combat, choices=choices,
+            values=v_effective_all, advantages=advantages, targets=returns_all, in_combat=combat, choices=choices,
             acts=acts if has_acts else None,
         )
         chosen = advantages[choices]
@@ -230,10 +257,11 @@ _OFFLINE_CRITIC_CHUNK_STEPS = 256
 
 def _assemble_sampled_critic_values(
     critic_blocks: Sequence[_Block],
-    sampled_critic_values: Mapping[int, float],
-) -> NDArray[np.float64]:
+    sampled_critic_values: Mapping[int, float | tuple[float, float]],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     total_n = sum(len(block.episode.steps) for block in critic_blocks)
-    values = np.empty(total_n, dtype=np.float64)
+    v_micro = np.empty(total_n, dtype=np.float64)
+    v_macro = np.empty(total_n, dtype=np.float64)
     cursor = 0
     for block in critic_blocks:
         for step in block.episode.steps:
@@ -243,21 +271,28 @@ def _assemble_sampled_critic_values(
             value = sampled_critic_values.get(vk)
             if value is None:
                 raise RLOOError(f"Missing sampled critic value for visible_key={vk}")
-            values[cursor] = value
+            if isinstance(value, tuple):
+                v_micro[cursor] = float(value[0])
+                v_macro[cursor] = float(value[1])
+            else:
+                v_micro[cursor] = float(value)
+                v_macro[cursor] = float(value)
             cursor += 1
-    return values
+    return v_micro, v_macro
 
 
 @torch.no_grad()
 def _offline_critic_values(
     model: RecipePolicy,
     critic_blocks: Sequence[_Block],
-) -> NDArray[np.float32]:
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Explicit offline/test fallback when sampling-time Critic values were not supplied."""
-    raw_values: list[torch.Tensor] = []
+    raw_micro: list[torch.Tensor] = []
+    raw_macro: list[torch.Tensor] = []
     with model.frozen_weights():
         chunk_requests = []
         chunk_inputs = []
+        chunk_styles: list[int] = []
         chunk_len = 0
         for block in critic_blocks:
             episode = block.episode
@@ -270,36 +305,44 @@ def _offline_critic_values(
                 choices = tuple(episode.choices[p] for p in positions)
                 chunk_requests.append((episode.steps, positions, choices))
                 chunk_inputs.extend(data.inputs[start:stop])
+                chunk_styles.extend([episode.exploration_style] * (stop - start))
                 chunk_len += stop - start
                 if chunk_len >= _OFFLINE_CRITIC_CHUNK_STEPS:
-                    vals = model.training_critic_values(chunk_requests, critic_inputs=chunk_inputs)
-                    if vals.shape != (len(chunk_inputs),):
+                    vm, vM = model.training_critic_values(
+                        chunk_requests, critic_inputs=chunk_inputs, exploration_styles=chunk_styles,
+                    )
+                    if vm.shape != (len(chunk_inputs),) or vM.shape != (len(chunk_inputs),):
                         raise RLOOError(
-                            f"Invalid frozen critic predictions: shape {tuple(vals.shape)}, "
+                            f"Invalid frozen critic predictions: shape {tuple(vm.shape)}, "
                             f"expected ({len(chunk_inputs)},)"
                         )
-                    raw_values.append(vals.float())
+                    raw_micro.append(vm.float())
+                    raw_macro.append(vM.float())
                     chunk_requests = []
                     chunk_inputs = []
+                    chunk_styles = []
                     chunk_len = 0
         if chunk_requests:
-            vals = model.training_critic_values(chunk_requests, critic_inputs=chunk_inputs)
-            if vals.shape != (len(chunk_inputs),):
+            vm, vM = model.training_critic_values(
+                chunk_requests, critic_inputs=chunk_inputs, exploration_styles=chunk_styles,
+            )
+            if vm.shape != (len(chunk_inputs),) or vM.shape != (len(chunk_inputs),):
                 raise RLOOError(
-                    f"Invalid frozen critic predictions: shape {tuple(vals.shape)}, "
+                    f"Invalid frozen critic predictions: shape {tuple(vm.shape)}, "
                     f"expected ({len(chunk_inputs)},)"
                 )
-            raw_values.append(vals.float())
-    if not raw_values:
-        return np.empty(0, dtype=np.float32)
-    all_vals = raw_values[0] if len(raw_values) == 1 else torch.cat(raw_values, dim=0)
-    vals_np = np.asarray(all_vals.cpu().numpy(), dtype=np.float32)
-    if not bool(np.isfinite(vals_np).all()):
-        nonfinite = int(np.count_nonzero(~np.isfinite(vals_np)))
-        raise RLOOError(
-            f"Invalid frozen critic predictions: {nonfinite} non-finite values out of {vals_np.size}"
-        )
-    return vals_np
+            raw_micro.append(vm.float())
+            raw_macro.append(vM.float())
+    if not raw_micro:
+        empty = np.empty(0, dtype=np.float32)
+        return empty, empty
+    all_micro = raw_micro[0] if len(raw_micro) == 1 else torch.cat(raw_micro, dim=0)
+    all_macro = raw_macro[0] if len(raw_macro) == 1 else torch.cat(raw_macro, dim=0)
+    micro_np = np.asarray(all_micro.cpu().numpy(), dtype=np.float32)
+    macro_np = np.asarray(all_macro.cpu().numpy(), dtype=np.float32)
+    if not (bool(np.isfinite(micro_np).all()) and bool(np.isfinite(macro_np).all())):
+        raise RLOOError("Invalid frozen critic predictions: non-finite values")
+    return micro_np, macro_np
 
 
 def _collect_curriculum_observations(
@@ -314,7 +357,9 @@ def _collect_curriculum_observations(
         if char is None or asc is None:
             continue
         wins = sum(1 for run in group if run.reward >= 0.5)
-        obs.append(CurriculumObservation(char, asc, wins, len(group)))
+        obs.append(CurriculumObservation(
+            char, asc, wins, len(group), exploration_style=int(group[0].exploration_style),
+        ))
     return tuple(obs)
 
 
@@ -324,19 +369,19 @@ def _compute_round_credit(
     plan: _RecipeMemoryPlan,
     options: RLOOOptions,
     *,
-    sampled_critic_values: Mapping[int, float] | None = None,
+    sampled_critic_values: Mapping[int, float | tuple[float, float]] | None = None,
     curriculum_groups: Sequence[Sequence[Rollout[RecipeStep]]] = (),
 ) -> _RoundCredit:
-    """Online rounds consume sampling-time HL-Gauss expected values; offline tests freeze the learner."""
+    """Online rounds consume sampling-time dual HL-Gauss values; offline tests freeze the learner."""
     credit = _RoundCredit()
     critic_blocks = tuple(block for block in plan.episodes if block.episode.critic is not None)
     if critic_blocks:
-        frozen_values: NDArray[np.floating] = (
+        frozen_micro, frozen_macro = (
             _assemble_sampled_critic_values(critic_blocks, sampled_critic_values)
             if sampled_critic_values is not None
             else _offline_critic_values(model, critic_blocks)
         )
-        credit.add(critic_blocks, frozen_values, options)
+        credit.add(critic_blocks, frozen_micro, frozen_macro, options)
     if curriculum_groups:
         credit.curriculum_observations = _collect_curriculum_observations(curriculum_groups)
     return credit

@@ -142,19 +142,20 @@ def test_sampling_time_batched_critic_matches_offline_forward_and_never_blocks_r
             )
             ep = attempt.run
             assert ep is not None and ep.critic_inputs is not None and len(ep.steps) > 0
-            sampled_ep = np.asarray([sampled_values[int(s.visible_key)] for s in ep.steps], dtype=np.float32)
-            assert sampled_ep.shape == (len(ep.steps),)
-            assert np.all((sampled_ep >= model.critic.value_min) & (sampled_ep <= model.critic.value_max))
+            sampled_pairs = np.asarray([sampled_values[int(s.visible_key)] for s in ep.steps], dtype=np.float32)
+            assert sampled_pairs.shape == (len(ep.steps), 2)
+            assert np.all((sampled_pairs >= model.critic.value_min) & (sampled_pairs <= model.critic.value_max))
 
             # Compare against explicit offline training_critic_values at identical weights.
             positions = tuple(range(len(ep.steps)))
             choices = tuple(s.has_choice for s in ep.steps)
             with torch.no_grad():
-                offline_values = model.training_critic_values(
+                off_micro, off_macro = model.training_critic_values(
                     ((ep.steps, positions, choices),),
                     critic_inputs=ep.critic_inputs,
-                ).float().cpu().numpy()
-            np.testing.assert_allclose(sampled_ep, offline_values, atol=1e-5, rtol=1e-5)
+                )
+            np.testing.assert_allclose(sampled_pairs[:, 0], off_micro.float().cpu().numpy(), atol=1e-5, rtol=1e-5)
+            np.testing.assert_allclose(sampled_pairs[:, 1], off_macro.float().cpu().numpy(), atol=1e-5, rtol=1e-5)
     finally:
         run.close()
 
@@ -314,13 +315,12 @@ def test_single_pass_rust_critic_packing_and_phase_b_single_slab() -> None:
         positions = tuple(range(len(ep.steps)))
         choices = tuple(s.has_choice for s in ep.steps)
         with torch.no_grad():
-            expected_values = (
-                model.training_critic_values(((ep.steps, positions, choices),), critic_inputs=ep.critic_inputs)
-                .float()
-                .cpu()
-                .numpy()
+            exp_micro, exp_macro = model.training_critic_values(
+                ((ep.steps, positions, choices),), critic_inputs=ep.critic_inputs,
             )
-        sampled = {int(s.visible_key): float(expected_values[i]) for i, s in enumerate(ep.steps)}
+            em_np = exp_micro.float().cpu().numpy()
+            eM_np = exp_macro.float().cpu().numpy()
+        sampled = {int(s.visible_key): (float(em_np[i]), float(eM_np[i])) for i, s in enumerate(ep.steps)}
 
         group = (
             Rollout(ep.steps, 1.0, ep.behavior_logps, ep.critic_inputs, ep.critic_credit, character="Ironclad"),

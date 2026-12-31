@@ -143,7 +143,7 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
     assert prepared.transfer is not None
     losses = model.training_batch_losses(requests, critic_inputs=(private_a, private_b), prepared=prepared)
     assert losses.critic_output is not None
-    critic_values = model.training_critic_values(requests, critic_inputs=(private_a, private_b))
+    critic_values, _ = model.training_critic_values(requests, critic_inputs=(private_a, private_b))
     shared_grad, = torch.autograd.grad(losses.log_probs.sum(), model.entities.embedding.weight)
 
     # 2. Independent per-sample reference path with native slab packing disabled

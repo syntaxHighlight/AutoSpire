@@ -59,21 +59,28 @@ type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bo
 
 @dataclass(frozen=True, slots=True)
 class CurriculumObservation:
-    """Verified root-episode win counts per (character, ascension) for smooth curriculum tracking."""
+    """Verified root-episode win counts per (character, ascension, exploration_style) for curriculum/UCB tracking."""
 
     character: str
     ascension: int
     wins: int
     verified: int
+    exploration_style: int = 0
 
 
 class TrainingBatchLosses[Array](NamedTuple):
-    """Request-ordered policy columns and optional HL-Gauss Critic outputs."""
+    """Request-ordered policy columns, optional V7 tail/style diagnostics, and Critic outputs."""
 
     log_probs: Array
     entropies: Array
     critic_output: CriticOutput | None = None
     choice_counts: Array | None = None
+    tail_barrier: Array | None = None
+    raw_max_gap: Array | None = None
+    softcap_sat: Array | None = None
+    dead_option: Array | None = None
+    strat_multi_mask: Array | None = None
+    neutral_log_probs: Array | None = None
 
 
 class RLOOBehaviorAuditError(RLOOError):
@@ -103,7 +110,7 @@ class RLOOStep(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One qualified complete run with binary victory, milestone step rewards, and Critic inputs."""
+    """One qualified complete run with binary victory, step rewards, exploration style, and Critic inputs."""
 
     steps: Sequence[Step]
     reward: float
@@ -115,6 +122,7 @@ class Rollout[Step: RLOOStep]:
     character: str | None = None
     ascension: int | None = None
     run_id: str | None = None
+    exploration_style: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +173,15 @@ class RLOOMetrics:
     combat_mean_prob: float | None = None
     between_combat_mean_prob: float | None = None
     approx_kl: float | None = None
+    lag_kl: float | None = None
+    update_kl: float | None = None
     clip_fraction: float | None = None
+    tail_barrier_loss: float | None = None
+    neutral_distill_loss: float | None = None
+    raw_max_gap: float | None = None
+    softcap_sat_frac: float | None = None
+    dead_option_frac: float | None = None
+    dead_option_by_character: dict[str, float] = field(default_factory=dict)
     optimizer_steps_performed: int = 0
     actor_steps_performed: int = 0
     kl_early_stop: bool = False
@@ -228,11 +244,20 @@ class RLOOMetrics:
             ("effective_gae_lambda", self.effective_gae_lambda),
             ("monte_carlo_mix", self.monte_carlo_mix),
             ("approx_kl", self.approx_kl),
+            ("lag_kl", self.lag_kl),
+            ("update_kl", self.update_kl),
             ("clip_fraction", self.clip_fraction),
+            ("tail_barrier_loss", self.tail_barrier_loss),
+            ("neutral_distill_loss", self.neutral_distill_loss),
+            ("raw_max_gap", self.raw_max_gap),
+            ("softcap_sat_frac", self.softcap_sat_frac),
+            ("dead_option_frac", self.dead_option_frac),
             ("combat_exit_value_jump", self.combat_exit_value_jump),
         ):
             if value is not None:
                 result[key] = value
+        if self.dead_option_by_character:
+            result["dead_option_by_character"] = dict(self.dead_option_by_character)
         result["optimizer_steps_performed"] = self.optimizer_steps_performed
         result["actor_steps_performed"] = self.actor_steps_performed
         result["kl_early_stop"] = self.kl_early_stop
@@ -265,6 +290,7 @@ class PreparedEpisode[Step: RLOOStep]:
     critic: CriticEpisodeData | None = None
     character: str | None = None
     ascension: int | None = None
+    exploration_style: int = 0
     choice_mask: NDArray[np.bool_] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -276,6 +302,8 @@ class PolicyScales:
     policy_scale: float
     combat_entropy: float
     between_entropy: float
+    tail_barrier: float = 0.0
+    neutral_distill: float = 0.0
 
 
 def valid_behavior_logs(logs: Sequence[float], choices: tuple[bool, ...]) -> bool:
@@ -338,6 +366,7 @@ def prepare_episodes[Step: RLOOStep](
                 len(episodes), run.steps, choices,
                 run.behavior_log_probabilities, policy_signal, critic,
                 character=run.character, ascension=run.ascension,
+                exploration_style=int(run.exploration_style),
             ))
     return episodes, tied_groups, policy_decisions
 
@@ -351,11 +380,12 @@ def build_policy_advantage_arrays[Step: RLOOStep](
     *,
     std_floor: float = 0.1,
 ) -> dict[int, NDArray[np.float32]]:
-    """Global unified advantage standardization across all choice steps with a lower std floor."""
+    """Domain-separated (combat vs strategic) advantage standardization with a lower std floor."""
     base: dict[int, NDArray[np.float64]] = {}
-    chosen_sum = 0.0
-    chosen_sq_sum = 0.0
-    chosen_count = 0
+    combat_masks: dict[int, NDArray[np.bool_]] = {}
+    sums = [0.0, 0.0]  # [strategic, combat]
+    sq_sums = [0.0, 0.0]
+    counts = [0, 0]
     for episode in episodes:
         if not episode.policy_signal:
             continue
@@ -364,20 +394,40 @@ def build_policy_advantage_arrays[Step: RLOOStep](
             raise RLOOError("Expected one policy advantage per settled step")
         values = np.asarray(advantages, dtype=np.float64)
         base[episode.index] = values
-        chosen = values[episode.choice_mask]
-        if chosen.size:
-            chosen_sum += float(chosen.sum())
-            chosen_sq_sum += float(np.dot(chosen, chosen))
-            chosen_count += int(chosen.size)
-    if chosen_count == 0:
-        return {index: values.astype(np.float32) for index, values in base.items()}
-    mean = chosen_sum / chosen_count
-    variance = max(0.0, chosen_sq_sum / chosen_count - mean * mean)
-    denom = max(sqrt(variance), std_floor)
-    return {
-        index: ((values - mean) / denom).astype(np.float32)
-        for index, values in base.items()
-    }
+        if episode.critic is not None:
+            cmask = episode.critic.step_arrays.in_combat
+        else:
+            cmask = np.ones(len(episode.steps), dtype=np.bool_)
+        combat_masks[episode.index] = cmask
+        for dom_idx, mask in ((0, episode.choice_mask & (~cmask)), (1, episode.choice_mask & cmask)):
+            chosen = values[mask]
+            if chosen.size:
+                sums[dom_idx] += float(chosen.sum())
+                sq_sums[dom_idx] += float(np.dot(chosen, chosen))
+                counts[dom_idx] += int(chosen.size)
+    means = [0.0, 0.0]
+    denoms = [1.0, 1.0]
+    for dom_idx in (0, 1):
+        if counts[dom_idx] > 0:
+            mean = sums[dom_idx] / counts[dom_idx]
+            variance = max(0.0, sq_sums[dom_idx] / counts[dom_idx] - mean * mean)
+            means[dom_idx] = mean
+            denoms[dom_idx] = max(sqrt(variance), std_floor)
+    result: dict[int, NDArray[np.float32]] = {}
+    for index, values in base.items():
+        cmask = combat_masks[index]
+        normed = np.empty_like(values, dtype=np.float32)
+        if counts[1] > 0:
+            normed[cmask] = ((values[cmask] - means[1]) / denoms[1]).astype(np.float32)
+        else:
+            normed[cmask] = values[cmask].astype(np.float32)
+        smask = ~cmask
+        if counts[0] > 0:
+            normed[smask] = ((values[smask] - means[0]) / denoms[0]).astype(np.float32)
+        else:
+            normed[smask] = values[smask].astype(np.float32)
+        result[index] = normed
+    return result
 
 
 def compute_policy_scales[Step: RLOOStep](
@@ -386,12 +436,14 @@ def compute_policy_scales[Step: RLOOStep](
     """Single uniform per-choice denominator across all combat and between-combat decisions."""
     total_choices = sum(int(np.count_nonzero(ep.choice_mask)) for ep in episodes if ep.choice_mask.size)
     if total_choices <= 0:
-        return PolicyScales(0.0, 0.0, 0.0)
+        return PolicyScales(0.0, 0.0, 0.0, 0.0, 0.0)
     inv = 1.0 / total_choices
     return PolicyScales(
         policy_scale=inv,
         combat_entropy=options.combat_entropy_weight * inv,
         between_entropy=options.between_combat_entropy_weight * inv,
+        tail_barrier=options.tail_barrier_weight * inv,
+        neutral_distill=options.neutral_distill_weight * inv,
     )
 
 

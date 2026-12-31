@@ -101,7 +101,7 @@ def test_native_critic_reuses_static_map_across_decisions_in_frozen_and_joint_ba
         reference = torch.cat([model.critic.expected_value(model._critic_from_prepared(p)) for p in expected])
     mixed_requests = ((interleaved, tuple(range(5)), (True,) * 5),)
     with model.frozen_weights():
-        frozen = model.training_critic_values(mixed_requests, critic_inputs=mixed)
+        frozen, _ = model.training_critic_values(mixed_requests, critic_inputs=mixed)
     joint = model.training_batch_losses(mixed_requests, critic_inputs=mixed)
     assert joint.critic_output is not None
     torch.testing.assert_close(frozen, reference)

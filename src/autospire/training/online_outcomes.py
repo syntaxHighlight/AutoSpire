@@ -80,12 +80,13 @@ def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[GroupPlan], *, evidence: Path,
     round_index: int, emit: Emit,
     rewards: RewardConfig = _DEFAULT_REWARDS,
+    gamma: float = 1.0,
 ) -> tuple[list[list[Rollout[RecipeStep]]], list[str], JSONObject]:
     groups: list[list[Rollout[RecipeStep]]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
     for plan, collection in zip(plans, collections, strict=True):
-        group = _group_objectives(plan, collection, outcomes, sources, rewards=rewards)
+        group = _group_objectives(plan, collection, outcomes, sources, rewards=rewards, gamma=gamma)
         if collection.scores is not None:
             groups.append(group)
     summary = _round_summary(
@@ -100,7 +101,7 @@ def _round_objectives(
 
 def _group_objectives(
     plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
-    sources: list[str], *, rewards: RewardConfig = _DEFAULT_REWARDS,
+    sources: list[str], *, rewards: RewardConfig = _DEFAULT_REWARDS, gamma: float = 1.0,
 ) -> list[Rollout[RecipeStep]]:
     scores: list[float] = []
     native_progress_scores: list[float] = []
@@ -118,7 +119,7 @@ def _group_objectives(
         if episode.critic_credit is not None:
             arrays = extract_credit_step_arrays(episode.critic_credit)
             step_rewards = step_milestone_rewards_numpy(
-                arrays, victory=bool(victory), ascension=ascension, config=rewards,
+                arrays, victory=bool(victory), ascension=ascension, config=rewards, gamma=gamma,
             )
             total_return = float(step_rewards.sum())
         else:
@@ -140,6 +141,7 @@ def _group_objectives(
                 character=plan.start.character,
                 ascension=ascension,
                 run_id=episode.run_id,
+                exploration_style=report.slot.exploration_style,
             ))
             sources.append(episode.run_id)
     outcomes.append(_GroupOutcome(
@@ -269,7 +271,14 @@ def _committed_state(
     return replace(
         state,
         version=PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-        curriculum=state.curriculum.observe(metrics.curriculum_observations) if state.curriculum is not None else None,
+        curriculum=(
+            state.curriculum.observe(
+                metrics.curriculum_observations,
+                round_index=round_index,
+                dead_option_by_character=metrics.dead_option_by_character,
+            )
+            if state.curriculum is not None else None
+        ),
         ready=ready,
         evaluation_receipts=None,
     )

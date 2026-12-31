@@ -789,17 +789,19 @@ def test_forced_critic_matches_frozen_values_and_does_not_update_actor() -> None
     assert not step.has_choice
     requests = (((step,), (0,), (False,)),)
     inputs = (CriticInputs(frame.revision, None, None, None, None, None),)
-    frozen = model.training_critic_values(requests, critic_inputs=inputs)
-    assert not frozen.requires_grad
+    frozen, frozen_macro = model.training_critic_values(requests, critic_inputs=inputs)
+    assert not frozen.requires_grad and not frozen_macro.requires_grad
 
     losses = model.training_batch_losses(requests, critic_inputs=inputs, critic_trunk_grad=False)
     assert not len(losses.log_probs)
     assert losses.critic_output is not None and losses.critic_output.value_logits.shape == (1, model.critic.hl_gauss_bins)
     torch.testing.assert_close(model.critic.expected_value(losses.critic_output), frozen)
+    torch.testing.assert_close(model.critic.expected_macro_value(losses.critic_output), frozen_macro)
     model.critic.hl_gauss_loss(losses.critic_output.value_logits, torch.tensor([2.0])).mean().backward()
     assert all(p.grad is None for name, p in model.named_parameters() if not name.startswith("critic."))
     assert model.critic.readout.weight.grad is not None and model.critic.readout.weight.grad.count_nonzero()
-    assert model.training_critic_values((), critic_inputs=()).shape == (0,)
+    empty_micro, empty_macro = model.training_critic_values((), critic_inputs=())
+    assert empty_micro.shape == (0,) and empty_macro.shape == (0,)
 
 
 def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1383,7 +1385,7 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
         log_probs, entropies, critic_out = losses.log_probs, losses.entropies, losses.critic_output
         assert critic_out is not None
         expected_v = model.critic.expected_value(critic_out)
-        torch.testing.assert_close(expected_v, frozen)
+        torch.testing.assert_close(expected_v, frozen[0])
         torch.testing.assert_close(log_probs, actor.log_probs)
         torch.testing.assert_close(entropies, actor.entropies)
         total = log_probs.sum() + entropies.sum() + critic_out.value_logits.square().mean() + critic_out.win_logit.square().mean()

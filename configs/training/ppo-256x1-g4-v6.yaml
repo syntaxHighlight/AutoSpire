@@ -67,7 +67,6 @@ monteCarloMix: 0.0
 advantageStdFloor: 0.1
 combatEntropyWeight: 0.005
 betweenCombatEntropyWeight: 0.01
-betweenEntropyCeiling: 0.35
 emaDecay: 0.999
 
 engine:

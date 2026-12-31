@@ -31,16 +31,21 @@ def _run(score: float) -> Rollout[_Step]:
     )
 
 
-def test_training_defaults_use_v6_unified_gae_and_symmetric_entropy() -> None:
+def test_training_defaults_use_v7_dual_timescale_and_entropy() -> None:
     options = RLOOOptions.from_config({})
     assert (options.max_grad_norm, options.critic_max_grad_norm) == (1.2, 1.5)
     assert options.gamma == 1.0
     assert options.gae_lambda == 0.99
+    assert options.macro_gae_lambda == 0.97
     assert options.monte_carlo_mix == 0.0
+    assert options.strategic_monte_carlo_mix == 0.15
     assert options.advantage_std_floor == 0.1
-    assert options.combat_entropy_weight == 0.01
-    assert options.between_combat_entropy_weight == 0.01
-    assert options.between_entropy_ceiling == 0.35
+    assert options.combat_entropy_weight == 0.005
+    assert options.between_combat_entropy_weight == 0.003
+    assert options.tail_barrier_weight == 0.005
+    assert options.tail_uniform_mass == 0.02
+    assert options.proximal_weight_clip == 2.0
+    assert options.neutral_distill_weight == 0.02
     assert options.ema_decay == 0.999
 
 
@@ -57,29 +62,32 @@ def test_prepare_episodes_accepts_singleton_and_multi_run_groups() -> None:
     assert episodes[-1].critic is not None and episodes[-1].critic.terminal_y == 0.0
 
 
-def test_global_advantage_standardization_uses_std_floor_and_uniform_policy_scales() -> None:
+def test_domain_separated_advantage_standardization_uses_std_floor_and_uniform_policy_scales() -> None:
     options = RLOOOptions()
     group = (_run(0.0), _run(1.0))
     episodes, _, _ = prepare_episodes((group,), options, debug_validation=False)
 
-    # All-zero / tiny-variance raw advantages are damped by std_floor=0.1 instead of exploding;
-    # forced step (idx=1) with huge +/-99 is excluded from mean/std calculation.
+    # Step 0 is strategic (in_combat=False), step 2 is combat (in_combat=True).
+    # Domain-separated standardization normalizes strategic [0.01, 0.0] (mean=0.005) and
+    # combat [-0.01, 0.0] (mean=-0.005) independently with std_floor=0.1; forced step 1 is excluded.
     tiny = {0: (0.01, 99.0, -0.01), 1: (0.0, -99.0, 0.0)}
     scaled_tiny = build_policy_advantage_arrays(episodes, tiny, std_floor=0.1)
-    assert float(scaled_tiny[0][0]) == pytest.approx(0.01 / 0.1, abs=1e-6)
-    assert float(scaled_tiny[0][2]) == pytest.approx(-0.01 / 0.1, abs=1e-6)
+    assert float(scaled_tiny[0][0]) == pytest.approx((0.01 - 0.005) / 0.1, abs=1e-6)
+    assert float(scaled_tiny[0][2]) == pytest.approx((-0.01 - (-0.005)) / 0.1, abs=1e-6)
 
     # Uniform policy & entropy scales: all 4 choice steps share equal 1/4 denominator.
     scales = compute_policy_scales(episodes, options)
     assert scales.policy_scale == pytest.approx(1.0 / 4.0)
-    assert scales.combat_entropy == pytest.approx(0.01 / 4.0)
-    assert scales.between_entropy == pytest.approx(0.01 / 4.0)
+    assert scales.combat_entropy == pytest.approx(0.005 / 4.0)
+    assert scales.between_entropy == pytest.approx(0.003 / 4.0)
+    assert scales.tail_barrier == pytest.approx(0.005 / 4.0)
+    assert scales.neutral_distill == pytest.approx(0.02 / 4.0)
 
     with pytest.raises(RLOOError, match="advantage per settled step"):
         build_policy_advantage_arrays(episodes, {0: tiny[0]})
 
 
-def test_global_standardization_pools_combat_and_between_across_characters() -> None:
+def test_domain_separated_standardization_isolates_combat_and_strategic_scales() -> None:
     options = RLOOOptions()
     groups = tuple(
         tuple(replace(_run(y), character=character) for y in (1.0, 0.0))
@@ -91,11 +99,13 @@ def test_global_standardization_pools_combat_and_between_across_characters() -> 
         2: (0.4, 20.0, 0.5), 3: (0.6, -20.0, -0.7),
     }
     scaled = build_policy_advantage_arrays(episodes, raw, std_floor=0.1)
-    chosen = np.array([0.0, -0.1, 0.2, 0.3, 0.4, 0.5, 0.6, -0.7], dtype=np.float64)
-    mean = float(chosen.mean())
-    denom = max(float(chosen.std()), 0.1)
-    assert scaled[0][2] == pytest.approx((-0.1 - mean) / denom, abs=1e-6)
-    assert scaled[3][0] == pytest.approx((0.6 - mean) / denom, abs=1e-6)
+    # Strategic chosen values: [0.0, 0.2, 0.4, 0.6]; combat chosen values: [-0.1, 0.3, 0.5, -0.7]
+    strat = np.array([0.0, 0.2, 0.4, 0.6], dtype=np.float64)
+    combat = np.array([-0.1, 0.3, 0.5, -0.7], dtype=np.float64)
+    s_mean, s_denom = float(strat.mean()), max(float(strat.std()), 0.1)
+    c_mean, c_denom = float(combat.mean()), max(float(combat.std()), 0.1)
+    assert scaled[0][2] == pytest.approx((-0.1 - c_mean) / c_denom, abs=1e-6)
+    assert scaled[3][0] == pytest.approx((0.6 - s_mean) / s_denom, abs=1e-6)
 
 
 def test_group_rejects_empty_and_non_binary_terminal_labels() -> None:

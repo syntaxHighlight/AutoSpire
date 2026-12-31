@@ -25,7 +25,12 @@ def test_step_milestone_rewards_exact_totals_and_a10_act3_first_boss_gating() ->
         CriticCreditStep(True, battle=4, floor_delta=0, floors_so_far=5, hp_fraction=0.3),
     )
     arrays = extract_credit_step_arrays(steps)
-    cfg = RewardConfig()
+    # Default V7 RewardConfig has progress_scale=0.0 (pure victory task reward).
+    default_win = step_milestone_rewards_numpy(arrays, victory=True, ascension=10, config=RewardConfig())
+    assert float(default_win.sum()) == pytest.approx(4.00)
+    assert float(step_milestone_rewards_numpy(arrays, victory=False, ascension=10, config=RewardConfig()).sum()) == 0.0
+
+    cfg = RewardConfig(progress_scale=1.0)
 
     # A10 victory: 5 floors (0.10) + B1 (0.10) + B2 (0.50) + A10 B3 (1.50) + win (4.00) = 6.20
     a10_win = step_milestone_rewards_numpy(arrays, victory=True, ascension=10, config=cfg)
