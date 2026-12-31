@@ -947,9 +947,13 @@ fn compute_play_card_consequence(
             | CardId::TheHighPriestess
             | CardId::TheSun
             | CardId::ThinkingAhead
-            | CardId::TrickShot
             | CardId::WahChoKi
             | CardId::WheelOfFortune => (
+                Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
+                combat.player.draw.len() + combat.player.discard.len(),
+                MAX_HAND_SIZE.saturating_sub(hand_after_play),
+            ),
+            CardId::TrickShot if sts2_core::fool::available_arrow_count(combat) > 0 => (
                 Some(card_stat_i32(cid_str, upgraded, "Cards").unwrap_or(0)),
                 combat.player.draw.len() + combat.player.discard.len(),
                 MAX_HAND_SIZE.saturating_sub(hand_after_play),

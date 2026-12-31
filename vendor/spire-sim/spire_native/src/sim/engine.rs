@@ -2209,4 +2209,75 @@ mod training_tests {
         assert_eq!(terminal.victory, Some(false));
         assert!(terminal.cleared_act3_first_boss);
     }
+
+    #[test]
+    fn trick_shot_draw_preview_requires_available_arrow() {
+        use crate::sim::training_actions::CandidateConsequence;
+        use sts2_content::cards::v0111::card_pod_for;
+        use sts2_core::{
+            cards::CardId, runstate::RoomType, CombatPhase, CombatState, Intent, MonsterKind,
+        };
+
+        let make_obs = |with_arrow: bool| {
+            let mut engine = NativeTrainingEngine::new(false);
+            engine.reset_training("FOOL", "TRICKSHOT-ARROW", 0).unwrap();
+            let mut combat = CombatState::default();
+            combat.game_version = sts2_core::GameVersion::V0_115_0;
+            combat.phase = CombatPhase::PlayerPlayPhase;
+            combat.player.current_hp = 77;
+            combat.player.max_hp = 77;
+            combat.player.energy = 3;
+            let e0 = combat.spawn_enemy(MonsterKind::Nibbit);
+            {
+                let c0 = combat.creatures.iter_mut().find(|c| c.id == e0.0).unwrap();
+                c0.current_hp = 40;
+                c0.max_hp = 40;
+                c0.intent = Some(Intent::Attack { damage: 7 });
+            }
+            let ts = combat.add_card_to_draw_pile(
+                card_pod_for(CardId::TrickShot, false, combat.game_version).unwrap(),
+            );
+            combat.player.draw.retain(|u| *u != ts);
+            combat.player.hand.push(ts);
+            for _ in 0..3 {
+                combat.add_card_to_draw_pile(
+                    card_pod_for(CardId::StrikeFool, false, combat.game_version).unwrap(),
+                );
+            }
+            sts2_core::fool::gain_arrow_slot(&mut combat);
+            if !with_arrow {
+                let f = sts2_core::fool::fool_mut(&mut combat);
+                for a in &mut f.arrows {
+                    a.status = sts2_core::fool::ArrowStatus::Away;
+                }
+            }
+            engine
+                .current
+                .as_mut()
+                .unwrap()
+                .game
+                .debug_enter_combat(combat, RoomType::Monster);
+            let TrainingStep::Observed(obs) = engine
+                .training_observation(StepProgress::default())
+                .unwrap()
+            else {
+                panic!("Expected observed combat");
+            };
+            obs
+        };
+
+        let obs_with = make_obs(true);
+        let play_with = obs_with.candidates.iter().find(|c| c.verb == "PLAY_CARD").unwrap();
+        let CandidateConsequence::PlayCard(c_with) = play_with.consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(c_with.cards_drawn, Some(2));
+
+        let obs_without = make_obs(false);
+        let play_without = obs_without.candidates.iter().find(|c| c.verb == "PLAY_CARD").unwrap();
+        let CandidateConsequence::PlayCard(c_without) = play_without.consequence else {
+            panic!("Expected PlayCard consequence");
+        };
+        assert_eq!(c_without.cards_drawn, Some(0));
+    }
 }
