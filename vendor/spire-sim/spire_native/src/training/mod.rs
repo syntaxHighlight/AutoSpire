@@ -12,6 +12,7 @@ pub(crate) mod settle;
 pub(crate) mod static_pack;
 pub(crate) mod slab;
 pub(crate) mod trajectory;
+pub(crate) mod v8_pack;
 
 use crate::sim::{catalogs, ADAPTER, GAME};
 use serde::Deserialize;
@@ -56,10 +57,10 @@ pub struct Vocabulary {
 impl Vocabulary {
     pub(crate) fn scene_policy(&self) -> std::sync::Arc<scene::ScenePolicy> {
         std::sync::Arc::clone(self.compiled_scene_policy.get_or_init(|| {
-            std::sync::Arc::new(
-                scene::ScenePolicy::try_from_json(&self.scene_policy)
-                    .expect("Vocabulary::scene_policy called with invalid or uninstalled scene_policy"),
-            )
+            let mut compiled = scene::ScenePolicy::try_from_json(&self.scene_policy)
+                .expect("Vocabulary::scene_policy called with invalid or uninstalled scene_policy");
+            compiled.set_vocab_tables(&self.ids, &self.roles, &self.relations);
+            std::sync::Arc::new(compiled)
         }))
     }
 }
@@ -191,7 +192,8 @@ pub(crate) fn install(value: &[u8]) -> Result<Vocabulary, String> {
             return Err(format!("Unknown numeric transform {field}: {transform}"));
         }
     }
-    let compiled = scene::ScenePolicy::try_from_json(&v.scene_policy)?;
+    let mut compiled = scene::ScenePolicy::try_from_json(&v.scene_policy)?;
+    compiled.set_vocab_tables(&v.ids, &v.roles, &v.relations);
     let _ = v.compiled_scene_policy.set(std::sync::Arc::new(compiled));
     v.compile_projection()?;
     Ok(v)

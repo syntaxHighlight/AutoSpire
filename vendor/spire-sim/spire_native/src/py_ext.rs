@@ -1739,6 +1739,107 @@ impl PyActorBatch {
         Ok(true)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn pack_static_v8_into<'py>(
+        &self,
+        batch: usize,
+        backbone_cap: usize,
+        k_max: usize,
+        char_index: Option<CharIndexArg>,
+        greedy: bool,
+        views: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<bool> {
+        let items = &self.inner.items;
+        let n = items.len();
+        if n > batch || n == 0 {
+            return Ok(false);
+        }
+        let resolved_char_ids = match &char_index {
+            Some(arg) => Some(resolve_char_ids(arg, items)?),
+            None => None,
+        };
+        let action_off = if resolved_char_ids.is_some() { 11 } else { 9 };
+        if views.len() < action_off + 7 {
+            return Err(PyValueError::new_err("Invalid V8 host slab views layout"));
+        }
+
+        let mut out_cat_ids = views[0].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_num_ids = views[1].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_num_vals = views[2].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_owner_tags = views[3].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_owner_slots = views[4].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_owner_pos = views[5].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_summary_scene_kinds = views[6].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_visible = views[7].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_cu_seq = views[8].extract::<PyReadwriteArray1<'py, i32>>()?;
+
+        let mut char_views = if resolved_char_ids.is_some() {
+            Some((
+                views[9].extract::<PyReadwriteArray1<'py, i32>>()?,
+                views[10].extract::<PyReadwriteArray1<'py, i32>>()?,
+            ))
+        } else {
+            None
+        };
+
+        let mut out_action_ops = views[action_off].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_action_groups = views[action_off + 1].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_action_refs = views[action_off + 2].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_action_scalars = views[action_off + 3].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_decision_scene_kinds =
+            views[action_off + 4].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_summary_indices = views[action_off + 5].extract::<PyReadwriteArray1<'py, i32>>()?;
+        let mut out_draws = views[action_off + 6].extract::<PyReadwriteArray1<'py, f32>>()?;
+
+        let v8_items: Vec<crate::training::v8_pack::V8Item<'_>> = items
+            .iter()
+            .map(|it| crate::training::v8_pack::V8Item {
+                frame: &it.frame.frame,
+                layout: &it.layout.layout,
+                policy: &it.frame.scene_policy,
+                routes: it.layout.routes.as_deref(),
+                scene_kind: i32::from(it.view.scene_kind),
+                draw_uniform: if greedy {
+                    -1.0f32
+                } else {
+                    root_uniform_f32(it.draw_key)
+                },
+            })
+            .collect();
+
+        let (cg_slice, ce_slice) = match char_views.as_mut() {
+            Some((cg, ce)) => (Some(cg.as_slice_mut()?), Some(ce.as_slice_mut()?)),
+            None => (None, None),
+        };
+
+        crate::training::v8_pack::pack_static_v8_into(
+            &v8_items,
+            batch,
+            backbone_cap,
+            k_max,
+            resolved_char_ids.as_deref(),
+            out_cat_ids.as_slice_mut()?,
+            out_num_ids.as_slice_mut()?,
+            out_num_vals.as_slice_mut()?,
+            out_owner_tags.as_slice_mut()?,
+            out_owner_slots.as_slice_mut()?,
+            out_owner_pos.as_slice_mut()?,
+            out_summary_scene_kinds.as_slice_mut()?,
+            out_visible.as_slice_mut()?,
+            out_cu_seq.as_slice_mut()?,
+            cg_slice,
+            ce_slice,
+            out_action_ops.as_slice_mut()?,
+            out_action_groups.as_slice_mut()?,
+            out_action_refs.as_slice_mut()?,
+            out_action_scalars.as_slice_mut()?,
+            out_decision_scene_kinds.as_slice_mut()?,
+            out_summary_indices.as_slice_mut()?,
+            out_draws.as_slice_mut()?,
+        )
+        .map_err(PyValueError::new_err)
+    }
+
     /// Materialize per-item views for CPU / eager fallback.
     #[allow(clippy::type_complexity)]
     fn to_eager_inputs(
@@ -2689,6 +2790,44 @@ impl PyPackedCriticBatch {
         Ok(Some((offsets, indices, weights, rc)))
     }
 
+    /// Directly assembled V8 fixed-width hidden map tensors `(cat_ids[R,32], num_ids[R,32], num_vals[R,32], R)`,
+    /// or `None` when there are no hidden map nodes/rooms in this batch.
+    #[getter]
+    #[allow(clippy::type_complexity)]
+    fn hidden_map_v8<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>, usize)>> {
+        let this = slf.borrow();
+        let rc = this.inner.hidden_map_csr_row_count;
+        if rc == 0 {
+            return Ok(None);
+        }
+        let owner = slf.as_any();
+        let cat_ids = borrow_2d_typed::<i32>(
+            py,
+            owner,
+            this.inner.hidden_map_cat_ids.as_ptr() as usize,
+            rc,
+            crate::training::v8_pack::V8_CAT_SLOTS,
+        )?;
+        let num_ids = borrow_2d_typed::<i32>(
+            py,
+            owner,
+            this.inner.hidden_map_num_ids.as_ptr() as usize,
+            rc,
+            crate::training::v8_pack::V8_NUM_SLOTS,
+        )?;
+        let num_vals = borrow_2d_typed::<f32>(
+            py,
+            owner,
+            this.inner.hidden_map_num_vals.as_ptr() as usize,
+            rc,
+            crate::training::v8_pack::V8_NUM_SLOTS,
+        )?;
+        Ok(Some((cat_ids, num_ids, num_vals, rc)))
+    }
+
     #[getter]
     fn lengths<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let v = &slf.borrow().inner.lengths;
@@ -2950,6 +3089,7 @@ fn pack_critic_batch_native<'py>(
                     frame: f,
                     layout: scene.layout_ref(),
                     hidden_map_locals: hm_locals,
+                    is_numeric: &frame.inner.scene_policy.is_numeric,
                 }
             })
         })
@@ -2985,6 +3125,7 @@ fn pack_actor_critic_batches_native<'py>(
                 frame: f,
                 layout: &it.layout.layout,
                 hidden_map_locals: hm_locals,
+                is_numeric: &it.frame.scene_policy.is_numeric,
             }));
         }
     }
@@ -2997,6 +3138,201 @@ fn pack_actor_critic_batches_native<'py>(
     )
     .map_err(PyValueError::new_err)?;
     Ok(PyPackedCriticBatch { inner })
+}
+
+#[pyclass(frozen)]
+struct PyDynamicV8Batch {
+    inner: crate::training::v8_pack::DynamicV8Batch,
+}
+
+#[pymethods]
+impl PyDynamicV8Batch {
+    #[getter]
+    fn total_tokens(&self) -> usize {
+        self.inner.total_tokens
+    }
+
+    #[getter]
+    fn policy_count(&self) -> usize {
+        self.inner.policy_count
+    }
+
+    #[getter]
+    fn k_max(&self) -> usize {
+        self.inner.k_max
+    }
+
+    #[getter]
+    fn output_spans(&self) -> Vec<(i32, i32)> {
+        self.inner.output_spans.clone()
+    }
+
+    #[getter]
+    fn cat_ids<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.cat_ids.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_CAT_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn num_ids<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.num_ids.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_NUM_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn num_vals<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<f32>(
+            py,
+            slf.as_any(),
+            this.inner.num_vals.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_NUM_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn owner_tags<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.owner_tags.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_TAG_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn owner_slots<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.owner_slots.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_TAG_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn owner_pos<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<f32>(
+            py,
+            slf.as_any(),
+            this.inner.owner_pos.as_ptr() as usize,
+            this.inner.total_tokens,
+            crate::training::v8_pack::V8_TAG_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn summary_scene_kinds<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.summary_scene_kinds;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn token_starts<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.token_starts;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn action_ops<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.action_ops.as_ptr() as usize,
+            this.inner.policy_count,
+            this.inner.k_max,
+        )
+    }
+
+    #[getter]
+    fn action_groups<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.action_groups.as_ptr() as usize,
+            this.inner.policy_count,
+            this.inner.k_max,
+        )
+    }
+
+    #[getter]
+    fn action_refs<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<i32>(
+            py,
+            slf.as_any(),
+            this.inner.action_refs.as_ptr() as usize,
+            this.inner.policy_count * this.inner.k_max,
+            crate::training::v8_pack::V8_ACTION_REF_SLOTS,
+        )
+    }
+
+    #[getter]
+    fn action_scalars<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.borrow();
+        borrow_2d_typed::<f32>(
+            py,
+            slf.as_any(),
+            this.inner.action_scalars.as_ptr() as usize,
+            this.inner.policy_count * this.inner.k_max,
+            crate::training::v8_pack::V8_ACTION_SCALAR_DIM,
+        )
+    }
+
+    #[getter]
+    fn decision_scene_kinds<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.decision_scene_kinds;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+
+    #[getter]
+    fn summary_indices<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let v = &slf.borrow().inner.summary_indices;
+        borrow_1d_typed::<i32>(py, slf.as_any(), v.as_ptr() as usize, v.len())
+    }
+}
+
+/// Compile a dynamic sequence of `(PyFrame, PySceneLayout, is_policy)` entries into V8 rectangular tensors.
+#[pyfunction]
+fn pack_v8_batch<'py>(
+    entries: Vec<(PyRef<'py, PyFrame>, PyRef<'py, PySceneLayout>, bool)>,
+) -> PyResult<PyDynamicV8Batch> {
+    let mut items = Vec::with_capacity(entries.len());
+    let mut flags = Vec::with_capacity(entries.len());
+    for (frame, scene, is_policy) in &entries {
+        items.push(crate::training::v8_pack::V8Item {
+            frame: &frame.inner.frame,
+            layout: scene.layout_ref(),
+            policy: &frame.inner.scene_policy,
+            routes: scene.inner.routes.as_deref(),
+            scene_kind: i32::from(frame.inner.frame.scene_kind),
+            draw_uniform: -1.0f32,
+        });
+        flags.push(*is_policy);
+    }
+    let inner = crate::training::v8_pack::pack_dynamic_v8_batch(&items, &flags)
+        .map_err(PyValueError::new_err)?;
+    Ok(PyDynamicV8Batch { inner })
 }
 
 #[pymodule(gil_used = false)]
@@ -3012,9 +3348,11 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyActorBatch>()?;
     m.add_class::<PyCompletedSlot>()?;
     m.add_class::<PyPackedCriticBatch>()?;
+    m.add_class::<PyDynamicV8Batch>()?;
 
     m.add_function(wrap_pyfunction!(abi_info, m)?)?;
     m.add_function(wrap_pyfunction!(schema_metadata, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_v8_batch, m)?)?;
     m.add_function(wrap_pyfunction!(crystal_sphere_pick, m)?)?;
     m.add_function(wrap_pyfunction!(training_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(make_test_frame, m)?)?;

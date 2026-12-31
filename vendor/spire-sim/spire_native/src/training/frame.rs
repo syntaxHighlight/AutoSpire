@@ -2030,6 +2030,40 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
             }
             Some(_) => return Err(format!("Candidate {idx}: invalid 'coord'")),
         };
+        // Derive approximate dense scalar consequence from public previews on live-bridge JSON
+        // so `autospire play` shares the exact V8 [K, 15] scalar ActionHead interface.
+        let consequence = if verb == "PLAY_CARD" {
+            let mut dmg = 0i32;
+            if let Some(ref arr) = previews {
+                for p in arr {
+                    if let Some(td) = p.get("total_damage").and_then(Value::as_i64) {
+                        dmg += td as i32;
+                    } else if let Some(d) = p.get("damage").and_then(Value::as_i64) {
+                        let hits = p.get("hits").and_then(Value::as_i64).unwrap_or(1).max(1);
+                        dmg += (d * hits) as i32;
+                    }
+                }
+            }
+            if dmg > 0 {
+                CandidateConsequence::PlayCard(
+                    crate::sim::training_actions::PlayCardConsequence {
+                        actual_damage_to_target: dmg,
+                        actual_hp_loss_to_target: 0,
+                        kills_target: 0,
+                        total_aoe_hp_loss: 0,
+                        kills_count: 0,
+                        gained_block: 0,
+                        net_energy_delta: None,
+                        cards_drawn: None,
+                        player_hp_delta: 0,
+                    },
+                )
+            } else {
+                CandidateConsequence::None
+            }
+        } else {
+            CandidateConsequence::None
+        };
         candidates.push((
             Candidate {
                 verb: verb.to_owned(),
@@ -2038,7 +2072,7 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
                 target,
                 previews,
                 hits: None,
-                consequence: CandidateConsequence::None,
+                consequence,
             },
             coord,
         ));

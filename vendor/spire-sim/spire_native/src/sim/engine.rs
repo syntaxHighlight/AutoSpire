@@ -2066,6 +2066,7 @@ mod training_tests {
                     frame: &frame,
                     layout: &layout,
                     hidden_map_locals: &hidden_locals,
+                    is_numeric: &[],
                 })],
                 2,
                 3,
@@ -2537,10 +2538,13 @@ mod training_tests {
             .as_ref()
             .map_or(layout3.actor_inputs.as_ref().map_or(frame3.rows.offsets.len() - 1, Vec::len), Vec::len);
         assert_eq!(
-            backbone3, base_backbone,
-            "3-turn PreviousIntent must leaf-fold with strictly 0 extra backbone tokens"
+            backbone3,
+            base_backbone + 2,
+            "V8 binds 3-turn PreviousIntent via owner_tags (+2 tokens over 1-turn placeholder) so turn 0/1/2 never collide without SceneEncoder GNN"
         );
-        // Baseline had 1 non-applicable placeholder PreviousIntent; 3 applicable turns adds +2 folds
-        assert_eq!(layout3.graph.folds.len(), layout0.graph.folds.len() + 2);
+        assert!(
+            layout3.graph.tags.len() >= layout0.graph.tags.len() + 2,
+            "3-turn PreviousIntent must emit owner-binding tags to its enemy"
+        );
     }
 }

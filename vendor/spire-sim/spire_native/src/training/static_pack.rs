@@ -655,6 +655,7 @@ pub(crate) struct CriticBatchEntry<'a> {
     pub(crate) frame: &'a Frame,
     pub(crate) layout: &'a Layout,
     pub(crate) hidden_map_locals: &'a [u32],
+    pub(crate) is_numeric: &'a [u8],
 }
 
 pub(crate) struct PackedCriticBatchData {
@@ -668,11 +669,14 @@ pub(crate) struct PackedCriticBatchData {
     pub(crate) hidden_gather: Vec<i32>,
     pub(crate) hidden_map_counts: Vec<i32>,
     pub(crate) hidden_map_local_rows: Vec<u32>,
-    // Directly assembled hidden_map CSR (eliminates hidden_map_pairs Python round-trip)
+    // Directly assembled hidden_map CSR + V8 fixed-width [R, 32] tensors
     pub(crate) hidden_map_csr_offsets: Vec<u32>,
     pub(crate) hidden_map_csr_indices: Vec<u32>,
     pub(crate) hidden_map_csr_weights: Vec<f32>,
     pub(crate) hidden_map_csr_row_count: usize,
+    pub(crate) hidden_map_cat_ids: Vec<i32>,
+    pub(crate) hidden_map_num_ids: Vec<i32>,
+    pub(crate) hidden_map_num_vals: Vec<f32>,
     // Private batch fields (matching PackedCriticBatch)
     pub(crate) lengths: Vec<i32>,
     pub(crate) starts: Vec<i32>,
@@ -740,6 +744,9 @@ pub(crate) fn pack_critic_batch_rust(
     let mut hm_csr_offsets = vec![0u32];
     let mut hm_csr_indices = Vec::<u32>::new();
     let mut hm_csr_weights = Vec::<f32>::new();
+    let mut hm_cat_ids = Vec::<i32>::new();
+    let mut hm_num_ids = Vec::<i32>::new();
+    let mut hm_num_vals = Vec::<f32>::new();
 
     let mut draw_cards = Vec::<u32>::new();
     let mut draw_levels = Vec::<u32>::new();
@@ -854,6 +861,19 @@ pub(crate) fn pack_critic_batch_rust(
                 hm_csr_indices.extend_from_slice(&frame_rows.indices[lo..hi]);
                 hm_csr_weights.extend_from_slice(&frame_rows.weights[lo..hi]);
                 hm_csr_offsets.push(hm_csr_indices.len() as u32);
+                let cat_off = hm_cat_ids.len();
+                let num_off = hm_num_ids.len();
+                hm_cat_ids.resize(cat_off + super::v8_pack::V8_CAT_SLOTS, 0);
+                hm_num_ids.resize(num_off + super::v8_pack::V8_NUM_SLOTS, 0);
+                hm_num_vals.resize(num_off + super::v8_pack::V8_NUM_SLOTS, 0.0);
+                super::v8_pack::pack_single_csr_row_fixed(
+                    &frame_rows.indices[lo..hi],
+                    &frame_rows.weights[lo..hi],
+                    entry.is_numeric,
+                    &mut hm_cat_ids[cat_off..],
+                    &mut hm_num_ids[num_off..],
+                    &mut hm_num_vals[num_off..],
+                );
                 let out = unique_rows;
                 unique_rows += 1;
                 Ok(out)
@@ -1028,6 +1048,9 @@ pub(crate) fn pack_critic_batch_rust(
         hidden_map_csr_indices: hm_csr_indices,
         hidden_map_csr_weights: hm_csr_weights,
         hidden_map_csr_row_count,
+        hidden_map_cat_ids: hm_cat_ids,
+        hidden_map_num_ids: hm_num_ids,
+        hidden_map_num_vals: hm_num_vals,
         lengths,
         starts,
         availability,
@@ -1147,6 +1170,7 @@ mod tests {
                 frame: &frame,
                 layout: &layout,
                 hidden_map_locals: &hidden_locals,
+                is_numeric: &[],
             })],
             2,
             3,
@@ -1249,11 +1273,13 @@ mod tests {
                     frame: &f0,
                     layout: &l0,
                     hidden_map_locals: &hm0,
+                    is_numeric: &[],
                 }),
                 Some(CriticBatchEntry {
                     frame: &f1,
                     layout: &l1,
                     hidden_map_locals: &hm1,
+                    is_numeric: &[],
                 }),
                 None,
             ],

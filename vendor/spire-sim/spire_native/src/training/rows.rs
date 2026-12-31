@@ -1551,41 +1551,49 @@ impl Rows {
             self.emit_bool(v, p, "lost_hp_this_turn", b);
         }
         if let Some(c) = &pl.counters {
-            self.emit_num(p, "cards_played_this_turn", f64::from(c.cards_played_this_turn))?;
-            self.emit_num(p, "attacks_played_this_turn", f64::from(c.attacks_played_this_turn))?;
-            self.emit_num(p, "skills_played_this_turn", f64::from(c.skills_played_this_turn))?;
-            self.emit_num(p, "powers_played_this_turn", f64::from(c.powers_played_this_turn))?;
-            self.emit_num(p, "cards_finished_this_turn", f64::from(c.cards_finished_this_turn))?;
-            self.emit_num(p, "cards_drawn_this_turn", f64::from(c.cards_drawn_this_turn))?;
-            self.emit_num(p, "cards_discarded_this_turn", f64::from(c.cards_discarded_this_turn))?;
-            self.emit_num(p, "cards_exhausted_this_turn", f64::from(c.cards_exhausted_this_turn))?;
-            self.emit_num(p, "energy_spent_this_turn", f64::from(c.energy_spent_this_turn))?;
-            self.emit_num(p, "orbs_channeled_this_combat", f64::from(c.orbs_channeled_this_combat))?;
-            self.emit_num(p, "play_series_this_turn", f64::from(c.play_series_this_turn))?;
-            self.emit_num(p, "attacks_finished_this_turn", f64::from(c.attacks_finished_this_turn))?;
-            self.emit_num(p, "skills_finished_this_turn", f64::from(c.skills_finished_this_turn))?;
-            self.emit_num(p, "shivs_finished_this_turn", f64::from(c.shivs_finished_this_turn))?;
-            self.emit_num(p, "manual_plays_finished_this_turn", f64::from(c.manual_plays_finished_this_turn))?;
-            self.emit_num(p, "extra_draws_this_turn", f64::from(c.extra_draws_this_turn))?;
-            self.emit_num(p, "stars_gained_this_turn", f64::from(c.stars_gained_this_turn))?;
-            self.emit_num(p, "osty_attacks_this_turn", f64::from(c.osty_attacks_this_turn))?;
-            self.emit_num(p, "doom_applications_this_turn", f64::from(c.doom_applications_this_turn))?;
-            self.emit_num(p, "cards_finished_this_combat", f64::from(c.cards_finished_this_combat))?;
-            self.emit_num(p, "ethereal_cards_finished_this_combat", f64::from(c.ethereal_cards_finished_this_combat))?;
-            self.emit_num(p, "status_cards_drawn_this_turn", f64::from(c.status_cards_drawn_this_turn))?;
-            self.emit_num(p, "cards_bound_this_turn", f64::from(c.cards_bound_this_turn))?;
-            self.emit_num(p, "card_block_gains_this_turn", c.card_block_gains_this_turn as f64)?;
-            self.emit_num(p, "lightning_channeled_this_combat", f64::from(c.lightning_channeled_this_combat))?;
-            self.emit_num(p, "cards_generated_this_combat", f64::from(c.cards_generated_this_combat))?;
-            self.emit_num(p, "cards_drawn_this_combat", f64::from(c.cards_drawn_this_combat))?;
-            self.emit_num(p, "cards_exhausted_this_combat", f64::from(c.cards_exhausted_this_combat))?;
-            self.emit_num(p, "hp_loss_events_this_combat", f64::from(c.hp_loss_events_this_combat))?;
-            self.emit_num(p, "unblocked_hits_last_player_turn", f64::from(c.unblocked_hits_last_player_turn))?;
-            self.emit_num(p, "unblocked_hits_this_turn", f64::from(c.unblocked_hits_this_turn))?;
+            // Emit non-zero combat counters (plus always-informative turn/arrow state) so the player
+            // token stays compact inside V8's fixed 32-slot warp-aligned feature budget.
+            for (field, val) in [
+                ("cards_played_this_turn", f64::from(c.cards_played_this_turn)),
+                ("attacks_played_this_turn", f64::from(c.attacks_played_this_turn)),
+                ("skills_played_this_turn", f64::from(c.skills_played_this_turn)),
+                ("powers_played_this_turn", f64::from(c.powers_played_this_turn)),
+                ("cards_finished_this_turn", f64::from(c.cards_finished_this_turn)),
+                ("cards_drawn_this_turn", f64::from(c.cards_drawn_this_turn)),
+                ("cards_discarded_this_turn", f64::from(c.cards_discarded_this_turn)),
+                ("cards_exhausted_this_turn", f64::from(c.cards_exhausted_this_turn)),
+                ("energy_spent_this_turn", f64::from(c.energy_spent_this_turn)),
+                ("orbs_channeled_this_combat", f64::from(c.orbs_channeled_this_combat)),
+                ("play_series_this_turn", f64::from(c.play_series_this_turn)),
+                ("attacks_finished_this_turn", f64::from(c.attacks_finished_this_turn)),
+                ("skills_finished_this_turn", f64::from(c.skills_finished_this_turn)),
+                ("shivs_finished_this_turn", f64::from(c.shivs_finished_this_turn)),
+                ("manual_plays_finished_this_turn", f64::from(c.manual_plays_finished_this_turn)),
+                ("extra_draws_this_turn", f64::from(c.extra_draws_this_turn)),
+                ("stars_gained_this_turn", f64::from(c.stars_gained_this_turn)),
+                ("osty_attacks_this_turn", f64::from(c.osty_attacks_this_turn)),
+                ("doom_applications_this_turn", f64::from(c.doom_applications_this_turn)),
+                ("cards_finished_this_combat", f64::from(c.cards_finished_this_combat)),
+                ("ethereal_cards_finished_this_combat", f64::from(c.ethereal_cards_finished_this_combat)),
+                ("status_cards_drawn_this_turn", f64::from(c.status_cards_drawn_this_turn)),
+                ("cards_bound_this_turn", f64::from(c.cards_bound_this_turn)),
+                ("card_block_gains_this_turn", c.card_block_gains_this_turn as f64),
+                ("lightning_channeled_this_combat", f64::from(c.lightning_channeled_this_combat)),
+                ("cards_generated_this_combat", f64::from(c.cards_generated_this_combat)),
+                ("cards_drawn_this_combat", f64::from(c.cards_drawn_this_combat)),
+                ("cards_exhausted_this_combat", f64::from(c.cards_exhausted_this_combat)),
+                ("hp_loss_events_this_combat", f64::from(c.hp_loss_events_this_combat)),
+                ("unblocked_hits_last_player_turn", f64::from(c.unblocked_hits_last_player_turn)),
+                ("unblocked_hits_this_turn", f64::from(c.unblocked_hits_this_turn)),
+                ("melody_wah_this_turn", f64::from(c.melody_wah_this_turn)),
+                ("melody_cho_this_turn", f64::from(c.melody_cho_this_turn)),
+                ("melody_ki_this_turn", f64::from(c.melody_ki_this_turn)),
+            ] {
+                if val != 0.0 {
+                    self.emit_num(p, field, val)?;
+                }
+            }
             self.emit_num(p, "player_turn_number", f64::from(c.player_turn_number))?;
-            self.emit_num(p, "melody_wah_this_turn", f64::from(c.melody_wah_this_turn))?;
-            self.emit_num(p, "melody_cho_this_turn", f64::from(c.melody_cho_this_turn))?;
-            self.emit_num(p, "melody_ki_this_turn", f64::from(c.melody_ki_this_turn))?;
             if let Some(x) = c.arrow_capacity {
                 self.emit_num(p, "arrow_capacity", x as f64)?;
             }

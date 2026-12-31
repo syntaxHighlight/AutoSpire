@@ -213,7 +213,6 @@ pub(crate) const LEAF_FOLD_KINDS: &[Relation] = &[
     Relation::Effect,
     Relation::Intent,
     Relation::Parameter,
-    Relation::PreviousIntent,
     Relation::TargetDamage,
 ];
 pub(crate) const OWNER_BIND_KINDS: &[Relation] = &[
@@ -224,6 +223,7 @@ pub(crate) const OWNER_BIND_KINDS: &[Relation] = &[
     Relation::Pet,
     Relation::Potion,
     Relation::Power,
+    Relation::PreviousIntent,
     Relation::Relic,
     Relation::RewardCard,
     Relation::Selected,
@@ -922,6 +922,12 @@ pub(crate) fn schema_metadata_json() -> &'static str {
         obj.insert("scene_kinds".into(), json!(SceneKind::NAMES));
         obj.insert("native_verbs".into(), json!(native_verbs));
         obj.insert("native_operations".into(), json!(native_operations));
+        obj.insert("v8_cat_slots".into(), json!(super::v8_pack::V8_CAT_SLOTS));
+        obj.insert("v8_num_slots".into(), json!(super::v8_pack::V8_NUM_SLOTS));
+        obj.insert("v8_tag_slots".into(), json!(super::v8_pack::V8_TAG_SLOTS));
+        obj.insert("v8_action_ref_slots".into(), json!(super::v8_pack::V8_ACTION_REF_SLOTS));
+        obj.insert("v8_action_scalar_dim".into(), json!(super::v8_pack::V8_ACTION_SCALAR_DIM));
+        obj.insert("v8_action_max_groups".into(), json!(super::v8_pack::V8_ACTION_MAX_GROUPS));
         obj.insert("digest".into(), json!(digest));
         serde_json::to_string(&mapping).expect("schema metadata serialization")
     })
@@ -1692,6 +1698,8 @@ pub(crate) fn build_default_vocabulary(
         serde_json::to_string(&plan_val).map_err(|e| format!("Failed to serialize vocab: {e}"))?;
     let vocabulary_id = sha256_hex(metadata_json.as_bytes());
 
+    let mut compiled_policy = compiled_policy;
+    compiled_policy.set_vocab_tables(&ids_map, &roles_map, &relations_map);
     let vocab = Vocabulary {
         identity: Arc::new(()),
         projection: OnceLock::new(),

@@ -44,6 +44,8 @@ pub(crate) struct ScenePolicy {
     pub(crate) preview_target_edges: Vec<i32>,
     pub(crate) count_fold_sections: Vec<u32>,
     pub(crate) routes: super::routes::Symbols,
+    pub(crate) is_numeric: Vec<u8>,
+    pub(crate) role_map: super::v8_pack::V8RoleMap,
 }
 
 impl Default for ScenePolicy {
@@ -66,11 +68,34 @@ impl Default for ScenePolicy {
                 row: 0,
                 col: 0,
             },
+            is_numeric: Vec::new(),
+            role_map: super::v8_pack::V8RoleMap::default(),
         }
     }
 }
 
 impl ScenePolicy {
+    pub(crate) fn set_vocab_tables<
+        S1: std::hash::BuildHasher,
+        S2: std::hash::BuildHasher,
+        S3: std::hash::BuildHasher,
+    >(
+        &mut self,
+        ids: &std::collections::HashMap<String, u32, S1>,
+        roles: &std::collections::HashMap<String, u32, S2>,
+        relations: &std::collections::HashMap<String, u32, S3>,
+    ) {
+        let max_id = ids.values().copied().max().unwrap_or(0) as usize;
+        let mut is_numeric = vec![0u8; max_id + 1];
+        for (sym, &id) in ids {
+            if sym.starts_with("num:") && (id as usize) < is_numeric.len() {
+                is_numeric[id as usize] = 1;
+            }
+        }
+        self.is_numeric = is_numeric;
+        self.role_map = super::v8_pack::V8RoleMap::from_maps(roles, relations);
+    }
+
     pub(crate) fn try_from_json(raw: &ScenePolicyJson) -> Result<Self, String> {
         if raw.version < 1 {
             return Err("ScenePolicy.version must be >= 1".into());
@@ -93,6 +118,8 @@ impl ScenePolicy {
                 row: raw.row_role,
                 col: raw.col_role,
             },
+            is_numeric: Vec::new(),
+            role_map: super::v8_pack::V8RoleMap::default(),
         })
     }
 }
@@ -729,6 +756,7 @@ mod tests {
                 row: 27,
                 col: 28,
             },
+            ..ScenePolicy::default()
         }
     }
 
