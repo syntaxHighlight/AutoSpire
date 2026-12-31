@@ -720,3 +720,24 @@ def test_async_pipeline_lag_validation_and_l8_d384_preset() -> None:
     assert (l8_d384.width, l8_d384.heads, l8_d384.scene_layers) == (384, 6, 8)
     assert l8_d384.character_experts is not None and l8_d384.character_experts.layers == "AB"
     assert l8_d384.scene_experts is not None and l8_d384.scene_experts.layers == "GH"
+
+
+def test_fool_fast_v7_presets_are_valid_and_dense() -> None:
+    from autospire.config import validate_rl_training_config
+
+    model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-l8-d256-dense-v7.yaml"))
+    training = TrainingConfig.from_json(read_config(_CONFIGS / "training/ppo-256x1-fool-fast-v7.yaml"))
+    validate_rl_training_config(model, training)
+
+    assert (model.width, model.heads) == (256, 4)
+    assert model.actor_scene_layers == "ABCDEFGH"
+    assert model.character_experts is None
+    assert model.scene_experts is not None and model.scene_experts.layers == "GH"
+    assert model.critic.trunk_grad_scale == pytest.approx(0.2)
+    assert model.critic.macro_value_loss_weight == pytest.approx(0.5)
+    assert training.rollout_characters == ("Fool",)
+    assert training.rollout.batch_size == 128
+    assert training.rollout.work_limit == 262_144
+    assert training.evaluation is not None
+    assert training.evaluation.every_rounds == 32
+    assert len(training.evaluation.seeds) == 128

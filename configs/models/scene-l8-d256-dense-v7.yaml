@@ -1,0 +1,33 @@
+# Pure V7 单角色快速验证小模型（L8 D256 稠密主干 + 后 2 层场景 MoE）：
+# 去除 6 角色 MoE 冗余权重与路由开销，完整保留 V7 分场景去中心化 Softcap、双时间尺度 HL-Gauss Critic（micro + macro）与三辅助头。
+width: 256
+heads: 4
+sceneLayers: "[A-H]"
+precision: bfloat16
+sceneExperts:
+  layers: "[G-H]"
+  sharedWidth: 640
+  expertWidth: 128
+  scenes: [combat, card_select, map, meta]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+sceneLogitSoftcaps:
+  combat: 14.0
+  card_select: 8.0
+  map: 10.0
+  meta: 10.0
+groupLogitSoftcap: 10.0
+critic:
+  layers: 4
+  readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 5.0
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  trunkGradScale: 0.2
+  valueLossWeight: 0.5
+  macroValueLossWeight: 0.5
+  winAuxWeight: 0.25
+  floorsAuxWeight: 0.10
+  hpAuxWeight: 0.10

@@ -1,0 +1,86 @@
+# Pure V7 愚者单角色快速验证预设（256×1 独立种子 · 128 宽静态图 · 1024 轮 ≈ 26.2 万局愚者）。
+# 完整保持 Pure V7 双时间尺度 SMDP GAE、截断尾屏障、解耦自适应 KL 与纯通关奖励，用于 1–3 小时内验证算法改动。
+rounds: 1024
+groupsPerRound: 256
+groupSize: 1
+trainingSeed: 20261231
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 512
+rolloutCharacters: [Fool]
+
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierFraction: 0.55
+  previousFraction: 0.20
+  previewFraction: 0.15
+  retentionFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  consecutivePasses: 2
+  cooldownRounds: 32
+  backoffWinRate: 0.10
+  backoffRecoveryWinRate: 0.18
+  backoffEvalDrop: 0.25
+  backoffMinVerified: 64
+
+rewards:
+  floorReward: 0.02
+  act1BossReward: 0.10
+  act2BossReward: 0.50
+  act3FirstBossReward: 1.50
+  victoryReward: 4.00
+  progressScale: 0.0
+  pbrsScale: 0.0
+  withholdProgressUntilWin: false
+
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Fool: 10
+
+rolloutConcurrency: 256
+rolloutBatchSize: 128
+rolloutBatchWorkLimit: 262144
+
+# 解耦优化：Actor 由 D_update = KL(ν‖π_θ) 驱动慢升快降自适应 LR；Critic 使用独立学习率。
+criticWarmupRounds: 0
+learningRate: 0.00006
+criticLearningRate: 0.00009
+learningRateSchedule: adaptive_kl
+warmupUpdates: 32
+adaptiveKlTarget: 0.0035
+adaptiveKlMinLearningRate: 0.000015
+adaptiveKlMaxLearningRate: 0.00016
+adaptiveKlFactor: 1.08
+adaptiveKlIncreaseFactor: 1.03
+adaptiveKlEmaDecay: 0.85
+adaptiveKlCooldownRounds: 8
+adaptiveKlIncreasePatience: 4
+
+ppoEpochs: 1
+updateMinibatches: 4
+ppoClipEps: 0.2
+targetKl: 0.015
+proximalWeightClip: 2.0
+gamma: 1.0
+gaeLambda: 0.99
+macroGaeLambda: 0.97
+monteCarloMix: 0.0
+strategicMonteCarloMix: 0.15
+advantageStdFloor: 0.1
+combatEntropyWeight: 0.005
+betweenCombatEntropyWeight: 0.003
+tailBarrierWeight: 0.005
+tailUniformMass: 0.02
+emaDecay: 0.999
+
+engine:
+  fork: vendor/spire-sim
+  character: Fool
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 32
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 128}
