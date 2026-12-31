@@ -53,7 +53,7 @@ learningRateSchedule: adaptive_kl
 warmupUpdates: 32
 adaptiveKlTarget: 0.0035
 adaptiveKlMinLearningRate: 0.000015
-adaptiveKlMaxLearningRate: 0.00007
+adaptiveKlMaxLearningRate: 0.00009
 adaptiveKlFactor: 1.08
 adaptiveKlEmaDecay: 0.85
 
@@ -65,7 +65,7 @@ gamma: 1.0
 gaeLambda: 0.99
 monteCarloMix: 0.0
 advantageStdFloor: 0.1
-combatEntropyWeight: 0.01
+combatEntropyWeight: 0.005
 betweenCombatEntropyWeight: 0.01
 betweenEntropyCeiling: 0.35
 emaDecay: 0.999
