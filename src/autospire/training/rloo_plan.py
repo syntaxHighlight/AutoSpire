@@ -205,60 +205,32 @@ def _actor_groups(
     *,
     character_order: Mapping[str, int] | None = None,
 ) -> list[Column]:
-    """Group by private-target presence; split per character when character MoE is active so every device batch is dense GEMM."""
-    if character_order is not None:
-        groups: dict[tuple[bool, tuple[int, int | str]], dict[int, list[Column]]] = {}
-        for item in work:
-            episode = item.block.episode
-            positions = item.block.positions
-            if not positions:
-                continue
-            private = episode.critic is not None
-            char_key = _character_rank(episode.character, character_order)
-            offsets = np.asarray(positions, dtype=np.int64) + item.start
-            steps = episode.steps
-            scene_kinds = np.fromiter((steps[p].scene_kind for p in positions), dtype=np.int32, count=len(positions))
-            clusters = groups.setdefault((private, char_key), {})
-            first_scene = int(scene_kinds[0])
-            if bool(np.all(scene_kinds == first_scene)):
-                clusters.setdefault(first_scene, []).append(offsets)
-            else:
-                for sk in np.unique(scene_kinds):
-                    sk_int = int(sk)
-                    clusters.setdefault(sk_int, []).append(offsets[scene_kinds == sk_int])
-        ordered_groups: list[Column] = []
-        for group_key in sorted(groups):
-            clusters = groups[group_key]
-            parts = [part for sk in sorted(clusters) for part in clusters[sk]]
-            if parts:
-                ordered_groups.append(np.concatenate(parts))
-        return ordered_groups
-
-    dense_groups: dict[bool, dict[tuple[tuple[int, int | str], int], list[Column]]] = {}
+    """Group by private-target presence and cluster canonically by (character, scene) for grouped_mm/dense GEMM."""
+    grouped: dict[bool, dict[tuple[tuple[int, int | str], int], list[Column]]] = {}
     for item in work:
         episode = item.block.episode
         positions = item.block.positions
         if not positions:
             continue
         private = episode.critic is not None
-        char_key = _character_rank(episode.character, None)
+        char_key = _character_rank(episode.character, character_order)
         offsets = np.asarray(positions, dtype=np.int64) + item.start
         steps = episode.steps
         scene_kinds = np.fromiter((steps[p].scene_kind for p in positions), dtype=np.int32, count=len(positions))
-        clusters_d = dense_groups.setdefault(private, {})
+        clusters = grouped.setdefault(private, {})
         first_scene = int(scene_kinds[0])
         if bool(np.all(scene_kinds == first_scene)):
-            clusters_d.setdefault((char_key, first_scene), []).append(offsets)
+            clusters.setdefault((char_key, first_scene), []).append(offsets)
         else:
             for sk in np.unique(scene_kinds):
                 sk_int = int(sk)
-                clusters_d.setdefault((char_key, sk_int), []).append(offsets[scene_kinds == sk_int])
-    ordered_dense: list[Column] = []
-    for clusters_d in dense_groups.values():
-        parts = [part for key in sorted(clusters_d) for part in clusters_d[key]]
+                clusters.setdefault((char_key, sk_int), []).append(offsets[scene_kinds == sk_int])
+    ordered: list[Column] = []
+    for clusters in grouped.values():
+        parts = [part for key in sorted(clusters) for part in clusters[key]]
         if parts:
-            ordered_dense.append(np.concatenate(parts))
-    return ordered_dense
+            ordered.append(np.concatenate(parts))
+    return ordered
 
 
 def _sort_group_by_action_count(group: Column, shapes: Column) -> Column:

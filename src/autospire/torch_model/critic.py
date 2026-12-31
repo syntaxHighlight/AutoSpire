@@ -39,7 +39,7 @@ from kernels.torch_scene_attention import (
     PackedSelfAttention,
     prepare_readout_attention,
 )
-from kernels.v4_ops import liger_swiglu
+from kernels.v4_ops import relu_squared
 
 from .frozen_weights import (
     FrozenLinear,
@@ -86,6 +86,7 @@ class PreparedCriticBatch:
     kinds: torch.Tensor
     attention: PackedSelfAttention | None
     readout: PackedReadout
+    entry_readout: PackedReadout | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -96,6 +97,7 @@ class CriticLayout:
     integers: tuple[NDArray[np.integer] | Sequence[int], ...]
     attention: PackedSceneAttention | None
     readout: Callable[[], PackedAttention]
+    entry_readout: Callable[[], PackedAttention] | None = None
 
     def stage(
         self, device: torch.device, indices: Sequence[SlabInteger] = (), values: Sequence[SlabFloat] = (),
@@ -111,12 +113,13 @@ class CriticLayout:
         else:
             transferred = tuple(uploaded[col] for col in self.integers)
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
-        gather, query_rows, kinds, character_ids, scene_kinds, ascensions, acts, *indices = transferred
+        gather, entry_rows, query_rows, kinds, character_ids, scene_kinds, ascensions, acts, *indices = transferred
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids, scene_kinds, ascensions, acts,
             tuple(indices), kinds,
             self.attention.bind() if self.attention is not None else None,
             PackedReadout(query_rows, self.readout()),
+            PackedReadout(entry_rows, self.entry_readout()) if self.entry_readout is not None else None,
         )
 
 
@@ -127,7 +130,7 @@ def _make_readout_mlp(
     blocks = nn.ModuleList()
     in_w = width
     for _ in range(readout_layers):
-        blocks.append(FrozenLinear(in_w, 2 * readout_width, bias=False, cuda_only=True))
+        blocks.append(FrozenLinear(in_w, readout_width, bias=False, cuda_only=True))
         in_w = readout_width
     output_width = readout_width if readout_layers else width
     return norm, blocks, output_width
@@ -355,18 +358,48 @@ class CriticHead(nn.Module):
 
         width = self.query.shape[1]
         head_width = width // self.transformer.blocks[0].self_attention.num_heads
-        bounds = tuple(packed.starts.tolist())
-        attention = None
-        if len(self.transformer.blocks) > 1:
-            attention = PackedSceneAttention.for_layout(
-                bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
-            ).prepare()
-        readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
+        all_bounds = tuple(packed.starts.tolist())
+        num_layers = len(self.transformer.blocks)
+        attention: PackedSceneAttention | None = None
+        entry_readout: Callable[[], PackedAttention] | None = None
+        if num_layers >= 2:
+            # Cross-Attention Critic: Layer 0 queries only privileged rows (query + availability +
+            # private records) over all [private + public] keys/values, eliminating redundant
+            # self-attention and FFN passes over already-encoded public Backbone tokens.
+            public_lengths = (
+                np.diff(np.asarray(visible_starts, dtype=np.int64))
+                if packed.public_slots is not None
+                else np.zeros(n_decisions, dtype=np.int64)
+            )
+            priv_lengths = packed.lengths.astype(np.int64) - public_lengths
+            priv_starts_arr = np.empty(n_decisions + 1, dtype=np.int64)
+            priv_starts_arr[0] = 0
+            np.cumsum(priv_lengths, out=priv_starts_arr[1:])
+            total_priv = int(priv_starts_arr[-1])
+            if total_priv:
+                priv_pos = np.arange(total_priv, dtype=np.int64) - np.repeat(priv_starts_arr[:-1], priv_lengths)
+                base_start = np.repeat(packed.starts[:-1].astype(np.int64), priv_lengths)
+                pub_skip = np.repeat(public_lengths, priv_lengths)
+                entry_rows = base_start + priv_pos + np.where(priv_pos >= 2, pub_skip, 0)
+            else:
+                entry_rows = np.empty(0, dtype=np.int64)
+            priv_bounds = tuple(priv_starts_arr.tolist())
+            entry_readout = prepare_readout_attention(all_bounds, priv_bounds, device=device)
+            if num_layers >= 3:
+                attention = PackedSceneAttention.for_layout(
+                    priv_bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
+                ).prepare()
+            final_query_rows: NDArray[np.integer] = priv_starts_arr[:-1]
+            readout = prepare_readout_attention(priv_bounds, tuple(range(len(priv_bounds))), device=device)
+        else:
+            entry_rows = np.empty(0, dtype=np.int64)
+            final_query_rows = query_rows
+            readout = prepare_readout_attention(all_bounds, tuple(range(len(all_bounds))), device=device)
         integers = (
-            gather, query_rows, packed.private_kinds, character_ids, scene_kinds, ascensions, acts,
+            gather, entry_rows, final_query_rows, packed.private_kinds, character_ids, scene_kinds, ascensions, acts,
             *(col if col is not None else () for col in columns),
         )
-        return CriticLayout(packed, integers, attention, readout)
+        return CriticLayout(packed, integers, attention, readout, entry_readout)
 
     def _readout_context(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
@@ -464,7 +497,8 @@ class CriticHead(nn.Module):
 
         tokens = torch.cat(values, dim=0)[batch.gather]
         return self.transformer.packed(
-            tokens, batch.attention, compute_dtype=self._compute_dtype, readout=batch.readout,
+            tokens, batch.attention, compute_dtype=self._compute_dtype,
+            entry_readout=batch.entry_readout, readout=batch.readout,
         ).float()
 
     def _readout_tail(
@@ -476,7 +510,7 @@ class CriticHead(nn.Module):
             h = policy_norm(self.readout_norm, h, out_dtype=token_dtype)
             for layer in self.readout_blocks:
                 assert isinstance(layer, FrozenLinear)
-                h = liger_swiglu(policy_linear(layer, h))
+                h = relu_squared(policy_linear(layer, h))
         h_fp32 = h.float()
         return (
             self.readout(h_fp32),
@@ -631,7 +665,8 @@ def bind_critic_inputs(
         visible, enemies, rooms, order, hidden_gather = pack_indices_to_device(columns, device)
     with torch.set_grad_enabled(torch.is_grad_enabled() and not stop_gradient):
         selected = select_rows(source, visible)
-        packed_visible = selected if pre_normalized else policy_norm(final_norm, selected)
+        out_dtype = entities.compute_dtype if source.is_cuda else torch.float32
+        packed_visible = selected if pre_normalized else policy_norm(final_norm, selected, out_dtype=out_dtype)
     enemy_indices = enemies if len(enemies) else None
     room_visible_src = rooms if len(rooms) else None
     room_hidden: torch.Tensor | None = None

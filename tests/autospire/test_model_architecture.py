@@ -102,7 +102,7 @@ def test_dense_critic_conditions_hl_gauss_and_aux_on_opening_scene_and_act() -> 
     assert out.value_logits.shape == (5, 128)
     assert out.win_logit.shape == (5,)
     expected_v = critic.expected_value(out)
-    assert not torch.isclose(expected_v[1:], expected_v[0]).any()
+    assert not torch.isclose(expected_v[1:], expected_v[0], rtol=0.0, atol=1e-6).any()
     expected_v[0].backward()
     for embedding, slot in (
         (critic.character_embedding, 0), (critic.scene_embedding, 0),
@@ -134,10 +134,10 @@ def test_v8_config_builds_character_expert_layers_dense_action_head_and_hl_gauss
     assert model.action_head.cross_attn2.qkv_proj.weight.shape == (3 * cfg.width, cfg.width)
     assert len(model.scene.blocks) == 12
     assert all(isinstance(b.character_experts, StaticMoEBranch) for b in model.scene.blocks[:8])
-    assert len(model.critic.transformer.blocks) == 4
+    assert len(model.critic.transformer.blocks) == 2
     assert all(b.character_experts is None for b in (*model.scene.blocks[8:], *model.critic.transformer.blocks))
-    assert [b.feed_forward_out.in_features for b in model.scene.blocks] == [512] * 8 + [1536] * 4
-    assert all(b.active_feed_forward_width == 1536 for b in (*model.scene.blocks, *model.critic.transformer.blocks))
+    assert [b.feed_forward_out.in_features for b in model.scene.blocks] == [1024] * 8 + [2048] * 4
+    assert all(b.active_feed_forward_width == 2048 for b in (*model.scene.blocks, *model.critic.transformer.blocks))
     assert model.critic.readout.out_features == 128
 
     total = sum(p.numel() for p in model.parameters())

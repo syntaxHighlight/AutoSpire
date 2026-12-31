@@ -51,7 +51,7 @@ def _node(
 
 
 def _readout(widths: tuple[int, ...]) -> str:
-    return f"SwiGLU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
+    return f"ReLU² MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
 
 
 def _actor_attributes(config: ModelConfig, widths: dict[str, int], dense_layers: str) -> JSONObject:
@@ -61,7 +61,7 @@ def _actor_attributes(config: ModelConfig, widths: dict[str, int], dense_layers:
         "distinct_blocks": len(set(config.actor_scene_layers)),
         "heads": config.heads, "head_width": width // config.heads,
         "feed_forward_width": scene_feed_forward_width(width),
-        "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
+        "activation": "ReLU²", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
     }
     if (experts := config.character_experts) is not None:
         attributes.update(
@@ -103,7 +103,7 @@ def _critic_attributes(config: ModelConfig, ffn_width: int, out_features: int) -
         "stop_gradient": config.critic.stop_gradient,
         "readout": _readout((ffn_width,) * config.critic.readout_layers),
         "feed_forward_width": ffn_width, "compute_precision": config.precision, "readout_layer_precision": "float32",
-        "activation": "SwiGLU", "normalization": "Pre-RMSNorm",
+        "activation": "ReLU²", "normalization": "Pre-RMSNorm",
     }
 
 
@@ -153,8 +153,8 @@ def render_model_preview(
             **subsizes["embedding.bag"],
         ),
         _node(
-            "Token Norm & FFN", "SwiGLU FFN", ("raw_entity_rows",), "entity_tokens",
-            width=width, activation="SwiGLU", normalization="rmsnorm", compute_precision=config.precision,
+            "Token Norm & FFN", "ReLU² FFN", ("raw_entity_rows",), "entity_tokens",
+            width=width, activation="ReLU²", normalization="rmsnorm", compute_precision=config.precision,
             **subsizes["embedding.entity_ffn"],
         ),
         _node(

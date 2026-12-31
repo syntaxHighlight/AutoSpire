@@ -13,7 +13,7 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     })
     fixed, fixed_sub = detailed_parameter_breakdown(config, training=True)
     assert "history" not in fixed
-    assert "embedding.entity_ffn" in fixed_sub and fixed_sub["embedding.entity_ffn"] == 3 * 24 * 24
+    assert "embedding.entity_ffn" in fixed_sub and fixed_sub["embedding.entity_ffn"] == 4 * 24 * 24
     assert (
         fixed_sub["embedding.bag"]
         + fixed_sub["embedding.norm"]

@@ -9,58 +9,44 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from kernels.v4_ops import liger_swiglu
+from kernels.v4_ops import relu_squared
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
 @_CUDA
 @pytest.mark.parametrize("rows,width", [(0, 64), (7, 67), (79, 672), (257, 1025)])
-def test_bf16_swiglu_matches_eager_vjp(rows: int, width: int) -> None:
-    from kernels._triton_cuda import swiglu
+def test_bf16_relu_squared_matches_eager_vjp(rows: int, width: int) -> None:
+    from kernels._triton_cuda import relu_squared as triton_relu_squared
 
     torch.manual_seed(711)
-    inputs = torch.randn(2 * width, rows, device="cuda", dtype=torch.bfloat16).T.requires_grad_()
-    gate, up = inputs.chunk(2, dim=1)
-    reference = F.silu(gate) * up
-    actual = swiglu(inputs)
+    inputs = torch.randn(width, rows, device="cuda", dtype=torch.bfloat16).T.requires_grad_()
+    pos = F.relu(inputs.float())
+    reference = (pos * pos).to(torch.bfloat16)
+    actual = triton_relu_squared(inputs)
     cotangent = torch.randn(width, rows, device="cuda", dtype=inputs.dtype).T
     torch.testing.assert_close(actual, reference)
     torch.testing.assert_close(
-        torch.autograd.grad(actual, inputs, cotangent)[0], torch.autograd.grad(reference, inputs, cotangent)[0],
+        torch.autograd.grad(actual, inputs, cotangent)[0],
+        torch.autograd.grad(reference, inputs, cotangent)[0],
     )
 
 
 @_CUDA
-def test_swiglu_preserves_intermediate_bf16_roundings_in_both_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    # These values change the result, dgate and dup if either intermediate
-    # (silu(gate) or dy * up) stays in FP32 until the final store.
-    inputs = torch.full((3, 5, 1344), 0.75, dtype=torch.bfloat16, device="cuda")
-    inputs[..., 672:] = 1.875
-    gate, up = inputs.requires_grad_().chunk(2, dim=-1)
-    cotangent = torch.full_like(gate, 2.375)
-    reference = F.silu(gate) * up
+def test_relu_squared_uses_triton_kernel_and_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    inputs = torch.randn((3, 5, 1344), dtype=torch.bfloat16, device="cuda").requires_grad_()
+    cotangent = torch.randn_like(inputs)
+    pos = F.relu(inputs.float())
+    reference = (pos * pos).to(torch.bfloat16)
     grad = torch.autograd.grad(reference, inputs, cotangent)[0]
-    full = F.silu(gate.float()) * up.float()
-    assert not torch.equal(reference, full.bfloat16())
-    assert torch.all(grad != torch.autograd.grad(full, inputs, cotangent.float())[0])
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    monkeypatch.setattr(F, "silu", lambda *_: pytest.fail("unfused SwiGLU"))
-    actual = liger_swiglu(inputs)
+    monkeypatch.setattr(F, "relu", lambda *_: pytest.fail("unfused ReLU²"))
+    actual = relu_squared(inputs)
     assert torch.equal(actual, reference)
     assert torch.equal(torch.autograd.grad(actual, inputs, cotangent)[0], grad)
     with torch.inference_mode():
-        assert torch.equal(liger_swiglu(inputs), reference)
-
-
-@_CUDA
-def test_swiglu_l4_production_tiles() -> None:
-    from kernels._triton_cuda import _swiglu_config
-
-    assert _swiglu_config(672, backward=False) == (2, 1024, 8)
-    assert _swiglu_config(672, backward=True) == (1, 1024, 8)
-    assert _swiglu_config(224, backward=False) == (4, 256, 4)
+        assert torch.equal(relu_squared(inputs), reference)
 
 
 @pytest.mark.parametrize("rows,down_k", [(512, 64), (1024, 64), (1536, 64), (2048, 32)])
@@ -101,36 +87,31 @@ def test_grouped_linear_no_bias_contract_contiguity_and_dtype_guard(
 
     monkeypatch.setattr(triton_cuda, "_triton_grouped_linear_fwd", _FakeKernel())
 
-    # V2 dimensions: k=512, d=1280 (gate + up = 2560), 0-row fast path skips kernel launch.
     x0 = torch.empty((0, 512), dtype=torch.bfloat16)
-    w_t = torch.empty((6, 512, 2560), dtype=torch.bfloat16)
+    w_t = torch.empty((6, 512, 1024), dtype=torch.bfloat16)
     g0 = torch.empty((0,), dtype=torch.int32)
     e0 = torch.arange(6, dtype=torch.int32)
-    assert triton_cuda.triton_grouped_linear(x0, w_t, g0, e0).shape == (0, 2560)
-    assert triton_cuda.triton_grouped_linear_swiglu(x0, w_t, g0, e0).shape == (0, 1280)
+    assert triton_cuda.triton_grouped_linear(x0, w_t, g0, e0).shape == (0, 1024)
+    assert triton_cuda.triton_grouped_linear_relu_squared(x0, w_t, g0, e0).shape == (0, 1024)
     assert not launches
 
-    # triton_grouped_linear_swiglu rejects non-BF16 x and odd output widths.
     with pytest.raises(ValueError, match="bfloat16"):
-        triton_cuda.triton_grouped_linear_swiglu(x0.float(), w_t.float(), g0, e0)
-    with pytest.raises(ValueError, match="even"):
-        triton_cuda.triton_grouped_linear_swiglu(x0, torch.empty((6, 512, 127), dtype=torch.bfloat16), g0, e0)
+        triton_cuda.triton_grouped_linear_relu_squared(x0.float(), w_t.float(), g0, e0)
 
-    # Non-contiguous group_ids and expert_ids are made contiguous before launch.
     x = torch.zeros((17, 512), dtype=torch.bfloat16)
     groups = torch.arange(34, dtype=torch.int32)[::2]
     experts = torch.arange(12, dtype=torch.int32)[::2]
     assert not groups.is_contiguous() and not experts.is_contiguous()
 
     out_lin = triton_cuda.triton_grouped_linear(x, w_t, groups, experts)
-    assert out_lin.shape == (17, 2560)
-    out_swi = triton_cuda.triton_grouped_linear_swiglu(x, w_t, groups, experts)
-    assert out_swi.shape == (17, 1280)
+    assert out_lin.shape == (17, 1024)
+    out_r2 = triton_cuda.triton_grouped_linear_relu_squared(x, w_t, groups, experts)
+    assert out_r2.shape == (17, 1024)
     assert len(launches) == 2
     for _, args, _ in launches:
         assert args[2].is_contiguous()
         assert args[3].is_contiguous()
-    assert launches[1][2]["SWIGLU"] is True
+    assert launches[1][2]["RELU2"] is True
 
 
 def test_root_pairs_zero_rows_skips_kernel_launch(
@@ -158,12 +139,11 @@ def test_root_pairs_zero_rows_skips_kernel_launch(
 
 
 @_CUDA
-@pytest.mark.parametrize("rows,k,n", [(1027, 256, 1344), (1031, 672, 256), (513, 512, 2560), (113, 67, 71)])
+@pytest.mark.parametrize("rows,k,n", [(1027, 256, 1024), (1031, 672, 256), (513, 512, 1024), (113, 67, 71)])
 @torch.inference_mode()
 def test_grouped_linear_strides_and_character_boundaries(rows: int, k: int, n: int) -> None:
     from kernels._triton_cuda import triton_grouped_linear
 
-    # Dyadic inputs keep the FP32 accumulation exact independently of reduction order.
     torch.manual_seed(242)
 
     def samples(*shape: int) -> torch.Tensor:
@@ -184,20 +164,25 @@ def test_grouped_linear_strides_and_character_boundaries(rows: int, k: int, n: i
 
 
 @_CUDA
-@pytest.mark.parametrize("rows,k,d", [(1027, 256, 672), (513, 512, 1280), (113, 67, 71), (0, 512, 1280)])
+@pytest.mark.parametrize("rows,k,d", [(1027, 256, 672), (513, 512, 1024), (113, 67, 71), (0, 512, 1024)])
 @torch.inference_mode()
-def test_grouped_linear_swiglu_matches_separate_grouped_and_swiglu(rows: int, k: int, d: int) -> None:
-    from kernels._triton_cuda import swiglu, triton_grouped_linear, triton_grouped_linear_swiglu
+def test_grouped_linear_relu_squared_matches_separate_grouped_and_relu_squared(rows: int, k: int, d: int) -> None:
+    from kernels._triton_cuda import (
+        relu_squared as triton_relu_squared,
+    )
+    from kernels._triton_cuda import (
+        triton_grouped_linear,
+        triton_grouped_linear_relu_squared,
+    )
 
     torch.manual_seed(243)
     x = torch.randn((rows, k), device="cuda", dtype=torch.bfloat16) * 0.25
-    weights = torch.randn((6, 2 * d, k), device="cuda", dtype=torch.bfloat16) * 0.1
+    weights = torch.randn((6, d, k), device="cuda", dtype=torch.bfloat16) * 0.1
     groups = torch.zeros(rows, device="cuda", dtype=torch.int32)
     if rows >= 64:
         for i, pos in enumerate((0, 3, 6, 31, 64, rows - 1)):
             groups[pos:] = i
     indices = torch.tensor((2, 5, 4, 0, 1, 3), dtype=torch.int32, device="cuda")
-    expected = swiglu(triton_grouped_linear(x, weights.mT, groups, indices))
-    actual = triton_grouped_linear_swiglu(x, weights.mT, groups, indices)
+    expected = triton_relu_squared(triton_grouped_linear(x, weights.mT, groups, indices))
+    actual = triton_grouped_linear_relu_squared(x, weights.mT, groups, indices)
     torch.testing.assert_close(actual, expected)
-

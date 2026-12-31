@@ -18,7 +18,7 @@ from autospire.torch_model.layers import (
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.sampling_policy import SamplingPolicy
-from kernels.v4_ops import fused_residual_norm, liger_swiglu
+from kernels.v4_ops import fused_residual_norm, relu_squared
 
 
 def _attend(
@@ -259,13 +259,13 @@ def test_forward_branches_mixed_character_parity(total_rows: int) -> None:
     ref_attn_delta = F.linear(layer_ref._attention(ref_norm, _attend, ref_qkv), ref_out)
     ref_tok, ref_in = fused_residual_norm(ref_tokens, ref_attn_delta, layer_ref.feed_forward_norm)
     ref_shared = F.linear(
-        liger_swiglu(F.linear(ref_in, layer_ref.feed_forward_in.compute_weight(torch.bfloat16))),
+        relu_squared(F.linear(ref_in, layer_ref.feed_forward_in.compute_weight(torch.bfloat16))),
         layer_ref.feed_forward_out.compute_weight(torch.bfloat16),
     )
     assert layer_ref.character_experts is not None
     ref_wi, ref_wo = layer_ref.character_experts.compute_weights(torch.bfloat16)
     ref_parts = [
-        F.linear(liger_swiglu(F.linear(ref_in[start:stop], ref_wi[chars.index(name)])), ref_wo[chars.index(name)])
+        F.linear(relu_squared(F.linear(ref_in[start:stop], ref_wi[chars.index(name)])), ref_wo[chars.index(name)])
         for name, start, stop in slices
     ]
     ref_delta = ref_shared + pad_tokens(torch.cat(ref_parts), len(ref_tok))

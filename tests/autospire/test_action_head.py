@@ -45,8 +45,7 @@ def test_group_and_leaf_projections_control_independent_odds_with_one_softcap() 
     with torch.no_grad():
         head.scene_film.weight.zero_()
         head.scorer_in.weight.zero_()
-        head.scorer_in.weight[0, 4] = 1.0
-        head.scorer_in.weight[4, 0] = (1.0 + math.exp(-1.0)) * math.sqrt(1.0 + 1e-5)
+        head.scorer_in.weight[0, 0] = math.sqrt(2.0 * (1.0 + 1e-5))
         head.group_scorer_out_w.zero_()
         head.group_scorer_out_w[0, 0] = 2.0 * math.atanh(0.5 * math.log(1.5))
         head.scorer_out_w.zero_()

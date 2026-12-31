@@ -19,8 +19,8 @@ from kernels.v4_ops import (
     grouped_mm_offsets,
     grouped_moe_ffn,
     liger_rms_norm,
-    liger_swiglu,
-    shared_swiglu_ffn,
+    relu_squared,
+    shared_relu_squared_ffn,
 )
 
 from .frozen_weights import (
@@ -124,7 +124,7 @@ class PackedMultiHeadAttention(nn.Module):
 
 
 class StaticMoEBranch(nn.Module):
-    """Unified 3D static-routing SwiGLU expert branch for character experts."""
+    """Unified 3D static-routing ReLU² expert branch for character experts."""
 
     def __init__(
         self,
@@ -151,7 +151,7 @@ class StaticMoEBranch(nn.Module):
         self.hidden = hidden
         self.names: tuple[str, ...] = resolved_names
         self.name_to_index: dict[str, int] = {name: i for i, name in enumerate(resolved_names)}
-        self.w_in = nn.Parameter(torch.empty((num_experts, 2 * hidden, width)))
+        self.w_in = nn.Parameter(torch.empty((num_experts, hidden, width)))
         self.w_out = nn.Parameter(torch.zeros((num_experts, width, hidden)))
         with torch.no_grad():
             for idx in range(num_experts):
@@ -245,7 +245,7 @@ class StaticMoEBranch(nn.Module):
         if idx is None:
             raise ValueError(f"Unknown expert {name!r} for StaticMoEBranch({self.names})")
         w_in, w_out = self.compute_weights(x.dtype)
-        return F.linear(liger_swiglu(F.linear(x, w_in[idx])), w_out[idx])
+        return F.linear(relu_squared(F.linear(x, w_in[idx])), w_out[idx])
 
     def forward_grouped(
         self,
@@ -267,9 +267,9 @@ class StaticMoEBranch(nn.Module):
         w_in, w_out = self.compute_weights(x.dtype)
         groups, experts = routing.group_ids, routing.expert_ids
         if x.is_cuda:
-            from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_swiglu
+            from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_relu_squared
 
-            hidden = triton_grouped_linear_swiglu(x, w_in.mT, groups, experts)
+            hidden = triton_grouped_linear_relu_squared(x, w_in.mT, groups, experts)
             return triton_grouped_linear(hidden, w_out.mT, groups, experts)
         out = torch.zeros_like(x)
         n_groups = int(experts.numel())
@@ -279,7 +279,7 @@ class StaticMoEBranch(nn.Module):
                 continue
             e_idx = int(experts[g].item())
             if 0 <= e_idx < w_in.shape[0]:
-                out[mask] = F.linear(liger_swiglu(F.linear(x[mask], w_in[e_idx])), w_out[e_idx])
+                out[mask] = F.linear(relu_squared(F.linear(x[mask], w_in[e_idx])), w_out[e_idx])
         return out
 
     def forward_routed(
@@ -323,7 +323,7 @@ class TransformerLayer(nn.Module):
         self.self_norm = nn.RMSNorm(width, eps=1e-5)
         self.self_attention = PackedMultiHeadAttention(width, heads)
         self.feed_forward_norm = nn.RMSNorm(width, eps=1e-5)
-        self.feed_forward_in = FrozenLinear(width, 2 * hidden, bias=False)
+        self.feed_forward_in = FrozenLinear(width, hidden, bias=False)
         self.feed_forward_out = FrozenLinear(hidden, width, bias=False)
         self.character_experts: StaticMoEBranch | None = (
             StaticMoEBranch(len(characters), width, expert_hidden, names=characters)
@@ -410,7 +410,7 @@ class TransformerLayer(nn.Module):
         attn_delta = policy_linear(self.self_attention.out_proj, attended)
         tokens, ffn_in = fused_residual_norm(tokens, attn_delta, self.feed_forward_norm)
 
-        shared_delta = shared_swiglu_ffn(
+        shared_delta = shared_relu_squared_ffn(
             ffn_in,
             self.feed_forward_in.compute_weight(ffn_in.dtype),
             self.feed_forward_out.compute_weight(ffn_in.dtype),
@@ -507,20 +507,22 @@ class TransformerStack(nn.Module):
         compute_dtype: torch.dtype,
         normalize: bool = True,
         layer_order: Sequence[int] | None = None,
+        entry_readout: PackedReadout | None = None,
         readout: PackedReadout | None = None,
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         readout_character_slices: Sequence[tuple[str, int, int]] | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
     ) -> torch.Tensor:
+        out_dtype = compute_dtype if tokens.is_cuda else torch.float32
         if not len(tokens):
-            return tokens.float()
+            return tokens.to(out_dtype)
         if tokens.is_cuda and torch.is_grad_enabled():
             if compute_dtype != torch.bfloat16:
                 raise RuntimeError(f"CUDA training requires bfloat16 compute precision, got {compute_dtype}")
             if not use_scene_kernels(tokens.device):
                 raise RuntimeError("CUDA training requires fused Triton scene kernels")
-        # Inter-layer skips stay in BF16 on CUDA; final residual add returns to FP32.
+        # Inter-layer skips stay in BF16 on CUDA; final norm emits BF16 on CUDA to halve context bandwidth.
         tokens = tokens.to(compute_dtype) if tokens.is_cuda else tokens.float()
         order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
         body = order if readout is None else order[:-1]
@@ -528,7 +530,6 @@ class TransformerStack(nn.Module):
 
         normalized: torch.Tensor | None = None
         if body:
-            assert attention is not None
             char_starts, char_offs = (
                 (None, None)
                 if grouped_slice_meta is not None
@@ -537,13 +538,19 @@ class TransformerStack(nn.Module):
             normalized = policy_norm(self.blocks[body[0]].self_norm, tokens, out_dtype=norm_dtype)
             for pos, index in enumerate(body):
                 block = self.blocks[index]
+                block_attn: PackedSelfAttention | PackedReadout
+                if pos == 0 and entry_readout is not None:
+                    block_attn = entry_readout
+                else:
+                    assert attention is not None
+                    block_attn = attention
                 next_block: TransformerLayer | None = (
                     self.blocks[body[pos + 1]]
                     if pos + 1 < len(body)
                     else (self.blocks[order[-1]] if readout is not None else None)
                 )
                 tokens, base_delta = block.forward_branches(
-                    tokens, attention, normalized,
+                    tokens, block_attn, normalized,
                     character=character,
                     character_slices=character_slices,
                     char_starts=char_starts,
@@ -574,4 +581,4 @@ class TransformerStack(nn.Module):
             tokens = tokens.float() + base_delta
 
         tokens = tokens.float()
-        return policy_norm(self.final_norm, tokens) if normalize else tokens
+        return policy_norm(self.final_norm, tokens, out_dtype=out_dtype) if normalize else tokens.to(out_dtype)

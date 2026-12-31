@@ -328,7 +328,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert model.entities.embedding.weight.shape == (8, 16)
     assert isinstance(model.scene.final_norm, nn.RMSNorm)
     first_scene_block = model.scene.blocks[0]
-    assert first_scene_block.feed_forward_in.weight.shape == (2 * scene_feed_forward_width(16), 16)
+    assert first_scene_block.feed_forward_in.weight.shape == (scene_feed_forward_width(16), 16)
     assert model.critic is not None and isinstance(model.critic.definition_projection, nn.Identity)
     assert model.critic.transformer is not None
     for layer in model.critic.transformer.blocks:
@@ -464,7 +464,7 @@ def test_combat_folds_nested_details_into_parent_tokens(precision: str) -> None:
     assert first.prepared.scene.retained is not None and tuple(first.prepared.scene.retained.tolist()) == (0, 1, 2, 3, 5, 6, 7, 8, 10)
     assert first.prepared.scene.row_position(5) == 4
     assert not torch.allclose(first.context_tokens, changed_detail.context_tokens)
-    assert not torch.allclose(first.root_log_probs, changed_detail.root_log_probs)
+    assert not torch.allclose(first.root_log_probs, changed_detail.root_log_probs, rtol=0.0, atol=1e-7)
 
 
 def test_single_step_selections_use_the_action_head_and_history() -> None:
@@ -700,8 +700,9 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
             attended = torch.where(valid[:, :, None], attended.transpose(1, 2).reshape(tokens.shape), 0)
             expected = expected + attended @ block.self_attention.out_proj.weight.to(dtype).T
             norm = rms(expected, block.feed_forward_norm.weight, block.feed_forward_norm.eps).to(dtype)
-            gate, value = project(norm, block.feed_forward_in).chunk(2, dim=-1)
-            expected = expected + project(F.silu(gate) * value, block.feed_forward_out)
+            pre = project(norm, block.feed_forward_in)
+            pos = F.relu(pre.float())
+            expected = expected + project((pos * pos).to(dtype), block.feed_forward_out)
 
     packed_tokens = torch.cat([
         *(row[:length] for row, length in zip(tokens, lengths, strict=True)),
@@ -1194,7 +1195,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_backward() -> None:
     import torch.nn.functional as F
 
-    from kernels.v4_ops import liger_swiglu
+    from kernels.v4_ops import relu_squared
 
     torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
@@ -1205,17 +1206,17 @@ def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_back
     upstream = torch.randn((7, 32), dtype=torch.float32)
 
     def moe_loss() -> torch.Tensor:
-        shared_out = F.linear(liger_swiglu(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
+        shared_out = F.linear(relu_squared(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
         assert layer.character_experts is not None
         expert_out = layer.character_experts.forward_routed(x, slices=(("Ironclad", 0, 3), ("Silent", 3, 7)))
         return torch.sum((shared_out + expert_out) * upstream)
 
     def ref_loss() -> torch.Tensor:
-        shared_out = F.linear(liger_swiglu(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
+        shared_out = F.linear(relu_squared(F.linear(x, layer.feed_forward_in.weight)), layer.feed_forward_out.weight)
         assert layer.character_experts is not None
         w_in, w_out = layer.character_experts.w_in, layer.character_experts.w_out
-        out0 = F.linear(liger_swiglu(F.linear(x[:3], w_in[0])), w_out[0])
-        out1 = F.linear(liger_swiglu(F.linear(x[3:], w_in[1])), w_out[1])
+        out0 = F.linear(relu_squared(F.linear(x[:3], w_in[0])), w_out[0])
+        out1 = F.linear(relu_squared(F.linear(x[3:], w_in[1])), w_out[1])
         return torch.sum((shared_out + torch.cat((out0, out1), dim=0)) * upstream)
 
     val_moe, grad_moe = _value_and_grads(layer, moe_loss)

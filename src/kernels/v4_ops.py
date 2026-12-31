@@ -1,4 +1,4 @@
-"""V4 operator primitives: Liger/Triton norms, SwiGLU, grouped MoE FFN, and fused residual norms."""
+"""V4 operator primitives: Liger/Triton norms, ReLU², grouped MoE FFN, and fused residual norms."""
 
 from __future__ import annotations
 
@@ -87,49 +87,29 @@ def liger_rms_norm(
     return F.rms_norm(x.float(), (width,), weight.float(), resolved_eps).to(target_dtype)
 
 
-def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
-    """SwiGLU over a fused ``[..., 2 * H]`` gate/up projection.
+def relu_squared(projected: torch.Tensor) -> torch.Tensor:
+    """Squared ReLU activation ``F.relu(x).square()`` computed in FP32 and cast back to ``x.dtype``.
 
-    Layout trade-off (verified against ``liger_kernel.ops.swiglu.LigerSiLUMulFunction``):
-    ``LigerSiLUMulFunction.forward`` is decorated with ``@ensure_contiguous``. Slicing a fused
-    ``[M, 2H]`` GEMM output via ``projected.chunk(2, dim=-1)`` yields non-contiguous ``(2H, 1)``
-    views whenever ``M > 1``, which would trigger two ``[M, H]`` DRAM copies in forward plus a
-    ``SplitBackward`` concatenation copy in backward (+4x ``[M, H]`` traffic on a memory-bound op).
-    On CUDA BF16 we therefore dispatch directly to ``kernels._triton_cuda.swiglu``, which reads
-    and writes both halves of the packed ``[M, 2H]`` tensor in a single pass with zero extra
-    copies and full CUDA Graph compatibility.
+    On CUDA BF16 outside ``torch.compile``, dispatches to the 1-pass Triton ``_relu_squared_kernel``
+    (zero extra DRAM pass). Inside ``torch.compile`` or on CPU, uses native PyTorch ops so Inductor
+    fuses the activation cleanly.
     """
-    if projected.ndim < 1 or projected.shape[-1] % 2 != 0:
-        raise ValueError(f"liger_swiglu expects even trailing dimension, got {tuple(projected.shape)}")
+    if projected.ndim < 1:
+        raise ValueError(f"relu_squared expects at least 1D input, got {tuple(projected.shape)}")
     if projected.numel() == 0 or torch.compiler.is_compiling():
-        gate, up = projected.chunk(2, dim=-1)
-        return F.silu(gate) * up
+        pos = F.relu(projected.float())
+        return (pos * pos).to(projected.dtype)
     if projected.is_cuda and projected.dtype == torch.bfloat16 and use_scene_kernels(projected.device):
-        from ._triton_cuda import swiglu
+        from ._triton_cuda import relu_squared as triton_relu_squared
 
-        return swiglu(projected)
-    gate, up = projected.chunk(2, dim=-1)
-    return F.silu(gate) * up
+        return triton_relu_squared(projected)
+    pos = F.relu(projected.float())
+    return (pos * pos).to(projected.dtype)
 
 
-def shared_swiglu_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
-    """Bias-free shared FFN. Fuse SwiGLU with the adjacent matrix products on SM89."""
-    training = torch.is_grad_enabled() and (x.requires_grad or wi.requires_grad or wo.requires_grad)
-    if (
-        x.is_cuda and x.device == wi.device == wo.device
-        and x.dtype == wi.dtype == wo.dtype == torch.bfloat16
-        and x.ndim == wi.ndim == wo.ndim == 2 and x.size(0) >= (2048 if training else 1024)
-        and x.size(1) in (256, 384) and wo.size(1) > 0 and wo.size(1) % 64 == 0
-        and wi.shape == (2 * wo.size(1), x.size(1)) and wo.size(0) == x.size(1)
-        and x.is_contiguous() and wi.is_contiguous() and wo.is_contiguous()
-        and use_scene_kernels(x.device) and torch.cuda.get_device_capability(x.device) == (8, 9)
-    ):
-        from ._triton_cuda import _SharedSwiGLUFFN
-
-        if training:
-            return _SharedSwiGLUFFN.apply(x, wi, wo)
-        return _SharedSwiGLUFFN.forward(None, x, wi, wo)
-    return F.linear(liger_swiglu(F.linear(x, wi)), wo)
+def shared_relu_squared_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
+    """Bias-free 2-matrix ReLU² shared FFN."""
+    return F.linear(relu_squared(F.linear(x, wi)), wo)
 
 
 def _use_host_slices(device: torch.device) -> bool:
@@ -266,17 +246,17 @@ def _validate_moe_inputs(
         raise ValueError(f"grouped_moe_ffn expects 2D x [M, W], got {tuple(x.shape)}")
     if w_in_t.ndim != 3 or w_out_t.ndim != 3:
         raise ValueError(
-            f"grouped_moe_ffn expects 3D weights w_in_t [E, W, 2H] and w_out_t [E, H, W], "
+            f"grouped_moe_ffn expects 3D weights w_in_t [E, W, H] and w_out_t [E, H, W], "
             f"got {tuple(w_in_t.shape)} and {tuple(w_out_t.shape)}",
         )
     m_dim, width = x.shape
-    num_experts, w_in_k, two_h = w_in_t.shape
+    num_experts, w_in_k, hidden_in = w_in_t.shape
     e_out, hidden, w_out_n = w_out_t.shape
-    if num_experts <= 0 or width <= 0 or two_h <= 0 or two_h % 2 != 0:
+    if num_experts <= 0 or width <= 0 or hidden_in <= 0:
         raise ValueError(
             f"grouped_moe_ffn invalid dimensions: x={tuple(x.shape)}, w_in_t={tuple(w_in_t.shape)}",
         )
-    if e_out != num_experts or w_in_k != width or hidden != two_h // 2 or w_out_n != width:
+    if e_out != num_experts or w_in_k != width or hidden != hidden_in or w_out_n != width:
         raise ValueError(
             f"grouped_moe_ffn shape mismatch: x={tuple(x.shape)}, "
             f"w_in_t={tuple(w_in_t.shape)}, w_out_t={tuple(w_out_t.shape)}",
@@ -315,7 +295,7 @@ def grouped_moe_ffn(
     *,
     offs: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Unified static-routing MoE SwiGLU FFN over contiguous expert slices.
+    """Unified static-routing MoE ReLU² FFN over contiguous expert slices.
 
     On SM89, route CUDA BF16 by host-known slices. Other CUDA devices use
     native grouped_mm with contiguous upstream gradients. CPU uses per-expert
@@ -324,7 +304,7 @@ def grouped_moe_ffn(
     Args:
         x: Packed activations ``[M, W]`` sorted by expert; rows ``[starts[-1]:M]`` are treated
             as inactive padding and produce exact zeros (and zero input gradients).
-        w_in_t: Stacked input projection weights ``[E, W, 2H]`` (row-major or transposed col-major).
+        w_in_t: Stacked input projection weights ``[E, W, H]`` (row-major or transposed col-major).
         w_out_t: Stacked output projection weights ``[E, H, W]`` (row-major or transposed col-major).
         starts: Monotonically non-decreasing length ``E + 1`` boundary tuple with ``starts[0] == 0``
             and ``starts[-1] <= M``. Empty expert slices ``starts[e] == starts[e + 1]`` are supported.
@@ -367,11 +347,11 @@ def grouped_moe_ffn(
         if _use_host_slices(x.device):
             sizes = tuple(b - a for a, b in pairwise(starts))
             pre = _SlicedMM.apply(x_active, w_in_t, sizes)
-            y_active = _SlicedMM.apply(liger_swiglu(pre), w_out_t, sizes)
+            y_active = _SlicedMM.apply(relu_squared(pre), w_out_t, sizes)
         else:
             offs_dev = offs if offs is not None else torch.tensor(starts[1:], dtype=torch.int32, device=x.device)
             pre = _safe_grouped_mm(x_active, w_in_t, offs_dev)
-            y_active = _safe_grouped_mm(liger_swiglu(pre), w_out_t, offs_dev)
+            y_active = _safe_grouped_mm(relu_squared(pre), w_out_t, offs_dev)
         return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))
 
     if active == 0:
@@ -384,7 +364,7 @@ def grouped_moe_ffn(
         if start == stop:
             continue
         pre = torch.mm(x[start:stop], w_in_t[idx])
-        act = liger_swiglu(pre)
+        act = relu_squared(pre)
         chunks.append(torch.mm(act, w_out_t[idx]))
     y_active = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
     return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))

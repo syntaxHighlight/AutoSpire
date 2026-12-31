@@ -623,7 +623,7 @@ def test_static_moe_branch_grouped_fwd_bwd_parity_tail_padding_and_absent_expert
         s, e = starts[i], starts[i + 1]
         if e > s:
             pre = torch.nn.functional.linear(x_ref[s:e], w_in_ref[i])
-            act = v4_ops.liger_swiglu(pre)
+            act = v4_ops.relu_squared(pre)
             parts.append(torch.nn.functional.linear(act, w_out_ref[i]))
     if tail_pad:
         parts.append(torch.zeros((tail_pad, width), dtype=torch.bfloat16))
@@ -682,7 +682,7 @@ def test_cuda_static_moe_branch_grouped_matches_eager_fwd_and_bwd(tail_pad: int)
     w_in_ref, w_out_ref = ref_branch.compute_weights(torch.bfloat16)
     parts = [
         torch.nn.functional.linear(
-            v4_ops.liger_swiglu(torch.nn.functional.linear(x_ref[starts[i]:starts[i + 1]], w_in_ref[i])),
+            v4_ops.relu_squared(torch.nn.functional.linear(x_ref[starts[i]:starts[i + 1]], w_in_ref[i])),
             w_out_ref[i],
         )
         for i in range(4)

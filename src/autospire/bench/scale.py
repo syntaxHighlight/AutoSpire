@@ -41,12 +41,12 @@ def models() -> dict[str, ModelConfig]:
     def variant(depth: int, width: int) -> ModelConfig:
         character = base.character_experts
         assert character
-        ch = {256: 384, 384: 512, 512: 1024}[width]
+        ch = {256: 512, 384: 768, 512: 1024}[width]
         layers = base.scene_schedule[:depth]
         routed = min(len(layers), max(2, depth - 4))
         return replace(
             base, width=width, heads=width // 64, scene_schedule=layers,
-            character_experts=replace(character, layers=layers[:routed], shared_width=3 * width - ch, expert_width=ch),
+            character_experts=replace(character, layers=layers[:routed], shared_width=4 * width - ch, expert_width=ch),
         )
 
     return {

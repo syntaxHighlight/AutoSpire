@@ -104,8 +104,7 @@ def test_centered_softcap_is_shift_invariant_and_tail_barrier_revives_buried_opt
         head.scalar_proj.weight.zero_()
         head.scene_film.weight.zero_()
         head.scorer_in.weight.zero_()
-        head.scorer_in.weight[0, 0] = 1.0
-        head.scorer_in.weight[8, 0] = 5.0
+        head.scorer_in.weight[0, 0] = 3.0
         head.scorer_out_w.zero_()
         head.scorer_out_w[1, 0] = 0.7  # card_select row: buries options 1 & 2 (p < 1e-4) within softcap=12
 

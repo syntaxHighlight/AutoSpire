@@ -799,7 +799,7 @@ def test_3d_critic_moe_sparse_adamw_matches_independent_adamw_and_checkpoint_rou
         _optimizer(model, cfg, corrupt, expected_updates=3)
 
     # Shape, dtype, negative second moment, and missing slot checks on 3D MoE AdamW slots.
-    bad_shape = {**state, sq_key: torch.zeros((3, 4, 8), dtype=torch.float32)}
+    bad_shape = {**state, sq_key: torch.zeros((3, 5, 8), dtype=torch.float32)}
     with pytest.raises(OptimizerConfigError, match=sq_key):
         _optimizer(model, cfg, bad_shape, expected_updates=3)
     bad_dtype = {**state, sq_key: state[sq_key].to(torch.float64)}

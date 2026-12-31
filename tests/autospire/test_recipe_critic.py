@@ -221,7 +221,7 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
                           _moves((1,), (0,)), _rooms((1,), (1,)))
 
     block = model.transformer.blocks[0]
-    assert block.feed_forward_in.weight.shape == (2 * 28, 16)
+    assert block.feed_forward_in.weight.shape == (28, 16)
     assert block.feed_forward_out.weight.shape == (16, 28)
     assert isinstance(model.definition_projection, nn.Linear)
     assert model.definition_projection.weight.shape == (16, 6)
@@ -258,9 +258,9 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     assert default.character_embedding.embedding_dim == 16
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
-    assert shapes["readout_blocks.0.weight"].shape == (2 * 24, 16)
+    assert shapes["readout_blocks.0.weight"].shape == (24, 16)
     assert shapes["readout.weight"].shape == (128, 24)
-    assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
+    assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), explicit.named_parameters(), strict=True):
         assert name == other_name
         assert torch.equal(left, right)
@@ -723,3 +723,44 @@ def test_cuda_frozen_critic_projection_norm_matches_eager(monkeypatch: pytest.Mo
             expected = evaluate()
         actual = evaluate()
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("layers", [1, 2, 3])
+def test_cross_attention_critic_skips_public_ffn_and_propagates_kv_gradients(layers: int) -> None:
+    torch.manual_seed(601 + layers)
+    critic = CriticHead(16, 4, heads=2, layers=layers, feed_forward_width=32, trunk_grad_scale=1.0)
+    definitions = nn.Embedding(8, 16)
+    visible = torch.randn((10, 16), requires_grad=True)  # 6 public rows for d0, 4 for d1
+    inputs = (
+        CriticInputs("d0", _draw((0, 1), (0, 1)), None, None, None, None),  # 2 header + 2 private = 4 priv rows
+        CriticInputs("d1", None, _encounters(2), None, None, None),          # 2 header + 1 private = 3 priv rows
+    )
+    layout = critic.plan_batch(
+        (0, 6, 10), inputs,
+        characters=("Ironclad", "Silent"), scene_kinds=(0, 1), ascensions=(0, 1), acts=(1, 2),
+    )
+    batch = layout.bind(torch.device("cpu"), None)
+    ffn_row_counts: list[int] = []
+    for block in critic.transformer.blocks:
+        orig_fb = block.forward_branches
+
+        def _wrap(orig=orig_fb):
+            def _wrapped(*args, **kwargs):
+                toks, delta = orig(*args, **kwargs)
+                ffn_row_counts.append(toks.shape[0])
+                return toks, delta
+            return _wrapped
+
+        block.forward_branches = _wrap()  # type: ignore[method-assign]
+
+    out = critic.forward_prepared(batch, visible, None, None, definitions, stop_gradient=False)
+    assert out.value_logits.shape == (2, 128)
+    out.value_logits.sum().backward()
+    assert visible.grad is not None and torch.any(visible.grad != 0).item()
+    if layers == 1:
+        assert ffn_row_counts == [2]
+    elif layers == 2:
+        # Layer 0 runs FFN on only 7 privileged rows (NOT 17 total rows!), Layer 1 on 2 query rows.
+        assert ffn_row_counts == [7, 2]
+    else:
+        assert ffn_row_counts == [7, 7, 2]

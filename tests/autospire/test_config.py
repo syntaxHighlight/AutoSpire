@@ -148,7 +148,7 @@ def test_project_model_is_l12_d512_v8_with_hl_gauss_critic_and_character_experts
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
     assert model.character_experts.layers == "ABCDEFGH"
-    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (512, 1024)
+    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (1024, 1024)
     assert model.character_experts.characters == _ALL_CHARACTERS
     assert ModelConfig.from_json(model.to_json()) == model
 
@@ -647,7 +647,7 @@ def test_validate_character_experts_reused_by_rl_config_validation() -> None:
 def test_v6_fixed_training_distribution_and_dense_width() -> None:
     from autospire.config import scene_feed_forward_width
 
-    assert scene_feed_forward_width(384) == 1152
+    assert scene_feed_forward_width(384) == 1536
     cfg = TrainingConfig.from_json(_base_training_fields(rolloutCharacters=list(_ALL_CHARACTERS)))
     assert cfg.rollout_ascensions == {
         "Ironclad": 9, "Silent": 9, "Defect": 10, "Regent": 10, "Necrobinder": 9, "Fool": 9,

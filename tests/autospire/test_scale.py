@@ -49,7 +49,7 @@ def test_scale_plan(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Monk
             assert ch is None
         else:
             assert ch is not None
-            assert ch.shared_width + ch.expert_width == 3 * model.width
+            assert ch.shared_width + ch.expert_width == 4 * model.width
 
 
 def test_resume_only_successful_steps_and_protect_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

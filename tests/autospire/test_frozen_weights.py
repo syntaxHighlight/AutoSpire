@@ -68,7 +68,7 @@ def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
     keys = set(policy.state_dict())
     with torch.no_grad(), _WeightCasts(policy) as eager:
         reference = _forwards(policy, step)
-    assert (48, 16) in eager.casts and (16, 48) in eager.casts
+    assert (64, 16) in eager.casts and (16, 64) in eager.casts
     with torch.inference_mode(), policy.frozen_weights(), _WeightCasts(policy) as frozen:
         torch.testing.assert_close(_forwards(policy, step), reference)
     assert not frozen.casts

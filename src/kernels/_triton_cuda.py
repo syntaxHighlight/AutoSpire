@@ -1,4 +1,4 @@
-"""CUDA-tuned Triton kernels for SwiGLU and grouped linear."""
+"""CUDA-tuned Triton kernels for ReLU² activation and grouped linear."""
 
 from __future__ import annotations
 
@@ -10,69 +10,51 @@ import triton.language as tl  # type: ignore
 
 
 @triton.jit
-def _swiglu_grad(gate, up, dy):
-    sig = tl.sigmoid(gate)
-    # Match the two BF16 intermediates in silu(gate) * up and its product rule.
-    silu = (gate * sig).to(tl.bfloat16).to(tl.float32)
-    product = (dy * up).to(tl.bfloat16).to(tl.float32)
-    return product * sig * (1. + gate * (1. - sig)), dy * silu
-
-
-@triton.jit
-def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr):
+def _relu_squared_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr):
     rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     cols = tl.program_id(1) * COLS + tl.arange(0, COLS)
     mask = (rows[:, None] < M) & (cols[None, :] < D)
-    rows64 = rows.to(tl.int64)
-    cols64 = cols.to(tl.int64)
-    src = rows64[:, None] * (2 * D) + cols64[None, :]
-    idx = rows64[:, None] * D + cols64[None, :]
-    gate = tl.load(X + src, mask, 0.).to(tl.float32)
-    up = tl.load(X + src + D, mask, 0.).to(tl.float32)
+    idx = rows.to(tl.int64)[:, None] * D + cols.to(tl.int64)[None, :]
+    x = tl.load(X + idx, mask, 0.0).to(tl.float32)
+    pos = tl.maximum(x, 0.0)
     if DX is None:
-        silu = (gate * tl.sigmoid(gate)).to(tl.bfloat16).to(tl.float32)
-        tl.store(Y + idx, silu * up, mask)
+        tl.store(Y + idx, pos * pos, mask)
     else:
-        dy = tl.load(Y + idx, mask, 0.).to(tl.float32)
-        dgate, dup = _swiglu_grad(gate, up, dy)
-        tl.store(DX + src, dgate, mask)
-        tl.store(DX + src + D, dup, mask)
+        dy = tl.load(Y + idx, mask, 0.0).to(tl.float32)
+        tl.store(DX + idx, 2.0 * pos * dy, mask)
 
 
-def _swiglu_config(width: int, *, backward: bool) -> tuple[int, int, int]:
+def _relu_squared_config(width: int, *, backward: bool) -> tuple[int, int, int]:
     if width <= 256:
         cols = triton.next_power_of_2(width)
         return 1024 // cols, cols, 4
-    # Keep both halves of wide FFN rows (672/960/1024) in a single CTA across SM89/SM90/SM120:
-    # splitting 1024-wide rows into 512-wide chunks regressed SM120 by +6.3% on round-3072.
     if width <= 1024:
-        return (1 if backward else 2), 1024, 8
-    # For H > 1024 (e.g. 1280, 1536, 2048), avoid wasting most of a trailing 1024-wide CTA.
+        return (2 if backward else 4), 1024, 8
     cols = 512 if width % 512 == 0 else (256 if width % 256 == 0 else 1024)
     if cols == 256:
-        return (2 if backward else 4), 256, 4
+        return (4 if backward else 4), 256, 4
     if cols == 512:
-        return (1 if backward else 2), 512, 4
+        return (2 if backward else 4), 512, 4
     return (1 if backward else 2), 1024, 8
 
 
-def _launch_swiglu(x: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
+def _launch_relu_squared(x: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
     if not y.numel():
         return
     width = y.shape[-1]
     count = y.numel() // width
-    rows, cols, warps = _swiglu_config(width, backward=dx is not None)
+    rows, cols, warps = _relu_squared_config(width, backward=dx is not None)
     grid = (triton.cdiv(count, rows), triton.cdiv(width, cols))
-    _swiglu_kernel[grid](x, y, dx, count, width, rows, cols, num_warps=warps)
+    _relu_squared_kernel[grid](x, y, dx, count, width, rows, cols, num_warps=warps)
 
 
-class _SwiGLU(torch.autograd.Function):
+class _ReluSquared(torch.autograd.Function):
     @staticmethod
     def forward(ctx: Any, x: torch.Tensor) -> torch.Tensor:
         if ctx is not None:
             ctx.save_for_backward(x)
-        result = x.new_empty((*x.shape[:-1], x.shape[-1] // 2))
-        _launch_swiglu(x, result, None)
+        result = torch.empty_like(x)
+        _launch_relu_squared(x, result, None)
         return result
 
     @staticmethod
@@ -80,15 +62,15 @@ class _SwiGLU(torch.autograd.Function):
         (x,) = ctx.saved_tensors
         (dy,) = grad_outputs
         dx = torch.empty_like(x)
-        _launch_swiglu(x, dy.contiguous(), dx)
+        _launch_relu_squared(x, dy.contiguous(), dx)
         return dx
 
 
-def swiglu(projected: torch.Tensor) -> torch.Tensor:
-    if projected.dtype != torch.bfloat16 or projected.shape[-1] % 2:
-        raise ValueError("SwiGLU requires concatenated BF16 gate and up projections")
+def relu_squared(projected: torch.Tensor) -> torch.Tensor:
+    if projected.dtype != torch.bfloat16:
+        raise ValueError("Triton relu_squared requires bfloat16 inputs")
     x = projected.contiguous()
-    return _SwiGLU.apply(x) if torch.is_grad_enabled() else _SwiGLU.forward(None, x)
+    return _ReluSquared.apply(x) if torch.is_grad_enabled() else _ReluSquared.forward(None, x)
 
 
 @triton.jit
@@ -124,7 +106,7 @@ def _triton_grouped_linear_fwd(
     M, K: tl.constexpr, N: tl.constexpr,
     stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
-    SWIGLU: tl.constexpr = False,
+    RELU2: tl.constexpr = False,
 ):
     m_start = tl.program_id(0) * BLOCK_M
     offs_m = m_start + tl.arange(0, BLOCK_M)
@@ -135,18 +117,11 @@ def _triton_grouped_linear_fwd(
     first_exp = tl.load(EXPERT_IDS + first)
 
     # Only tiles crossing a boundary need additional products; deduplicate repeated experts.
-    if SWIGLU:
-        out = _grouped_linear_swiglu_tile(
-            X, W, first_exp, offs_m, offs_n, m_mask,
-            K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-            BLOCK_M, BLOCK_N, BLOCK_K,
-        )
-    else:
-        out = _grouped_linear_tile(
-            X, W, first_exp, offs_m, offs_n, m_mask,
-            K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-            BLOCK_M, BLOCK_N, BLOCK_K,
-        )
+    out = _grouped_linear_tile(
+        X, W, first_exp, offs_m, offs_n, m_mask,
+        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+        BLOCK_M, BLOCK_N, BLOCK_K,
+    )
     if first != last:
         row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
         row_exp = tl.load(EXPERT_IDS + row_g.to(tl.int64), mask=m_mask & (row_g >= 0), other=-1)
@@ -157,19 +132,16 @@ def _triton_grouped_linear_fwd(
             exp_bit = one64 << exp.to(tl.int64)
             if (seen_mask & exp_bit) == 0:
                 seen_mask = seen_mask | exp_bit
-                if SWIGLU:
-                    tile = _grouped_linear_swiglu_tile(
-                        X, W, exp, offs_m, offs_n, m_mask,
-                        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-                        BLOCK_M, BLOCK_N, BLOCK_K,
-                    )
-                else:
-                    tile = _grouped_linear_tile(
-                        X, W, exp, offs_m, offs_n, m_mask,
-                        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-                        BLOCK_M, BLOCK_N, BLOCK_K,
-                    )
+                tile = _grouped_linear_tile(
+                    X, W, exp, offs_m, offs_n, m_mask,
+                    K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
+                    BLOCK_M, BLOCK_N, BLOCK_K,
+                )
                 out = tl.where((row_exp == exp)[:, None], tile, out)
+    if RELU2:
+        # Round linear output to BF16 before ReLU² to match Learner's F.grouped_mm -> relu_squared parity.
+        v = tl.maximum(out.to(tl.bfloat16).to(tl.float32), 0.0)
+        out = v * v
     tl.store(
         OUT + offs_m.to(tl.int64)[:, None] * N + offs_n.to(tl.int64)[None, :],
         out,
@@ -180,8 +152,6 @@ def _triton_grouped_linear_fwd(
 def _grouped_linear_config(
     m: int, k: int, n: int, *, sm_major: int = 8, dtype: torch.dtype = torch.bfloat16,
 ) -> tuple[int, int, int, int, int]:
-    # SM90/SM120 benefit from BLOCK_K=64 + 3-4 stage pipelining for BF16 when K is divisible by 64,
-    # plus smaller (32, 64) tiles on short Actor buckets to saturate wide SM counts.
     if dtype == torch.bfloat16 and sm_major >= 9 and k % 64 == 0:
         if n > k:
             return 64, 128, 64, 4, 3
@@ -190,7 +160,6 @@ def _grouped_linear_config(
         if n <= 384:
             return 64, 64, 64, 4, 3
         return 64, 128, 64, 4, 3
-    # L4 BF16 Actor buckets (and non-BF16 inputs), measured with both one and six active experts.
     if n > k:
         return 64, 128, 32, 4, 2
     return 64, 64, (64 if m < 2048 and dtype == torch.bfloat16 else 32), 4, 2
@@ -227,151 +196,29 @@ def triton_grouped_linear(
     return out
 
 
-@triton.jit
-def _grouped_linear_swiglu_tile(
-    X, W, expert, offs_m, offs_n, m_mask,
-    K: tl.constexpr, D: tl.constexpr,
-    stride_xm, stride_xk, stride_wg, stride_wk, stride_wn,
-    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
-    Projected=None,
-):
-    gate = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-    up = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-    offs_m64 = offs_m.to(tl.int64)
-    offs_n64 = offs_n.to(tl.int64)
-    expert64 = expert.to(tl.int64)
-    w_base = W + expert64 * stride_wg
-    n_mask = offs_n < D
-    for k_start in range(0, K, BLOCK_K):
-        offs_k = k_start + tl.arange(0, BLOCK_K)
-        offs_k64 = offs_k.to(tl.int64)
-        k_mask = offs_k < K
-        a = tl.load(
-            X + offs_m64[:, None] * stride_xm + offs_k64[None, :] * stride_xk,
-            mask=m_mask[:, None] & k_mask[None, :], other=0.0,
-        )
-        w_off = offs_k64[:, None] * stride_wk + offs_n64[None, :] * stride_wn
-        bg = tl.load(w_base + w_off, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
-        bu = tl.load(w_base + w_off + D * stride_wn, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
-        gate = tl.dot(a, bg, gate)
-        up = tl.dot(a, bu, up)
-    g = gate.to(tl.bfloat16)
-    u = up.to(tl.bfloat16)
-    if Projected is not None:
-        idx = offs_m64[:, None] * (2 * D) + offs_n64[None, :]
-        mask = m_mask[:, None] & n_mask[None, :]
-        tl.store(Projected + idx, g, mask)
-        tl.store(Projected + idx + D, u, mask)
-    gv = g.to(tl.float32)
-    silu = (gv * tl.sigmoid(gv)).to(tl.bfloat16)
-    return silu * u
-
-
-# The row count only masks the tail. Its alignment need not trigger a second
-# compilation in the middle of an update when the packed batch size changes.
-@triton.jit(do_not_specialize_on_alignment=("M",))
-def _ffn_swiglu_kernel(
-    X, W, Projected, Out, M, D: tl.constexpr, H: tl.constexpr,
-    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, BACKWARD: tl.constexpr,
-):
-    # Adjacent CTAs reuse the same input rows across the hidden dimension.
-    rows = tl.program_id(1) * BM + tl.arange(0, BM)
-    cols = tl.program_id(0) * BN + tl.arange(0, BN)
-    valid = rows < M
-    mask = valid[:, None] & (cols[None, :] < H)
-    expert = tl.full((), 0, tl.int32)
-    if BACKWARD:
-        # Consume dY @ W_out directly. Round dHidden just as a separate BF16 mm would.
-        acc = _grouped_linear_tile(
-            X, W, expert, rows, cols, valid, D, H, D, 1, 0, H, 1, BM, BN, BK,
-        )
-        idx = rows.to(tl.int64)[:, None] * (2 * H) + cols[None, :]
-        gate = tl.load(Projected + idx, mask, 0.).to(tl.float32)
-        up = tl.load(Projected + idx + H, mask, 0.).to(tl.float32)
-        dgate, dup = _swiglu_grad(gate, up, acc.to(tl.bfloat16).to(tl.float32))
-        tl.store(Out + idx, dgate, mask)
-        tl.store(Out + idx + H, dup, mask)
-    else:
-        hidden = _grouped_linear_swiglu_tile(
-            X, W, expert, rows, cols, valid, D, H, D, 1, 0, 1, D, BM, BN, BK, Projected,
-        )
-        idx = rows.to(tl.int64)[:, None] * H + cols[None, :]
-        tl.store(Out + idx, hidden, mask)
-
-
-def _ffn_projection(
-    x: torch.Tensor, weight: torch.Tensor, projected: torch.Tensor | None, out: torch.Tensor,
-    *, backward: bool, warps: int = 4,
-) -> None:
-    m, d = x.shape
-    h = weight.size(1) if backward else out.size(1)
-    grid = (triton.cdiv(h, 64), triton.cdiv(m, 64))
-    _ffn_swiglu_kernel[grid](
-        x, weight, projected, out, m, d, h, 64, 64, 32, backward,
-        num_warps=warps, num_stages=3,
-    )
-
-
-class _SharedSwiGLUFFN(torch.autograd.Function):
-    """Save the gate/up projection only for backward, never reread it in forward."""
-
-    @staticmethod
-    def forward(ctx: Any, x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
-        m = len(x)
-        h = wo.size(1)
-        projected = x.new_empty((m, 2 * h)) if ctx is not None else None
-        hidden = x.new_empty((m, h))
-        _ffn_projection(x, wi, projected, hidden, backward=False, warps=2 if ctx is not None else 4)
-        if ctx is not None:
-            ctx.save_for_backward(x, wi, wo, projected, hidden)
-        return torch.mm(hidden, wo.mT)
-
-    @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, ...]:
-        (grad,) = grad_outputs
-        x, wi, wo, projected, hidden = ctx.saved_tensors
-        need_x, need_wi, need_wo = ctx.needs_input_grad
-        # Preserve linear's reduction order for strided cotangents. Only the
-        # fused input VJP requires a contiguous row-major operand.
-        dwo = torch.mm(grad.mT, hidden) if need_wo else None
-        if not (need_x or need_wi):
-            return None, None, dwo
-        dprojected = torch.empty_like(projected)
-        _ffn_projection(grad.contiguous(), wo, projected, dprojected, backward=True)
-        dx = torch.mm(dprojected, wi) if need_x else None
-        dwi = torch.mm(dprojected.mT, x) if need_wi else None
-        return dx, dwi, dwo
-
-
-def triton_grouped_linear_swiglu(
+def triton_grouped_linear_relu_squared(
     x: torch.Tensor,
     w_t: torch.Tensor,
     group_ids: torch.Tensor,
     expert_ids: torch.Tensor,
 ) -> torch.Tensor:
-    """Fused grouped linear + SwiGLU for Actor inference, avoiding the [M, 2*D] DRAM round-trip."""
+    """Fused grouped linear + ReLU² for Actor inference, avoiding the [M, H] DRAM round-trip."""
     if x.dtype != torch.bfloat16:
-        raise ValueError("triton_grouped_linear_swiglu requires bfloat16 inputs")
+        raise ValueError("triton_grouped_linear_relu_squared requires bfloat16 inputs")
     m_dim, k_dim = x.shape
     n_dim = w_t.shape[2]
-    if n_dim % 2:
-        raise ValueError("triton_grouped_linear_swiglu requires even output width (gate + up)")
-    d_dim = n_dim // 2
-    out = x.new_empty((m_dim, d_dim))
-    if m_dim == 0 or d_dim == 0:
+    out = x.new_empty((m_dim, n_dim))
+    if m_dim == 0 or n_dim == 0:
         return out
     sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 8
-    if sm_major >= 9 and k_dim % 64 == 0:
-        block_m, block_n, block_k = (64, 64, 64)
-    else:
-        block_m, block_n, block_k = (64, 128, 32) if m_dim <= 1024 else (64, 64, 32)
-    grid = (triton.cdiv(m_dim, block_m), triton.cdiv(d_dim, block_n))
+    block_m, block_n, block_k, warps, stages = _grouped_linear_config(
+        m_dim, k_dim, n_dim, sm_major=sm_major, dtype=x.dtype,
+    )
+    grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
     _triton_grouped_linear_fwd[grid](
         x, w_t, group_ids.contiguous(), expert_ids.contiguous(), out,
-        m_dim, k_dim, d_dim, *x.stride(), *w_t.stride(),
-        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, SWIGLU=True,
-        num_warps=4, num_stages=3,
+        m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(),
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, RELU2=True,
+        num_warps=warps, num_stages=stages,
     )
     return out
-
-

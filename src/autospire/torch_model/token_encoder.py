@@ -13,7 +13,7 @@ from torch import nn
 from autospire.representation.scene_layout import OWNER_BIND_ORDER
 from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.actor import use_scene_kernels
-from kernels.v4_ops import liger_swiglu
+from kernels.v4_ops import relu_squared
 from kernels.v8_ops import structured_token_bag
 
 from .frozen_weights import (
@@ -68,7 +68,7 @@ class StructuredTokenEncoder(nn.Module):
         self.numeric_scale = nn.Parameter(torch.ones(width))
         self.normalization = nn.RMSNorm(width, eps=1e-5)
         self.entity_ffn_in = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
-        self.entity_ffn_out = FrozenLinear(width, width, bias=False, cuda_only=True)
+        self.entity_ffn_out = FrozenLinear(2 * width, width, bias=False, cuda_only=True)
         with torch.no_grad():
             nn.init.zeros_(self.entity_ffn_out.weight)
 
@@ -153,7 +153,7 @@ class StructuredTokenEncoder(nn.Module):
             rows = rows.to(self.compute_dtype)
         proj_dtype = self.compute_dtype if rows.is_cuda else torch.float32
         proj = policy_linear(self.entity_ffn_in, rows if rows.dtype == proj_dtype else rows.to(proj_dtype))
-        hidden = liger_swiglu(proj)
+        hidden = relu_squared(proj)
         delta = policy_linear(self.entity_ffn_out, hidden)
         rows = rows + (delta if delta.dtype == rows.dtype else delta.to(rows.dtype))
         return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)

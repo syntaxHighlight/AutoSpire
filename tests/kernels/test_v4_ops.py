@@ -16,7 +16,7 @@ from kernels.v4_ops import (
     fused_residual_norm_add2,
     grouped_moe_ffn,
     liger_rms_norm,
-    liger_swiglu,
+    relu_squared,
 )
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -27,39 +27,12 @@ def test_shared_ffn_fallback_preserves_projection_and_gradients(rows: int) -> No
     torch.manual_seed(116)
     x, wi, wo = (
         torch.randn(shape, dtype=torch.bfloat16, requires_grad=True)
-        for shape in ((rows, 16), (74, 16), (16, 37))
+        for shape in ((rows, 16), (37, 16), (16, 37))
     )
-    expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
-    actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
+    expected = F.linear(relu_squared(F.linear(x, wi)), wo)
+    actual = v4_ops.shared_relu_squared_ffn(x, wi, wo)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     dy = torch.randn_like(actual)
-    torch.testing.assert_close(
-        torch.autograd.grad(actual, (x, wi, wo), dy), torch.autograd.grad(expected, (x, wi, wo), dy),
-        rtol=0, atol=0,
-    )
-
-
-@_CUDA
-@pytest.mark.parametrize("width,hidden", [(384, 640), (384, 896), (384, 1152), (256, 384), (256, 640), (256, 768)])
-def test_sm89_shared_ffn_preserves_bf16_rounding_and_vjp(
-    width: int, hidden: int, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    if torch.cuda.get_device_capability() != (8, 9):
-        pytest.skip("SM89 training path")
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    torch.manual_seed(117)
-    rows = 4099
-    x, wi, wo = (
-        (torch.randn(shape, device="cuda", dtype=torch.bfloat16) * 0.125).requires_grad_()
-        for shape in ((rows, width), (2 * hidden, width), (width, hidden))
-    )
-    expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
-    monkeypatch.setattr(v4_ops, "liger_swiglu", lambda *_: pytest.fail("unfused shared SwiGLU"))
-    with torch.inference_mode():
-        assert torch.equal(v4_ops.shared_swiglu_ffn(x, wi, wo), expected)
-    actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
-    assert torch.equal(actual, expected)
-    dy = torch.randn(width, rows, device="cuda", dtype=x.dtype).mT
     torch.testing.assert_close(
         torch.autograd.grad(actual, (x, wi, wo), dy), torch.autograd.grad(expected, (x, wi, wo), dy),
         rtol=0, atol=0,
@@ -81,12 +54,12 @@ def test_sm89_expert_ffn_preserves_sliced_rounding_and_vjp(
     active = starts[-1]
     x, wi, wo = (
         (torch.randn(shape, device="cuda", dtype=torch.bfloat16) * 0.125).requires_grad_()
-        for shape in ((active + 7, width), (len(sizes), 2 * hidden, width), (len(sizes), width, hidden))
+        for shape in ((active + 7, width), (len(sizes), hidden, width), (len(sizes), width, hidden))
     )
     with torch.no_grad():
         x[active:] = torch.nan
     projected = v4_ops._SlicedMM.apply(x[:active], wi.mT, sizes)
-    expected = F.pad(v4_ops._SlicedMM.apply(liger_swiglu(projected), wo.mT, sizes), (0, 0, 0, 7))
+    expected = F.pad(v4_ops._SlicedMM.apply(relu_squared(projected), wo.mT, sizes), (0, 0, 0, 7))
     actual = grouped_moe_ffn(x, wi.mT, wo.mT, starts)
     assert torch.equal(actual, expected)
     dy = torch.randn(width, len(x), device="cuda", dtype=x.dtype).mT
@@ -96,38 +69,13 @@ def test_sm89_expert_ffn_preserves_sliced_rounding_and_vjp(
     )
 
 
-@_CUDA
-def test_sm89_frozen_ffn_replays_with_fresh_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
-    if torch.cuda.get_device_capability() != (8, 9):
-        pytest.skip("SM89 inference path")
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    torch.manual_seed(171)
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream), torch.inference_mode():
-        x, wi, wo = (
-            torch.randn(shape, dtype=torch.bfloat16, device="cuda") * 0.125
-            for shape in ((1024, 384), (2304, 384), (384, 1152))
-        )
-        monkeypatch.setattr(v4_ops, "liger_swiglu", lambda *_: pytest.fail("unfused Actor SwiGLU"))
-        v4_ops.shared_swiglu_ffn(x, wi, wo)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=stream):
-            actual = v4_ops.shared_swiglu_ffn(x, wi, wo)
-        for _ in range(2):
-            x.normal_()
-            expected = F.linear(liger_swiglu(F.linear(x, wi)), wo)
-            graph.replay()
-            assert torch.equal(actual, expected)
-
-
 def _reference_moe_ffn(
     x: torch.Tensor,
     w_in_t: torch.Tensor,
     w_out_t: torch.Tensor,
     starts: tuple[int, ...],
 ) -> torch.Tensor:
-    """Standard per-slice F.linear + F.silu SwiGLU MoE reference with zero trailing rows."""
+    """Standard per-slice F.linear + ReLU² MoE reference with zero trailing rows."""
     m_dim, width = x.shape
     num_experts = w_in_t.shape[0]
     active = starts[-1]
@@ -139,8 +87,8 @@ def _reference_moe_ffn(
         if s == e:
             continue
         pre = F.linear(x[s:e], w_in_t[idx].transpose(0, 1))
-        gate, up = pre.chunk(2, dim=-1)
-        act = F.silu(gate) * up
+        pos = F.relu(pre.float())
+        act = (pos * pos).to(pre.dtype)
         chunks.append(F.linear(act, w_out_t[idx].transpose(0, 1)))
     y_active = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
     return y_active if active == m_dim else F.pad(y_active, (0, 0, 0, m_dim - active))
@@ -179,7 +127,7 @@ def test_grouped_moe_ffn_matches_reference_fwd_and_bwd(
     width, hidden = 32, 48
     scale = 0.2
     x_init = torch.randn((m_dim, width), device=device, dtype=dtype) * scale
-    wi_init = torch.randn((num_experts, width, 2 * hidden), device=device, dtype=dtype) * scale
+    wi_init = torch.randn((num_experts, width, hidden), device=device, dtype=dtype) * scale
     wo_init = torch.randn((num_experts, hidden, width), device=device, dtype=dtype) * scale
 
     x_ref = x_init.clone().requires_grad_()
@@ -225,7 +173,7 @@ def test_grouped_moe_ffn_broadcast_grad_col_major_and_preuploaded_offs(device: s
 
     x = (torch.randn((m_dim, width), device=device, dtype=dtype) * 0.2).requires_grad_()
     # Column-major transposed views [E, K, N] backed by [E, N, K] parameters.
-    wi_raw = (torch.randn((num_experts, 2 * hidden, width), device=device, dtype=dtype) * 0.2).requires_grad_()
+    wi_raw = (torch.randn((num_experts, hidden, width), device=device, dtype=dtype) * 0.2).requires_grad_()
     wo_raw = (torch.randn((num_experts, width, hidden), device=device, dtype=dtype) * 0.2).requires_grad_()
     offs = torch.tensor(starts[1:], dtype=torch.int32, device=device)
 
@@ -287,7 +235,7 @@ def test_safe_grouped_mm_guards_broadcast_grad_on_meta() -> None:
 
 def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
     x = torch.zeros((8, 16), dtype=torch.float32)
-    wi = torch.zeros((2, 16, 32), dtype=torch.float32)
+    wi = torch.zeros((2, 16, 16), dtype=torch.float32)
     wo = torch.zeros((2, 16, 16), dtype=torch.float32)
 
     with pytest.raises(ValueError, match="starts\\[0\\] == 0"):
@@ -325,13 +273,13 @@ def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
 @_CUDA
 def test_cuda_grouped_moe_ffn_fail_fast_on_dtype_and_alignment() -> None:
     x_fp32 = torch.zeros((8, 16), device="cuda", dtype=torch.float32)
-    wi_fp32 = torch.zeros((2, 16, 32), device="cuda", dtype=torch.float32)
+    wi_fp32 = torch.zeros((2, 16, 16), device="cuda", dtype=torch.float32)
     wo_fp32 = torch.zeros((2, 16, 16), device="cuda", dtype=torch.float32)
     with pytest.raises(ValueError, match="requires bfloat16"):
         grouped_moe_ffn(x_fp32, wi_fp32, wo_fp32, (0, 4, 8))
 
     x_bad = torch.zeros((8, 12), device="cuda", dtype=torch.bfloat16)
-    wi_bad = torch.zeros((2, 12, 32), device="cuda", dtype=torch.bfloat16)
+    wi_bad = torch.zeros((2, 12, 16), device="cuda", dtype=torch.bfloat16)
     wo_bad = torch.zeros((2, 16, 12), device="cuda", dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="multiples of 8"):
         grouped_moe_ffn(x_bad, wi_bad, wo_bad, (0, 4, 8))
@@ -436,17 +384,17 @@ def test_liger_rms_norm_dispatch_and_validation(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.parametrize("shape", [(0, 32), (9, 32), (2, 5, 48)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
-def test_liger_swiglu_matches_reference(
+def test_relu_squared_matches_reference(
     shape: tuple[int, ...], dtype: torch.dtype, device: str,
 ) -> None:
     torch.manual_seed(404)
     proj_init = torch.randn(shape, device=device, dtype=dtype)
     proj_ref = proj_init.clone().requires_grad_()
-    gate_r, up_r = proj_ref.chunk(2, dim=-1)
-    y_ref = F.silu(gate_r) * up_r
+    pos_r = F.relu(proj_ref.float())
+    y_ref = (pos_r * pos_r).to(dtype)
 
     proj_act = proj_init.clone().requires_grad_()
-    y_act = liger_swiglu(proj_act)
+    y_act = relu_squared(proj_act)
 
     atol, rtol = (2e-2, 2e-2) if dtype == torch.bfloat16 else (1e-5, 1e-5)
     torch.testing.assert_close(y_act, y_ref, atol=atol, rtol=rtol)
@@ -456,9 +404,9 @@ def test_liger_swiglu_matches_reference(
     torch.testing.assert_close(g_act, g_ref, atol=atol, rtol=rtol)
 
 
-def test_liger_swiglu_validation() -> None:
-    with pytest.raises(ValueError, match="even trailing dimension"):
-        liger_swiglu(torch.zeros((4, 15)))
+def test_relu_squared_validation() -> None:
+    with pytest.raises(ValueError, match="at least 1D"):
+        relu_squared(torch.tensor(1.0))
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])

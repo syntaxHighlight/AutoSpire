@@ -20,7 +20,7 @@ from autospire.representation.scene_schema import (
     V8_ACTION_REF_SLOTS,
     V8_ACTION_SCALAR_DIM,
 )
-from kernels.v4_ops import liger_swiglu
+from kernels.v4_ops import relu_squared
 from kernels.v8_ops import sample_dense_actions
 
 from .frozen_weights import (
@@ -114,7 +114,7 @@ class DenseActionAttention(nn.Module):
         self.q_norm = nn.RMSNorm(self.head_width, eps=1e-5)
         self.k_norm = nn.RMSNorm(self.head_width, eps=1e-5)
         self.norm2 = nn.RMSNorm(width, eps=1e-5)
-        self.ffn_in = FrozenLinear(width, 4 * width, bias=False, cuda_only=True)
+        self.ffn_in = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
         self.ffn_out = FrozenLinear(2 * width, width, bias=False, cuda_only=True)
         with torch.no_grad():
             nn.init.zeros_(self.out_proj.weight)
@@ -147,7 +147,7 @@ class DenseActionAttention(nn.Module):
         hidden = hidden + (attn_out if attn_out.dtype == hidden.dtype else attn_out.to(hidden.dtype))
 
         ffn_in = policy_norm(self.norm2, hidden, out_dtype=proj_dtype)
-        ffn_mid = liger_swiglu(policy_linear(self.ffn_in, ffn_in))
+        ffn_mid = relu_squared(policy_linear(self.ffn_in, ffn_in))
         ffn_out = policy_linear(self.ffn_out, ffn_mid)
         hidden = hidden + (ffn_out if ffn_out.dtype == hidden.dtype else ffn_out.to(hidden.dtype))
         return hidden * valid_mask.to(hidden.dtype).unsqueeze(-1)
@@ -192,7 +192,7 @@ class ActionHead(nn.Module):
             nn.init.normal_(self.ref_role_embeddings.weight, std=scale)
 
         self.action_norm = nn.RMSNorm(width, eps=1e-5)
-        self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False, cuda_only=True)
+        self.scorer_in = FrozenLinear(2 * width, width, bias=False, cuda_only=True)
         self.scene_embed = nn.Embedding(num_scenes, width)
         self.scene_film = FrozenLinear(width, 2 * width, bias=False, cuda_only=True)
         self.cross_attn = DenseActionAttention(width, heads)
@@ -270,7 +270,7 @@ class ActionHead(nn.Module):
         normed_actions = policy_norm(self.action_norm, action_vecs, out_dtype=proj_dtype)
         summaries = F.embedding(summary_indices.long(), context).to(proj_dtype).unsqueeze(1).expand(bsz, k_max, self.width)
         pair = torch.cat((normed_actions, summaries), dim=-1)
-        hidden = liger_swiglu(policy_linear(self.scorer_in, pair))
+        hidden = relu_squared(policy_linear(self.scorer_in, pair))
 
         scene_l = decision_scene_kinds.clamp(0, self.num_scenes - 1).long()
         emb_in = self._scene_embed_buf.get(self.scene_embed.weight, proj_dtype)

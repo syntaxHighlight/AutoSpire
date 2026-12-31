@@ -65,8 +65,8 @@ def _expand_layer_letters(expression: str, *, field_name: str) -> str:
 
 
 def scene_feed_forward_width(width: int) -> int:
-    """Dense SwiGLU width, matched to the active shared and expert branches of the V5 preset."""
-    return 3 * width
+    """Dense ReLU² FFN hidden width (standard 4x expansion)."""
+    return 4 * width
 
 
 def parse_scene_schedule(schedule: str) -> str:

@@ -39,20 +39,20 @@ def test_rms_norm_tile_and_bwd_programs_scale_with_width_and_sm_count(
         assert learner._rms_norm_bwd_programs(100, 4, torch.device("cuda")) == 25
 
 
-def test_swiglu_config_preserves_full_row_tiles_across_architectures(
+def test_relu_squared_config_preserves_full_row_tiles_across_architectures(
     import_triton_module: Callable[[str], Any],
 ) -> None:
     triton_cuda = import_triton_module("kernels._triton_cuda")
 
-    assert triton_cuda._swiglu_config(224, backward=False) == (4, 256, 4)
-    assert triton_cuda._swiglu_config(672, backward=False) == (2, 1024, 8)
-    assert triton_cuda._swiglu_config(672, backward=True) == (1, 1024, 8)
-    assert triton_cuda._swiglu_config(1024, backward=False) == (2, 1024, 8)
-    assert triton_cuda._swiglu_config(1024, backward=True) == (1, 1024, 8)
-    assert triton_cuda._swiglu_config(1280, backward=False) == (4, 256, 4)
-    assert triton_cuda._swiglu_config(1280, backward=True) == (2, 256, 4)
-    assert triton_cuda._swiglu_config(1536, backward=False) == (2, 512, 4)
-    assert triton_cuda._swiglu_config(1536, backward=True) == (1, 512, 4)
+    assert triton_cuda._relu_squared_config(224, backward=False) == (4, 256, 4)
+    assert triton_cuda._relu_squared_config(672, backward=False) == (4, 1024, 8)
+    assert triton_cuda._relu_squared_config(672, backward=True) == (2, 1024, 8)
+    assert triton_cuda._relu_squared_config(1024, backward=False) == (4, 1024, 8)
+    assert triton_cuda._relu_squared_config(1024, backward=True) == (2, 1024, 8)
+    assert triton_cuda._relu_squared_config(1280, backward=False) == (4, 256, 4)
+    assert triton_cuda._relu_squared_config(1280, backward=True) == (4, 256, 4)
+    assert triton_cuda._relu_squared_config(1536, backward=False) == (4, 512, 4)
+    assert triton_cuda._relu_squared_config(1536, backward=True) == (2, 512, 4)
 
 
 @_CUDA

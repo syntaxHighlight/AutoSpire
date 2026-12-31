@@ -1,5 +1,5 @@
-# V8 规整化架构主线模型（L12 D512 H8 + 角色 MoE）：
-# Rust 定宽 32+32 编译 + 4-slot 归属绑定 + 稠密 [B, K_max] SDPA ActionHead + 单角色齐次纯稠密 GEMM Learner。
+# V8 规整化架构主线模型（L12 D512 H8 + ReLU² 2-Matrix FFN + 角色 MoE + Cross-Attention Critic）：
+# Rust 定宽 32+32 编译 + 4-slot 归属绑定 + BF16 上下文输出 + 稠密 [B, K_max] SDPA ActionHead + 混角色 grouped_mm Learner。
 # 移除 sceneExperts，通过按场景 CLS 摘要嵌入与 ActionHead Scene FiLM 提供场景条件化；完整保留 V7 双时间尺度 HL-Gauss Critic 与分场景去中心化 Softcap。
 width: 512
 heads: 8
@@ -7,7 +7,7 @@ sceneLayers: "[A-L]"
 precision: bfloat16
 characterExperts:
   layers: "[A-H]"
-  sharedWidth: 512
+  sharedWidth: 1024
   expertWidth: 1024
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 noncombatMapDepth: 5

@@ -50,8 +50,8 @@ def test_preview_resolves_the_network_without_importing_training(
     assert attributes["Public scene"]["weight_set"] == "scene"
     assert attributes["Public scene"]["schedule"] == "ABA"
     assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert attributes["Public scene"]["feed_forward_width"] == 192
-    assert attributes["Public scene"]["activation"] == "SwiGLU"
+    assert attributes["Public scene"]["feed_forward_width"] == 256
+    assert attributes["Public scene"]["activation"] == "ReLU²"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
     assert {port["value"][0] for port in nodes["Dense Action Head"]["inputs"]} == {
         "actor_residual", "legal_action_routes",
@@ -210,9 +210,9 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]} for node in module["nodes"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
-    assert nodes["Public scene"]["active_feed_forward_width"] == 1536
+    assert nodes["Public scene"]["active_feed_forward_width"] == 2048
     assert nodes["Public scene"]["character_expert_layers"] == "ABCDEFGH"
-    assert nodes["Public scene"]["character_expert_shared_width"] == 512
+    assert nodes["Public scene"]["character_expert_shared_width"] == 1024
     assert nodes["Public scene"]["dense_layers"] == "IJKL"
     assert nodes["Dense Action Head"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
     assert nodes["Dense Action Head"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
@@ -220,7 +220,7 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     critic_node = nodes["Privileged value estimation"]
     assert "domain_readouts" not in critic_node
     assert "HL-Gauss" in critic_node["heads_output"]
-    assert critic_node["feed_forward_width"] == 1536
+    assert critic_node["feed_forward_width"] == 2048
     assert critic_node["readout_out_features"] == 128
     assert not any("expert" in key for key in critic_node)
     assert critic_node["draw_next_turn_embedding"] is True
@@ -289,7 +289,7 @@ def test_preview_heterogeneous_character_expert_layers_and_dense_critic(tmp_path
     }
     assert expected_layer_widths == {
         "A": 640, "B": 640, "C": 640, "D": 640,
-        "E": 768, "F": 768, "G": 768, "H": 768,
+        "E": 1024, "F": 1024, "G": 1024, "H": 1024,
     }
     scene_node = nodes["Public scene"]
     assert scene_node["layer_active_feed_forward_widths"] == expected_layer_widths
@@ -297,7 +297,7 @@ def test_preview_heterogeneous_character_expert_layers_and_dense_critic(tmp_path
 
     critic_node = nodes["Privileged value estimation"]
     expected_critic_ffn = meta_model.critic.transformer.blocks[0].active_feed_forward_width
-    assert expected_critic_ffn == 768
+    assert expected_critic_ffn == 1024
     assert critic_node["feed_forward_width"] == expected_critic_ffn
     assert critic_node["readout_out_features"] == 128
     assert critic_node["draw_next_turn_embedding"] is True

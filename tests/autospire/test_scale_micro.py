@@ -32,7 +32,7 @@ def test_micro_reuses_seeded_native_inputs_across_architectures(tmp_path: Path) 
         return json.loads((output / "micro.json").read_text())
 
     dense = run("dense", 123)
-    routed = run("routed", 123, "characterExperts: {layers: A, sharedWidth: 32, expertWidth: 16}\n")
+    routed = run("routed", 123, "characterExperts: {layers: A, sharedWidth: 32, expertWidth: 32}\n")
     assert dense["input_sha256"] == routed["input_sha256"] != run("other", 124)["input_sha256"]
     assert len(dense["input_sha256"]) == 64
     assert dense["parameter_count"] < routed["parameter_count"]
