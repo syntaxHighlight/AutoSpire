@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 
-import worker from "../src/index.mjs";
+import worker from "../../worker/index.mjs";
 
 for (const [prefix, displayed] of [
   ["", ""], ["team/a/", "/team/a"], ["team a/", "/team a"], ["team /", "/team /"], [" /", "/ /"],

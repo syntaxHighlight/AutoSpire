@@ -1,4 +1,4 @@
-"""Utility subcommands (`collect`, `model-info`, `preview`, `dashboard`)."""
+"""Utility subcommands (`acquire`, `collect`, `model-info`, `preview`)."""
 
 from __future__ import annotations
 
@@ -82,13 +82,6 @@ def _run_preview(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_dashboard(args: argparse.Namespace) -> int:
-    from autospire.training.dashboard import serve_dashboard
-
-    serve_dashboard(args.dir, host=args.host, port=args.port, open_browser=args.open_browser)
-    return 0
-
-
 def _run_acquire(args: argparse.Namespace) -> int:
     from autospire.launcher import acquire_session
 
@@ -138,10 +131,3 @@ def register(subparsers: Any) -> None:
                              help="use vocabulary dimensions from a checkpoint directory for exact parameter counts")
         command.add_argument("--model", type=Path, help="override the project model configuration")
         add_config_option(command)
-
-    dashboard = subparsers.add_parser("dashboard", help="serve the local web dashboard reading events.jsonl", allow_abbrev=False)
-    dashboard.add_argument("--dir", type=Path, help="runs root or experiment directory (default: .local/runs/train)")
-    dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
-    dashboard.add_argument("--port", type=int, default=7860, help="TCP port (default: 7860)")
-    dashboard.add_argument("--open", action="store_true", dest="open_browser", help="open the dashboard in a browser")
-    dashboard.set_defaults(handler=_run_dashboard)

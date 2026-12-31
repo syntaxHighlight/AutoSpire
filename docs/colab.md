@@ -70,14 +70,11 @@ uv run --no-default-groups autospire resume R1 --gpu L4 --storage s3://autospire
 
 单独指定某个检查点目录时可改用 `autospire resume R1 --checkpoint-store PATH`，该选项与 `--storage` 互斥。详细的检查点和训练配置约定见[训练指南](training-guide.md)。
 
-## 面板与临时实验
+## 在线面板与临时实验
 
-在另一个终端运行面板。远端训练和在线基准的主要事件通过官方 CLI 的输出流写入 `.local/runs/train/colab-*/events.jsonl`，面板也会发现本地训练日志。完整日志在实验所在机器或 Drive，启动器不批量下载文件。
+配置 `--storage s3://...` 时，远端训练与预热会后台同步轻量快照到 R2，可直接在 [在线面板](r2-dashboard.md) 实时查看；远端事件流同时写入本机 `.local/runs/train/colab-*/events.jsonl`。
 
 ```sh
-# 纯控制端无需同步训练依赖
-uv run --no-default-groups autospire dashboard --open
-
 # 标准基准参数直接传给 autospire bench，摘要归档到 Drive 或 R2 的 bench/<输出名>/
 uv run --no-default-groups autospire bench online trial-01 --rounds 10 --gpu-telemetry --gpu L4
 ```

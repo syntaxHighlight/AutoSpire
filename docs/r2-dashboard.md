@@ -79,25 +79,28 @@ autospire train R1 --storage s3://autospire --dashboard-storage none
 
 ## 3. 部署 Cloudflare Worker 在线面板
 
-[deploy/dashboard-worker](../deploy/dashboard-worker/) 与本地 `autospire dashboard` 共用同一份 [dashboard_ui/](../src/autospire/training/dashboard_ui/)（含 `index.html` 与 `assets/` 静态资源）。`deploy/dashboard-worker/public/` 由 `sync-ui.sh` 生成且不再入库，避免两份前端漂移。
+[dashboard/](../dashboard/) 是独立的 `Vite + React + TypeScript` 前端与 Cloudflare Worker 子包，构建时直接读取仓库根目录的 [configs/dashboard.json](../configs/dashboard.json) 输出静态产物至 `dashboard/dist/`（不入库）。
 
 ### 自动部署（推荐）
 
-[Deploy Dashboard Worker](../.github/workflows/deploy-dashboard.yml) 在 `main` 分支改动涉及 `dashboard_ui/**`、`configs/dashboard.json` 或 `deploy/dashboard-worker/**` 时自动运行 Worker 单测、同步前端并部署到 Cloudflare。在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置以下两个 Secret 即可生效（未配置时 `push` 自动退化为 `--dry-run` 检查，不会破坏提交）：
+[Deploy Dashboard Worker](../.github/workflows/deploy-dashboard.yml) 在 `main` 分支改动涉及 `dashboard/**` 或 `configs/dashboard.json` 时自动运行类型检查、UI 与 Worker 单测、构建静态包并部署到 Cloudflare。在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置以下两个 Secret 即可生效（未配置时 `push` 自动退化为 `--dry-run` 检查，不会破坏提交）：
 
 - `CLOUDFLARE_API_TOKEN`（具备 Workers Scripts Edit 权限）
 - `CLOUDFLARE_ACCOUNT_ID`
 
-### 手动部署
+### 手动部署与本地开发
 
-在 [wrangler.jsonc](../deploy/dashboard-worker/wrangler.jsonc) 里把 `r2_buckets` 中的 `bucket_name` 设为实际桶名，`vars.AUTOSPIRE_STORAGE` 设为与训练端相同的完整 URI。例如桶名为 `autospire`、存储根为 `s3://autospire/team/a` 时，面板从 `team/a/dashboard/meta/` 和 `team/a/dashboard/runs/` 读取。Worker 通过桶绑定访问对象，无需设置 S3 凭据。
+在 [wrangler.jsonc](../dashboard/wrangler.jsonc) 里把 `r2_buckets` 中的 `bucket_name` 设为实际桶名，`vars.AUTOSPIRE_STORAGE` 设为与训练端相同的完整 URI。例如桶名为 `autospire`、存储根为 `s3://autospire/team/a` 时，面板从 `team/a/dashboard/meta/` 和 `team/a/dashboard/runs/` 读取。Worker 通过桶绑定访问对象，无需设置 S3 凭据。
 
 ```sh
-cd deploy/dashboard-worker
-./sync-ui.sh
+cd dashboard
+npm ci
+npm run build
 npx wrangler deploy
 ```
 
+本地前端开发时可在 `dashboard/` 下直接运行 `npm run dev`（默认将 `/api/*` 代理到线上 Worker，或通过 `AUTOSPIRE_DASHBOARD_API` 指向本地 `wrangler dev`）。
+
 - 建议在 Cloudflare Zero Trust 中配置 **Cloudflare Access**（支持 GitHub、Google 或邮箱一次性验证码）：
   - **推荐做法（公开曲线、保护产物与档案）**：在 Cloudflare Zero Trust → **Settings → Authentication** 接入 GitHub OAuth App，然后为路径 `你的面板域名/api/checkpoint*`（确保同时覆盖 `/api/checkpoints`、`/api/checkpoint-file` 与 `/api/checkpoint-auth`）创建 Access Application（白名单填允许访问的 GitHub 账号/邮箱）。在 Worker 控制台（Settings → Variables and Secrets，推荐设为 **Secret**；`wrangler.jsonc` 已启用 `"keep_vars": true` 防止 CI 部署清空控制台变量）配置 `CF_ACCESS_TEAM_DOMAIN`（如 `<team>.cloudflareaccess.com`）与 `CF_ACCESS_AUD`（该 Access Application 的 Application Audience Tag），Worker 将通过 `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` JWKS 校验 `cf-access-jwt-assertion` 请求头或 `CF_Authorization` Cookie 中的 RS256 签名与 `aud`/`iss`/`exp`/`nbf` 声明；未配置或校验失败时默认 fail-closed（`/api/checkpoint*` 与 `/api/model-preview/*` 返回 401，`/api/series` 剥离 `adjustments` 并标记锁定，前端展示模糊骨架与 GitHub 登录解锁）。`wrangler.jsonc` 默认保持 `"workers_dev": true` 以便 `*.workers.dev` 开箱可用；若仅通过自定义域名对外提供服务，可在 `wrangler.jsonc` 中将其改为 `"workers_dev": false`。
-  - **模型结构面板**：面板消费 `/api/model-preview/<run>.json`（由 `preview.py` 生成的单一权威 JSON，含 `subnodes` 子结构），打开页面时按需懒加载 jsDelivr CDN 上的 `elkjs` 计算层级复合图正交布局（CDN 不可用时自动回退到内置分层布局），内置拖拽平移/滚轮缩放视口、暗/亮主题自适应、子图原位展开收起、参数占比条与节点属性检查器，并支持一键导出结构 JSON。
+  - **模型结构面板**：面板消费 `/api/model-preview/<run>.json`（由 `preview.py` 生成的单一权威 JSON，含 `subnodes` 子结构），打开页面时通过动态 `import()` 懒加载内置 `elkjs` 计算层级复合图正交布局（不可用时自动回退到内置分层布局），内置拖拽平移/滚轮缩放视口、暗/亮主题自适应、子图原位展开收起、参数占比条与节点属性检查器，并支持一键导出结构 JSON。

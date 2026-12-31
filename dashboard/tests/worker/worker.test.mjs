@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 
-import worker from "../src/index.mjs";
-import { sampleSeries } from "../src/series.mjs";
+import worker from "../../worker/index.mjs";
+import { sampleSeries } from "../../worker/series.mjs";
 
 test("/api/checkpoints classifies complete (all 3 files), inference-ready, and incomplete rounds", async () => {
   const env = {

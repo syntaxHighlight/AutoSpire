@@ -54,11 +54,11 @@ uv run autospire train v5-rl --init-from v5-bs --storage s3://autospire
 # 申请 Colab GPU 训练（配置 .env 后自动走 S3/R2）
 uv run --no-default-groups autospire train R1 --gpu G4,A100,L4 --max-retries 6 --request-timeout 60
 
-# 评估、存储监控与本地面板
+# 评估、存储监控与在线面板开发
 uv run --no-default-groups autospire eval R1 --count 32 --greedy
 uv run --no-default-groups autospire storage ls
 uv run --no-default-groups autospire storage watch R1 --storage s3://autospire
-uv run --no-default-groups autospire dashboard --open
+(cd dashboard && npm run dev)
 
 # 启动本地实机推理与人类观战服务（配合 tools/sts2-bridge/Sts2Bridge.LiveMod）
 uv run --project . --locked autospire play R1 --host 127.0.0.1 --port 8765

@@ -968,8 +968,8 @@ def test_curriculum_uses_frozen_predictions_and_advances_exactly_once_across_res
 def test_round_zero_cascading_placement_and_mid_cascade_receipt_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from autospire.training.dashboard import RunStore
     from autospire.training.online import train_configured_online
+    from autospire.training.run_metrics import RunStore
 
     experiment = tmp_path / "cascade-exp"
     checkpoints = experiment / "checkpoints"
@@ -1975,8 +1975,8 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
 ) -> None:
     from autospire.config import CharacterExpertsConfig
     from autospire.engine.native import default_extension_path
-    from autospire.training.dashboard import RunStore
     from autospire.training.online import train_configured_online
+    from autospire.training.run_metrics import RunStore
 
     repo = Path(__file__).resolve().parents[2]
     if not default_extension_path(repo / "vendor/spire-sim").is_file():

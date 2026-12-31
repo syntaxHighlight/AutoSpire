@@ -22,7 +22,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 ## CLI 速查表
 
-从仓库根目录统一通过 `uv run autospire <子命令>` 执行；纯控制端（申请 Colab、查看 R2 存储、打开本地面板）可加 `--no-default-groups` 跳过 PyTorch 依赖。
+从仓库根目录统一通过 `uv run autospire <子命令>` 执行；纯控制端（申请 Colab、查看 R2 存储）可加 `--no-default-groups` 跳过 PyTorch 依赖。
 
 | 任务 | 常用命令 | 说明 |
 | --- | --- | --- |
@@ -35,10 +35,10 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 | **独立评估** | `uv run autospire eval R1 --count 32` | 默认按固定对照难度贪心评估，独立于当前课程进度。可用 `--ascension 10` 统一进阶，`--no-greedy` 改用采样，或重复 `--character` 限定角色。结果独立保存。 |
 | **在线基准测试** | `uv run autospire bench online bench-01 --rounds 8 --warmup 3 --gpu-telemetry` | 跳过 Critic 单独校准，测量联合训练的端到端吞吐与显存；支持 `--checkpoint`、`--timeline`、`--nvtx`、`--cpu-profile`、`--memory-snapshot`。详见 [性能剖析](profiling.md)。 |
 | **实机推理与观战** | `uv run autospire play R1 --host 127.0.0.1 --port 8765` | 启动本地 HTTP 推理与人类观战面板（暂停/单步/调速/Top-K 候选展示），配合 `tools/sts2-bridge/Sts2Bridge.LiveMod` 使用。 |
-| **本地训练面板** | `uv run --no-default-groups autospire dashboard --open --host 127.0.0.1 --port 7860` | 按偏移量增量直读 `events.jsonl` 并渲染 ECharts 图表（支持 RL 与 Bootstrap 实验）；可用 `--dir` 指向单个或多个实验目录。 |
+| **在线训练面板** | `cd dashboard && npm run dev` | 独立 React + Vite + Worker 子包，通过 Cloudflare R2 实时展示 RL 与 Bootstrap 曲线；详见 [R2 存储与在线面板](r2-dashboard.md)。 |
 | **存储管理** | `uv run --no-default-groups autospire storage ls`<br>`uv run --no-default-groups autospire storage watch R1 --storage s3://autospire`<br>`uv run --no-default-groups autospire storage rm R1` | 列出、实时监控或清理本地 / S3 / R2 实验产物。详见 [R2 存储与在线面板](r2-dashboard.md)。 |
 | **模型参数面板** | `uv run autospire model-info --vocabulary-from .local/runs/train/R1/checkpoints/round-0` | 只读打印模型结构与各模块参数占比；传入 `--vocabulary-from` 后计入完整词表嵌入参数量。 |
-| **导出模型结构 JSON** | `uv run autospire preview` | 无需训练权重（需已构建本地 Rust 原生扩展），导出 `.local/previews/<模型名>-training.json`（加 `--view sampling` 查看在线采样路径），在线与本地面板均内置交互式模型结构图。 |
+| **导出模型结构 JSON** | `uv run autospire preview` | 无需训练权重（需已构建本地 Rust 原生扩展），导出 `.local/previews/<模型名>-training.json`（加 `--view sampling` 查看在线采样路径），在线面板内置交互式模型结构图。 |
 | **轻量采集冒烟** | `uv run autospire collect smoke-01 EXAMPLE-SEED --budget 120` | 用均匀随机合法策略跑通 Rust 引擎、词表安装与终局闭环，输出 JSON 摘要。可用 `AUTOSPIRE_CHARACTER` / `AUTOSPIRE_ASCENSION` 覆盖开局。 |
 
 ### `.local/runs/` 目录约定
@@ -120,7 +120,7 @@ V5 默认按角色独立升阶，另设固定难度对照评估。算法取舍�
 
 ## 解读训练诊断指标
 
-训练与预热过程中的每轮指标写入实验目录下的 `events.jsonl` 与 `rollouts/attempt-*/metrics.json`，可在终端面板或 `autospire dashboard` 中实时查看：
+训练与预热过程中的每轮指标写入实验目录下的 `events.jsonl` 与 `rollouts/attempt-*/metrics.json`，可在终端面板或在线面板中实时查看：
 
 每次训练采集将组证据原子写入 `rollouts/attempt-*/groups.json`，其中 `groups` 数组按计划顺序排列。`rloo_group.path` 指向这份文件，事件中的 `group` 从 1 开始编号。若中断时已收到部分对局结果，清单只保留已完成组，未完成组为 `null`。在线基准仅接受无失败、无重试且组、槽位与步数一致的完整清单。
 

@@ -17,8 +17,8 @@ from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts.recipe_collection import RecipeEpisode, _Attempt
 from autospire.rollouts.trajectory import NativeMilestones
 from autospire.training.checkpoint import _MANIFEST, _WEIGHTS
-from autospire.training.dashboard import RunStore
 from autospire.training.online import train_configured_online
+from autospire.training.run_metrics import RunStore
 
 
 def _model_config() -> ModelConfig:

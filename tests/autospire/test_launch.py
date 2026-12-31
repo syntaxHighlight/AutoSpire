@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 
 from autospire import cli, launcher
-from autospire.training.dashboard import RunStore
+from autospire.training.run_metrics import RunStore
 
 with pytest.MonkeyPatch.context() as imports:
     imports.syspath_prepend(Path(__file__).resolve().parents[2])

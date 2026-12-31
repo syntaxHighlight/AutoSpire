@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-from http import HTTPStatus
 from pathlib import Path
 
 import pytest
 
-from autospire.training.dashboard import RunStore, dispatch_get
+from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunStore
 
 
 def _write_events(path: Path, events: list[dict[str, object]], *, append: bool = False) -> None:
@@ -168,41 +167,17 @@ def test_run_store_resets_when_file_truncated_and_supports_single_experiment_dir
     assert store.get_series(["solo"])["solo"]["round_steps"] == [1]
 
 
-def test_dashboard_http_routes_serve_ui_and_json_api(tmp_path: Path) -> None:
+def test_run_store_downsamples_max_points(tmp_path: Path) -> None:
     _write_events(tmp_path / "run-1" / "events.jsonl", [_sample_round(i, floors=float(i)) for i in range(1, 251)])
     store = RunStore(tmp_path)
 
-    status, ctype, body = dispatch_get(store, "/")
-    assert status is HTTPStatus.OK and "text/html" in ctype
-    html = body.decode("utf-8")
-    assert "AutoSpire 面板" in html
-    assert "/assets/dashboard.css" in html
-    assert "/assets/app.js" in html
+    runs = store.list_runs()
+    assert [r["id"] for r in runs] == ["run-1"]
+    assert runs[0]["latest_round"] == 250
 
-    status, ctype, body = dispatch_get(store, "/assets/dashboard.css")
-    assert status is HTTPStatus.OK and "text/css" in ctype and len(body) > 0
-
-    status, ctype, body = dispatch_get(store, "/assets/core.js")
-    assert status is HTTPStatus.OK and "javascript" in ctype and b"loadDashboardConfig" in body
-
-    for bad_asset in ("/assets/../dashboard.py", "/assets/missing.js", "/assets/nested/file.js"):
-        status, _, _ = dispatch_get(store, bad_asset)
-        assert status is HTTPStatus.NOT_FOUND
-
-    status, ctype, body = dispatch_get(store, "/api/runs")
-    assert status is HTTPStatus.OK and "application/json" in ctype
-    payload = json.loads(body)
-    assert [r["id"] for r in payload["runs"]] == ["run-1"]
-    assert payload["runs"][0]["latest_round"] == 250
-
-    status, _, body = dispatch_get(store, "/api/series?runs=run-1&max_points=100")
-    assert status is HTTPStatus.OK
-    steps = json.loads(body)["series"]["run-1"]["round_steps"]
+    steps = store.get_series(["run-1"], max_points=100)["run-1"]["round_steps"]
     assert len(steps) == 100
     assert steps[0] == 1 and steps[-1] == 250
-
-    status, _, _ = dispatch_get(store, "/api/unknown")
-    assert status is HTTPStatus.NOT_FOUND
 
 
 def test_lttb_downsampling_preserves_endpoints_and_spike(tmp_path: Path) -> None:
@@ -489,18 +464,11 @@ def test_adaptive_dashboard_ingests_ppo_and_unknown_metrics_and_config(tmp_path:
     assert metrics["sys/gpu.clocks.sm"] == [pytest.approx(1950.0)]
     assert "sys/gpu.samples" not in metrics
 
-    status, content_type, body = dispatch_get(store, "/dashboard-config.json")
-    assert status == HTTPStatus.OK
-    assert "application/json" in content_type
-    cfg = json.loads(body)
+    cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
     chart_keys = {c.get("key") for c in cfg["charts"]}
     assert "opt/approx_kl" in chart_keys
     assert "opt/clip_fraction" in chart_keys
     assert "sys/utilization.cpu" in chart_keys
-
-    ui_assets = Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui/assets"
-    assert "function getEffectiveCharts()" in (ui_assets / "charts.js").read_text(encoding="utf-8")
-    assert "loadDashboardConfig()" in (ui_assets / "app.js").read_text(encoding="utf-8")
 
 
 
@@ -537,10 +505,6 @@ def test_dashboard_extracts_model_scale_from_started_event(tmp_path: Path) -> No
     assert cfg["model_critic_layers"] == 4
     assert cfg["parameter_count"] == 59_225_961
     assert cfg["active_parameter_count"] == 37_057_641
-
-    ui_assets = Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui/assets"
-    assert "function formatModelScale(" in (ui_assets / "core.js").read_text(encoding="utf-8")
-    assert "模型规模" in (ui_assets / "panels.js").read_text(encoding="utf-8")
 
 
 
@@ -642,8 +606,8 @@ def test_dashboard_imports_without_ruamel() -> None:
 
     code = (
         "import sys; sys.modules['ruamel'] = None; sys.modules['ruamel.yaml'] = None; "
-        "import autospire.training.dashboard as d; import autospire.training.run_metrics as m; "
-        "assert hasattr(d, 'RunStore'); "
+        "import autospire.training.run_metrics as m; "
+        "assert hasattr(m, 'RunStore'); "
         "scale = m._extract_model_scale({'width': 256, 'sceneLayers': 'AB'}); "
         "assert scale['model_width'] == 256 and scale['model_layers'] == 2"
     )
@@ -653,7 +617,6 @@ def test_dashboard_imports_without_ruamel() -> None:
 
 def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     from autospire.storage import StorageError
-    from autospire.training.dashboard import RunStore, dispatch_get
     from autospire.training.dashboard_publish import DashboardPublisher
     from autospire.training.run_metrics import RunCache, _downsample_indices
 
@@ -674,14 +637,7 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     series = cache.series_payload(max_points=None)
     assert series["round_metrics"]["core/mean_floors"] == [5.0, None, None]
 
-    # 3. URL-decoded run_id on /api/model-preview/<run>.json
-    (events.parent / "model-graph.json").write_text('{"modules":[]}', encoding="utf-8")
-    store = RunStore(tmp_path)
-    status, _, body = dispatch_get(store, "/api/model-preview/run%20with%20space.json")
-    assert status == HTTPStatus.OK
-    assert body == b'{"modules":[]}'
-
-    # 4. DashboardPublisher.close() fallback catches StorageError when thread was never started
+    # 3. DashboardPublisher.close() fallback catches StorageError when thread was never started
     class _FailingBackend:
         def target(self, rel: str) -> str:
             return f"s3://bucket/{rel}"

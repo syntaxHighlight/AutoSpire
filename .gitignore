@@ -53,5 +53,6 @@ obj/
 /reports/
 /specs/
 
-# Generated dashboard worker asset (synced from src/autospire/training/dashboard_ui.html)
-/deploy/dashboard-worker/public/
+# Dashboard frontend build & dependencies
+/dashboard/node_modules/
+/dashboard/dist/

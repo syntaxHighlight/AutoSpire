@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
+import time
 from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -1110,4 +1112,68 @@ class RunCache:
             "config": dict(self.config),
             "adjustments": list(self.adjustments),
         }
+
+
+class RunStore:
+    """Thread-safe incremental reader for experiment events.jsonl and benchmark.json files under a root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        self._lock = threading.Lock()
+        self._runs: dict[str, RunCache] = {}
+
+    def _discover(self) -> dict[str, Path]:
+        discovered: dict[str, Path] = {}
+
+        def add(directory: Path, run_id: str) -> bool:
+            for name in ("events.jsonl", "benchmark.json"):
+                source = directory / name
+                if source.is_file():
+                    discovered[run_id] = source
+                    return True
+            return False
+
+        if add(self.root, self.root.name):
+            return discovered
+        try:
+            entries = sorted(self.root.iterdir())
+        except OSError:
+            return discovered
+        for entry in entries:
+            if entry.is_dir() and not add(entry, entry.name):
+                for side in ("base", "cand"):
+                    add(entry / side, f"{entry.name}/{side}")
+        return discovered
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        now = time.time()
+        with self._lock:
+            discovered = self._discover()
+            for stale in set(self._runs) - set(discovered):
+                del self._runs[stale]
+            for run_id, path in discovered.items():
+                cache = self._runs.get(run_id)
+                if cache is None or cache.path != path:
+                    cache = RunCache(run_id=run_id, path=path)
+                    self._runs[run_id] = cache
+                cache.refresh()
+            rows = [cache.summary_payload(now) for cache in self._runs.values()]
+        rows.sort(key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+        return rows
+
+    def get_series(self, run_ids: list[str], *, max_points: int | None = 1500) -> dict[str, Any]:
+        with self._lock:
+            discovered = self._discover()
+            result: dict[str, Any] = {}
+            for run_id in run_ids:
+                path = discovered.get(run_id)
+                if path is None:
+                    continue
+                cache = self._runs.get(run_id)
+                if cache is None or cache.path != path:
+                    cache = RunCache(run_id=run_id, path=path)
+                    self._runs[run_id] = cache
+                if cache.refresh():
+                    result[run_id] = cache.series_payload(max_points=max_points)
+            return result
 

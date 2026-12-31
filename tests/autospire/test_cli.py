@@ -13,7 +13,6 @@ from autospire.cli import _run_directory, main
 from autospire.engine import EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts import recipe_collection
-from autospire.training import dashboard
 from autospire.training.checkpoint import CheckpointMetadata
 
 
@@ -94,26 +93,6 @@ def test_collect_applies_env_overrides_and_returns_nonzero_on_failed_episodes(
     monkeypatch.setenv("AUTOSPIRE_ASCENSION", "not-an-int")
     assert main(["collect", str(archive), "CASE01", "--config", str(project)]) == 1
     assert "AUTOSPIRE_ASCENSION must be an integer" in capsys.readouterr().err
-
-
-def test_dashboard_dispatches_default_and_explicit_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[Path | None, str, int, bool]] = []
-
-    def serve(
-        root: Path | None = None, *, host: str = "127.0.0.1", port: int = 7860, open_browser: bool = False,
-    ) -> None:
-        calls.append((root, host, port, open_browser))
-
-    monkeypatch.setattr(dashboard, "serve_dashboard", serve)
-    assert main(["dashboard"]) == 0
-    runs_dir = tmp_path / "runs"
-    assert main(["dashboard", "--dir", str(runs_dir), "--host", "0.0.0.0", "--port", "8899", "--open"]) == 0
-    assert calls == [
-        (None, "127.0.0.1", 7860, False),
-        (runs_dir, "0.0.0.0", 8899, True),
-    ]
 
 
 def test_train_sends_progress_only_to_console(
@@ -436,8 +415,6 @@ def test_root_parser_has_no_top_level_options_and_subcommands_own_device_and_sco
     assert "--gpu" in storage_ls_help and "--storage" in storage_ls_help and "--config" not in storage_ls_help
     model_info_help = sub_help("model-info")
     assert "--gpu" in model_info_help and "--config" in model_info_help and "--storage" not in model_info_help
-    dashboard_help = sub_help("dashboard")
-    assert "--gpu" not in dashboard_help and "--config" not in dashboard_help and "--storage" not in dashboard_help
 
     for bad_argv in (["--storage", "s3://x", "train", "R1"], ["--gpu", "L4", "train", "R1"]):
         with pytest.raises(SystemExit) as exc:

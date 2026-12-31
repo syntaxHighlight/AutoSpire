@@ -11,9 +11,8 @@ on:
     branches:
       - main
     paths:
-      - "src/autospire/training/dashboard_ui/**"
+      - "dashboard/**"
       - "configs/dashboard.json"
-      - "deploy/dashboard-worker/**"
       - ".github/workflows/deploy-dashboard.yml"
 
 concurrency:
@@ -25,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    defaults:
+      run:
+        working-directory: dashboard
 
     steps:
       - name: Checkout repository
@@ -34,15 +36,21 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
 
-      - name: Run Worker tests
-        run: node --test deploy/dashboard-worker/test/*.test.mjs
+      - name: Install dashboard dependencies
+        run: npm ci
 
-      - name: Sync dashboard UI
-        run: bash deploy/dashboard-worker/sync-ui.sh
+      - name: Typecheck and test dashboard
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build static dashboard bundle
+        run: npm run build
 
       - name: Deploy Cloudflare Worker
-        working-directory: deploy/dashboard-worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

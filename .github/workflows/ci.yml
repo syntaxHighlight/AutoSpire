@@ -61,7 +61,7 @@ jobs:
 
       - name: Check shell scripts
         run: |
-          for f in scripts/env_defaults.sh scripts/bootstrap.sh scripts/prepare_colab.sh deploy/dashboard-worker/sync-ui.sh tools/sts2-bridge/setup.sh; do
+          for f in scripts/env_defaults.sh scripts/bootstrap.sh scripts/prepare_colab.sh tools/sts2-bridge/setup.sh; do
             bash -n "$f"
           done
 
@@ -97,8 +97,11 @@ jobs:
       - name: Run Rust simulator tests
         run: python3 vendor/spire-sim/tools/build_campaign.py --test
 
-  dashboard-worker:
+  dashboard:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: dashboard
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -107,13 +110,20 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
 
-      - name: Run Worker tests
-        run: node --test deploy/dashboard-worker/test/*.test.mjs
+      - name: Install dashboard dependencies
+        run: npm ci
 
-      - name: Verify UI sync script
+      - name: Typecheck dashboard
+        run: npm run typecheck
+
+      - name: Run dashboard UI and Worker tests
+        run: npm test
+
+      - name: Build static dashboard bundle
         run: |
-          bash deploy/dashboard-worker/sync-ui.sh
-          cmp src/autospire/training/dashboard_ui/index.html deploy/dashboard-worker/public/index.html
-          diff -ru src/autospire/training/dashboard_ui/assets deploy/dashboard-worker/public/assets
-          cmp configs/dashboard.json deploy/dashboard-worker/public/dashboard-config.json
+          npm run build
+          test -f dist/index.html
+          cmp ../configs/dashboard.json dist/dashboard-config.json
