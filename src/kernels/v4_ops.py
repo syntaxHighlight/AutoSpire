@@ -101,7 +101,7 @@ def liger_swiglu(projected: torch.Tensor) -> torch.Tensor:
     """
     if projected.ndim < 1 or projected.shape[-1] % 2 != 0:
         raise ValueError(f"liger_swiglu expects even trailing dimension, got {tuple(projected.shape)}")
-    if projected.numel() == 0:
+    if projected.numel() == 0 or torch.compiler.is_compiling():
         gate, up = projected.chunk(2, dim=-1)
         return F.silu(gate) * up
     if projected.is_cuda and projected.dtype == torch.bfloat16 and use_scene_kernels(projected.device):

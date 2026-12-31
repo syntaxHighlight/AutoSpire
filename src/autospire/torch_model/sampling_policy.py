@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -298,6 +299,20 @@ class SamplingPolicy(nn.Module):
         self._online_buckets: Counter[str] = Counter()
         self._cache_frozen = False
         self._frozen_cache_valid = False
+        self._torch_compiled = False
+
+    def enable_torch_compile(self) -> bool:
+        """Compile dense elementwise-heavy CUDA heads (ActionHead + owner-tag tail) with Inductor."""
+        if (
+            self._torch_compiled
+            or self.device.type != "cuda"
+            or os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") == "0"
+        ):
+            return self._torch_compiled
+        self.action_head.score_dense = torch.compile(self.action_head.score_dense, dynamic=True)  # type: ignore[method-assign]
+        self.entities._owner_tag_tail = torch.compile(self.entities._owner_tag_tail, dynamic=True)  # type: ignore[method-assign]
+        self._torch_compiled = True
+        return True
 
     @property
     def scene_encoder(self) -> StructuredTokenEncoder:

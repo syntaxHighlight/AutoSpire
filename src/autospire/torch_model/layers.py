@@ -71,9 +71,12 @@ def policy_linear(layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
 def policy_norm(
     layer: nn.RMSNorm, inputs: torch.Tensor, *, out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
+    target_dtype = inputs.dtype if out_dtype is None else out_dtype
+    if torch.compiler.is_compiling():
+        weight = None if layer.weight is None else layer.weight.float()
+        return F.rms_norm(inputs.float(), layer.normalized_shape, weight, layer.eps).to(target_dtype)
     if layer.weight is not None:
         return liger_rms_norm(inputs, layer.weight, layer.eps, out_dtype=out_dtype)
-    target_dtype = inputs.dtype if out_dtype is None else out_dtype
     return F.rms_norm(inputs.float(), layer.normalized_shape, None, layer.eps).to(target_dtype)
 
 

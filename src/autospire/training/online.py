@@ -221,6 +221,7 @@ async def train_configured_online(
                 checkpoint_vocabulary=checkpoint_vocabulary, optimizer_config=optimizer_config,
                 policy_id=policy_id, emit=emit, ema_decay=options.ema_decay, init_from=init_from,
             ))
+            await run_learner(partial(model.enable_torch_compile, include_critic=True))
             metadata = None if checkpoint is None else checkpoint.metadata
             checkpoint = None
             training_state = _initial_training_state(version, metadata, learner.ready(), configuration)
@@ -246,9 +247,14 @@ async def train_configured_online(
             else:
                 await run_learner(partial(prune_checkpoints, metadata))
 
+            def make_actor_model() -> RecipePolicy:
+                actor_model = make_model()
+                actor_model.enable_torch_compile(include_critic=False)
+                return actor_model
+
             target_width = configuration.rollout.target_batch_width
             actor_context = RecipeActor(
-                make_model, width=min(target_width, concurrency), concurrency=concurrency,
+                make_actor_model, width=min(target_width, concurrency), concurrency=concurrency,
                 wait_seconds=configuration.rollout.wait_seconds, work_limit=configuration.rollout.work_limit,
             )
 

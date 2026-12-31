@@ -172,23 +172,14 @@ class StructuredTokenEncoder(nn.Module):
         )
         return self._apply_entity_ffn(self._combine_and_normalize(disc, num))
 
-    def forward(
+    def _owner_tag_tail(
         self,
-        cat_ids: torch.Tensor,
-        num_ids: torch.Tensor,
-        num_vals: torch.Tensor,
+        x: torch.Tensor,
         owner_tags: torch.Tensor,
         owner_slots: torch.Tensor,
         owner_pos: torch.Tensor,
         summary_scene_kinds: torch.Tensor,
     ) -> torch.Tensor:
-        """Encode full backbone token sequence `[N, D]` directly in final backbone order (CLS + entities)."""
-        n_rows = cat_ids.shape[0]
-        if n_rows == 0:
-            return torch.zeros((0, self.width), dtype=self.compute_dtype, device=self.embedding.weight.device)
-
-        x = self.encode_flat(cat_ids, num_ids, num_vals)
-
         # Direct 4-slot owner-tag relational binding (no scatter-add, no atomics).
         valid_tag = owner_tags >= 0
         safe_tags = owner_tags.clamp(0, _OWNER_TAGS - 1).long()
@@ -211,3 +202,21 @@ class StructuredTokenEncoder(nn.Module):
         safe_scenes = summary_scene_kinds.clamp(0, self.scene_summary_embed.num_embeddings - 1).long()
         summaries = self.scene_summary_embed(safe_scenes).to(encoded.dtype)
         return torch.where(is_summary.unsqueeze(-1), summaries, encoded)
+
+    def forward(
+        self,
+        cat_ids: torch.Tensor,
+        num_ids: torch.Tensor,
+        num_vals: torch.Tensor,
+        owner_tags: torch.Tensor,
+        owner_slots: torch.Tensor,
+        owner_pos: torch.Tensor,
+        summary_scene_kinds: torch.Tensor,
+    ) -> torch.Tensor:
+        """Encode full backbone token sequence `[N, D]` directly in final backbone order (CLS + entities)."""
+        n_rows = cat_ids.shape[0]
+        if n_rows == 0:
+            return torch.zeros((0, self.width), dtype=self.compute_dtype, device=self.embedding.weight.device)
+
+        x = self.encode_flat(cat_ids, num_ids, num_vals)
+        return self._owner_tag_tail(x, owner_tags, owner_slots, owner_pos, summary_scene_kinds)

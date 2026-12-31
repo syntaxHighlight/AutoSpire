@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -232,6 +233,10 @@ def _track_calibrator_memory(device: torch.device) -> bool:
     return device.type == "cuda"
 
 
+def _learner_microbatch_backpressure_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_LEARNER_MICROBATCH_BACKPRESSURE", "1") != "0"
+
+
 def _accumulate_batches(
     model: RecipePolicy,
     batches: Sequence[_ActorBatch],
@@ -269,6 +274,8 @@ def _accumulate_batches(
     multi_episode_batches = max_width = 0
     cache_batch_metadata = options.ppo_epochs > 1
     include_behavior = audit_behavior or off_policy or cache_batch_metadata
+    backpressure = device.type == "cuda" and _learner_microbatch_backpressure_enabled()
+    pending_batch_done: torch.cuda.Event | None = None
 
     try:
         if executor is not None and batches and not reusing_prepared:
@@ -341,6 +348,8 @@ def _accumulate_batches(
             width = len(batch.blocks)
             multi_episode_batches += width > 1
             max_width = max(max_width, width)
+            if pending_batch_done is not None:
+                pending_batch_done.synchronize()
             base = retries = 0
             sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
             if sample_mem:
@@ -354,6 +363,9 @@ def _accumulate_batches(
                 off_policy=off_policy, at_proximal=at_proximal, prepared_batch=prepared_batch,
                 critic_trunk_grad=critic_trunk_grad,
             )
+            if backpressure:
+                pending_batch_done = torch.cuda.Event()
+                pending_batch_done.record()
             if sample_mem and calibrator is not None:
                 policy_report = prepared_batch.policy_report
                 joint_backward = (

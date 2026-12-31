@@ -105,7 +105,7 @@ class ComputeBuffer:
             return fallback
         if self.active and self.tensor is not None and not torch.is_grad_enabled():
             return self.tensor
-        if self.is_training_current(fallback, dtype):
+        if not torch.compiler.is_compiling() and self.is_training_current(fallback, dtype):
             assert self.tensor is not None
             if torch.is_grad_enabled() and fallback.requires_grad:
                 return cast(torch.Tensor, _TrainingWeightCopy.apply(self.tensor, fallback))

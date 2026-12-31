@@ -148,6 +148,15 @@ class RecipePolicy(SamplingPolicy):
             config=critic_config,
         )
         self._critic_configuration = critic_config
+        self._critic_torch_compiled = False
+
+    def enable_torch_compile(self, *, include_critic: bool = True) -> bool:
+        """Compile dense CUDA heads for both Actor/Learner and optionally Critic readout."""
+        compiled = super().enable_torch_compile()
+        if compiled and include_critic and not self._critic_torch_compiled:
+            self.critic._readout_tail = torch.compile(self.critic._readout_tail, dynamic=True)  # type: ignore[method-assign]
+            self._critic_torch_compiled = True
+        return compiled
 
     @contextmanager
     def frozen_weights(self, *, critic_only: bool = False) -> Generator[None]:

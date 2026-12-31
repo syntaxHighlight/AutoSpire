@@ -467,6 +467,25 @@ class CriticHead(nn.Module):
             tokens, batch.attention, compute_dtype=self._compute_dtype, readout=batch.readout,
         ).float()
 
+    def _readout_tail(
+        self, context: torch.Tensor, token_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        h = context
+        if len(self.readout_blocks):
+            assert self.readout_norm is not None
+            h = policy_norm(self.readout_norm, h, out_dtype=token_dtype)
+            for layer in self.readout_blocks:
+                assert isinstance(layer, FrozenLinear)
+                h = liger_swiglu(policy_linear(layer, h))
+        h_fp32 = h.float()
+        return (
+            self.readout(h_fp32),
+            self.macro_readout(h_fp32),
+            self.win_head(h_fp32).squeeze(-1),
+            self.floors_head(h_fp32).squeeze(-1),
+            self.hp_head(h_fp32).squeeze(-1),
+        )
+
     def forward_prepared(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
@@ -481,20 +500,15 @@ class CriticHead(nn.Module):
             packed_hidden_map_anchors=packed_hidden_map_anchors,
             stop_gradient=stop_gradient,
         )
-        h = context
-        if len(self.readout_blocks):
-            assert self.readout_norm is not None
-            h = policy_norm(self.readout_norm, h, out_dtype=token_dtype)
-            for layer in self.readout_blocks:
-                assert isinstance(layer, FrozenLinear)
-                h = liger_swiglu(policy_linear(layer, h))
-        h_fp32 = h.float()
+        value_logits, macro_value_logits, win_logit, floors_logit, hp_logit = self._readout_tail(
+            context, token_dtype,
+        )
         return CriticOutput(
-            value_logits=self.readout(h_fp32),
-            macro_value_logits=self.macro_readout(h_fp32),
-            win_logit=self.win_head(h_fp32).squeeze(-1),
-            floors_logit=self.floors_head(h_fp32).squeeze(-1),
-            hp_logit=self.hp_head(h_fp32).squeeze(-1),
+            value_logits=value_logits,
+            macro_value_logits=macro_value_logits,
+            win_logit=win_logit,
+            floors_logit=floors_logit,
+            hp_logit=hp_logit,
         )
 
 

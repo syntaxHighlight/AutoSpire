@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-DENSE_ACTION_BUCKET = 128
+DENSE_ACTION_BUCKET = 256
 BACKBONE_ROWS_PER_ROOT = 64
 
 
@@ -52,5 +52,8 @@ ACTOR_GRAPH_BUCKETS: tuple[StaticActorBucketSpec, ...] = (
     default_actor_bucket(64, action_k_cap=64),
     StaticActorBucketSpec(batch=128, backbone_cap=4096, action_k_cap=32),
     StaticActorBucketSpec(batch=128, backbone_cap=6144, action_k_cap=32),
+    default_actor_bucket(128, action_k_cap=64),
+    StaticActorBucketSpec(batch=256, backbone_cap=8192, action_k_cap=32),
+    StaticActorBucketSpec(batch=256, backbone_cap=12288, action_k_cap=32),
     default_actor_bucket(DENSE_ACTION_BUCKET, action_k_cap=64),
 )
