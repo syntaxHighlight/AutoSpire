@@ -133,10 +133,10 @@ def test_v8_config_builds_character_expert_layers_dense_action_head_and_hl_gauss
     assert model.action_head.group_pool_w.shape == (4, cfg.width)
     assert model.action_head.cross_attn2.qkv_proj.weight.shape == (3 * cfg.width, cfg.width)
     assert len(model.scene.blocks) == 12
-    assert all(isinstance(b.character_experts, StaticMoEBranch) for b in model.scene.blocks[:8])
+    assert all(isinstance(b.character_experts, StaticMoEBranch) for b in model.scene.blocks)
     assert len(model.critic.transformer.blocks) == 2
-    assert all(b.character_experts is None for b in (*model.scene.blocks[8:], *model.critic.transformer.blocks))
-    assert [b.feed_forward_out.in_features for b in model.scene.blocks] == [1024] * 8 + [2048] * 4
+    assert all(b.character_experts is None for b in model.critic.transformer.blocks)
+    assert [b.feed_forward_out.in_features for b in model.scene.blocks] == [1024] * 12
     assert all(b.active_feed_forward_width == 2048 for b in (*model.scene.blocks, *model.critic.transformer.blocks))
     assert model.critic.readout.out_features == 128
 

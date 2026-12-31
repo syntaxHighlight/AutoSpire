@@ -147,7 +147,7 @@ def test_project_model_is_l12_d512_v8_with_hl_gauss_critic_and_character_experts
     assert model.group_logit_softcap == pytest.approx(10.0)
     assert model.noncombat_map_depth == 5
     assert model.character_experts is not None
-    assert model.character_experts.layers == "ABCDEFGH"
+    assert model.character_experts.layers == "ABCDEFGHIJKL"
     assert (model.character_experts.shared_width, model.character_experts.expert_width) == (1024, 1024)
     assert model.character_experts.characters == _ALL_CHARACTERS
     assert ModelConfig.from_json(model.to_json()) == model

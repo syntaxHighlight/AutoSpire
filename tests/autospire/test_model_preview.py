@@ -211,9 +211,9 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
     assert nodes["Public scene"]["active_feed_forward_width"] == 2048
-    assert nodes["Public scene"]["character_expert_layers"] == "ABCDEFGH"
+    assert nodes["Public scene"]["character_expert_layers"] == "ABCDEFGHIJKL"
     assert nodes["Public scene"]["character_expert_shared_width"] == 1024
-    assert nodes["Public scene"]["dense_layers"] == "IJKL"
+    assert nodes["Public scene"]["dense_layers"] == ""
     assert nodes["Dense Action Head"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
     assert nodes["Dense Action Head"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
     assert nodes["Dense Action Head"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
@@ -236,8 +236,8 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     reflected_kinds = {n["type"]["name"] for n in reflected["nodes"]}
     live = {n["name"]: {a["name"]: a["value"] for a in n["attributes"]} for n in reflected["nodes"]}
     assert [p["name"] for p in reflected["outputs"]] == ["action_scores", "win_logit"]
-    assert live["scene"]["dense_layers"] == "IJKL"
-    assert live["scene"]["character_expert_layers"] == "ABCDEFGH"
+    assert live["scene"]["dense_layers"] == ""
+    assert live["scene"]["character_expert_layers"] == "ABCDEFGHIJKL"
     assert live["action_head"]["joint_log_probability"] == nodes["Dense Action Head"]["joint_log_probability"]
     assert live["critic"]["readout_out_features"] == 128
     assert "SuccessorHead" not in reflected_kinds

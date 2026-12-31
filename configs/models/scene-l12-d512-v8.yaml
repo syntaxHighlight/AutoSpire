@@ -6,7 +6,7 @@ heads: 8
 sceneLayers: "[A-L]"
 precision: bfloat16
 characterExperts:
-  layers: "[A-H]"
+  layers: "[A-L]"
   sharedWidth: 1024
   expertWidth: 1024
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
