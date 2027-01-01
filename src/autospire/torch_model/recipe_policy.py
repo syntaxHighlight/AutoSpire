@@ -445,6 +445,7 @@ class RecipePolicy(SamplingPolicy):
         softcap_sat: torch.Tensor | None = None
         dead_option: torch.Tensor | None = None
         strat_multi_mask: torch.Tensor | None = None
+        all_log_probs: torch.Tensor | None = None
 
         if packed.policy_count > 0:
             assert (
@@ -473,6 +474,7 @@ class RecipePolicy(SamplingPolicy):
                 )
             if actor_grad or detach_critic_trunk:
                 shared_context = scores.context
+            all_log_probs = scores.log_probs.detach()
             selected_lp = scores.log_probs.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
             if compute_entropy:
                 assert scores.entropies is not None
@@ -489,6 +491,7 @@ class RecipePolicy(SamplingPolicy):
             if batch.policy_inv_order is not None:
                 inv_idx = torch.tensor(batch.policy_inv_order, dtype=torch.long, device=device)
                 selected_lp = selected_lp.index_select(0, inv_idx)
+                all_log_probs = all_log_probs.index_select(0, inv_idx)
                 if compute_entropy:
                     entropy = entropy.index_select(0, inv_idx)
                 choice_counts = choice_counts.index_select(0, inv_idx)
@@ -526,6 +529,7 @@ class RecipePolicy(SamplingPolicy):
             softcap_sat=softcap_sat,
             dead_option=dead_option,
             strat_multi_mask=strat_multi_mask,
+            all_log_probs=all_log_probs,
         )
 
     @torch.no_grad()

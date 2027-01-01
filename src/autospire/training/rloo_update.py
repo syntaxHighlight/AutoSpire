@@ -145,6 +145,7 @@ def _batch_report(
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
     at_proximal: bool = False,
     prepared: PolicyReportHost, uploaded: DeviceColumns | None,
+    proximal_all_logps: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     device = losses.log_probs.device
     metadata = prepared.bind(device, uploaded)
@@ -231,9 +232,28 @@ def _batch_report(
                 policy_loss = -(surr * p_scale).sum()
                 lag_kl_sum = ((lag_log_ratio.detach().expm1() - lag_log_ratio.detach()) * kl_active).sum()
                 lag_choice_count = kl_active.sum()
-                update_kl_sum = ((update_log_ratio.detach().expm1() - update_log_ratio.detach()) * kl_active).sum()
-                clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_active).sum()
-                ppo_choice_count = kl_active.sum()
+                if not at_proximal:
+                    if (
+                        proximal_all_logps is not None
+                        and losses.all_log_probs is not None
+                        and proximal_all_logps.shape == losses.all_log_probs.shape
+                    ):
+                        # Exact zero-variance D_KL(nu || pi) over all legal actions on each sampled state.
+                        nu_lp = proximal_all_logps.to(device=device, dtype=torch.float32)
+                        cur_lp = losses.all_log_probs.detach().float()
+                        valid_act = torch.isfinite(nu_lp) & torch.isfinite(cur_lp)
+                        nu_prob = torch.where(valid_act, nu_lp.clamp_max(0.0).exp(), zero)
+                        step_kl = (nu_prob * torch.where(valid_act, nu_lp - cur_lp, zero)).sum(dim=-1).clamp_min(0.0)
+                        update_kl_sum = (step_kl * kl_active).sum()
+                    else:
+                        # Unbiased importance-weighted Schulman k3 estimator under a ~ mu:
+                        # E_{a~mu}[(nu(a)/mu(a)) * (r - 1 - log r)] = E_{a~nu}[r - 1 - log r] = D_KL(nu || pi).
+                        w_kl = lag_log_ratio.exp().detach()
+                        update_kl_sum = (
+                            w_kl * (update_log_ratio.detach().expm1() - update_log_ratio.detach()) * kl_active
+                        ).sum()
+                    clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_active).sum()
+                    ppo_choice_count = kl_active.sum()
             else:
                 # The first on-policy ratio is exactly one, with gradient through the numerator.
                 ratio = (current - current.detach()).exp()
@@ -270,6 +290,7 @@ def _differentiate_device_batch(
     at_proximal: bool = False,
     prepared_batch: PreparedTrainingBatch,
     critic_trunk_grad: bool = True,
+    proximal_all_logps: torch.Tensor | None = None,
 ) -> tuple[bool, float | None]:
     """One shared scene forward with configurable Critic gradient flow into the public trunk."""
     blocks = batch.blocks
@@ -288,6 +309,7 @@ def _differentiate_device_batch(
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
             off_policy=off_policy, at_proximal=at_proximal,
             prepared=prepared_batch.policy_report, uploaded=uploaded,
+            proximal_all_logps=proximal_all_logps,
         )
         reports.policy.append(values)
         if batch.private is not None:

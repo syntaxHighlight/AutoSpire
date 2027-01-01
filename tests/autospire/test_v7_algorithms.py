@@ -263,22 +263,16 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
     assert metrics_opt.lag_kl is not None and metrics_opt.lag_kl > 0.0
     assert metrics_opt.update_kl is not None and metrics_opt.update_kl > 0.0
 
-    # 2. Reference path: force full prepass (start_minibatch=0) and at_proximal=False on all batches.
+    # 2. Reference path: force full prepass (start_minibatch=0) without host_executor.
     m_ref = _tiny_model(seed=41)
     opt_ref = _tiny_optimizer(m_ref, lr=0.01)
-    orig_diff = rloo_update._differentiate_device_batch
 
     def force_full_prepass(*args, **kwargs):
         kwargs["start_minibatch"] = 0
         kwargs["host_executor"] = None
         return orig_compute(*args, **kwargs)
 
-    def force_not_at_proximal(*args, **kwargs):
-        kwargs["at_proximal"] = False
-        return orig_diff(*args, **kwargs)
-
     monkeypatch.setattr(rloo, "_compute_proximal_logps", force_full_prepass)
-    monkeypatch.setattr(rloo, "_differentiate_device_batch", force_not_at_proximal)
     metrics_ref = train_rloo(
         m_ref, opt_ref, groups,
         options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
@@ -291,7 +285,8 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
     for (name, p_opt), (_, p_ref) in zip(m_opt.named_parameters(), m_ref.named_parameters(), strict=True):
         torch.testing.assert_close(p_opt, p_ref, atol=1e-5, rtol=1e-5, msg=f"Parameter mismatch on {name}")
 
-    # 3. Single minibatch + single epoch skips _compute_proximal_logps completely yet preserves lag_kl.
+    # 3. Single minibatch + single epoch skips _compute_proximal_logps completely yet preserves lag_kl
+    # and does not pollute update_kl with forced MB0 zeros.
     m_single = _tiny_model(seed=41)
     opt_single = _tiny_optimizer(m_single, lr=0.01)
     calls = 0
@@ -302,7 +297,6 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
         return orig_compute(*args, **kwargs)
 
     monkeypatch.setattr(rloo, "_compute_proximal_logps", fail_if_called)
-    monkeypatch.setattr(rloo, "_differentiate_device_batch", orig_diff)
     metrics_single = train_rloo(
         m_single, opt_single, groups,
         options=RLOOOptions(ppo_epochs=1, update_minibatches=1, target_kl=None),
@@ -311,4 +305,61 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
     )
     assert calls == 0
     assert metrics_single.lag_kl is not None and metrics_single.lag_kl > 0.0
-    assert metrics_single.update_kl == pytest.approx(0.0, abs=1e-7)
+    assert metrics_single.update_kl is None
+
+
+def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
+    """Verify D_update = KL(nu || pi) under behavior mu != nu on both exact full-action & IS fallback paths."""
+    import math
+
+    import torch
+
+    from autospire.training.rloo_math import RLOOOptions, TrainingBatchLosses
+    from autospire.training.rloo_update import PolicyReportHost, _batch_report, _Reports
+
+    opts = RLOOOptions(ppo_epochs=1, update_minibatches=2, target_kl=0.015)
+
+    for mu_p, nu_p, pi_p, expected_kl in (
+        # False-stop counterexample under old unweighted mu sampling (old=0.017479 > 0.015, true=0.013162 < 0.015).
+        (0.04, 0.03, 0.01, 0.013162),
+        # Missed-stop counterexample under old unweighted mu sampling (old=0.012017 < 0.015, true=0.017898 > 0.015).
+        (0.02, 0.03, 0.008, 0.017898),
+    ):
+        # Construct exact frequency batch matching mu = (mu_p, 1 - mu_p) with N=100 samples.
+        n0 = int(round(mu_p * 100))
+        n1 = 100 - n0
+        n = n0 + n1
+        cur_chosen = torch.tensor([math.log(pi_p)] * n0 + [math.log(1.0 - pi_p)] * n1, dtype=torch.float32)
+        nu_chosen = np.array([math.log(nu_p)] * n0 + [math.log(1.0 - nu_p)] * n1, dtype=np.float32)
+        mu_chosen = np.array([math.log(mu_p)] * n0 + [math.log(1.0 - mu_p)] * n1, dtype=np.float32)
+        host = np.zeros((8, n), dtype=np.float32)
+        host[0] = 1.0  # combat_mask
+        host[1] = 1.0  # adv
+        host[2] = 1.0 / n  # p_scale
+        host[4] = mu_chosen
+        host[5] = nu_chosen
+        prepared = PolicyReportHost(n, n, True, host)
+
+        # 1. Exact full-action path (all_log_probs supplied)
+        nu_full = torch.tensor([[math.log(nu_p), math.log(1.0 - nu_p)]] * n, dtype=torch.float32)
+        pi_full = torch.tensor([[math.log(pi_p), math.log(1.0 - pi_p)]] * n, dtype=torch.float32)
+        losses_full = TrainingBatchLosses(
+            log_probs=cur_chosen, entropies=torch.zeros(n), all_log_probs=pi_full,
+        )
+        _, row_full, _ = _batch_report(
+            losses_full, opts, reports=_Reports(), debug_validation=False,
+            audit_behavior=False, off_policy=True, at_proximal=False,
+            prepared=prepared, uploaded=None, proximal_all_logps=nu_full,
+        )
+        kl_full = float(row_full[0, 8].item() / row_full[0, 10].item())
+        assert kl_full == pytest.approx(expected_kl, abs=2e-5)
+
+        # 2. Scalar importance-weighted fallback path (all_log_probs=None)
+        losses_scalar = TrainingBatchLosses(log_probs=cur_chosen, entropies=torch.zeros(n))
+        _, row_scalar, _ = _batch_report(
+            losses_scalar, opts, reports=_Reports(), debug_validation=False,
+            audit_behavior=False, off_policy=True, at_proximal=False,
+            prepared=prepared, uploaded=None, proximal_all_logps=None,
+        )
+        kl_scalar = float(row_scalar[0, 8].item() / row_scalar[0, 10].item())
+        assert kl_scalar == pytest.approx(expected_kl, abs=2e-5)

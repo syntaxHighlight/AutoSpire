@@ -178,3 +178,31 @@ def test_native_rollout_restart_prefix_end_to_end() -> None:
     restart_victory, restart_steps = _run_all_zero((0, 0, 0))
     assert restart_victory == full_victory
     assert restart_steps == full_steps - 3
+
+
+def test_fdr_terminal_runs_exclude_restarts_from_full_run_defeat_rate(tmp_path) -> None:
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.qualification import SlotReport
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.training.online_outcomes import _round_objectives
+
+    start_full = EffectiveStart("FULL-1", "CHARACTER.IRONCLAD", 0)
+    start_restart = EffectiveStart("RESTART-1", "CHARACTER.IRONCLAD", 0)
+    plans = [
+        GroupPlan.create(start_full, policy_id="p:0", group_size=1, policy_seed=1),
+        GroupPlan.create(start_full, policy_id="p:0", group_size=1, policy_seed=2),
+        GroupPlan.create(start_full, policy_id="p:0", group_size=1, policy_seed=3),
+        GroupPlan.create(start_restart, policy_id="p:0", group_size=1, policy_seed=4, restart_prefix=(0, 1)),
+    ]
+
+    def _result(plan: GroupPlan) -> RecipeGroupResult:
+        slot = plan.slots[0]
+        report = SlotReport(slot, "terminal", 10, 10, None, None)
+        return RecipeGroupResult(plan, (report,), (None,), None)
+
+    _, _, summary = _round_objectives(
+        [_result(p) for p in plans], plans, evidence=tmp_path, round_index=1, emit=lambda _e: None,
+    )
+    assert summary["planned_runs"] == 3
+    assert summary["terminal_runs"] == 3
+    assert summary["restart_terminal_runs"] == 1

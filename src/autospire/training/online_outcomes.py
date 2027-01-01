@@ -101,8 +101,24 @@ def _round_objectives(
     summary.update({
         "progress_scale": rewards.progress_scale,
         "macro_progress_scale": rewards.effective_macro_progress_scale,
-        "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
-        "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
+        "terminal_runs": sum(
+            report.stop == "terminal"
+            for plan, group in zip(plans, collections, strict=True)
+            if not plan.is_restart
+            for report in group.reports
+        ),
+        "budget_exhausted": sum(
+            report.stop == "budget"
+            for plan, group in zip(plans, collections, strict=True)
+            if not plan.is_restart
+            for report in group.reports
+        ),
+        "restart_terminal_runs": sum(
+            report.stop == "terminal"
+            for plan, group in zip(plans, collections, strict=True)
+            if plan.is_restart
+            for report in group.reports
+        ),
     })
     return groups, sources, summary
 

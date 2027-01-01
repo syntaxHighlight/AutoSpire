@@ -284,12 +284,12 @@
     ["signal", "advantage_rms", "分阶段策略优势均方根 (RMS)", "num4", false, "advantage"],
     ["signal", "decision_count", "分阶段决策数", "int", false, "volume"],
     ["critic", "critic_count", "分域 Critic 样本数", "int", false, "schedule"],
-    ["critic", "critic_prediction_mean", "胜率预测均值", "num4", false, "calibration"],
-    ["critic", "critic_prediction_std", "胜率预测标准差", "num4", false, "calibration"],
-    ["critic", "critic_target_mean", "终局胜负均值", "num4", false, "calibration"],
-    ["critic", "critic_target_std", "终局胜负标准差", "num4", false, "calibration"],
+    ["critic", "critic_prediction_mean", "价值预测均值 (λ-return)", "num4", false, "calibration"],
+    ["critic", "critic_prediction_std", "价值预测标准差", "num4", false, "calibration"],
+    ["critic", "critic_target_mean", "价值目标均值 (λ-return)", "num4", false, "calibration"],
+    ["critic", "critic_target_std", "价值目标标准差", "num4", false, "calibration"],
     ["critic", "critic_bias", "Critic 预测偏差", "num4", false, "calibration"],
-    ["critic", "critic_mae", "胜率预测平均绝对误差 (MAE)", "num4", false, "calibration"]
+    ["critic", "critic_mae", "价值预测平均绝对误差 (MAE)", "num4", false, "calibration"]
   ],
   "phase_labels": {
     "signal": { "combat": "战斗", "between_combat": "局外" },

@@ -17,7 +17,7 @@ critic:
   readoutLayers: 1
   hlGaussBins: 128
   valueMin: -0.5
-  valueMax: 5.0
+  valueMax: 9.5
   hlGaussSigmaRatio: 0.75
   stopGradient: false
   trunkGradScale: 0.2

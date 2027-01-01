@@ -79,6 +79,7 @@ class TrainingBatchLosses[Array](NamedTuple):
     softcap_sat: Array | None = None
     dead_option: Array | None = None
     strat_multi_mask: Array | None = None
+    all_log_probs: Array | None = None
 
 
 class RLOOBehaviorAuditError(RLOOError):

@@ -204,12 +204,13 @@ def run_benchmark(
         start_round = restored.completed_rounds
     if isinstance(evaluation := fields.get("evaluation"), dict):
         evaluation["everyRounds"] = start_round + args.rounds + 1
-    # Throughput benchmarks measure fixed-workload training rounds without Round 0 placement evaluation.
+    # Throughput benchmarks measure fixed-workload training rounds without Round 0 placement evaluation or FDR restarts.
     fields.update(
         rounds=start_round + args.rounds,
         groupsPerRound=args.groups,
         criticWarmupRounds=0,
         curriculum=None,
+        restartFraction=0.0,
     )
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
