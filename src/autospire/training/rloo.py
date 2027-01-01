@@ -94,7 +94,7 @@ _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 
 
 def _proximal_mode() -> Literal["prepass", "jit"]:
-    mode = os.environ.get("AUTOSPIRE_PROXIMAL_MODE", "prepass").strip().lower()
+    mode = os.environ.get("AUTOSPIRE_PROXIMAL_MODE", "jit").strip().lower()
     if mode == "prepass":
         return "prepass"
     if mode == "jit":

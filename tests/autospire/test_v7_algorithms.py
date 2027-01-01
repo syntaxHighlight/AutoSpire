@@ -234,6 +234,7 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
     from autospire.training import rloo
     from autospire.training.rloo import RLOOOptions, train_rloo
 
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "prepass")
     base = _tiny_model(seed=41)
     # Build 4 lagged groups whose behavior_logp differs from current model weights (nu != mu).
     groups = tuple(
@@ -523,9 +524,9 @@ def test_phase2_env_knobs_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.training.rloo import _proximal_mode
 
     monkeypatch.delenv("AUTOSPIRE_PROXIMAL_MODE", raising=False)
-    assert _proximal_mode() == "prepass"
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "JIT")
     assert _proximal_mode() == "jit"
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "PREPASS")
+    assert _proximal_mode() == "prepass"
     monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "bogus")
     with pytest.raises(ValueError, match="AUTOSPIRE_PROXIMAL_MODE"):
         _proximal_mode()
