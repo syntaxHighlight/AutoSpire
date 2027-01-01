@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 from collections.abc import Sequence
 from functools import lru_cache
 from itertools import pairwise
@@ -113,7 +114,14 @@ def shared_relu_squared_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor)
 
 
 def _use_host_slices(device: torch.device) -> bool:
-    return torch.cuda.get_device_capability(device) == (8, 9)
+    override = os.environ.get("AUTOSPIRE_GROUPED_MM_HOST_SLICES")
+    if override is not None:
+        return override != "0"
+    # PyTorch 2.15 native BF16 F.grouped_mm fast paths only accept SM90/SM100
+    # (cuBLASLt grouped also requires CUDA >= 13.3 + major 9..11). On SM89, SM120 (G4),
+    # etc., F.grouped_mm falls back to offs.value().cpu() D2H sync on every F/dX/dW call.
+    major, _ = torch.cuda.get_device_capability(device)
+    return major not in (9, 10)
 
 
 def grouped_mm_offsets(starts: Sequence[int], device: torch.device) -> torch.Tensor | None:

@@ -233,6 +233,26 @@ def test_safe_grouped_mm_guards_broadcast_grad_on_meta() -> None:
     assert gx.shape == x.shape and gw.shape == w.shape
 
 
+def test_use_host_slices_capability_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    dev = torch.device("cuda:0")
+    monkeypatch.delenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", raising=False)
+    for cap, expected in (
+        ((8, 0), True),
+        ((8, 9), True),
+        ((9, 0), False),
+        ((10, 0), False),
+        ((12, 0), True),
+    ):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d, c=cap: c)
+        assert v4_ops._use_host_slices(dev) is expected
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (12, 0))
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "0")
+    assert v4_ops._use_host_slices(dev) is False
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "1")
+    assert v4_ops._use_host_slices(dev) is True
+
+
 def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
     x = torch.zeros((8, 16), dtype=torch.float32)
     wi = torch.zeros((2, 16, 16), dtype=torch.float32)
