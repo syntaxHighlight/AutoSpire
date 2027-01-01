@@ -659,24 +659,15 @@ def train_rloo(
                         and row[8] / row[10] > options.target_kl
                     ):
                         # Early stop strictly on intra-round update_kl = KL(nu || pi_theta), never D_lag.
+                        # Reuse the already-accumulated critic.* gradients directly (commit_gradient_step
+                        # with critic_only=True discards Actor/trunk grads) instead of re-running the minibatch.
                         stop_kl = row[8] / row[10]
                         stop_clip = row[9] / row[10]
                         actor_stopped = True
-                        optimizer.zero_grad(set_to_none=True)
-                        critic_only_opts = replace(options, policy_update_enabled=False)
-                        (
-                            row, critic, active, has_grads, _, multi, width, n_critic,
-                        ) = _accumulate_batches(
-                            model, plan.shared_batches, options=critic_only_opts, debug_validation=debug_validation,
-                            audit_behavior=False, off_policy=lagged, advantages_by_episode=advantages,
-                            lambda_returns_by_episode=credit.lambda_returns,
-                            macro_returns_by_episode=credit.macro_returns,
-                            policy_scales=mb_scales[index],
-                            minibatch_critic_step_count=mb_step_count,
-                            device=device, calibrator=None, cached_prepared=None, host_executor=active_executor,
-                            critic_trunk_grad=False,
-                            proximal_logps_by_episode=proximal_logps,
-                        )
+                        for idx_zero in (0, 1, 8, 9, 10, 15, 16, 20):
+                            row[idx_zero] = 0.0
+                        active = 0
+                        has_grads = n_critic > 0
                     if has_grads:
                         commit_critic_only = actor_stopped or active == 0
                         actor_steps_before = optimizer.actor_step_count

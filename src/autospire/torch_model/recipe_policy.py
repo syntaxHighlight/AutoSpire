@@ -458,7 +458,8 @@ class RecipePolicy(SamplingPolicy):
                 and dev.chosen_ordinals is not None
             )
             with torch.set_grad_enabled(actor_grad):
-                context = policy_norm(self.scene.final_norm, packed_output.float())
+                ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
+                context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
                 scores = self.action_head.score_dense(
                     context,
                     action_ops=dev.action_ops,

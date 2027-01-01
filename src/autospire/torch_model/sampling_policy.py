@@ -512,7 +512,8 @@ class SamplingPolicy(nn.Module):
         packed_output = self._forward_v8_backbone(
             dev, packed.token_starts, packed.character_slices, online=online,
         )
-        context = policy_norm(self.scene.final_norm, packed_output.float())
+        ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
+        context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
         assert (
             dev.action_ops is not None
             and dev.action_groups is not None

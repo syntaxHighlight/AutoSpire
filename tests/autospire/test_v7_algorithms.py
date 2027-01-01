@@ -231,7 +231,7 @@ def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.M
 
     from test_rloo import _LARGE_BUDGET, _make_group, _tiny_model, _tiny_optimizer
 
-    from autospire.training import rloo, rloo_update
+    from autospire.training import rloo
     from autospire.training.rloo import RLOOOptions, train_rloo
 
     base = _tiny_model(seed=41)

@@ -16,6 +16,7 @@ from kernels.actor import use_scene_kernels
 from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 from kernels.v4_ops import (
     fused_residual_norm,
+    fused_residual_norm_add2,
     grouped_mm_offsets,
     grouped_moe_ffn,
     liger_rms_norm,
@@ -391,7 +392,7 @@ class TransformerLayer(nn.Module):
         k = policy_norm(self.self_attention.k_norm, k.reshape(length, heads, -1))
         return attention.attention(q, k, v.reshape(length, heads, -1)).reshape(len(attention.rows), width)
 
-    def forward_branches(
+    def _forward_ffn_branches(
         self,
         tokens: torch.Tensor,
         attention: PackedSelfAttention | PackedReadout,
@@ -402,7 +403,7 @@ class TransformerLayer(nn.Module):
         char_starts: tuple[int, ...] | None = None,
         char_offs: torch.Tensor | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         qkv_w = self.self_attention.qkv_proj.compute_weight(normalized.dtype)
         attended = self._attention(normalized, attention, qkv_w)
         if isinstance(attention, PackedReadout):
@@ -415,6 +416,7 @@ class TransformerLayer(nn.Module):
             self.feed_forward_in.compute_weight(ffn_in.dtype),
             self.feed_forward_out.compute_weight(ffn_in.dtype),
         )
+        char_delta: torch.Tensor | None = None
         if self.character_experts is not None:
             char_delta = self.character_experts.forward_routed(
                 ffn_in,
@@ -424,9 +426,29 @@ class TransformerLayer(nn.Module):
                 offs=char_offs,
                 static_routing=grouped_slice_meta,
             )
-            base_delta = shared_delta + char_delta
-        else:
-            base_delta = shared_delta
+        return tokens, shared_delta, char_delta
+
+    def forward_branches(
+        self,
+        tokens: torch.Tensor,
+        attention: PackedSelfAttention | PackedReadout,
+        normalized: torch.Tensor,
+        *,
+        character: str | None = None,
+        character_slices: Sequence[tuple[str, int, int]] | None = None,
+        char_starts: tuple[int, ...] | None = None,
+        char_offs: torch.Tensor | None = None,
+        grouped_slice_meta: _GraphExperts | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        tokens, shared_delta, char_delta = self._forward_ffn_branches(
+            tokens, attention, normalized,
+            character=character,
+            character_slices=character_slices,
+            char_starts=char_starts,
+            char_offs=char_offs,
+            grouped_slice_meta=grouped_slice_meta,
+        )
+        base_delta = shared_delta if char_delta is None else shared_delta + char_delta
         return tokens, base_delta
 
 
@@ -549,18 +571,32 @@ class TransformerStack(nn.Module):
                     if pos + 1 < len(body)
                     else (self.blocks[order[-1]] if readout is not None else None)
                 )
-                tokens, base_delta = block.forward_branches(
-                    tokens, block_attn, normalized,
-                    character=character,
-                    character_slices=character_slices,
-                    char_starts=char_starts,
-                    char_offs=char_offs,
-                    grouped_slice_meta=grouped_slice_meta,
-                )
-                if next_block is not None:
-                    tokens, normalized = fused_residual_norm(tokens, base_delta, next_block.self_norm)
+                if block.character_experts is not None and next_block is not None:
+                    tokens, shared_delta, char_delta = block._forward_ffn_branches(
+                        tokens, block_attn, normalized,
+                        character=character,
+                        character_slices=character_slices,
+                        char_starts=char_starts,
+                        char_offs=char_offs,
+                        grouped_slice_meta=grouped_slice_meta,
+                    )
+                    assert char_delta is not None
+                    tokens, normalized = fused_residual_norm_add2(
+                        tokens, shared_delta, char_delta, next_block.self_norm,
+                    )
                 else:
-                    tokens = tokens.float() + base_delta
+                    tokens, base_delta = block.forward_branches(
+                        tokens, block_attn, normalized,
+                        character=character,
+                        character_slices=character_slices,
+                        char_starts=char_starts,
+                        char_offs=char_offs,
+                        grouped_slice_meta=grouped_slice_meta,
+                    )
+                    if next_block is not None:
+                        tokens, normalized = fused_residual_norm(tokens, base_delta, next_block.self_norm)
+                    else:
+                        tokens = tokens.float() + base_delta
 
         if readout is not None:
             readout_idx = order[-1]
@@ -581,4 +617,4 @@ class TransformerStack(nn.Module):
             tokens = tokens.float() + base_delta
 
         tokens = tokens.float()
-        return policy_norm(self.final_norm, tokens, out_dtype=out_dtype) if normalize else tokens.to(out_dtype)
+        return policy_norm(self.final_norm, tokens, out_dtype=out_dtype) if normalize else tokens
