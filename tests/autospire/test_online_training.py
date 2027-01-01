@@ -2706,24 +2706,15 @@ def test_online_training_async_pipeline_lag_zero_is_strictly_on_policy(
     assert eval_rounds == [1, 2, 3]
 
 
-def test_online_training_actor_head_start_and_jit_proximal_mode(
+def test_online_training_jit_proximal_mode_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.training.online import train_configured_online
 
-    exp = tmp_path / "phase2-knobs"
+    exp = tmp_path / "jit-proximal"
     _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints")
     monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "jit")
-    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "0.05")
 
-    sleep_durations: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def spy_sleep(delay: float, *args: object, **kwargs: object) -> object:
-        sleep_durations.append(delay)
-        return await real_sleep(0.0, *args, **kwargs)
-
-    monkeypatch.setattr("autospire.training.online.asyncio.sleep", spy_sleep)
     model_cfg = _default_model_config()
     cfg = TrainingConfig.from_json(_base_fields(rounds=3, asyncPipelineLag=1, updateMinibatches=2))
     events: list[JSONValue] = []
@@ -2731,6 +2722,3 @@ def test_online_training_actor_head_start_and_jit_proximal_mode(
 
     commits = _events_of_type(events, "rloo_round_committed")
     assert [c["round"] for c in commits] == [1, 2, 3]
-    # Non-final rounds (R1 and R2) apply the head-start window; final round (R3) skips it.
-    assert len(sleep_durations) <= 2
-    assert all(0.0 < d <= 0.05 for d in sleep_durations)

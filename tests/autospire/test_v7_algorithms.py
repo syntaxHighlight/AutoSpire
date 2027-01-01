@@ -519,8 +519,7 @@ def test_proximal_jit_matches_prepass_and_skips_after_early_stop(
         assert jit_calls == 1
 
 
-def test_phase2_env_knobs_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.training.online import _actor_head_start_seconds
+def test_proximal_mode_env_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.training.rloo import _proximal_mode
 
     monkeypatch.delenv("AUTOSPIRE_PROXIMAL_MODE", raising=False)
@@ -530,14 +529,3 @@ def test_phase2_env_knobs_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "bogus")
     with pytest.raises(ValueError, match="AUTOSPIRE_PROXIMAL_MODE"):
         _proximal_mode()
-
-    monkeypatch.delenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", raising=False)
-    assert _actor_head_start_seconds() == 0.0
-    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "0.35")
-    assert _actor_head_start_seconds() == pytest.approx(0.35)
-    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "-0.1")
-    with pytest.raises(ValueError, match="AUTOSPIRE_ACTOR_HEAD_START_SECONDS"):
-        _actor_head_start_seconds()
-    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "nan")
-    with pytest.raises(ValueError, match="AUTOSPIRE_ACTOR_HEAD_START_SECONDS"):
-        _actor_head_start_seconds()
