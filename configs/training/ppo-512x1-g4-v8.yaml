@@ -1,5 +1,5 @@
 # V8 高并发解耦异步 PPO（512×1 / 8 minibatch，保持每步 64 局更新频率不变）+ 双尺度差异化奖励 + 三幕单次补考 FDR。
-rounds: 2048
+rounds: 4096
 groupsPerRound: 512
 groupSize: 1
 trainingSeed: 20261231
@@ -56,7 +56,7 @@ learningRateSchedule: adaptive_kl
 warmupUpdates: 32
 adaptiveKlTarget: 0.0035
 adaptiveKlMinLearningRate: 0.000015
-adaptiveKlMaxLearningRate: 0.00009
+adaptiveKlMaxLearningRate: 0.00014
 adaptiveKlFactor: 1.08
 adaptiveKlIncreaseFactor: 1.03
 adaptiveKlEmaDecay: 0.85
@@ -74,8 +74,8 @@ macroGaeLambda: 0.97
 monteCarloMix: 0.0
 strategicMonteCarloMix: 0.15
 advantageStdFloor: 0.1
-combatEntropyWeight: 0.005
-betweenCombatEntropyWeight: 0.003
+combatEntropyWeight: 0.006
+betweenCombatEntropyWeight: 0.005
 tailBarrierWeight: 0.005
 tailUniformMass: 0.02
 emaDecay: 0.999
