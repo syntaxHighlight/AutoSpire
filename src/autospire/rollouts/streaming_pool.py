@@ -111,6 +111,7 @@ class StreamingRolloutPool:
         audit: bool,
         initial_epoch: WeightEpoch,
         retries: int = 1,
+        max_buffered_completed: int | None = None,
     ) -> None:
         if capacity <= 0:
             raise ValueError("Streaming rollout pool capacity must be positive")
@@ -119,6 +120,7 @@ class StreamingRolloutPool:
         self._actor = actor
         self._plan_factory = plan_factory
         self._capacity = capacity
+        self._max_buffered = max(capacity, max_buffered_completed or capacity)
         self._budget = decision_budget
         self._privileged = privileged
         self._audit = audit
@@ -145,6 +147,8 @@ class StreamingRolloutPool:
         self._paused_ack = Event()
         self._resume_event = Event()
         self._resume_event.set()
+        self._backpressure_event = Event()
+        self._backpressure_event.set()
         self._paused = False
 
         self._engine: NativeRollout | None = None
@@ -199,6 +203,7 @@ class StreamingRolloutPool:
             notify_loop = self._loop
         self._stop_requested.set()
         self._resume_event.set()
+        self._backpressure_event.set()
         if self._engine is not None:
             self._engine.stop()
         if notify_loop is not None:
@@ -248,6 +253,8 @@ class StreamingRolloutPool:
             )
             with self._lock:
                 self._completed.append(_CompletedEpisode(plan=plan, attempt=attempt, retry_reason=retry_reason))
+                if len(self._completed) >= self._max_buffered:
+                    self._backpressure_event.clear()
                 loop = self._loop
             if loop is not None:
                 with suppress(RuntimeError):
@@ -297,17 +304,26 @@ class StreamingRolloutPool:
                     self._paused_ack.set()
                     self._resume_event.wait()
                     continue
+                if not self._backpressure_event.is_set():
+                    self._backpressure_event.wait(0.05)
+                    continue
                 self._actor.drive_native_rollout(
                     engine,
                     on_ended=self._on_ended,
                     max_width=min(self._actor.batch_width, self._capacity),
                     scene_depth=self._scene_depth,
                     read_logps=True,
-                    should_pause=lambda: self._pause_requested.is_set() or self._stop_requested.is_set(),
+                    should_pause=lambda: (
+                        self._pause_requested.is_set()
+                        or self._stop_requested.is_set()
+                        or not self._backpressure_event.is_set()
+                    ),
                 )
                 if self._pause_requested.is_set() and not self._stop_requested.is_set():
                     self._paused_ack.set()
                     self._resume_event.wait()
+                elif not self._backpressure_event.is_set() and not self._stop_requested.is_set():
+                    self._backpressure_event.wait(0.05)
                 elif not self._stop_requested.is_set():
                     # Streaming pool yielded with no ready/running work; avoid hot spin.
                     self._stop_requested.wait(0.001)
@@ -330,6 +346,7 @@ class StreamingRolloutPool:
         self._resume_event.clear()
         self._paused_ack.clear()
         self._pause_requested.set()
+        self._backpressure_event.set()
         await asyncio.to_thread(self._paused_ack.wait)
         self._paused = True
 
@@ -339,6 +356,11 @@ class StreamingRolloutPool:
             return
         self._pause_requested.clear()
         self._paused_ack.clear()
+        with self._lock:
+            if len(self._completed) >= self._max_buffered:
+                self._backpressure_event.clear()
+            else:
+                self._backpressure_event.set()
         self._paused = False
         self._resume_event.set()
 
@@ -411,6 +433,8 @@ class StreamingRolloutPool:
                 raise self._error
             for _ in range(target_groups):
                 taken.append(self._completed.popleft())
+            if len(self._completed) < self._max_buffered:
+                self._backpressure_event.set()
             epochs_snapshot = dict(self._epochs)
             fallback_epoch = self._current_epoch
 
@@ -506,6 +530,7 @@ class StreamingRolloutPool:
         self._stop_requested.set()
         self._pause_requested.clear()
         self._resume_event.set()
+        self._backpressure_event.set()
         engine = self._engine
         thread = self._drive_thread
         if engine is not None:
