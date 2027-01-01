@@ -363,3 +363,72 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
         )
         kl_scalar = float(row_scalar[0, 8].item() / row_scalar[0, 10].item())
         assert kl_scalar == pytest.approx(expected_kl, abs=2e-5)
+
+    # Identical distributions in FP32 must yield exact zero KL (guards against BF16 quantization drift ~0.0035).
+    n = 16
+    uni_lp = torch.full((n, 4), math.log(0.25), dtype=torch.float32)
+    host_zero = np.zeros((8, n), dtype=np.float32)
+    host_zero[0] = 1.0
+    host_zero[1] = 1.0
+    host_zero[2] = 1.0 / n
+    host_zero[4] = math.log(0.25)
+    host_zero[5] = math.log(0.25)
+    _, row_zero, _ = _batch_report(
+        TrainingBatchLosses(log_probs=uni_lp[:, 0], entropies=torch.zeros(n), all_log_probs=uni_lp),
+        opts, reports=_Reports(), debug_validation=False,
+        audit_behavior=False, off_policy=True, at_proximal=False,
+        prepared=PolicyReportHost(n, n, True, host_zero), uploaded=None, proximal_all_logps=uni_lp,
+    )
+    assert float(row_zero[0, 8].item() / row_zero[0, 10].item()) == pytest.approx(0.0, abs=1e-7)
+
+
+@pytest.mark.parametrize("mb0_batches", [5, 6, 7])
+def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
+    monkeypatch: pytest.MonkeyPatch, mb0_batches: int,
+) -> None:
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from autospire.training import rloo
+
+    submitted: list[object] = []
+
+    def fake_prepare(_model, batch, **_kwargs):
+        submitted.append(batch)
+        return batch
+
+    monkeypatch.setattr(rloo, "_prepare_joint_batch", fake_prepare)
+    mb0 = [f"mb0-{i}" for i in range(mb0_batches)]
+    mb1 = ["mb1-0", "mb1-1"]
+    mb_plans = [
+        ((), SimpleNamespace(shared_batches=mb0)),
+        ((), SimpleNamespace(shared_batches=mb1)),
+    ]
+    pre_submitted: dict[tuple[int, int], Future[object]] = {}
+    for i, b in enumerate(mb0):
+        fut: Future[object] = Future()
+        fut.set_result(b)
+        pre_submitted[(0, i)] = fut
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        prefetcher = rloo._CrossMinibatchPrefetcher(
+            pool,
+            None,  # type: ignore[arg-type]
+            mb_plans,  # type: ignore[arg-type]
+            advantages_by_episode={},
+            lambda_returns_by_episode={},
+            macro_returns_by_episode={},
+            mb_scales=[None, None],  # type: ignore[list-item]
+            off_policy=True,
+            debug_validation=False,
+            cache_batch_metadata=False,
+            proximal_logps_by_episode=None,
+            device=torch.device("cpu"),
+            prefetch_depth=6,
+            pre_submitted=pre_submitted,  # type: ignore[arg-type]
+        )
+        got_mb0 = [prefetcher.pop(0, i) for i in range(mb0_batches)]
+        got_mb1 = [prefetcher.pop(1, i) for i in range(len(mb1))]
+    assert got_mb0 == mb0
+    assert got_mb1 == mb1
+    assert submitted == mb1

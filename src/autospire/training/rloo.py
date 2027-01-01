@@ -134,7 +134,8 @@ def _compute_proximal_logps(
     prefetch_depth = 6
     next_prefetch = 0
     gpu_chunks: list[torch.Tensor] = []
-    full_store_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    # Keep full-action log ν in FP32 (~20 MiB/round) — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
+    full_store_dtype = torch.float32
 
     try:
         if host_executor is not None:
@@ -269,15 +270,16 @@ class _CrossMinibatchPrefetcher:
         self._mb_scales = mb_scales
         self._proximal_logps = proximal_logps_by_episode
         self._prefetch_depth = max(1, prefetch_depth)
+        self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = (
+            dict(pre_submitted) if pre_submitted is not None else {}
+        )
         self._queue: list[tuple[int, int, _ActorBatch, bool]] = []
         for mb_idx, (_, plan) in enumerate(mb_plans):
             lagged = off_policy or mb_idx > 0
             include_behavior = lagged or debug_validation or cache_batch_metadata
             for batch_idx, batch in enumerate(plan.shared_batches):
-                self._queue.append((mb_idx, batch_idx, batch, include_behavior))
-        self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = (
-            dict(pre_submitted) if pre_submitted is not None else {}
-        )
+                if (mb_idx, batch_idx) not in self._inflight:
+                    self._queue.append((mb_idx, batch_idx, batch, include_behavior))
         self._next_submit = 0
         if device.type == "cuda" and self._queue:
             from autospire.engine.native import load_native_extension
@@ -290,8 +292,6 @@ class _CrossMinibatchPrefetcher:
             mb_idx, batch_idx, batch, include_behavior = self._queue[self._next_submit]
             self._next_submit += 1
             key = (mb_idx, batch_idx)
-            if key in self._inflight:
-                continue
             self._inflight[key] = self._executor.submit(
                 _prepare_joint_batch,
                 self._model,
