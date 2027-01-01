@@ -226,19 +226,24 @@ class DeviceColumns:
 
 
 class ColumnTransfer:
-    """Prepare aligned INT64/FP32 columns or adopt a populated, caller-owned host slab."""
+    """Prepare aligned INT64/INT32/FP32 columns or adopt a populated, caller-owned host slab."""
 
     def __init__(
         self, integers: Sequence[NDArray[np.integer] | Sequence[int] | None],
-        floats: Sequence[NDArray[np.float32] | None], *, slab: torch.Tensor | _PinnedSlab | None = None,
+        floats: Sequence[NDArray[np.float32] | None], *,
+        int32s: Sequence[NDArray[np.int32] | None] = (),
+        slab: torch.Tensor | _PinnedSlab | None = None,
     ) -> None:
         indices = tuple(a for a in integers if a is not None)
+        i32_cols = tuple(a for a in int32s if a is not None)
         values = tuple(a for a in floats if a is not None)
-        self.columns = indices + values
+        self.columns = indices + i32_cols + values
         self.lengths = [a.size if isinstance(a, np.ndarray) else len(a) for a in indices]
+        self.i32_lengths = [a.size for a in i32_cols]
         self.sizes = [a.size for a in values]
         self.offset = 8 * sum(self.lengths)
-        self.size = self.offset + 4 * sum(self.sizes)
+        self.i32_offset = self.offset + 4 * sum(self.i32_lengths)
+        self.size = self.i32_offset + 4 * sum(self.sizes)
         self._slab = slab
         if slab is not None:
             if isinstance(slab, _PinnedSlab):
@@ -253,8 +258,11 @@ class ColumnTransfer:
         if indices:
             np.concatenate([np.asarray(a).reshape(-1) for a in indices],
                            out=self._buffer[:self.offset].view(np.int64), casting="unsafe")
+        if i32_cols:
+            np.concatenate([a.reshape(-1) for a in i32_cols],
+                           out=self._buffer[self.offset:self.i32_offset].view(np.int32))
         if values:
-            np.concatenate([a.reshape(-1) for a in values], out=self._buffer[self.offset:].view(np.float32))
+            np.concatenate([a.reshape(-1) for a in values], out=self._buffer[self.i32_offset:].view(np.float32))
 
     def bind(self, device: torch.device) -> DeviceColumns:
         if self._slab is None:
@@ -266,8 +274,9 @@ class ColumnTransfer:
         else:
             target = self._slab[:self.size].to(device=device, non_blocking=True)
         indices = target[:self.offset].view(torch.long).split(self.lengths)
-        values = target[self.offset:].view(torch.float32).split(self.sizes)
-        return DeviceColumns(self.columns, indices + values)
+        i32s = target[self.offset:self.i32_offset].view(torch.int32).split(self.i32_lengths)
+        values = target[self.i32_offset:].view(torch.float32).split(self.sizes)
+        return DeviceColumns(self.columns, indices + i32s + values)
 
 
 def to_device(

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
+import numpy as np
 import torch
 from numpy.typing import NDArray
 from torch import nn
@@ -111,8 +112,13 @@ class V8DeviceBatch:
 
 def v8_slab_columns(
     packed: PackedV8Batch,
-) -> tuple[tuple[NDArray[Any] | None, ...], tuple[NDArray[Any] | None, ...]]:
-    integers: list[NDArray[Any] | None] = [
+) -> tuple[
+    tuple[NDArray[Any] | None, ...],
+    tuple[NDArray[np.int32] | None, ...],
+    tuple[NDArray[Any] | None, ...],
+]:
+    int64s: list[NDArray[Any] | None] = []
+    int32s: list[NDArray[np.int32] | None] = [
         packed.cat_ids,
         packed.num_ids,
         packed.owner_tags,
@@ -124,18 +130,19 @@ def v8_slab_columns(
         packed.owner_pos,
     ]
     if packed.policy_count > 0:
-        integers.extend((
+        int32s.extend((
             packed.action_ops,
             packed.action_groups,
             packed.action_refs,
             packed.decision_scene_kinds,
             packed.summary_indices,
-            packed.chosen_ordinals,
         ))
+        if packed.chosen_ordinals is not None:
+            int64s.append(packed.chosen_ordinals)
         if packed.action_buckets is not None and packed.action_buckets.order is not None:
-            integers.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
+            int32s.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
         floats.append(packed.action_scalars)
-    return tuple(integers), tuple(floats)
+    return tuple(int64s), tuple(int32s), tuple(floats)
 
 
 def bind_v8_batch(
@@ -615,8 +622,8 @@ class SamplingPolicy(nn.Module):
             noncombat_map_depth=self.noncombat_map_depth,
             numeric_symbol_set=self._numeric_symbol_set,
         )
-        ints, floats = v8_slab_columns(packed)
-        slab = pack_slab(self.device, ints, floats)
+        ints, i32s, floats = v8_slab_columns(packed)
+        slab = pack_slab(self.device, ints, floats, int32s=i32s)
         uploaded = None if slab is None else slab.transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
         packed_output = self._forward_v8_backbone(

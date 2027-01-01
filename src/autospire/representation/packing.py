@@ -97,10 +97,11 @@ def pack_slab(
     integers: Sequence[SlabInteger],
     floats: Sequence[SlabFloat] = (),
     *,
+    int32s: Sequence[NDArray[np.int32] | None] = (),
     rows: Sequence[RecipeRowGroup] | None = None,
 ) -> PreparedSlab | None:
     """Pack host slab via engine.packing and wrap packed CSR columns as PreparedRecipeBatch."""
-    slab = native_batch.pack(device, integers, floats, rows=rows)
+    slab = native_batch.pack(device, integers, floats, int32s=int32s, rows=rows)
     if slab is None:
         return None
     batch = None if slab.recipes is None else PreparedRecipeBatch(*slab.recipes)

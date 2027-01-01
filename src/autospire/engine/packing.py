@@ -130,9 +130,10 @@ def pack(
     integers: Sequence[Integer],
     floats: Sequence[Float] = (),
     *,
+    int32s: Sequence[NDArray[np.int32] | None] = (),
     rows: Sequence[RecipeRowGroup] | None = None,
 ) -> Slab | None:
-    """Pack integer/float columns and optional CSR recipes into one host slab via Rust."""
+    """Pack integer/int32/float columns and optional CSR recipes into one host slab via Rust."""
     ext = load_native_extension()
     descriptors: list[tuple[int, int, int]] = []
     sources: list[np.ndarray] = []
@@ -147,6 +148,12 @@ def pack(
         kind = -array.itemsize if array.dtype.kind == "i" else array.itemsize
         descriptors.append((array.__array_interface__["data"][0], array.size, kind))
         size += 8 * array.size
+    for column in int32s:
+        if column is not None:
+            array = np.ascontiguousarray(column, dtype=np.int32)
+            sources.append(array)
+            descriptors.append((array.__array_interface__["data"][0], array.size, 0))
+            size += array.nbytes
     for column in floats:
         if column is not None:
             array = np.ascontiguousarray(column, dtype=np.float32)
@@ -190,4 +197,4 @@ def pack(
         packed_recipes = PackedRecipeColumns(counts, indices, offsets, values)
         integers = (indices, offsets, *integers)
         floats = (*floats, values)
-    return Slab(ColumnTransfer(integers, floats, slab=host), packed_recipes)
+    return Slab(ColumnTransfer(integers, floats, int32s=int32s, slab=host), packed_recipes)

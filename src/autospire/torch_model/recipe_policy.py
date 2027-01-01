@@ -265,8 +265,8 @@ class RecipePolicy(SamplingPolicy):
             noncombat_map_depth=self.noncombat_map_depth,
             numeric_symbol_set=self._numeric_symbol_set,
         )
-        ints, floats = v8_slab_columns(packed)
-        slab = pack_slab(self.device, ints, floats)
+        ints, i32s, floats = v8_slab_columns(packed)
+        slab = pack_slab(self.device, ints, floats, int32s=i32s)
         uploaded = None if slab is None else slab.transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
         output = self._forward_v8_backbone(dev, packed.token_starts, packed.character_slices, online=False)
@@ -384,10 +384,10 @@ class RecipePolicy(SamplingPolicy):
             )
             critic_integers, critic_floats = critic_plan_slab_columns(critic)
 
-        v8_ints, v8_floats = v8_slab_columns(packed)
+        v8_ints, v8_i32s, v8_floats = v8_slab_columns(packed)
         integers: tuple[SlabInteger, ...] = (*v8_ints, *critic_integers, *extra_integers)
         floats: tuple[SlabFloat, ...] = (*v8_floats, *critic_floats, *extra_floats)
-        slab = pack_slab(device, integers, floats)
+        slab = pack_slab(device, integers, floats, int32s=v8_i32s)
         transfer = None if slab is None else slab.transfer
 
         return PreparedTrainingBatch(

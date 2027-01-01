@@ -200,3 +200,31 @@ def test_score_dense_bucketed_matches_unbucketed_fwd_and_bwd() -> None:
         else:
             assert p_bkt.grad is not None, f"Missing grad on {name}"
             assert torch.allclose(p_bkt.grad, p_ref.grad, atol=1e-4, rtol=1e-4), f"Grad mismatch on {name}"
+
+
+def test_column_transfer_and_native_slab_preserve_int32_columns() -> None:
+    from autospire.engine.packing import pack as pack_slab
+    from kernels.torch_device import ColumnTransfer
+
+    i64_col = np.asarray([0, 3, 7], dtype=np.int64)
+    i32_col = np.asarray([-1, 0, 42, -1, 1024], dtype=np.int32)
+    f32_col = np.asarray([1.5, -2.25, 0.0], dtype=np.float32)
+
+    # 1. Pure-NumPy ColumnTransfer (slab=None) buffer layout
+    ct = ColumnTransfer((i64_col,), (f32_col,), int32s=(i32_col,))
+    assert ct.size == 8 * 3 + 4 * 5 + 4 * 3
+    assert np.array_equal(ct._buffer[: ct.offset].view(np.int64), i64_col)
+    assert np.array_equal(ct._buffer[ct.offset : ct.i32_offset].view(np.int32), i32_col)
+    assert np.array_equal(ct._buffer[ct.i32_offset :].view(np.float32), f32_col)
+
+    # 2. Rust spire_pack_slab host slab round-trip + bind()
+    slab = pack_slab(torch.device("cpu"), (i64_col,), (f32_col,), int32s=(i32_col,))
+    assert slab is not None
+    assert slab.transfer.size == 8 * 3 + 4 * 5 + 4 * 3
+    bound_slab = slab.transfer.bind(torch.device("cpu"))
+    assert bound_slab[i64_col].dtype == torch.int64
+    assert bound_slab[i32_col].dtype == torch.int32
+    assert bound_slab[f32_col].dtype == torch.float32
+    assert torch.equal(bound_slab[i64_col], torch.from_numpy(i64_col))
+    assert torch.equal(bound_slab[i32_col], torch.from_numpy(i32_col))
+    assert torch.equal(bound_slab[f32_col], torch.from_numpy(f32_col))
