@@ -122,6 +122,9 @@ class RecipeActor:
         self._graph_replays: Counter[str] = Counter()
         self._graph_rows: Counter[str] = Counter()
         self._graph_capacity: Counter[str] = Counter()
+        self._track_step_epochs = False
+        self._weight_epoch = 0
+        self._step_epochs: dict[int, int] = {}
         self.reset_metrics()
 
     async def __aenter__(self) -> Self:
@@ -267,6 +270,57 @@ class RecipeActor:
         """Disable sampling-time Critic valuation and drop any pending buffers."""
         self._critic.stop()
 
+    def drain_critic_inflight(self) -> None:
+        """Wait for any in-flight Critic GPU batches before mutating Actor weights."""
+        if self._critic.enabled:
+            self._critic.drain_inflight()
+
+    def sync_critic_after_weight_update(self) -> None:
+        """Order subsequent Critic GPU evaluations after an Actor weight refresh."""
+        if self._critic.enabled:
+            self._critic.sync_after_weight_update()
+
+    def extract_critic_values(self, keys: list[int] | tuple[int, ...] | set[int]) -> dict[int, tuple[float, float]]:
+        """Extract sampled Critic values for completed episodes while keeping in-flight episodes."""
+        return self._critic.extract_values(keys)
+
+    def begin_streaming_tracking(self, initial_epoch: int = 0) -> None:
+        """Track exact weight_epoch per visible_key on the Actor execution thread."""
+        with self._lock:
+            self._track_step_epochs = True
+            self._weight_epoch = int(initial_epoch)
+            self._step_epochs.clear()
+
+    def stop_streaming_tracking(self) -> None:
+        with self._lock:
+            self._track_step_epochs = False
+            self._step_epochs.clear()
+
+    def set_weight_epoch(self, epoch: int) -> None:
+        """Update active weight epoch on the Actor execution thread right after weight copy."""
+        with self._lock:
+            self._weight_epoch = int(epoch)
+
+    def extract_step_epochs(self, keys: Sequence[int]) -> dict[int, int]:
+        """Pop recorded weight_epoch for completed visible_keys, preserving in-flight keys."""
+        out: dict[int, int] = {}
+        with self._lock:
+            for key in keys:
+                epoch = self._step_epochs.pop(int(key), None)
+                if epoch is not None:
+                    out[int(key)] = epoch
+        return out
+
+    def _record_step_epochs_on_actor_thread(self, visible_keys: Sequence[int]) -> None:
+        if not self._track_step_epochs:
+            return
+        with self._lock:
+            if not self._track_step_epochs:
+                return
+            epoch = self._weight_epoch
+            for key in visible_keys:
+                self._step_epochs[int(key)] = epoch
+
     def _enqueue_critic_native(
         self, batch_obj: Any, ctx: torch.Tensor | None, ctx_ready: torch.cuda.Event | None = None,
     ) -> None:
@@ -281,8 +335,11 @@ class RecipeActor:
         plan: StaticRoot,
         token_counts: Sequence[int],
         read_logps: bool,
+        visible_keys: Sequence[int] | None = None,
     ) -> InFlight | None:
         assert self.graphs is not None
+        if visible_keys is not None:
+            self._record_step_epochs_on_actor_thread(visible_keys)
         capture_rows = sum(1 + int(tc) for tc in token_counts) if self.record_critic_values else 0
         flight = self.graphs.launch_native(
             plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
@@ -305,6 +362,8 @@ class RecipeActor:
     ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
 
+        if self._track_step_epochs:
+            self._record_step_epochs_on_actor_thread(batch_obj.visible_keys)
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
@@ -347,6 +406,7 @@ class RecipeActor:
         wait_ms: int | None = None,
         scene_depth: int = 0,
         read_logps: bool = True,
+        should_pause: Callable[[], bool] | None = None,
     ) -> None:
         """Pull Rust PyActorBatches, run GPU/CPU inference with 2-deep CUDA overlap, and submit_batch directly."""
         eff_max_width = self._width if max_width is None else max_width
@@ -417,6 +477,9 @@ class RecipeActor:
 
         try:
             while True:
+                if should_pause is not None and should_pause():
+                    drain_prev(submit=True)
+                    break
                 (batch, ended, done), elapsed = _timed(
                     engine.take_batch, eff_max_width, eff_min_batch, eff_work_limit, eff_wait_ms,
                 )
@@ -442,10 +505,12 @@ class RecipeActor:
                         self._native_prepare += elapsed
                     if static is not None:
                         token_counts: list[int] = batch.token_counts
+                        vkeys: list[int] | None = list(batch.visible_keys) if self._track_step_epochs else None
 
                         def _submit_static(
                             plan: Any = static,
                             t_counts: list[int] = token_counts,
+                            v_keys: list[int] | None = vkeys,
                         ) -> Future[tuple[InFlight | None, float]]:
                             return self._executor.submit(
                                 _timed,
@@ -453,6 +518,7 @@ class RecipeActor:
                                 plan,
                                 t_counts,
                                 read_logps,
+                                v_keys,
                             )
 
                         if prev_flight is None:

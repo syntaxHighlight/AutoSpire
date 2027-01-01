@@ -139,6 +139,9 @@ class _CaptureOutput:
     plan_options: RLOOOptions
     sampled_critic_values: Mapping[int, float | tuple[float, float]]
     owner_tag_perm: torch.Tensor | None = None
+    run_min_updates: Mapping[str, int] | None = None
+    mean_step_updates: float | None = None
+    per_step_owner_tag_perm: bool = False
 
 
 @dataclass(slots=True)
@@ -155,6 +158,9 @@ class _OnlineBatch:
     sampled_critic_values: Mapping[int, float | tuple[float, float]] | None = None
     precomputed: object | None = None
     owner_tag_perm: torch.Tensor | None = None
+    run_min_updates: Mapping[str, int] | None = None
+    mean_step_updates: float | None = None
+    per_step_owner_tag_perm: bool = False
 
     @property
     def capture_seconds(self) -> float:
@@ -181,19 +187,73 @@ class _OnlineBatch:
             }
 
     def prepare_commit(
-        self, round_index: int, state: TrainingState, options: RLOOOptions,
+        self,
+        round_index: int,
+        state: TrainingState,
+        options: RLOOOptions,
+        *,
+        max_round_lag: int = 1,
     ) -> tuple[bool, RLOOOptions]:
         current = state.version
-        update_lag = current.optimizer_updates - self.behavior.optimizer_updates
-        round_lag = current.completed_rounds - self.behavior.completed_rounds
-        max_update_lag = options.ppo_epochs * options.update_minibatches
-        if not (0 <= update_lag <= max_update_lag and 0 <= round_lag <= 1):
-            raise ValueError(
-                f"Training batch exceeded lag-1 pipeline bounds "
-                f"(round_lag={round_lag}, update_lag={update_lag}, max_update_lag={max_update_lag})"
-            )
         if not self.groups:
             raise ValueError("No eligible RLOO group")
+        steps_per_round = options.ppo_epochs * options.update_minibatches
+        if max_round_lag <= 1:
+            update_lag = current.optimizer_updates - self.behavior.optimizer_updates
+            round_lag = current.completed_rounds - self.behavior.completed_rounds
+            max_update_lag = steps_per_round
+            if not (0 <= update_lag <= max_update_lag and 0 <= round_lag <= 1):
+                raise ValueError(
+                    f"Training batch exceeded lag-1 pipeline bounds "
+                    f"(round_lag={round_lag}, update_lag={update_lag}, max_update_lag={max_update_lag})"
+                )
+            return update_lag > 0, _round_options(round_index, options)
+
+        max_update_lag = max_round_lag * steps_per_round
+        if self.run_min_updates is not None:
+            kept_groups: list[list[Rollout[RecipeStep]]] = []
+            kept_sources: list[str] = []
+            kept_lags: list[int] = []
+            dropped = 0
+            for group, source in zip(self.groups, self.sources, strict=True):
+                min_upd = self.run_min_updates.get(source, self.behavior.optimizer_updates)
+                ep_lag = max(0, current.optimizer_updates - min_upd)
+                if ep_lag <= max_update_lag:
+                    kept_groups.append(group)
+                    kept_sources.append(source)
+                    kept_lags.append(ep_lag)
+                else:
+                    dropped += 1
+            if kept_groups:
+                if dropped > 0:
+                    self.groups = kept_groups
+                    self.sources = kept_sources
+                    # Precomputed layout referenced the dropped episodes; recompute cleanly.
+                    self.precomputed = None
+                max_ep_lag = max(kept_lags)
+            else:
+                # Never drop an entire round if every episode was slow; keep batch and report lag.
+                dropped = 0
+                max_ep_lag = max(
+                    max(0, current.optimizer_updates - self.run_min_updates.get(s, self.behavior.optimizer_updates))
+                    for s in self.sources
+                )
+            mean_step_lag = (
+                max(0.0, current.optimizer_updates - self.mean_step_updates)
+                if self.mean_step_updates is not None
+                else float(max_ep_lag)
+            )
+            self.summary["stale_dropped_runs"] = dropped
+            self.summary["max_policy_lag_updates"] = max_ep_lag
+            self.summary["mean_policy_lag_updates"] = mean_step_lag
+            return max_ep_lag > 0, _round_options(round_index, options)
+
+        update_lag = current.optimizer_updates - self.behavior.optimizer_updates
+        if not (0 <= update_lag <= max_update_lag):
+            raise ValueError(
+                f"Training batch exceeded streaming pipeline bounds "
+                f"(update_lag={update_lag}, max_update_lag={max_update_lag})"
+            )
         return update_lag > 0, _round_options(round_index, options)
 
     def metrics_payload(

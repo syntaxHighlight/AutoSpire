@@ -13,6 +13,13 @@ def positive(value: str) -> int:
     return n
 
 
+def nonnegative(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("expected a non-negative integer")
+    return n
+
+
 def add_bench_arguments(
     parser: argparse.ArgumentParser,
     *,
@@ -29,7 +36,10 @@ def add_bench_arguments(
     parser.add_argument("--batch", type=positive, help="override rolloutBatchSize from training config")
     parser.add_argument("--groups", type=positive, help="override groupsPerRound from training config")
     parser.add_argument("--rounds", type=positive, help="override rounds from training config")
-    parser.add_argument("--lag", type=int, choices=(0, 1), default=None, help="override asyncPipelineLag (0=sync, 1=async)")
+    parser.add_argument(
+        "--lag", type=nonnegative, default=None,
+        help="override asyncPipelineLag (0=sync, 1=async lag-1, >=2=streaming pool with max lag)",
+    )
     parser.add_argument("--checkpoint", type=Path, help="resume from a saved checkpoint store directory")
     parser.add_argument("--warmup", type=int, default=3, help="initial online rounds to exclude")
     parser.add_argument("--drain", type=int, default=1, help="final online rounds to validate but exclude")

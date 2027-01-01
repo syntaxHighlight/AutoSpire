@@ -225,14 +225,38 @@ class SamplingCriticRecorder:
             self._pending_steps = 0
         self._submit_items(items)
 
-    def flush(self) -> dict[int, tuple[float, float]]:
-        """Flush any buffered sampling-time Critic batches and return visible_key -> (v_micro, v_macro)."""
+    def drain_inflight(self) -> None:
+        """Finish all queued/in-flight Critic GPU batches while preserving buffered `_values`."""
         self.submit_pending()
         while True:
             with self._lock:
                 if not self._inflight:
-                    values = self._values
-                    self._values = {}
-                    return values
+                    return
                 fut = self._inflight.popleft()
             self._harvest(fut)
+
+    def sync_after_weight_update(self) -> None:
+        """Order subsequent Critic GPU evaluations after an Actor weight refresh."""
+        model = self._get_model()
+        if model.device.type == "cuda" and self._executor is not None:
+            weights_ready = self._actor_executor.submit(lambda: torch.cuda.current_stream().record_event()).result()
+            self._executor.submit(lambda: torch.cuda.current_stream().wait_event(weights_ready))
+
+    def extract_values(self, keys: list[int] | tuple[int, ...] | set[int]) -> dict[int, tuple[float, float]]:
+        """Pop sampled Critic values for `keys` only, leaving still-in-flight episodes intact."""
+        self.drain_inflight()
+        extracted: dict[int, tuple[float, float]] = {}
+        with self._lock:
+            for key in keys:
+                val = self._values.pop(key, None)
+                if val is not None:
+                    extracted[key] = val
+        return extracted
+
+    def flush(self) -> dict[int, tuple[float, float]]:
+        """Flush any buffered sampling-time Critic batches and return visible_key -> (v_micro, v_macro)."""
+        self.drain_inflight()
+        with self._lock:
+            values = self._values
+            self._values = {}
+            return values

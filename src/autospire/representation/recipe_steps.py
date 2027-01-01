@@ -212,6 +212,7 @@ class RecipeStep:
     after: DecisionRecipes
     character: str | None = None
     visible_key: int | None = None
+    owner_tag_perm: NDArray[np.int32] | None = field(default=None, repr=False, compare=False)
 
     planning: PlanningCounts[int] = field(init=False, repr=False, compare=False)
     _fused: object | None = field(default=None, repr=False, compare=False)

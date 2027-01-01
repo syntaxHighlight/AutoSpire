@@ -1118,8 +1118,10 @@ class TrainingConfig:
             raise ValueError("groupSize must be an integer of at least 1")
         if type(self.training_seed) is not int or not 0 <= self.training_seed < 2**64:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
-        if type(self.async_pipeline_lag) is not int or self.async_pipeline_lag not in (0, 1):
-            raise ValueError("asyncPipelineLag must be 0 or 1")
+        if type(self.async_pipeline_lag) is not int or self.async_pipeline_lag < 0:
+            raise ValueError("asyncPipelineLag must be a non-negative integer")
+        if self.async_pipeline_lag >= 2 and self.group_size != 1:
+            raise ValueError("Streaming rollout (asyncPipelineLag >= 2) requires groupSize == 1")
         if (
             isinstance(self.restart_fraction, bool)
             or not isfinite(self.restart_fraction)

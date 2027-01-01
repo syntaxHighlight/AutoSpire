@@ -681,9 +681,12 @@ def test_async_pipeline_lag_validation() -> None:
     assert TrainingConfig.from_json(_base_training_fields()).async_pipeline_lag == 1
     assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=0)).async_pipeline_lag == 0
     assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=1)).async_pipeline_lag == 1
-    for bad in (-1, 2, True, 0.5):
+    assert TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=3, groupSize=1)).async_pipeline_lag == 3
+    for bad in (-1, True, 0.5):
         with pytest.raises(ValueError, match="asyncPipelineLag"):
             TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=bad))
+    with pytest.raises(ValueError, match="groupSize == 1"):
+        TrainingConfig.from_json(_base_training_fields(asyncPipelineLag=2, groupSize=2))
 
 
 def test_fool_fast_v8_presets_are_valid_and_dense() -> None:

@@ -185,6 +185,15 @@ class FailureBank:
         bucket.extend(pool[i] for i in range(total) if i not in chosen_set)
         return picked
 
+    def maybe_sample_restart(
+        self, character: str, ascension: int, *, restart_fraction: float,
+    ) -> FailureBookmark | None:
+        """Probabilistically consume one Act-3 bookmark for an individual streaming refill slot."""
+        if restart_fraction <= 0.0 or self._rng.random() >= restart_fraction:
+            return None
+        picked = self.sample_bucket(character, ascension, 1)
+        return picked[0] if picked else None
+
     def apply_to_openings(
         self,
         openings: Sequence[tuple[str, RunTarget | None]],

@@ -10,9 +10,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
+import numpy as np
 import torch
 
 from autospire.config import (
@@ -22,13 +24,14 @@ from autospire.config import (
     read_config,
     validate_rl_training_config,
 )
-from autospire.engine import EngineOptions, RunTarget
+from autospire.engine import EngineOptions, RunTarget, probe_start
 from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, numeric_symbol_ids
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.representation.recipe_steps import RecipeStep
-from autospire.rollouts.qualification import online_policy_seed
+from autospire.rollouts.qualification import GroupPlan, online_policy_seed
 from autospire.rollouts.recipe_collection import recipe_vocabulary
+from autospire.rollouts.streaming_pool import StreamingRolloutPool, WeightEpoch
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
@@ -90,6 +93,12 @@ def _round_targets(
     """Continue the same round-robin sequence after resume, even for partial rotations."""
     start = (round_index - 1) * groups_per_round
     return tuple(targets[index % len(targets)] for index in range(start, start + groups_per_round))
+
+
+def _targets_slice(
+    targets: Sequence[RunTarget], start_index: int, count: int,
+) -> tuple[RunTarget, ...]:
+    return tuple(targets[index % len(targets)] for index in range(start_index, start_index + count))
 
 
 async def train_online(
@@ -326,7 +335,7 @@ async def train_configured_online(
                     installed = None
                     installed_event = await actor.run(load_ema)
 
-                async def evaluate() -> None:
+                async def evaluate(*, preserve_streaming_state: bool = False) -> None:
                     nonlocal training_state
                     current = training_state
                     completed = current.version.completed_rounds
@@ -338,12 +347,20 @@ async def train_configured_online(
                     ):
                         return
                     receipts = dict(current.evaluation_receipts or {})
+                    saved_critic_recording = actor.record_critic_values
+                    saved_epoch_tracking = actor._track_step_epochs
                     try:
+                        if preserve_streaming_state:
+                            await asyncio.to_thread(actor.drain_critic_inflight)
+                            actor.record_critic_values = False
+                            with actor._lock:
+                                actor._track_step_epochs = False
+                        else:
+                            actor.stop_critic_recording()
                         if ema is not None and ema.step > 0:
                             await install_ema(current)
                         else:
                             await install(current)
-                        actor.stop_critic_recording()
                         saved_perm = installed_perm if installed_perm is not None else identity_perm
                         await actor.run(lambda: actor.model.entities.set_owner_tag_perm(identity_perm))
                         try:
@@ -405,6 +422,10 @@ async def train_configured_online(
                                 decisions = [merge_cascade_decision(steps_by_char[norm]) for norm in ordered_norms]
                         finally:
                             await actor.run(lambda: actor.model.entities.set_owner_tag_perm(saved_perm))
+                            if preserve_streaming_state:
+                                actor.record_critic_values = saved_critic_recording
+                                with actor._lock:
+                                    actor._track_step_epochs = saved_epoch_tracking
                         assert configuration.evaluation is not None
                         summary = evaluation_summary(
                             current.version, final_targets, final_reports, greedy=configuration.evaluation.greedy,
@@ -559,6 +580,9 @@ async def train_configured_online(
                         sampled_critic_values=raw.sampled_critic_values,
                         precomputed=precomputed,
                         owner_tag_perm=raw.owner_tag_perm,
+                        run_min_updates=raw.run_min_updates,
+                        mean_step_updates=raw.mean_step_updates,
+                        per_step_owner_tag_perm=raw.per_step_owner_tag_perm,
                     )
 
                 proximal_snapshot = (
@@ -580,7 +604,9 @@ async def train_configured_online(
 
                 async def commit(round_index: int, state: TrainingState, batch: _OnlineBatch) -> TrainingState:
                     nonlocal installed_event, last_commit, process_peak, releasing
-                    off_policy, round_opts = batch.prepare_commit(round_index, state, options)
+                    off_policy, round_opts = batch.prepare_commit(
+                        round_index, state, options, max_round_lag=configuration.async_pipeline_lag,
+                    )
                     summary = batch.summary
                     emit({
                         "type": "rloo_update_started",
@@ -596,7 +622,9 @@ async def train_configured_online(
                     def _run_update() -> _RoundUpdate:
                         if wait_event is not None:
                             torch.cuda.current_stream().wait_event(wait_event)
-                        if batch.owner_tag_perm is not None:
+                        if batch.per_step_owner_tag_perm:
+                            model.entities.set_owner_tag_perm(identity_perm)
+                        elif batch.owner_tag_perm is not None:
                             model.entities.set_owner_tag_perm(batch.owner_tag_perm)
                         return executor.update(
                             round_index, batch, off_policy=off_policy, round_options=round_opts,
@@ -692,56 +720,265 @@ async def train_configured_online(
                     cpu_sampler.sample()
                     await install(training_state, perm_round=version.completed_rounds + 1)
                     actor_behavior = training_state
-                    for round_index in range(version.completed_rounds + 1, rounds + 1):
-                        if committing is not None and _evaluation_due(configuration, round_index - 1):
+                    if async_lag >= 2 and version.completed_rounds < rounds:
+                        stream_plan_lock = Lock()
+                        stream_opening_cursor = version.completed_rounds * groups_per_round
+                        stream_round_hint = version.completed_rounds + 1
+
+                        def _make_streaming_plans(count: int) -> list[GroupPlan]:
+                            nonlocal stream_opening_cursor
+                            with stream_plan_lock:
+                                start_idx = stream_opening_cursor
+                                stream_opening_cursor += count
+                                cur_state = training_state
+                                cur_round = stream_round_hint
+                                targets = (
+                                    cur_state.curriculum.targets_slice(start_idx, count, cur_round)
+                                    if cur_state.curriculum is not None
+                                    else _targets_slice(fixed_openings, start_idx, count)
+                                )
+                                openings: list[tuple[str, RunTarget | None]] = [
+                                    (f"GRP-{training_seed:X}-S-{start_idx + offset + 1}", target)
+                                    for offset, target in enumerate(targets)
+                                ]
+                                restarts: dict[int, tuple[tuple[int, ...], int]] | None = None
+                                if failure_bank is not None:
+                                    assigned_map: dict[int, tuple[tuple[int, ...], int]] = {}
+                                    for idx, (_, target) in enumerate(openings):
+                                        if target is None or target.character is None or target.ascension is None:
+                                            continue
+                                        bm = failure_bank.maybe_sample_restart(
+                                            target.character, target.ascension,
+                                            restart_fraction=configuration.restart_fraction,
+                                        )
+                                        if bm is not None:
+                                            openings[idx] = (bm.seed, RunTarget(target.character, bm.ascension))
+                                            assigned_map[idx] = (
+                                                bm.prefix,
+                                                online_policy_seed(
+                                                    training_seed, cur_round, start_idx + idx + 1, bm.seed, 1,
+                                                ),
+                                            )
+                                    if assigned_map:
+                                        restarts = assigned_map
+                                policy_label = installed or cur_state.version.policy_id
+                            plans_out: list[GroupPlan] = []
+                            for idx, (seed, target) in enumerate(openings):
+                                restart = None if restarts is None else restarts.get(idx)
+                                if restart is not None:
+                                    prefix, slot_seed = restart
+                                    plans_out.append(GroupPlan.create(
+                                        probe_start(collector.options, seed, target=target),
+                                        policy_id=policy_label, group_size=1, policy_seed=slot_seed,
+                                        restart_prefix=prefix,
+                                    ))
+                                else:
+                                    plans_out.append(GroupPlan.create(
+                                        probe_start(collector.options, seed, target=target),
+                                        policy_id=policy_label, group_size=1, policy_seed=training_seed,
+                                    ))
+                            return plans_out
+
+                        initial_perm_np = (
+                            np.asarray(installed_perm.numpy(), dtype=np.int32)
+                            if installed_perm is not None
+                            else np.arange(owner_tag_size, dtype=np.int32)
+                        )
+                        initial_epoch = WeightEpoch(
+                            epoch=0,
+                            policy_id=training_state.version.policy_id,
+                            optimizer_updates=training_state.version.optimizer_updates,
+                            owner_tag_perm=initial_perm_np,
+                        )
+                        actor.set_width(min(target_width, concurrency))
+
+                        async def _refresh_stream_weights(
+                            pool: StreamingRolloutPool,
+                            behavior: TrainingState,
+                            *,
+                            perm_round: int,
+                        ) -> None:
+                            nonlocal installed, installed_event, installed_perm
+                            perm = _derive_owner_tag_perm(training_seed, perm_round, owner_tag_size)
+                            perm_np = np.asarray(perm.numpy(), dtype=np.int32)
+
+                            def _load() -> torch.cuda.Event | None:
+                                if behavior.ready is not None:
+                                    torch.cuda.current_stream().wait_event(behavior.ready)
+                                install_actor_weights(actor.model, model, owner_tag_perm=perm)
+                                return (
+                                    torch.cuda.current_stream().record_event()
+                                    if learner.stream is not None
+                                    else None
+                                )
+
+                            installed_event = await pool.refresh_weights(
+                                _load,
+                                policy_id=behavior.version.policy_id,
+                                optimizer_updates=behavior.version.optimizer_updates,
+                                owner_tag_perm=perm_np,
+                            )
+                            installed = behavior.version.policy_id
+                            installed_perm = perm
+
+                        async with StreamingRolloutPool(
+                            collector=collector,
+                            vocabulary=vocabulary,
+                            actor=actor,
+                            plan_factory=_make_streaming_plans,
+                            capacity=concurrency,
+                            decision_budget=decision_budget,
+                            privileged=True,
+                            audit=debug_validation,
+                            initial_epoch=initial_epoch,
+                        ) as stream_pool:
+                            for round_index in range(version.completed_rounds + 1, rounds + 1):
+                                stream_round_hint = round_index
+                                if committing is not None and _evaluation_due(configuration, round_index - 1):
+                                    await drain_commit()
+                                    await drain_releasing()
+                                    await stream_pool.pause()
+                                    await evaluate(preserve_streaming_state=True)
+                                    cpu_sampler.sample()
+                                    await _refresh_stream_weights(
+                                        stream_pool, training_state, perm_round=round_index,
+                                    )
+                                    stream_pool.resume()
+                                attempt = next(attempts)
+                                emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
+
+                                def _on_stream_slot(completed_cnt: int, r_idx: int = round_index) -> None:
+                                    emit({
+                                        "type": "rloo_rollout_progress", "round": r_idx,
+                                        "completed_runs": completed_cnt, "planned_runs": planned_runs,
+                                    })
+
+                                streamed = await stream_pool.take_round_batch(
+                                    target_groups=groups_per_round,
+                                    output=attempt,
+                                    write_summary=write_evidence,
+                                    on_slot_finished=_on_stream_slot,
+                                )
+                                write_json(attempt / "attempt.json", {
+                                    "round": round_index,
+                                    "behavior_policy_id": streamed.behavior_policy_id,
+                                    "behavior_optimizer_updates": streamed.behavior_optimizer_updates,
+                                })
+                                if failure_bank is not None:
+                                    with stream_plan_lock:
+                                        failure_bank.record_round(streamed.plans, streamed.groups)
+                                _update_opening_length_ema(
+                                    opening_length_ema, streamed.groups, streamed.plans, decision_budget,
+                                )
+                                run_min_updates = {
+                                    plan.slots[0].run_id: min_upd
+                                    for plan, min_upd in zip(
+                                        streamed.plans, streamed.episode_min_updates, strict=True,
+                                    )
+                                }
+                                behavior_state = replace(
+                                    training_state,
+                                    version=replace(
+                                        training_state.version,
+                                        policy_id=streamed.behavior_policy_id,
+                                        optimizer_updates=streamed.behavior_optimizer_updates,
+                                    ),
+                                )
+                                raw_stream = _CaptureOutput(
+                                    round_index,
+                                    behavior_state,
+                                    attempt,
+                                    streamed.started,
+                                    streamed.ready,
+                                    streamed.batch_stats,
+                                    streamed.scene_compile,
+                                    streamed.groups,
+                                    streamed.plans,
+                                    _round_options(round_index, options),
+                                    sampled_critic_values=streamed.sampled_critic_values,
+                                    owner_tag_perm=None,
+                                    run_min_updates=run_min_updates,
+                                    mean_step_updates=streamed.mean_step_updates,
+                                    per_step_owner_tag_perm=True,
+                                )
+                                finalizing = asyncio.create_task(finalize_capture(raw_stream))
+                                del raw_stream
+                                try:
+                                    await drain_commit()
+                                    if (
+                                        collect_between_rounds
+                                        and round_index < rounds
+                                        and round_index % _GC_INTERVAL == 0
+                                    ):
+                                        await finalizing
+                                        await drain_releasing()
+                                        gc.collect()
+                                    if round_index < rounds:
+                                        await _refresh_stream_weights(
+                                            stream_pool, training_state, perm_round=round_index + 1,
+                                        )
+                                except BaseException:
+                                    finalizing.cancel()
+                                    with suppress(BaseException):
+                                        await finalizing
+                                    raise
+                                committing = asyncio.create_task(
+                                    _commit_after_finalize(round_index, training_state, finalizing),
+                                )
+                                del finalizing
                             await drain_commit()
                             await drain_releasing()
-                            await evaluate()
-                            cpu_sampler.sample()
-                            await install(training_state, perm_round=round_index)
-                            actor_behavior = training_state
-                        # Launch pure-CPU qualification/planning immediately after capture so it overlaps with
-                        # both an in-flight prior Learner update (lag=1) and commit preparation.
-                        raw = await capture_rollouts(round_index, actor_behavior)
-                        finalizing = asyncio.create_task(finalize_capture(raw))
-                        del raw
-                        if async_lag == 0:
+                    else:
+                        for round_index in range(version.completed_rounds + 1, rounds + 1):
+                            if committing is not None and _evaluation_due(configuration, round_index - 1):
+                                await drain_commit()
+                                await drain_releasing()
+                                await evaluate()
+                                cpu_sampler.sample()
+                                await install(training_state, perm_round=round_index)
+                                actor_behavior = training_state
+                            # Launch pure-CPU qualification/planning immediately after capture so it overlaps with
+                            # both an in-flight prior Learner update (lag=1) and commit preparation.
+                            raw = await capture_rollouts(round_index, actor_behavior)
+                            finalizing = asyncio.create_task(finalize_capture(raw))
+                            del raw
+                            if async_lag == 0:
+                                committing = asyncio.create_task(
+                                    _commit_after_finalize(round_index, training_state, finalizing),
+                                )
+                                del finalizing
+                                await drain_commit()
+                                if round_index < rounds:
+                                    if _evaluation_due(configuration, round_index):
+                                        await drain_releasing()
+                                        await evaluate()
+                                        cpu_sampler.sample()
+                                    if collect_between_rounds and round_index % _GC_INTERVAL == 0:
+                                        await drain_releasing()
+                                        gc.collect()
+                                    await install(training_state, perm_round=round_index + 1)
+                                    actor_behavior = training_state
+                                continue
+                            try:
+                                await drain_commit()
+                                if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
+                                    await finalizing
+                                    await drain_releasing()
+                                    gc.collect()
+                                if round_index < rounds:
+                                    await install(training_state, perm_round=round_index + 1)
+                                    actor_behavior = training_state
+                            except BaseException:
+                                finalizing.cancel()
+                                with suppress(BaseException):
+                                    await finalizing
+                                raise
                             committing = asyncio.create_task(
                                 _commit_after_finalize(round_index, training_state, finalizing),
                             )
                             del finalizing
-                            await drain_commit()
-                            if round_index < rounds:
-                                if _evaluation_due(configuration, round_index):
-                                    await drain_releasing()
-                                    await evaluate()
-                                    cpu_sampler.sample()
-                                if collect_between_rounds and round_index % _GC_INTERVAL == 0:
-                                    await drain_releasing()
-                                    gc.collect()
-                                await install(training_state, perm_round=round_index + 1)
-                                actor_behavior = training_state
-                            continue
-                        try:
-                            await drain_commit()
-                            if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
-                                await finalizing
-                                await drain_releasing()
-                                gc.collect()
-                            if round_index < rounds:
-                                await install(training_state, perm_round=round_index + 1)
-                                actor_behavior = training_state
-                        except BaseException:
-                            finalizing.cancel()
-                            with suppress(BaseException):
-                                await finalizing
-                            raise
-                        committing = asyncio.create_task(
-                            _commit_after_finalize(round_index, training_state, finalizing),
-                        )
-                        del finalizing
-                    await drain_commit()
-                    await drain_releasing()
+                        await drain_commit()
+                        await drain_releasing()
                     await evaluate()
                     emit({
                         "type": "rloo_completed",

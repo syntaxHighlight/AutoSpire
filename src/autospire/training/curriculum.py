@@ -184,17 +184,21 @@ class CurriculumState:
             return _smoothed_rate(role.preview_outcomes), verified
         return None
 
-    def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
-        """Assign deterministic role-balanced targets with exact ascension quotas."""
+    def targets_slice(self, start_index: int, count: int, round_number: int) -> tuple[RunTarget, ...]:
+        """Assign deterministic role-balanced targets for an arbitrary `[start_index, start_index + count)` slice."""
         roles = self._characters
-        start = (round_number - 1) * groups
         targets: list[RunTarget] = []
-        for index in range(start, start + groups):
+        for index in range(start_index, start_index + count):
             visit, slot = divmod(index, len(roles))
             role = roles[slot]
             level = _select_visit_ascension(role, visit, round_number, self._settings)
             targets.append(RunTarget(role.character, level))
         return tuple(targets)
+
+    def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
+        """Assign deterministic role-balanced targets with exact ascension quotas."""
+        start = (round_number - 1) * groups
+        return self.targets_slice(start, groups, round_number)
 
     def observe(self, observations: Sequence[CurriculumObservation]) -> Self:
         roles = {normalize_character_name(role.character): role for role in self._characters}

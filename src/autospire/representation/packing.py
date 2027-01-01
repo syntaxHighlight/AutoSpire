@@ -793,6 +793,47 @@ def _pack_v8_python_fallback(
     )
 
 
+def _apply_owner_tag_perms(
+    packed: PackedV8Batch,
+    order: Sequence[int],
+    owner_tag_perms: Sequence[NDArray[np.int32] | None],
+) -> PackedV8Batch:
+    if packed.total_tokens == 0 or not any(p is not None for p in owner_tag_perms):
+        return packed
+    remapped = np.array(packed.owner_tags, dtype=np.int32, copy=True)
+    for pi, oi in enumerate(order):
+        perm = owner_tag_perms[oi]
+        if perm is None:
+            continue
+        start_tok, stop_tok = packed.output_spans[pi]
+        sub = remapped[start_tok:stop_tok]
+        valid = sub >= 0
+        if np.any(valid):
+            sub[valid] = perm[sub[valid]]
+    return PackedV8Batch(
+        total_tokens=packed.total_tokens,
+        cat_ids=packed.cat_ids,
+        num_ids=packed.num_ids,
+        num_vals=packed.num_vals,
+        owner_tags=remapped,
+        owner_slots=packed.owner_slots,
+        owner_pos=packed.owner_pos,
+        summary_scene_kinds=packed.summary_scene_kinds,
+        token_starts=packed.token_starts,
+        output_spans=packed.output_spans,
+        character_slices=packed.character_slices,
+        policy_count=packed.policy_count,
+        k_max=packed.k_max,
+        action_ops=packed.action_ops,
+        action_groups=packed.action_groups,
+        action_refs=packed.action_refs,
+        action_scalars=packed.action_scalars,
+        decision_scene_kinds=packed.decision_scene_kinds,
+        summary_indices=packed.summary_indices,
+        chosen_ordinals=packed.chosen_ordinals,
+    )
+
+
 def pack_v8_decisions(
     steps_or_decisions: Sequence[Any],
     policy_flags: Sequence[bool],
@@ -802,6 +843,7 @@ def pack_v8_decisions(
     chosen_ordinals: Sequence[int] | None = None,
     noncombat_map_depth: int = 5,
     numeric_symbol_set: frozenset[int] = frozenset(),
+    owner_tag_perms: Sequence[NDArray[np.int32] | None] | None = None,
 ) -> tuple[PackedV8Batch, tuple[int, ...]]:
     """Compile decisions into V8 rectangular arrays via single-pass Rust `pack_v8_batch`.
 
@@ -873,6 +915,8 @@ def pack_v8_decisions(
         packed = _pack_v8_python_fallback(
             decs, ordered_flags, ordered_chars, ordered_chosen, numeric_symbol_set,
         )
+        if owner_tag_perms is not None:
+            packed = _apply_owner_tag_perms(packed, order, owner_tag_perms)
         return packed, tuple(order)
 
     ext = load_native_extension()
@@ -919,6 +963,8 @@ def pack_v8_decisions(
         summary_indices=raw.summary_indices,
         chosen_ordinals=chosen_arr,
     )
+    if owner_tag_perms is not None:
+        packed = _apply_owner_tag_perms(packed, order, owner_tag_perms)
     return packed, tuple(order)
 
 

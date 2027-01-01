@@ -336,6 +336,11 @@ class RecipePolicy(SamplingPolicy):
             else None
         )
 
+        owner_tag_perms = (
+            [st.owner_tag_perm for st in actor_steps]
+            if any(st.owner_tag_perm is not None for st in actor_steps)
+            else None
+        )
         packed, order = pack_v8_decisions(
             actor_steps,
             policy_flags,
@@ -344,6 +349,7 @@ class RecipePolicy(SamplingPolicy):
             chosen_ordinals=chosen_ordinals,
             noncombat_map_depth=self.noncombat_map_depth,
             numeric_symbol_set=self._numeric_symbol_set,
+            owner_tag_perms=owner_tag_perms,
         )
 
         # Validate chosen ordinals against packed valid actions.
