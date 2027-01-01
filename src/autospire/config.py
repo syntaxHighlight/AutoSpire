@@ -107,7 +107,7 @@ def _training_budget_mib(fields: JSONObject) -> int:
     if device.type != "cuda":
         return DEFAULT_TRAINING_MEMORY_BUDGET_MIB
     total_mib = cuda.get_device_properties(device).total_memory >> 20
-    return max(1024, max((total_mib * 85 // 100) - 1024, total_mib - 8192))
+    return max(1024, (total_mib * 80 // 100) - 1024)
 
 
 def real(fields: JSONObject, key: str, default: float | None = None, *, minimum: float = 0) -> float:
