@@ -132,14 +132,13 @@ def test_project_model_is_l12_d512_v8_with_hl_gauss_critic_and_character_experts
     assert model.critic.readout_layers == 1
     assert model.critic.hl_gauss_bins == 128
     assert model.critic.value_min == pytest.approx(-0.5)
-    assert model.critic.value_max == pytest.approx(5.0)
+    assert model.critic.value_max == pytest.approx(9.5)
     assert model.critic.hl_gauss_sigma_ratio == pytest.approx(0.75)
     assert model.critic.stop_gradient is False
     assert model.critic.trunk_grad_scale == pytest.approx(0.2)
     assert model.critic.value_loss_weight == pytest.approx(0.5)
     assert model.critic.macro_value_loss_weight == pytest.approx(0.5)
     assert model.critic.win_aux_weight == pytest.approx(0.25)
-    assert model.critic.floors_aux_weight == pytest.approx(0.10)
     assert model.critic.hp_aux_weight == pytest.approx(0.10)
     assert model.actor_scene_layers == "ABCDEFGHIJKL"
     assert model.logit_softcap == 24.0
@@ -411,9 +410,10 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.optimizer.adaptive_kl_ema_decay == pytest.approx(0.85)
     assert config.optimizer.adaptive_kl_cooldown_rounds == 8
     assert config.optimizer.adaptive_kl_increase_patience == 4
+    assert config.restart_fraction == pytest.approx(0.25)
     assert config.rewards.progress_scale == pytest.approx(0.5)
-    assert config.rewards.progress_decay_start_round == 192
-    assert config.rewards.progress_decay_end_round == 768
+    assert config.rewards.macro_progress_scale == pytest.approx(0.15)
+    assert config.rewards.effective_macro_progress_scale == pytest.approx(0.15)
     assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rloo_options.critic_warmup_rounds == 0
     assert config.rloo_options.gamma == pytest.approx(1.0)
@@ -436,10 +436,9 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.rewards.act1_boss_reward == pytest.approx(0.10)
     assert config.rewards.act2_boss_reward == pytest.approx(0.50)
     assert config.rewards.act3_first_boss_reward == pytest.approx(1.50)
-    assert config.rewards.victory_reward == pytest.approx(4.00)
+    assert config.rewards.victory_reward == pytest.approx(8.00)
     assert config.rewards.progress_scale == pytest.approx(0.5)
-    assert config.rewards.progress_decay_start_round == 192
-    assert config.rewards.progress_decay_end_round == 768
+    assert config.rewards.macro_progress_scale == pytest.approx(0.15)
     assert config.rewards.pbrs_scale == pytest.approx(0.0)
     assert config.rewards.withhold_progress_until_win is False
 

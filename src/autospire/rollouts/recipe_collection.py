@@ -153,20 +153,33 @@ class RecipeCollector:
 
     async def prepare_round(
         self, openings: Sequence[tuple[str, RunTarget | None]], group_size: int, *, policy_id: str, policy_seed: int = 0,
+        restarts: Mapping[int, tuple[tuple[int, ...], int, int]] | None = None,
     ) -> list[GroupPlan]:
-        """Freeze every group in input order without launching a simulator pool."""
+        """Freeze every group in input order without launching a simulator pool.
+
+        Optional `restarts` maps opening index -> (prefix_ordinals, bookmark_id, slot_policy_seed).
+        """
         if not openings:
             raise CollectionError("A round requires at least one opening")
         if type(group_size) is not int or group_size < 1:
             raise CollectionError("A fixed group requires at least one original slot")
         await self.load_catalog()
-        return [
-            GroupPlan.create(
-                probe_start(self.options, seed, target=target),
-                policy_id=policy_id, group_size=group_size, policy_seed=policy_seed,
-            )
-            for seed, target in openings
-        ]
+        plans: list[GroupPlan] = []
+        for idx, (seed, target) in enumerate(openings):
+            restart = None if restarts is None else restarts.get(idx)
+            if restart is not None:
+                prefix, bookmark_id, slot_seed = restart
+                plans.append(GroupPlan.create(
+                    probe_start(self.options, seed, target=target),
+                    policy_id=policy_id, group_size=group_size, policy_seed=slot_seed,
+                    restart_prefix=prefix, restart_bookmark_id=bookmark_id,
+                ))
+            else:
+                plans.append(GroupPlan.create(
+                    probe_start(self.options, seed, target=target),
+                    policy_id=policy_id, group_size=group_size, policy_seed=policy_seed,
+                ))
+        return plans
 
     async def bind_critic_vocabulary(self, vocabulary: RecipeVocabulary) -> tuple[str, int]:
         """Identify the native critic moves deterministically before training."""

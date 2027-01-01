@@ -136,6 +136,8 @@ async def capture(
     raw_depth = getattr(getattr(actor, "model", None), "noncombat_map_depth", DEFAULT_NONCOMBAT_MAP_DEPTH)
     scene_depth = raw_depth if type(raw_depth) is int and raw_depth >= 0 else DEFAULT_NONCOMBAT_MAP_DEPTH
     record_steps = audit or not (diagnostic or summary_only)
+    lane_prefixes = [getattr(lane.plan, "restart_prefix", ()) for lane in lanes]
+    prefixes = lane_prefixes if any(lane_prefixes) else None
     engine = NativeRollout.new_batched(
         vocabulary.message,
         _batched_starts(lanes, record_steps=record_steps, audit=audit),
@@ -146,6 +148,7 @@ async def capture(
         retries=retries,
         capacity=capacity,
         scene_depth=scene_depth,
+        prefixes=prefixes,
     )
     loop = asyncio.get_running_loop()
     if completed is None:

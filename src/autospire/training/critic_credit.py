@@ -80,7 +80,7 @@ def step_milestone_rewards_numpy(
     ascension: int,
     config: RewardConfig,
     gamma: float = 1.0,
-    round_index: int | None = None,
+    progress_scale_override: float | None = None,
 ) -> NDArray[np.float64]:
     """Compute victory-dominant rewards with optional milestone shaping or conservative PBRS."""
     n = len(arrays)
@@ -94,7 +94,8 @@ def step_milestone_rewards_numpy(
     if ascension == 10:
         # On A10 there are two consecutive Act-3 bosses; credit the first separately from final victory.
         progress = progress + arrays.act3_first_boss_delta.astype(np.float64) * config.act3_first_boss_reward
-    progress = progress * config.effective_progress_scale(round_index)
+    scale = config.progress_scale if progress_scale_override is None else float(progress_scale_override)
+    progress = progress * scale
     if config.withhold_progress_until_win:
         rewards = np.zeros(n, dtype=np.float64)
         if victory:
@@ -124,21 +125,15 @@ def step_milestone_rewards_numpy(
     return rewards
 
 
-def auxiliary_targets_numpy(
+def combat_exit_hp_targets_numpy(
     arrays: CreditStepArrays,
     *,
     victory: bool,
-    final_floors: int | None = None,
-) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Compute (remaining_floors_norm, combat_exit_hp_fraction) per-step Critic auxiliary targets."""
+) -> NDArray[np.float32]:
+    """Compute per-step combat_exit_hp_fraction Critic auxiliary targets."""
     n = len(arrays)
     if n == 0:
-        empty = np.empty(0, dtype=np.float32)
-        return empty, empty
-    inferred_final = int(arrays.floors_so_far[-1] + arrays.floor_delta[-1])
-    total_floors = inferred_final if final_floors is None else max(final_floors, inferred_final)
-    rem_floors = np.clip((total_floors - arrays.floors_so_far).astype(np.float32) / 50.0, 0.0, 1.0)
-
+        return np.empty(0, dtype=np.float32)
     exit_hp = np.zeros(n, dtype=np.float32)
     cur_exit = 0.0
     in_c = arrays.in_combat
@@ -153,7 +148,7 @@ def auxiliary_targets_numpy(
         elif (not in_c[t + 1]) or (bat[t + 1] != bat[t]):
             cur_exit = float(hp[t])
         exit_hp[t] = cur_exit
-    return rem_floors, np.clip(exit_hp, 0.0, 1.0)
+    return np.clip(exit_hp, 0.0, 1.0)
 
 
 def continuous_gae_numpy(
@@ -205,28 +200,30 @@ def dual_timescale_gae_numpy(
     v_macro: NDArray[np.floating],
     in_combat: NDArray[np.bool_],
     *,
+    macro_rewards: NDArray[np.floating] | None = None,
     gamma: float = 1.0,
     combat_lambda: float = 0.99,
     macro_lambda: float = 0.97,
     combat_mc_mix: float = 0.0,
     strategic_mc_mix: float = 0.15,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """V7 Dual-Timescale SMDP + Micro-Combat GAE.
+    """V7 Dual-Timescale SMDP + Micro-Combat GAE with optional separate strategic rewards.
 
     - Micro chain: continuous cross-battle GAE over every step using v_micro and combat_lambda
       (never truncated at battle boundaries). Assigned to combat steps.
     - Macro SMDP chain: subsequence of strategic (non-combat) decision nodes t_0 < ... < t_{M-1},
-      accumulating exact discounted interval rewards R_j = sum_{k=t_j}^{t_{j+1}-1} gamma^{k-t_j} r_k
+      accumulating exact discounted interval rewards R_j = sum_{k=t_j}^{t_{j+1}-1} gamma^{k-t_j} r^M_k
       and recurring A_j^M = delta_j^M + gamma^{Delta_j} * macro_lambda * A_{j+1}^M with optional
       terminal MC blending. Assigned to strategic steps.
 
     Returns (combined_advantages, micro_lambda_returns, macro_lambda_returns).
     """
     r = np.asarray(rewards, dtype=np.float64)
+    r_macro = r if macro_rewards is None else np.asarray(macro_rewards, dtype=np.float64)
     vm = np.asarray(v_micro, dtype=np.float64)
     vM = np.asarray(v_macro, dtype=np.float64)
     combat = np.asarray(in_combat, dtype=np.bool_)
-    if vm.ndim != 1 or r.shape != vm.shape or vM.shape != vm.shape or combat.shape != vm.shape:
+    if vm.ndim != 1 or r.shape != vm.shape or r_macro.shape != vm.shape or vM.shape != vm.shape or combat.shape != vm.shape:
         raise ValueError("Expected aligned 1D arrays for rewards, v_micro, v_macro, and in_combat")
     n = int(vm.shape[0])
     if n == 0:
@@ -248,7 +245,7 @@ def dual_timescale_gae_numpy(
     mc_returns = np.empty(n, dtype=np.float64)
     g = 0.0
     for t in range(n - 1, -1, -1):
-        g = float(r[t]) + gamma * g
+        g = float(r_macro[t]) + gamma * g
         mc_returns[t] = g
 
     # Compute interval rewards and SMDP TD residuals over strategic nodes t_0 < ... < t_{m-1}.
@@ -260,7 +257,7 @@ def dual_timescale_gae_numpy(
         interval_r = 0.0
         disc = 1.0
         for k in range(start, end):
-            interval_r += disc * float(r[k])
+            interval_r += disc * float(r_macro[k])
             disc *= gamma
         if j + 1 < m:
             gammas_m[j] = disc

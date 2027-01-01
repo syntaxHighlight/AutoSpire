@@ -24,5 +24,4 @@ critic:
   valueLossWeight: 0.5
   macroValueLossWeight: 0.5
   winAuxWeight: 0.25
-  floorsAuxWeight: 0.10
   hpAuxWeight: 0.10

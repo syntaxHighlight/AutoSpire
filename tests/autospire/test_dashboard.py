@@ -917,7 +917,7 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
         {"type": "rloo_round_committed", "round": 1, "summary": {
             "actor_steps_performed": 0, "optimizer_steps_performed": 4, "kl_early_stop": False,
             "critic_brier_score": 0.25, "critic_combat_brier_score": 0.24, "critic_between_combat_brier_score": 0.26,
-            "critic_value_loss": 0.70, "critic_win_loss": 0.45, "critic_floors_loss": 0.12, "critic_hp_loss": 0.08,
+            "critic_value_loss": 0.70, "critic_win_loss": 0.45, "critic_hp_loss": 0.08,
             "effective_gamma": 1.0, "effective_gae_lambda": 0.99,
         }},
         {**start, "mode": "resume", "completed_rounds": 1, "target_kl": 0.015,
@@ -925,7 +925,7 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
         {"type": "rloo_round_committed", "round": 2, "summary": {
             "actor_steps_performed": 2, "optimizer_steps_performed": 2, "kl_early_stop": True,
             "critic_brier_score": 0.22, "critic_combat_brier_score": 0.21, "critic_between_combat_brier_score": 0.23,
-            "critic_value_loss": 0.62, "critic_win_loss": 0.38, "critic_floors_loss": 0.10, "critic_hp_loss": 0.06,
+            "critic_value_loss": 0.62, "critic_win_loss": 0.38, "critic_hp_loss": 0.06,
             "effective_gamma": 1.0, "effective_gae_lambda": 0.99,
         }},
     ])
@@ -945,7 +945,6 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert metrics["critic/between_combat_brier_score"] == [0.26, 0.23]
     assert metrics["critic/value_loss"] == [0.70, 0.62]
     assert metrics["critic/win_loss"] == [0.45, 0.38]
-    assert metrics["critic/floors_loss"] == [0.12, 0.10]
     assert metrics["critic/hp_loss"] == [0.08, 0.06]
     assert metrics["signal/effective_gamma"] == [1.0, 1.0]
     assert metrics["signal/effective_gae_lambda"] == [0.99, 0.99]
@@ -965,7 +964,7 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     for key in (
         "opt/actor_steps_performed", "opt/optimizer_steps_performed", "opt/kl_early_stop",
         "critic/brier_score", "critic/combat_brier_score", "critic/between_combat_brier_score",
-        "critic/win_loss", "critic/floors_loss", "critic/hp_loss",
+        "critic/win_loss", "critic/hp_loss",
         "critic/combat_exit_value_jump", "signal/effective_gamma", "signal/effective_gae_lambda",
         "bootstrap/policy_kl", "bootstrap/combat_policy_kl",
         "bootstrap/between_combat_policy_kl", "bootstrap/critic_bce", "bootstrap/critic_brier",

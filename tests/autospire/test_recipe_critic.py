@@ -168,18 +168,18 @@ def test_critic_stop_gradient_switch_controls_shared_trunk_and_embeddings() -> N
     ).to(device)
     out = _forward_critic(critic_stopped, (public,), (enemies,), (nodes,), (inputs,), definitions)
     assert out.value_logits.shape == (1, critic_stopped.hl_gauss_bins)
-    assert out.win_logit.shape == (1,) and out.floors_logit.shape == (1,) and out.hp_logit.shape == (1,)
+    assert out.win_logit.shape == (1,) and out.hp_logit.shape == (1,)
     loss = (
         critic_stopped.hl_gauss_loss(out.value_logits, torch.tensor([2.5], device=device)).mean()
         + torch.nn.functional.binary_cross_entropy_with_logits(out.win_logit, torch.tensor([1.0], device=device))
-        + out.floors_logit.square().mean() + out.hp_logit.square().mean()
+        + out.hp_logit.square().mean()
     )
     assert torch.isfinite(loss).item()
     loss.backward()
     assert critic_stopped.query.grad is not None and torch.any(critic_stopped.query.grad != 0).item()
     assert definitions.weight.grad is None
     assert public.grad is None and enemies.grad is None and nodes.grad is None
-    for layer in (critic_stopped.readout, critic_stopped.win_head, critic_stopped.floors_head, critic_stopped.hp_head,
+    for layer in (critic_stopped.readout, critic_stopped.win_head, critic_stopped.hp_head,
                   critic_stopped.entity_projection, critic_stopped.definition_projection,
                   critic_stopped.enemy_move, critic_stopped.room_kind):
         assert layer.weight.grad is not None and torch.any(layer.weight.grad != 0).item()

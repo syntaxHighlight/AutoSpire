@@ -85,7 +85,7 @@ def test_domain_separated_advantage_standardization_uses_std_floor_and_uniform_p
         build_policy_advantage_arrays(episodes, {0: tiny[0]})
 
 
-def test_domain_separated_standardization_isolates_combat_and_strategic_scales() -> None:
+def test_per_character_domain_standardization_and_zero_win_actor_gate() -> None:
     options = RLOOOptions()
     groups = tuple(
         tuple(replace(_run(y), character=character) for y in (1.0, 0.0))
@@ -97,13 +97,27 @@ def test_domain_separated_standardization_isolates_combat_and_strategic_scales()
         2: (0.4, 20.0, 0.5), 3: (0.6, -20.0, -0.7),
     }
     scaled = build_policy_advantage_arrays(episodes, raw, std_floor=0.1)
-    # Strategic chosen values: [0.0, 0.2, 0.4, 0.6]; combat chosen values: [-0.1, 0.3, 0.5, -0.7]
-    strat = np.array([0.0, 0.2, 0.4, 0.6], dtype=np.float64)
-    combat = np.array([-0.1, 0.3, 0.5, -0.7], dtype=np.float64)
-    s_mean, s_denom = float(strat.mean()), max(float(strat.std()), 0.1)
-    c_mean, c_denom = float(combat.mean()), max(float(combat.std()), 0.1)
-    assert scaled[0][2] == pytest.approx((-0.1 - c_mean) / c_denom, abs=1e-6)
-    assert scaled[3][0] == pytest.approx((0.6 - s_mean) / s_denom, abs=1e-6)
+    # Defect combat: [-0.1, 0.3] -> mean=0.1, std=0.2; Ironclad strategic: [0.4, 0.6] -> mean=0.5, std=0.1
+    d_combat = np.array([-0.1, 0.3], dtype=np.float64)
+    i_strat = np.array([0.4, 0.6], dtype=np.float64)
+    assert scaled[0][2] == pytest.approx((-0.1 - float(d_combat.mean())) / max(float(d_combat.std()), 0.1), abs=1e-6)
+    assert scaled[3][0] == pytest.approx((0.6 - float(i_strat.mean())) / max(float(i_strat.std()), 0.1), abs=1e-6)
+
+    # Pure-terminal zero-win character (all rewards strictly 0.0) has its Actor advantages zeroed out,
+    # while a winning character in the same round updates normally.
+    mixed = (
+        (replace(_run(1.0), character="Defect"), replace(_run(0.0), character="Defect")),
+        (replace(_run(0.0), character="Fool"), replace(_run(0.0), character="Fool")),
+    )
+    mixed_eps, _, _ = prepare_episodes(mixed, options, debug_validation=False)
+    mixed_raw = {
+        0: (1.0, 0.0, 1.0), 1: (-0.5, 0.0, -0.5),
+        2: (-0.8, 0.0, -0.8), 3: (-0.1, 0.0, -0.1),
+    }
+    gated = build_policy_advantage_arrays(mixed_eps, mixed_raw, std_floor=0.1)
+    assert abs(float(gated[0][0])) > 0.5 and abs(float(gated[0][2])) > 0.5
+    np.testing.assert_array_equal(gated[2], np.zeros(3, dtype=np.float32))
+    np.testing.assert_array_equal(gated[3], np.zeros(3, dtype=np.float32))
 
 
 def test_group_rejects_empty_and_non_binary_terminal_labels() -> None:

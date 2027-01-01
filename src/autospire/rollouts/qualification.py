@@ -43,6 +43,8 @@ class GroupPlan:
     start: EffectiveStart
     policy_id: str
     slots: tuple[GroupSlot, ...]
+    restart_prefix: tuple[int, ...] = ()
+    restart_bookmark_id: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -54,9 +56,15 @@ class GroupPlan:
         ):
             raise LiveArchiveError("A fixed group requires at least one distinct preallocated native run and policy stream")
 
+    @property
+    def is_restart(self) -> bool:
+        return bool(self.restart_prefix)
+
     @classmethod
     def create(
         cls, start: EffectiveStart, *, policy_id: str, group_size: int, policy_seed: int,
+        restart_prefix: tuple[int, ...] = (),
+        restart_bookmark_id: int | None = None,
     ) -> GroupPlan:
         if type(policy_seed) is not int or not 0 <= policy_seed < 2**64:
             raise LiveArchiveError("base policy seed must be an unsigned 64-bit integer")
@@ -67,7 +75,11 @@ class GroupPlan:
             )
             for index in range(group_size)
         )
-        return cls(start, policy_id, slots)
+        return cls(
+            start, policy_id, slots,
+            restart_prefix=tuple(restart_prefix),
+            restart_bookmark_id=restart_bookmark_id,
+        )
 
 
 @dataclass(frozen=True, slots=True)

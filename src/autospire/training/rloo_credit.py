@@ -27,9 +27,9 @@ from autospire.training.rloo_plan import Block as _Block
 from autospire.training.rloo_plan import RecipeMemoryPlan as _RecipeMemoryPlan
 from kernels.torch_device import DeviceColumns, to_device
 
-# Two domains (combat, between-combat), each carrying 8 moments:
-# [count, wins, hl_loss, win_bce, win_residual, win_sq_err, floors_loss, hp_loss]
-CRITIC_DOMAIN_WIDTH = 8
+# Two domains (combat, between-combat), each carrying 7 moments:
+# [count, wins, hl_loss, win_bce, win_residual, win_sq_err, hp_loss]
+CRITIC_DOMAIN_WIDTH = 7
 CRITIC_STAT_WIDTH = 2 * CRITIC_DOMAIN_WIDTH
 
 
@@ -38,14 +38,13 @@ class CriticReportSummary:
     count: int
     value_loss: float | None = None
     win_loss: float | None = None
-    floors_loss: float | None = None
     hp_loss: float | None = None
     brier_score: float | None = None
     explained_variance: float | None = None
 
 
 def _summary(moments: Sequence[float]) -> CriticReportSummary:
-    count, wins, hl_loss, win_bce, residual, squared_error, floors_loss, hp_loss = moments
+    count, wins, hl_loss, win_bce, residual, squared_error, hp_loss = moments
     if count <= 0.0:
         return CriticReportSummary(0)
     ev = explained_variance_from_moments(
@@ -57,7 +56,6 @@ def _summary(moments: Sequence[float]) -> CriticReportSummary:
         int(round(count)),
         value_loss=hl_loss / count,
         win_loss=win_bce / count,
-        floors_loss=floors_loss / count,
         hp_loss=hp_loss / count,
         brier_score=squared_error / count,
         explained_variance=ev,
@@ -90,16 +88,15 @@ def _build_critic_report_host(
     lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
     macro_returns_by_episode: Mapping[int, NDArray[np.float64]] | None = None,
 ) -> CriticReportHost:
-    """Pack 6 equal-weight per-step Critic supervision columns:
+    """Pack 5 equal-weight per-step Critic supervision columns:
 
     0: micro_targets (continuous cross-battle GAE λ-return)
     1: macro_targets (strategic SMDP GAE λ-return)
     2: win_targets (binary terminal victory in {0, 1})
-    3: floors_targets (normalized remaining floors in [0, 1])
-    4: hp_targets (end-of-combat HP fraction in [0, 1])
-    5: in_combat mask (0/1; masks hp_aux to combat steps & macro_hl to strategic steps)
+    3: hp_targets (end-of-combat HP fraction in [0, 1])
+    4: in_combat mask (0/1; masks hp_aux to combat steps & macro_hl to strategic steps)
     """
-    metadata = np.empty((6, sum(len(block.positions) for block in blocks)), dtype=np.float32)
+    metadata = np.empty((5, sum(len(block.positions) for block in blocks)), dtype=np.float32)
     offset = 0
     for block in blocks:
         data = block.episode.critic
@@ -115,9 +112,8 @@ def _build_critic_report_host(
         metadata[0, offset:end] = micro_ret[pos].astype(np.float32, copy=False)
         metadata[1, offset:end] = macro_ret[pos].astype(np.float32, copy=False)
         metadata[2, offset:end] = data.terminal_y
-        metadata[3, offset:end] = data.remaining_floors[pos]
-        metadata[4, offset:end] = data.combat_exit_hp[pos]
-        metadata[5, offset:end] = data.step_arrays.in_combat[pos]
+        metadata[3, offset:end] = data.combat_exit_hp[pos]
+        metadata[4, offset:end] = data.step_arrays.in_combat[pos]
         offset = end
     return CriticReportHost(metadata)
 
@@ -129,8 +125,8 @@ def _critic_value_report(
     metadata: torch.Tensor,
     minibatch_step_count: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute equal-weight micro + macro HL-Gauss CE + three auxiliary head losses."""
-    micro_targets, macro_targets, win_targets, floors_targets, hp_targets, combat = metadata.unbind(0)
+    """Compute equal-weight micro + macro HL-Gauss CE + win & combat-exit HP auxiliary losses."""
+    micro_targets, macro_targets, win_targets, hp_targets, combat = metadata.unbind(0)
     if output.win_logit.shape != win_targets.shape:
         raise RLOOError("Expected one Critic output per settled step")
 
@@ -139,14 +135,12 @@ def _critic_value_report(
     macro_hl_losses = critic.hl_gauss_loss(output.macro_value_logits, macro_targets) * between
     win_logits = output.win_logit.float()
     win_losses = F.binary_cross_entropy_with_logits(win_logits, win_targets, reduction="none")
-    floors_losses = F.smooth_l1_loss(output.floors_logit.float().sigmoid(), floors_targets, reduction="none")
     hp_losses = F.smooth_l1_loss(output.hp_logit.float().sigmoid(), hp_targets, reduction="none") * combat
 
     step_loss = (
         config.value_loss_weight * hl_losses
         + config.macro_value_loss_weight * macro_hl_losses
         + config.win_aux_weight * win_losses
-        + config.floors_aux_weight * floors_losses
         + config.hp_aux_weight * hp_losses
     )
     total_loss = step_loss.sum() / minibatch_step_count
@@ -162,7 +156,6 @@ def _critic_value_report(
             win_losses.detach(),
             residual,
             residual.square(),
-            floors_losses.detach(),
             hp_losses.detach(),
         ))
         stats = torch.cat(((columns * combat).sum(dim=1), (columns * between).sum(dim=1)))
@@ -224,6 +217,7 @@ class _RoundCredit:
                 vm_ep,
                 vM_ep,
                 steps.in_combat,
+                macro_rewards=data.macro_step_rewards,
                 gamma=options.gamma,
                 combat_lambda=options.gae_lambda,
                 macro_lambda=options.macro_gae_lambda,
@@ -347,14 +341,15 @@ def _collect_curriculum_observations(
 ) -> tuple[CurriculumObservation, ...]:
     obs: list[CurriculumObservation] = []
     for group in curriculum_groups:
-        if not group:
+        full_runs = [run for run in group if not run.is_restart]
+        if not full_runs:
             continue
-        char = group[0].character
-        asc = group[0].ascension
+        char = full_runs[0].character
+        asc = full_runs[0].ascension
         if char is None or asc is None:
             continue
-        wins = sum(1 for run in group if run.reward >= 0.5)
-        obs.append(CurriculumObservation(char, asc, wins, len(group)))
+        wins = sum(1 for run in full_runs if run.reward >= 0.5)
+        obs.append(CurriculumObservation(char, asc, wins, len(full_runs)))
     return tuple(obs)
 
 

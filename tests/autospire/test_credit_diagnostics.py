@@ -58,21 +58,19 @@ def test_hl_gauss_and_aux_losses_accumulate_equal_weight_across_microbatches() -
     macro_value_logits = torch.randn(n, cfg.hl_gauss_bins, requires_grad=True)
     win_probs = torch.tensor([0.25, 0.25, 0.5, 0.75, 0.5])
     win_logit = win_probs.logit().requires_grad_()
-    floors_logit = torch.zeros(n, requires_grad=True)
     hp_logit = torch.zeros(n, requires_grad=True)
 
     lambda_returns = torch.tensor([4.5, 0.2, 0.1, 5.2, 4.8])
     macro_returns = torch.tensor([4.5, 0.2, 0.2, 5.0, 4.6])
     win_targets = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0])
-    rem_floors = torch.tensor([0.8, 0.6, 0.4, 0.2, 0.1])
     end_hp = torch.tensor([0.9, 0.5, 0.0, 0.0, 0.0])
     domains = torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0])
-    metadata = torch.stack((lambda_returns, macro_returns, win_targets, rem_floors, end_hp, domains))
+    metadata = torch.stack((lambda_returns, macro_returns, win_targets, end_hp, domains))
 
     rows = []
     for part in (slice(0, 2), slice(2, 5)):
         out = CriticOutput(
-            value_logits[part], macro_value_logits[part], win_logit[part], floors_logit[part], hp_logit[part],
+            value_logits[part], macro_value_logits[part], win_logit[part], hp_logit[part],
         )
         loss, stats = _critic_value_report(critic, out, cfg, metadata[:, part], float(n))
         loss.backward()
@@ -90,7 +88,6 @@ def test_hl_gauss_and_aux_losses_accumulate_equal_weight_across_microbatches() -
     assert (overall.count, combat.count, between.count) == (5, 2, 3)
     assert overall.value_loss is not None and overall.value_loss > 0
     assert overall.win_loss is not None and overall.win_loss > 0
-    assert overall.floors_loss is not None and overall.floors_loss > 0
     assert overall.hp_loss is not None and overall.hp_loss > 0
     target_probs = hl_gauss_target_probs(lambda_returns, critic.bin_edges, cfg.hl_gauss_sigma_ratio)
     torch.testing.assert_close(target_probs.sum(dim=-1), torch.ones(n), atol=1e-5, rtol=1e-5)
@@ -107,14 +104,12 @@ def test_constant_targets_have_no_ev_and_extreme_win_logits_are_finite() -> None
         value_logits=torch.zeros((2, 8), requires_grad=True),
         macro_value_logits=torch.zeros((2, 8), requires_grad=True),
         win_logit=torch.tensor([-1000.0, 1000.0], requires_grad=True),
-        floors_logit=torch.zeros(2, requires_grad=True),
         hp_logit=torch.zeros(2, requires_grad=True),
     )
     meta = torch.stack((
         torch.tensor([1.0, 1.0]),
         torch.tensor([1.0, 1.0]),
         torch.tensor([1.0, 1.0]),
-        torch.tensor([0.2, 0.2]),
         torch.tensor([0.5, 0.5]),
         torch.tensor([1.0, 1.0]),
     ))

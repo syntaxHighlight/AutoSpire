@@ -33,6 +33,8 @@ def _update_opening_length_ema(
 ) -> None:
     by_opening: dict[tuple[str, int], list[int]] = {}
     for group, plan in zip(groups, round_plans, strict=True):
+        if plan.is_restart:
+            continue
         key = (plan.start.character, plan.start.ascension)
         for report in group.reports:
             if report.stop == "budget":
@@ -68,6 +70,7 @@ class _GroupOutcome:
     act1_boss_wins: int
     floors: FloorStats
     act2_boss_wins: int = 0
+    is_restart: bool = False
 
 
 def _round_options(round_index: int, options: RLOOOptions) -> RLOOOptions:
@@ -96,7 +99,8 @@ def _round_objectives(
         outcomes, evidence=evidence, round_index=round_index, emit=emit,
     )
     summary.update({
-        "progress_scale": rewards.effective_progress_scale(round_index),
+        "progress_scale": rewards.progress_scale,
+        "macro_progress_scale": rewards.effective_macro_progress_scale,
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
@@ -121,12 +125,19 @@ def _group_objectives(
         assert episode is not None
         victory = episode.outcome.victory_score
         step_rewards = None
+        macro_step_rewards = None
         if episode.critic_credit is not None:
             arrays = extract_credit_step_arrays(episode.critic_credit)
             step_rewards = step_milestone_rewards_numpy(
                 arrays, victory=bool(victory), ascension=ascension,
-                config=rewards, gamma=gamma, round_index=round_index,
+                config=rewards, gamma=gamma,
             )
+            if rewards.macro_progress_scale is not None and rewards.macro_progress_scale != rewards.progress_scale:
+                macro_step_rewards = step_milestone_rewards_numpy(
+                    arrays, victory=bool(victory), ascension=ascension,
+                    config=rewards, gamma=gamma,
+                    progress_scale_override=rewards.macro_progress_scale,
+                )
             total_return = float(step_rewards.sum())
         else:
             total_return = float(victory) * rewards.victory_reward
@@ -143,15 +154,18 @@ def _group_objectives(
                 episode.steps, float(victory), episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
                 step_rewards=step_rewards,
+                macro_step_rewards=macro_step_rewards,
                 final_floors=final_floors,
                 character=plan.start.character,
                 ascension=ascension,
                 run_id=episode.run_id,
+                is_restart=plan.is_restart,
             ))
             sources.append(episode.run_id)
     outcomes.append(_GroupOutcome(
         plan.start, len(collection.reports), eligible, scores, native_progress_scores,
-        group_wins, group_act1_boss_wins, group_floors, act2_boss_wins=group_act2_boss_wins,
+        group_wins, group_act1_boss_wins, group_floors,
+        act2_boss_wins=group_act2_boss_wins, is_restart=plan.is_restart,
     ))
     return group
 
@@ -166,31 +180,37 @@ def _round_summary(
     floors = FloorStats()
     by_opening: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
     planned_runs = wins = act1_boss_wins = act2_boss_wins = 0
+    restart_runs = restart_wins = 0
     for index, result in enumerate(outcomes, 1):
         start, eligible = result.start, result.eligible
         scores, native_scores, group_floors = result.scores, result.native_progress, result.floors
         group_wins, group_act1_boss_wins, group_act2_boss_wins = (
             result.wins, result.act1_boss_wins, result.act2_boss_wins,
         )
-        opening = by_opening[start.character, start.ascension]
         group_sd = pstdev(scores) if len(scores) > 1 else None
-        planned_runs += result.planned_runs
-        wins += group_wins
-        act1_boss_wins += group_act1_boss_wins
-        act2_boss_wins += group_act2_boss_wins
-        opening.planned_runs += result.planned_runs
-        opening.valid_runs += len(scores)
-        opening.wins += group_wins
-        opening.act1_boss_wins += group_act1_boss_wins
-        opening.act2_boss_wins += group_act2_boss_wins
-        floors.merge(group_floors)
-        opening.floors.merge(group_floors)
-        all_scores.extend(scores)
-        all_native_progress.extend(native_scores)
+        if result.is_restart:
+            restart_runs += len(scores)
+            restart_wins += group_wins
+        else:
+            opening = by_opening[start.character, start.ascension]
+            planned_runs += result.planned_runs
+            wins += group_wins
+            act1_boss_wins += group_act1_boss_wins
+            act2_boss_wins += group_act2_boss_wins
+            opening.planned_runs += result.planned_runs
+            opening.valid_runs += len(scores)
+            opening.wins += group_wins
+            opening.act1_boss_wins += group_act1_boss_wins
+            opening.act2_boss_wins += group_act2_boss_wins
+            floors.merge(group_floors)
+            opening.floors.merge(group_floors)
+            all_scores.extend(scores)
+            all_native_progress.extend(native_scores)
         group_mean_return = sum(scores) / len(scores) if scores else None
         group_mean_native_progress = sum(native_scores) / len(native_scores) if native_scores else None
         emit({
             "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
+            "is_restart": result.is_restart,
             "path": str(evidence), "game_seed": start.seed,
             "character": start.character, "ascension": start.ascension,
             "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
@@ -210,6 +230,9 @@ def _round_summary(
     summary: JSONObject = {
         "planned_runs": planned_runs, "valid_runs": len(all_scores), "wins": wins,
         "act1_boss_wins": act1_boss_wins, "act2_boss_wins": act2_boss_wins,
+        "restart_runs": restart_runs,
+        "restart_wins": restart_wins,
+        "restart_win_rate": (restart_wins / restart_runs) if restart_runs > 0 else None,
         **floors.to_json(),
         "by_opening": [
             {"character": character, "ascension": ascension, "planned_runs": opening.planned_runs,

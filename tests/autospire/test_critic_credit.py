@@ -8,8 +8,9 @@ from autospire.config import RewardConfig
 from autospire.training._support import _cpu_snapshot, _snapshot_device_group
 from autospire.training.critic_credit import (
     CriticCreditStep,
-    auxiliary_targets_numpy,
+    combat_exit_hp_targets_numpy,
     continuous_gae_numpy,
+    dual_timescale_gae_numpy,
     extract_credit_step_arrays,
     step_milestone_rewards_numpy,
 )
@@ -58,35 +59,32 @@ def test_step_milestone_rewards_exact_totals_and_a10_act3_first_boss_gating() ->
     assert win_withheld[:-1].sum() == pytest.approx(0.0)
     assert win_withheld[-1] == pytest.approx(expected_progress + 4.00)
 
-    # Cosine progress decay schedule: flat through start_round, cosine down to 0 by end_round.
-    scheduled = RewardConfig(progress_scale=0.5, progress_decay_start_round=100, progress_decay_end_round=500)
-    assert scheduled.effective_progress_scale(None) == pytest.approx(0.5)
-    assert scheduled.effective_progress_scale(1) == pytest.approx(0.5)
-    assert scheduled.effective_progress_scale(100) == pytest.approx(0.5)
-    assert scheduled.effective_progress_scale(300) == pytest.approx(0.25)
-    assert scheduled.effective_progress_scale(500) == pytest.approx(0.0)
-    assert scheduled.effective_progress_scale(900) == pytest.approx(0.0)
-    base_progress = 5 * 0.02 + 0.10 + 0.50 + 1.50
-    assert float(step_milestone_rewards_numpy(
-        arrays, victory=False, ascension=10, config=scheduled, round_index=100,
-    ).sum()) == pytest.approx(0.5 * base_progress)
-    assert float(step_milestone_rewards_numpy(
-        arrays, victory=False, ascension=10, config=scheduled, round_index=300,
-    ).sum()) == pytest.approx(0.25 * base_progress)
-    assert float(step_milestone_rewards_numpy(
-        arrays, victory=False, ascension=10, config=scheduled, round_index=500,
-    ).sum()) == pytest.approx(0.0)
-    assert float(step_milestone_rewards_numpy(
-        arrays, victory=True, ascension=10, config=scheduled, round_index=500,
-    ).sum()) == pytest.approx(4.00)
+    # Dual-timescale differential progress scales: combat uses progress_scale, strategic uses macro_progress_scale.
+    dual_cfg = RewardConfig(progress_scale=0.5, macro_progress_scale=0.15, victory_reward=8.0)
+    assert dual_cfg.effective_macro_progress_scale == pytest.approx(0.15)
+    micro_r = step_milestone_rewards_numpy(arrays, victory=False, ascension=0, config=dual_cfg)
+    macro_r = step_milestone_rewards_numpy(
+        arrays, victory=False, ascension=0, config=dual_cfg,
+        progress_scale_override=dual_cfg.effective_macro_progress_scale,
+    )
+    base_a0 = 5 * 0.02 + 0.10 + 0.50
+    assert float(micro_r.sum()) == pytest.approx(0.5 * base_a0)
+    assert float(macro_r.sum()) == pytest.approx(0.15 * base_a0)
+    zeros = np.zeros(len(steps), dtype=np.float64)
+    adv, micro_ret, macro_ret = dual_timescale_gae_numpy(
+        micro_r, zeros, zeros, arrays.in_combat, macro_rewards=macro_r,
+        gamma=1.0, combat_lambda=1.0, macro_lambda=1.0, strategic_mc_mix=0.0,
+    )
+    assert micro_ret[1] == pytest.approx(float(micro_r[1:].sum()))
+    assert macro_ret[0] == pytest.approx(float(macro_r.sum()))
+    assert adv[0] == pytest.approx(float(macro_r.sum()))
+    assert adv[1] == pytest.approx(float(micro_r[1:].sum()))
 
-    with pytest.raises(ValueError, match="progressDecayStartRound"):
-        RewardConfig(progress_scale=0.5, progress_decay_start_round=100)
-    with pytest.raises(ValueError, match="progressDecayEndRound"):
-        RewardConfig(progress_scale=0.5, progress_decay_start_round=200, progress_decay_end_round=200)
+    with pytest.raises(ValueError, match="macroProgressScale"):
+        RewardConfig(progress_scale=0.5, macro_progress_scale=-0.1)
 
 
-def test_auxiliary_targets_compute_remaining_floors_and_end_of_combat_hp() -> None:
+def test_combat_exit_hp_targets_compute_end_of_combat_hp() -> None:
     steps = (
         CriticCreditStep(False, battle=0, floors_so_far=2, hp_fraction=1.0),
         CriticCreditStep(True, battle=1, floors_so_far=3, hp_fraction=0.9),
@@ -96,8 +94,7 @@ def test_auxiliary_targets_compute_remaining_floors_and_end_of_combat_hp() -> No
         CriticCreditStep(True, battle=2, floors_so_far=5, hp_fraction=0.0),
     )
     arrays = extract_credit_step_arrays(steps)
-    rem_floors, end_hp = auxiliary_targets_numpy(arrays, victory=False, final_floors=12)
-    np.testing.assert_allclose(rem_floors, np.array([10, 9, 9, 8, 7, 7], dtype=np.float32) / 50.0, atol=1e-6)
+    end_hp = combat_exit_hp_targets_numpy(arrays, victory=False)
     # Battle 1 ends at hp 0.65; battle 2 ends at hp 0.0; noncombat steps carry 0.0 (masked out in loss).
     np.testing.assert_allclose(end_hp, np.array([0.0, 0.65, 0.65, 0.0, 0.0, 0.0], dtype=np.float32), atol=1e-6)
 
@@ -286,9 +283,7 @@ def test_native_materialization_accumulates_floor_deltas_and_preserves_hp_on_sen
     # When terminal after-frame emits sentinel -1.0, hp_fraction falls back to before-frame HP (> 0).
     assert credit[-1].hp_fraction > 0.0
     arrays = extract_credit_step_arrays(credit)
-    rem_win, hp_win = auxiliary_targets_numpy(arrays, victory=True, final_floors=total_floors)
-    _, hp_loss = auxiliary_targets_numpy(arrays, victory=False, final_floors=total_floors)
-    assert rem_win[0] == pytest.approx(total_floors / 50.0)
-    assert rem_win[-1] <= rem_win[0]
+    hp_win = combat_exit_hp_targets_numpy(arrays, victory=True)
+    hp_loss = combat_exit_hp_targets_numpy(arrays, victory=False)
     assert hp_win[-1] == pytest.approx(credit[-1].hp_fraction)
     assert hp_loss[-1] == pytest.approx(0.0)

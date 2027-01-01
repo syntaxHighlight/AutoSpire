@@ -27,6 +27,7 @@ from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata,
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.representation.recipe_steps import RecipeStep
+from autospire.rollouts.qualification import online_policy_seed
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
@@ -51,6 +52,7 @@ from autospire.training.checkpoint import (
 from autospire.training.checkpoint_store import CheckpointStore
 from autospire.training.curriculum import merge_cascade_decision
 from autospire.training.evaluate import evaluate_recipes, evaluation_summary, fixed_targets
+from autospire.training.failure_bank import FailureBank
 from autospire.training.online_outcomes import (
     _committed_state,
     _evaluated_state,
@@ -433,6 +435,11 @@ async def train_configured_online(
 
                 process_peak = memory_peak()
                 opening_length_ema: dict[tuple[str, int], float] = {}
+                failure_bank = (
+                    FailureBank(max_per_bucket=configuration.restart_bank_size, seed=training_seed ^ 0xF00D)
+                    if configuration.restart_fraction > 0.0
+                    else None
+                )
 
                 async def capture_rollouts(
                     round_index: int, behavior: TrainingState,
@@ -455,12 +462,33 @@ async def train_configured_online(
                             if behavior.curriculum is not None
                             else _round_targets(fixed_openings, round_index, groups_per_round)
                         )
-                        openings = [
+                        openings: list[tuple[str, RunTarget | None]] = [
                             (f"GRP-{training_seed:X}-{round_index}-{index}", target)
                             for index, target in enumerate(targets, 1)
                         ]
-                        plans = await collector.prepare_round(
-                            openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
+                        restarts: dict[int, tuple[tuple[int, ...], int, int]] | None = None
+                        if failure_bank is not None:
+                            openings, assigned = failure_bank.apply_to_openings(
+                                openings, restart_fraction=configuration.restart_fraction,
+                            )
+                            if assigned:
+                                restarts = {
+                                    idx: (
+                                        bm.prefix,
+                                        bm.bookmark_id,
+                                        online_policy_seed(training_seed, round_index, idx + 1, bm.seed, 1),
+                                    )
+                                    for idx, bm in assigned.items()
+                                }
+                        plans = (
+                            await collector.prepare_round(
+                                openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
+                                restarts=restarts,
+                            )
+                            if restarts
+                            else await collector.prepare_round(
+                                openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
+                            )
                         )
                         plan_options = _round_options(round_index, options)
                         def _on_slot(completed: int, round_index: int = round_index) -> None:
@@ -476,6 +504,8 @@ async def train_configured_online(
                             on_slot_finished=_on_slot, opening_priority=opening_length_ema,
                         )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
+                        if failure_bank is not None:
+                            failure_bank.record_round(plans, collection.groups)
 
                         sampled_values = await asyncio.to_thread(actor.flush_critic_values)
                         capture_compile = await actor.run(actor.model.scene_compile_metrics)

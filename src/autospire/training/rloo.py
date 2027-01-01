@@ -475,7 +475,6 @@ def _metrics_from_moments(
         estimated_peak_active_bytes=estimated_peak_active_bytes,
         critic_value_loss=overall.value_loss,
         critic_win_loss=overall.win_loss,
-        critic_floors_loss=overall.floors_loss,
         critic_hp_loss=combat.hp_loss,
         critic_brier_score=overall.brier_score,
         critic_explained_variance=overall.explained_variance,

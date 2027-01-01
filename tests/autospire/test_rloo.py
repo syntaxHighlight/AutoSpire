@@ -144,7 +144,7 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
         1.5, 0.5, 1e-6, 1, 0, 4, 4, True,
         device_batch_count=1, multi_episode_batch_count=1, max_episode_batch_width=2,
         estimated_peak_active_bytes=1024,
-        critic_value_loss=0.8, critic_win_loss=0.4, critic_floors_loss=0.05, critic_hp_loss=0.02,
+        critic_value_loss=0.8, critic_win_loss=0.4, critic_hp_loss=0.02,
         critic_explained_variance=0.5, critic_decisions=4,
         approx_kl=0.01, clip_fraction=0.1, optimizer_steps_performed=2,
     ).to_json()
@@ -154,7 +154,6 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     assert payload["policy_active_decision_fraction"] == 1.0
     assert payload["critic_value_loss"] == 0.8
     assert payload["critic_win_loss"] == 0.4
-    assert payload["critic_floors_loss"] == 0.05
     assert payload["critic_hp_loss"] == 0.02
     assert "between_causal_beta" not in payload
     assert "fork_rank_accuracy" not in payload
@@ -180,7 +179,7 @@ def test_joint_rloo_update_trains_actor_critic_and_updates_ema_callback() -> Non
     assert ema.step == 1
     assert metrics.critic_decisions == 4
     assert metrics.critic_value_loss is not None and metrics.critic_win_loss is not None
-    assert metrics.critic_floors_loss is not None and metrics.critic_hp_loss is not None
+    assert metrics.critic_hp_loss is not None
     assert metrics.actor_gradient_norm is not None and metrics.actor_gradient_norm > 0
     assert metrics.critic_gradient_norm is not None and metrics.critic_gradient_norm > 0
 
@@ -467,7 +466,7 @@ def test_noncontiguous_report_keeps_lambda_return_win_and_domain_in_request_orde
     assert report.metadata[0].tolist() == pytest.approx([1.4, 1.1, 1.3, 0.2])
     assert report.metadata[1].tolist() == pytest.approx([2.4, 2.1, 2.3, 0.4])
     assert report.metadata[2].tolist() == [1.0, 1.0, 1.0, 0.0]
-    assert report.metadata[5].tolist() == [0.0, 1.0, 1.0, 0.0]
+    assert report.metadata[4].tolist() == [0.0, 1.0, 1.0, 0.0]
 
 
 def test_frozen_actor_calibration_advances_only_critic_clock() -> None:

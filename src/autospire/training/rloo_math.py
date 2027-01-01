@@ -22,7 +22,7 @@ from autospire.representation.critic_inputs import CriticInputs
 from autospire.training.critic_credit import (
     CreditStepArrays,
     CriticCreditStep,
-    auxiliary_targets_numpy,
+    combat_exit_hp_targets_numpy,
     extract_credit_step_arrays,
 )
 
@@ -108,7 +108,7 @@ class RLOOStep(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One qualified complete run with binary victory, step rewards, and Critic inputs."""
+    """One qualified run with binary victory, micro/macro step rewards, and Critic inputs."""
 
     steps: Sequence[Step]
     reward: float
@@ -116,10 +116,12 @@ class Rollout[Step: RLOOStep]:
     critic_inputs: Sequence[CriticInputs | None] | None = None
     critic_credit: Sequence[CriticCreditStep] | None = None
     step_rewards: NDArray[np.float64] | Sequence[float] | None = None
+    macro_step_rewards: NDArray[np.float64] | Sequence[float] | None = None
     final_floors: int | None = None
     character: str | None = None
     ascension: int | None = None
     run_id: str | None = None
+    is_restart: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +142,6 @@ class RLOOMetrics:
     nonzero_advantage_fraction: float | None = None
     critic_value_loss: float | None = None
     critic_win_loss: float | None = None
-    critic_floors_loss: float | None = None
     critic_hp_loss: float | None = None
     critic_brier_score: float | None = None
     critic_explained_variance: float | None = None
@@ -207,7 +208,6 @@ class RLOOMetrics:
             "nonzero_advantage_fraction": self.nonzero_advantage_fraction,
             "critic_value_loss": self.critic_value_loss,
             "critic_win_loss": self.critic_win_loss,
-            "critic_floors_loss": self.critic_floors_loss,
             "critic_hp_loss": self.critic_hp_loss,
             "critic_brier_score": self.critic_brier_score,
             "critic_explained_variance": self.critic_explained_variance,
@@ -265,8 +265,8 @@ class CriticEpisodeData:
     credit: InitVar[Sequence[CriticCreditStep]]
     terminal_y: float
     step_rewards: NDArray[np.float64]
-    remaining_floors: NDArray[np.float32]
     combat_exit_hp: NDArray[np.float32]
+    macro_step_rewards: NDArray[np.float64] | None = None
     step_arrays: CreditStepArrays = field(init=False, repr=False, compare=False)
 
     def __post_init__(self, credit: Sequence[CriticCreditStep]) -> None:
@@ -340,17 +340,20 @@ def prepare_episodes[Step: RLOOStep](
                 else:
                     rewards_arr = np.zeros(len(run.steps), dtype=np.float64)
                     rewards_arr[-1] = terminal_y
+                macro_rewards_arr: NDArray[np.float64] | None = None
+                if run.macro_step_rewards is not None:
+                    macro_rewards_arr = np.asarray(run.macro_step_rewards, dtype=np.float64)
+                    if macro_rewards_arr.shape != (len(run.steps),) or not bool(np.isfinite(macro_rewards_arr).all()):
+                        raise RLOOError("Rollout macro_step_rewards must have one finite reward per step")
                 arrays = extract_credit_step_arrays(run.critic_credit)
-                rem_floors, exit_hp = auxiliary_targets_numpy(
-                    arrays, victory=bool(terminal_y >= 0.5), final_floors=run.final_floors,
-                )
+                exit_hp = combat_exit_hp_targets_numpy(arrays, victory=bool(terminal_y >= 0.5))
                 critic = CriticEpisodeData(
                     inputs=inputs,
                     credit=run.critic_credit,
                     terminal_y=terminal_y,
                     step_rewards=rewards_arr,
-                    remaining_floors=rem_floors,
                     combat_exit_hp=exit_hp,
+                    macro_step_rewards=macro_rewards_arr,
                 )
             policy_signal = choice_count > 0 and options.policy_update_enabled
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
@@ -372,12 +375,19 @@ def build_policy_advantage_arrays[Step: RLOOStep](
     *,
     std_floor: float = 0.1,
 ) -> dict[int, NDArray[np.float32]]:
-    """Domain-separated (combat vs strategic) advantage standardization with a lower std floor."""
+    """Per-(character, domain) advantage standardization with pure-terminal zero-win Actor safety gate."""
     base: dict[int, NDArray[np.float64]] = {}
     combat_masks: dict[int, NDArray[np.bool_]] = {}
-    sums = [0.0, 0.0]  # [strategic, combat]
-    sq_sums = [0.0, 0.0]
-    counts = [0, 0]
+    char_keys: dict[int, str] = {}
+    sums: dict[tuple[str, int], float] = {}
+    sq_sums: dict[tuple[str, int], float] = {}
+    counts: dict[tuple[str, int], int] = {}
+    # Track whether each (character, domain) has any nonzero reward signal in the round.
+    # If every step reward across every episode of a character is identically 0.0 (pure-terminal
+    # zero-win round), zero out Actor advantages so -V(s) cannot push the policy into early suicide.
+    has_reward_signal: dict[tuple[str, int], bool] = {}
+    has_critic_rewards: dict[tuple[str, int], bool] = {}
+
     for episode in episodes:
         if not episode.policy_signal:
             continue
@@ -386,38 +396,51 @@ def build_policy_advantage_arrays[Step: RLOOStep](
             raise RLOOError("Expected one policy advantage per settled step")
         values = np.asarray(advantages, dtype=np.float64)
         base[episode.index] = values
+        ckey = episode.character or ""
+        char_keys[episode.index] = ckey
         if episode.critic is not None:
             cmask = episode.critic.step_arrays.in_combat
+            micro_r = episode.critic.step_rewards
+            macro_r = episode.critic.macro_step_rewards if episode.critic.macro_step_rewards is not None else micro_r
+            has_critic_rewards[(ckey, 1)] = True
+            has_critic_rewards[(ckey, 0)] = True
+            if micro_r.size and bool(np.any(micro_r != 0.0)):
+                has_reward_signal[(ckey, 1)] = True
+            if macro_r.size and bool(np.any(macro_r != 0.0)):
+                has_reward_signal[(ckey, 0)] = True
         else:
             cmask = np.ones(len(episode.steps), dtype=np.bool_)
         combat_masks[episode.index] = cmask
         for dom_idx, mask in ((0, episode.choice_mask & (~cmask)), (1, episode.choice_mask & cmask)):
             chosen = values[mask]
             if chosen.size:
-                sums[dom_idx] += float(chosen.sum())
-                sq_sums[dom_idx] += float(np.dot(chosen, chosen))
-                counts[dom_idx] += int(chosen.size)
-    means = [0.0, 0.0]
-    denoms = [1.0, 1.0]
-    for dom_idx in (0, 1):
-        if counts[dom_idx] > 0:
-            mean = sums[dom_idx] / counts[dom_idx]
-            variance = max(0.0, sq_sums[dom_idx] / counts[dom_idx] - mean * mean)
-            means[dom_idx] = mean
-            denoms[dom_idx] = max(sqrt(variance), std_floor)
+                key = (ckey, dom_idx)
+                sums[key] = sums.get(key, 0.0) + float(chosen.sum())
+                sq_sums[key] = sq_sums.get(key, 0.0) + float(np.dot(chosen, chosen))
+                counts[key] = counts.get(key, 0) + int(chosen.size)
+
+    means: dict[tuple[str, int], float] = {}
+    denoms: dict[tuple[str, int], float] = {}
+    for key, count in counts.items():
+        if count > 0:
+            mean = sums[key] / count
+            variance = max(0.0, sq_sums[key] / count - mean * mean)
+            means[key] = mean
+            denoms[key] = max(sqrt(variance), std_floor)
+
     result: dict[int, NDArray[np.float32]] = {}
     for index, values in base.items():
         cmask = combat_masks[index]
+        ckey = char_keys[index]
         normed = np.empty_like(values, dtype=np.float32)
-        if counts[1] > 0:
-            normed[cmask] = ((values[cmask] - means[1]) / denoms[1]).astype(np.float32)
-        else:
-            normed[cmask] = values[cmask].astype(np.float32)
-        smask = ~cmask
-        if counts[0] > 0:
-            normed[smask] = ((values[smask] - means[0]) / denoms[0]).astype(np.float32)
-        else:
-            normed[smask] = values[smask].astype(np.float32)
+        for dom_idx, dmask in ((1, cmask), (0, ~cmask)):
+            key = (ckey, dom_idx)
+            if has_critic_rewards.get(key, False) and not has_reward_signal.get(key, False):
+                normed[dmask] = 0.0
+            elif counts.get(key, 0) > 0:
+                normed[dmask] = ((values[dmask] - means[key]) / denoms[key]).astype(np.float32)
+            else:
+                normed[dmask] = values[dmask].astype(np.float32)
         result[index] = normed
     return result
 

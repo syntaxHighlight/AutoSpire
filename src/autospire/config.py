@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import MISSING, dataclass, field
 from dataclasses import fields as dataclass_fields
 from fractions import Fraction
-from math import cos, isfinite, pi
+from math import isfinite
 from pathlib import Path
 from re import Match, fullmatch, sub
 from typing import Any, Literal, TypeGuard, cast
@@ -335,7 +335,6 @@ class CriticConfig:
     value_loss_weight: float = _codec_field("real", default=0.5, omit_default=True)
     macro_value_loss_weight: float = _codec_field("real", default=0.5, omit_default=True)
     win_aux_weight: float = _codec_field("real", default=0.25, omit_default=True)
-    floors_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
     hp_aux_weight: float = _codec_field("real", default=0.10, omit_default=True)
 
     def __post_init__(self) -> None:
@@ -363,7 +362,6 @@ class CriticConfig:
             ("critic.valueLossWeight", self.value_loss_weight),
             ("critic.macroValueLossWeight", self.macro_value_loss_weight),
             ("critic.winAuxWeight", self.win_aux_weight),
-            ("critic.floorsAuxWeight", self.floors_aux_weight),
             ("critic.hpAuxWeight", self.hp_aux_weight),
         ):
             if isinstance(value, bool) or not isfinite(value) or value < 0:
@@ -838,8 +836,7 @@ class RewardConfig:
     act3_first_boss_reward: float = _codec_field("real", default=1.50)
     victory_reward: float = _codec_field("real", default=4.00)
     progress_scale: float = _codec_field("real", default=0.0)
-    progress_decay_start_round: int = _codec_field("int", default=0, minimum=0, omit_default=True)
-    progress_decay_end_round: int = _codec_field("int", default=0, minimum=0, omit_default=True)
+    macro_progress_scale: float | None = _codec_field("real", default=None, optional=True, omit_default=True)
     pbrs_scale: float = _codec_field("real", default=0.0, omit_default=True)
     withhold_progress_until_win: bool = _codec_field("bool", default=False)
 
@@ -855,28 +852,18 @@ class RewardConfig:
         ):
             if isinstance(value, bool) or not isfinite(value) or value < 0:
                 raise ValueError(f"{key} must be finite and nonnegative")
-        if type(self.progress_decay_start_round) is not int or self.progress_decay_start_round < 0:
-            raise ValueError("rewards.progressDecayStartRound must be a nonnegative integer")
-        if type(self.progress_decay_end_round) is not int or self.progress_decay_end_round < 0:
-            raise ValueError("rewards.progressDecayEndRound must be a nonnegative integer")
-        if self.progress_decay_end_round == 0 and self.progress_decay_start_round > 0:
-            raise ValueError("rewards.progressDecayStartRound requires rewards.progressDecayEndRound > 0")
-        if self.progress_decay_end_round > 0 and self.progress_decay_end_round <= self.progress_decay_start_round:
-            raise ValueError("rewards.progressDecayEndRound must be greater than rewards.progressDecayStartRound")
+        if self.macro_progress_scale is not None and (
+            isinstance(self.macro_progress_scale, bool)
+            or not isfinite(self.macro_progress_scale)
+            or self.macro_progress_scale < 0
+        ):
+            raise ValueError("rewards.macroProgressScale must be finite and nonnegative")
         if not isinstance(self.withhold_progress_until_win, bool):
             raise ValueError("rewards.withholdProgressUntilWin must be a boolean")
 
-    def effective_progress_scale(self, round_index: int | None = None) -> float:
-        """Return cosine-annealed progress shaping scale for 1-based round_index."""
-        if round_index is None or self.progress_decay_end_round <= 0 or self.progress_scale == 0.0:
-            return self.progress_scale
-        if round_index <= self.progress_decay_start_round:
-            return self.progress_scale
-        if round_index >= self.progress_decay_end_round:
-            return 0.0
-        span = self.progress_decay_end_round - self.progress_decay_start_round
-        progress = (round_index - self.progress_decay_start_round) / span
-        return self.progress_scale * 0.5 * (1.0 + cos(pi * progress))
+    @property
+    def effective_macro_progress_scale(self) -> float:
+        return self.progress_scale if self.macro_progress_scale is None else self.macro_progress_scale
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> RewardConfig:
@@ -998,6 +985,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
+    "restartFraction", "restartBankSize",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "criticLearningRate", "weightDecay",
@@ -1118,6 +1106,8 @@ class TrainingConfig:
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
     async_pipeline_lag: int = 1
+    restart_fraction: float = 0.0
+    restart_bank_size: int = 96
 
     def __post_init__(self) -> None:
         if type(self.rounds) is not int or self.rounds < 1:
@@ -1130,6 +1120,14 @@ class TrainingConfig:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
         if type(self.async_pipeline_lag) is not int or self.async_pipeline_lag not in (0, 1):
             raise ValueError("asyncPipelineLag must be 0 or 1")
+        if (
+            isinstance(self.restart_fraction, bool)
+            or not isfinite(self.restart_fraction)
+            or not 0.0 <= self.restart_fraction <= 0.75
+        ):
+            raise ValueError("restartFraction must be finite and in [0, 0.75]")
+        if type(self.restart_bank_size) is not int or self.restart_bank_size < 1:
+            raise ValueError("restartBankSize must be a positive integer")
         if not self.rloo_options.behavior_log_probability_tolerance:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
@@ -1148,6 +1146,11 @@ class TrainingConfig:
         checkpoint_every_rounds = _optional_integer(fields, "checkpointEveryRounds", minimum=0)
         checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 1024, minimum=0)
         async_pipeline_lag = integer(fields, "asyncPipelineLag", 1, minimum=0)
+        raw_rf = fields.get("restartFraction", 0.0)
+        if isinstance(raw_rf, bool) or not isinstance(raw_rf, (int, float)):
+            raise ValueError("restartFraction must be a number in [0, 0.75]")
+        restart_fraction = float(raw_rf)
+        restart_bank_size = integer(fields, "restartBankSize", 96, minimum=1)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
         memory_budget_mib = _training_budget_mib(fields)
@@ -1190,6 +1193,8 @@ class TrainingConfig:
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
             async_pipeline_lag=async_pipeline_lag,
+            restart_fraction=restart_fraction,
+            restart_bank_size=restart_bank_size,
         )
 
     @property

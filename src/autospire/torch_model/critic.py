@@ -162,12 +162,11 @@ def hl_gauss_expected_value(logits: torch.Tensor, centers: torch.Tensor) -> torc
 
 @dataclass(frozen=True, slots=True)
 class CriticOutput:
-    """Dual-timescale HL-Gauss distributional value logits (micro + macro) plus three auxiliary heads."""
+    """Dual-timescale HL-Gauss distributional value logits (micro + macro) plus win/HP auxiliary heads."""
 
     value_logits: torch.Tensor
     macro_value_logits: torch.Tensor
     win_logit: torch.Tensor
-    floors_logit: torch.Tensor
     hp_logit: torch.Tensor
 
 
@@ -265,7 +264,6 @@ class CriticHead(nn.Module):
         self.readout = _make_readout_head(readout_out_width, hl_gauss_bins)
         self.macro_readout = _make_readout_head(readout_out_width, hl_gauss_bins)
         self.win_head = _make_readout_head(readout_out_width, 1)
-        self.floors_head = _make_readout_head(readout_out_width, 1)
         self.hp_head = _make_readout_head(readout_out_width, 1)
 
     def expected_value(self, value_logits: torch.Tensor | CriticOutput) -> torch.Tensor:
@@ -503,7 +501,7 @@ class CriticHead(nn.Module):
 
     def _readout_tail(
         self, context: torch.Tensor, token_dtype: torch.dtype,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         h = context
         if len(self.readout_blocks):
             assert self.readout_norm is not None
@@ -516,7 +514,6 @@ class CriticHead(nn.Module):
             self.readout(h_fp32),
             self.macro_readout(h_fp32),
             self.win_head(h_fp32).squeeze(-1),
-            self.floors_head(h_fp32).squeeze(-1),
             self.hp_head(h_fp32).squeeze(-1),
         )
 
@@ -534,14 +531,13 @@ class CriticHead(nn.Module):
             packed_hidden_map_anchors=packed_hidden_map_anchors,
             stop_gradient=stop_gradient,
         )
-        value_logits, macro_value_logits, win_logit, floors_logit, hp_logit = self._readout_tail(
+        value_logits, macro_value_logits, win_logit, hp_logit = self._readout_tail(
             context, token_dtype,
         )
         return CriticOutput(
             value_logits=value_logits,
             macro_value_logits=macro_value_logits,
             win_logit=win_logit,
-            floors_logit=floors_logit,
             hp_logit=hp_logit,
         )
 
