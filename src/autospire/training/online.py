@@ -858,6 +858,7 @@ async def train_configured_online(
                                     output=attempt,
                                     write_summary=write_evidence,
                                     on_slot_finished=_on_stream_slot,
+                                    release_backpressure=round_index == rounds,
                                 )
                                 write_json(attempt / "attempt.json", {
                                     "round": round_index,
