@@ -658,6 +658,7 @@ pub struct Rollout {
 struct RolloutState {
     pool: Option<Arc<Pool>>,
     stopped: bool,
+    streaming: bool,
     next_visible_key: u64,
     vocab: Arc<Vocabulary>,
     config: Config,
@@ -669,6 +670,8 @@ struct RolloutState {
     budget: Arc<pool::Budget>,
     ready: VecDeque<usize>,
     pending_forks: VecDeque<usize>,
+    pending_starts: VecDeque<usize>,
+    free_slots: Vec<usize>,
     initial_slots: usize,
     next: usize,
     running: usize,
@@ -712,6 +715,9 @@ impl RolloutState {
             if let Some(child_id) = self.pending_forks.pop_front() {
                 jobs.push(self.slots[child_id].job(vocab, &self.config));
                 live += 1;
+            } else if let Some(slot_id) = self.pending_starts.pop_front() {
+                jobs.push(self.slots[slot_id].job(vocab, &self.config));
+                live += 1;
             } else if self.next < self.initial_slots {
                 jobs.push(self.slots[self.next].job(vocab, &self.config));
                 self.next += 1;
@@ -740,9 +746,10 @@ impl RolloutState {
         slot.flight.before = None;
         slot.reset_episode();
         if slot.record_steps {
-            self.arena
-                .retired
-                .push(std::mem::take(&mut self.arena.paths[id]));
+            let old = std::mem::take(&mut self.arena.paths[id]);
+            if !self.streaming {
+                self.arena.retired.push(old);
+            }
         }
         jobs.push(slot.job(Arc::as_ptr(&self.vocab), &self.config));
 
@@ -934,32 +941,109 @@ impl Rollout {
         self.rollout_id
     }
 
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    fn make_slot(start: &BatchedStart, handle: *mut SimHandle) -> Result<Box<Slot>, String> {
+        let c_ch = CString::new(start.character.as_str())
+            .map_err(|_| "Invalid native start parameters".to_string())?;
+        let character_slot = canonical_character_index(&start.character);
+        let c_seed = CString::new(start.seed.as_str())
+            .map_err(|_| "Invalid native start parameters".to_string())?;
+        Ok(Box::new(Slot {
+            handle,
+            character: c_ch,
+            character_slot,
+            seed: c_seed,
+            ascension: start.ascension,
+            flight: Flight {
+                cancel: AtomicBool::new(false),
+                before: None,
+                out: MaybeUninit::uninit(),
+                error: [0; 1024],
+                route: 0,
+                logp: 0.,
+                before_layout: ptr::null(),
+                opening: None,
+                settled: None,
+            },
+            attempt: 0,
+            position: 0,
+            leased: false,
+            failure: None,
+            retry_reason: None,
+            run_id: start.run_id.clone(),
+            group_slot: start.group_slot,
+            policy_seed: start.policy_seed,
+            record_steps: start.record_steps,
+            floors: [0; 3],
+            bosses: [0; 3],
+            battles: 0,
+            substantive: 0,
+            native_steps: 0,
+            native_forced_steps: 0,
+            started: None,
+            terminal_hp_fraction: None,
+            victory: None,
+            outcome_source: None,
+            reset_history: true,
+            last_visible_key: 0,
+            steps: Vec::new(),
+            current_layout: None,
+            last_settled: None,
+            current_frame: None,
+            cached_work: (0, 0, 0, 0, 0),
+            ready_at: None,
+            was_in_combat_before_current: false,
+            start_prefix: start.prefix.clone(),
+            is_fork_start: false,
+            fork_prefix_actions: Vec::new(),
+            fork_parent_slot: None,
+            fork_parent_attempt: 0,
+            stale_fork: false,
+            fork_parent_run_id: None,
+            fork_step: None,
+            fork_p0: None,
+        }))
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn new_batched(
         vocab: Arc<Vocabulary>,
         starts: &[BatchedStart],
         cfg: Config,
     ) -> Result<Self, String> {
-        if starts.is_empty() || cfg.max_steps == 0 || cfg.capacity == 0 {
+        Self::new_batched_with_mode(vocab, starts, cfg, false)
+    }
+
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) fn new_batched_with_mode(
+        vocab: Arc<Vocabulary>,
+        starts: &[BatchedStart],
+        cfg: Config,
+        streaming: bool,
+    ) -> Result<Self, String> {
+        if (!streaming && starts.is_empty()) || cfg.max_steps == 0 || cfg.capacity == 0 {
             return Err("Invalid native rollout configuration".into());
         }
         let pool = Pool::create_arc(cfg.workers, cfg.capacity, cfg.budget)?;
         let budget = pool.budget().clone();
+        let initial_cap = starts.len().max(cfg.capacity);
         let mut run = RolloutState {
             pool: Some(pool),
             stopped: false,
+            streaming,
             next_visible_key: 1,
             vocab,
             config: cfg,
-            slots: Vec::with_capacity(starts.len()),
-            ids: HashMap::with_capacity(starts.len()),
+            slots: Vec::with_capacity(initial_cap),
+            ids: HashMap::with_capacity(initial_cap),
             arena: RoundArena {
-                paths: Vec::with_capacity(starts.len()),
+                paths: Vec::with_capacity(initial_cap),
                 retired: Vec::new(),
             },
             budget,
             ready: VecDeque::new(),
             pending_forks: VecDeque::new(),
+            pending_starts: VecDeque::new(),
+            free_slots: Vec::new(),
             initial_slots: starts.len(),
             next: 0,
             running: 0,
@@ -968,70 +1052,18 @@ impl Rollout {
             stats: Stats::default(),
         };
         for start in starts {
-            let c_ch = CString::new(start.character.as_str())
-                .map_err(|_| "Invalid native start parameters".to_string())?;
-            let character_slot = canonical_character_index(&start.character);
-            let c_seed = CString::new(start.seed.as_str())
-                .map_err(|_| "Invalid native start parameters".to_string())?;
             let id = run.slots.len();
             let handle = sim_create(1);
+            let slot = match Self::make_slot(start, handle) {
+                Ok(slot) => slot,
+                Err(err) => {
+                    sim_destroy(handle);
+                    return Err(err);
+                }
+            };
             run.ids.insert(handle as usize, id);
             run.arena.paths.push(Arc::default());
-            run.slots.push(Box::new(Slot {
-                handle,
-                character: c_ch,
-                character_slot,
-                seed: c_seed,
-                ascension: start.ascension,
-                flight: Flight {
-                    cancel: AtomicBool::new(false),
-                    before: None,
-                    out: MaybeUninit::uninit(),
-                    error: [0; 1024],
-                    route: 0,
-                    logp: 0.,
-                    before_layout: ptr::null(),
-                    opening: None,
-                    settled: None,
-                },
-                attempt: 0,
-                position: 0,
-                leased: false,
-                failure: None,
-                retry_reason: None,
-                run_id: start.run_id.clone(),
-                group_slot: start.group_slot,
-                policy_seed: start.policy_seed,
-                record_steps: start.record_steps,
-                floors: [0; 3],
-                bosses: [0; 3],
-                battles: 0,
-                substantive: 0,
-                native_steps: 0,
-                native_forced_steps: 0,
-                started: None,
-                terminal_hp_fraction: None,
-                victory: None,
-                outcome_source: None,
-                reset_history: true,
-                last_visible_key: 0,
-                steps: Vec::new(),
-                current_layout: None,
-                last_settled: None,
-                current_frame: None,
-                cached_work: (0, 0, 0, 0, 0),
-                ready_at: None,
-                was_in_combat_before_current: false,
-                start_prefix: start.prefix.clone(),
-                is_fork_start: false,
-                fork_prefix_actions: Vec::new(),
-                fork_parent_slot: None,
-                fork_parent_attempt: 0,
-                stale_fork: false,
-                fork_parent_run_id: None,
-                fork_step: None,
-                fork_p0: None,
-            }));
+            run.slots.push(slot);
         }
         let mut jobs = Vec::new();
         run.refill(&mut jobs);
@@ -1040,6 +1072,48 @@ impl Rollout {
             rollout_id: ROLLOUT_ID.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(run),
         })
+    }
+
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) fn enqueue_starts(&self, starts: &[BatchedStart]) -> Result<Vec<usize>, String> {
+        if starts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut state = self.state.lock();
+        state.ensure_running()?;
+        if !state.streaming {
+            return Err("enqueue_starts requires a streaming native rollout".into());
+        }
+        // Validate CStrings before mutating any state.
+        for start in starts {
+            CString::new(start.character.as_str())
+                .map_err(|_| "Invalid native start parameters".to_string())?;
+            CString::new(start.seed.as_str())
+                .map_err(|_| "Invalid native start parameters".to_string())?;
+        }
+        let mut assigned = Vec::with_capacity(starts.len());
+        for start in starts {
+            let handle = sim_create(1);
+            let new_slot = Self::make_slot(start, handle)?;
+            if let Some(id) = state.free_slots.pop() {
+                state.slots[id] = new_slot;
+                state.arena.paths[id] = Arc::default();
+                state.ids.insert(handle as usize, id);
+                state.pending_starts.push_back(id);
+                assigned.push(id);
+            } else {
+                let id = state.slots.len();
+                state.ids.insert(handle as usize, id);
+                state.arena.paths.push(Arc::default());
+                state.slots.push(new_slot);
+                state.pending_starts.push_back(id);
+                assigned.push(id);
+            }
+        }
+        let mut jobs = Vec::new();
+        state.refill(&mut jobs);
+        state.dispatch(&jobs)?;
+        Ok(assigned)
     }
 
     #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -1114,11 +1188,34 @@ impl Rollout {
                     refilled = true;
                     let handle = std::mem::replace(&mut slot.handle, ptr::null_mut());
                     if !handle.is_null() {
+                        s.ids.remove(&(handle as usize));
                         retired.0.push(OwnedSimHandle(handle));
                     }
                     let wall_ms = slot
                         .started
                         .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                    let cleared_act3_first_boss = if slot.ascension >= 10 {
+                        slot.bosses[2] > 0
+                            || slot.victory == Some(true)
+                            || slot
+                                .flight
+                                .before
+                                .is_some_and(|v| v.cleared_act3_first_boss)
+                    } else {
+                        slot.victory == Some(true)
+                    };
+                    let fork_metadata = match (&slot.fork_parent_run_id, slot.fork_step, slot.fork_p0) {
+                        (Some(parent), Some(step), Some(p0)) => Some((parent.clone(), step, p0)),
+                        _ => None,
+                    };
+                    let failure_str = slot
+                        .failure
+                        .as_ref()
+                        .map(|msg| msg.to_string_lossy().into_owned());
+                    let retry_reason_str = slot
+                        .retry_reason
+                        .as_ref()
+                        .map(|msg| msg.to_string_lossy().into_owned());
                     let trajectory = if !slot.record_steps {
                         slot.flight.before = None;
                         slot.current_layout = None;
@@ -1134,22 +1231,10 @@ impl Rollout {
                         slot.steps.clear();
                         s.arena.paths[id] = Arc::default();
                         None
+                    } else if s.streaming {
+                        Some(std::mem::take(&mut s.arena.paths[id]))
                     } else {
                         Some(Arc::clone(&s.arena.paths[id]))
-                    };
-                    let cleared_act3_first_boss = if slot.ascension >= 10 {
-                        slot.bosses[2] > 0
-                            || slot.victory == Some(true)
-                            || slot
-                                .flight
-                                .before
-                                .is_some_and(|v| v.cleared_act3_first_boss)
-                    } else {
-                        slot.victory == Some(true)
-                    };
-                    let fork_metadata = match (&slot.fork_parent_run_id, slot.fork_step, slot.fork_p0) {
-                        (Some(parent), Some(step), Some(p0)) => Some((parent.clone(), step, p0)),
-                        _ => None,
                     };
                     ended.push(CompletedSlot {
                         slot: id,
@@ -1158,14 +1243,8 @@ impl Rollout {
                         seed: slot.seed.to_string_lossy().into_owned(),
                         ascension: slot.ascension,
                         attempt: slot.attempt,
-                        failure: slot
-                            .failure
-                            .as_ref()
-                            .map(|s| s.to_string_lossy().into_owned()),
-                        retry_reason: slot
-                            .retry_reason
-                            .as_ref()
-                            .map(|s| s.to_string_lossy().into_owned()),
+                        failure: failure_str,
+                        retry_reason: retry_reason_str,
                         victory: slot.victory,
                         cleared_act3_first_boss,
                         outcome_source: slot.outcome_source,
@@ -1180,6 +1259,19 @@ impl Rollout {
                         steps: std::mem::take(&mut slot.steps),
                         fork_metadata,
                     });
+                    if s.streaming {
+                        slot.flight.before = None;
+                        slot.flight.before_layout = ptr::null();
+                        slot.flight.opening = None;
+                        slot.flight.settled = None;
+                        slot.current_layout = None;
+                        slot.current_frame = None;
+                        slot.last_settled = None;
+                        slot.failure = None;
+                        slot.retry_reason = None;
+                        slot.start_prefix.clear();
+                        s.free_slots.push(id);
+                    }
                 }
             }
             state.ready = active_ready;
@@ -1196,11 +1288,16 @@ impl Rollout {
 
             // 2. Check if we can emit a batch now.
             let active_len = state.ready.len();
-            let all_done = active_len == 0
-                && state.running == 0
-                && state.leased == 0
-                && state.next >= state.initial_slots
-                && state.pending_forks.is_empty();
+            let all_done = if state.streaming {
+                state.stopped
+            } else {
+                active_len == 0
+                    && state.running == 0
+                    && state.leased == 0
+                    && state.next >= state.initial_slots
+                    && state.pending_starts.is_empty()
+                    && state.pending_forks.is_empty()
+            };
             if all_done {
                 return Ok(TakeBatchOutput {
                     batch: None,
@@ -2405,5 +2502,79 @@ mod tests {
             restarted.steps[0].after_view.act,
             full.steps[k].after_view.act
         );
+    }
+
+    #[test]
+    fn streaming_pool_recycles_slots_and_releases_arena_paths() {
+        let vocab = Arc::new(Vocabulary::default());
+        let cfg = Config {
+            workers: 2,
+            capacity: 2,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 15_000,
+            max_steps: 20,
+            retries: 0,
+            privileged: false,
+            scene_depth: 5,
+        };
+        let make_start = |i: usize| BatchedStart {
+            character: "Ironclad".to_string(),
+            seed: format!("STREAM-SEED-{i}"),
+            ascension: 0,
+            run_id: format!("stream-{i}"),
+            group_slot: 0,
+            policy_seed: 1000 + i as u64,
+            record_steps: true,
+            prefix: Vec::new(),
+        };
+        let initial = vec![make_start(0), make_start(1)];
+        let run = Rollout::new_batched_with_mode(vocab, &initial, cfg, true).unwrap();
+        let mut next_idx = 2usize;
+        let target_completed = 6usize;
+        let mut completed_ids = Vec::new();
+
+        while completed_ids.len() < target_completed {
+            let out = run.take_batch(2, 1, 1 << 20, 50).unwrap();
+            assert!(!out.done, "streaming pool must not auto-complete before stop()");
+            if !out.ended.is_empty() {
+                let mut refills = Vec::new();
+                for item in out.ended {
+                    completed_ids.push(item.run_id.clone());
+                    if let Some(traj) = item.trajectory {
+                        // Streaming mode moves the Arc out of RoundArena so strong_count == 1.
+                        assert_eq!(Arc::strong_count(&traj), 1);
+                    }
+                    if next_idx < target_completed {
+                        refills.push(make_start(next_idx));
+                        next_idx += 1;
+                    }
+                }
+                if !refills.is_empty() {
+                    let reused = run.enqueue_starts(&refills).unwrap();
+                    assert!(reused.iter().all(|&id| id < 2), "expected recycled slot IDs < 2, got {reused:?}");
+                }
+            }
+            if let Some(batch) = out.batch {
+                let slots: Vec<usize> = batch.items.iter().map(|it| it.slot).collect();
+                let keys: Vec<u64> = batch.items.iter().map(|it| it.visible_key).collect();
+                let ords = vec![0i32; slots.len()];
+                let logps = vec![-0.5f64; slots.len()];
+                let errs = vec![None; slots.len()];
+                run.submit_batch(batch.rollout_id, &slots, &keys, &ords, Some(&logps), &errs)
+                    .unwrap();
+            }
+        }
+
+        {
+            let st = run.state.lock();
+            assert_eq!(st.slots.len(), 2, "streaming pool must bound slot vector size to capacity");
+            assert!(st.ids.len() <= 2, "streaming pool must prune retired handles from ids map");
+            assert!(st.arena.retired.is_empty());
+        }
+        run.stop();
+        let after_stop = run.take_batch(2, 1, 1 << 20, 10).unwrap();
+        assert!(after_stop.done);
+        run.close();
+        assert_eq!(completed_ids.len(), target_completed);
     }
 }

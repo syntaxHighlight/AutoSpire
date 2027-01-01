@@ -75,6 +75,7 @@ class NativeRollout:
     capacity: int
     workers: int
     budget: int
+    streaming: bool
     _remaining: int
     _closed: bool
     _raw: Any
@@ -96,6 +97,7 @@ class NativeRollout:
         capacity: int,
         scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         prefixes: Sequence[Sequence[int]] | None = None,
+        streaming: bool = False,
     ) -> NativeRollout:
         self = cls.__new__(cls)
         self.number = next(_rounds)
@@ -108,29 +110,13 @@ class NativeRollout:
         self.capacity = capacity
         self.workers = min(workers, self.capacity)
         self.budget = rust_frame_budget_bytes()
+        self.streaming = bool(streaming)
         if min(self.workers, self.budget, max_steps, timeout_ms) <= 0 or retries < 0 or scene_depth < 0:
             raise ValueError("Invalid rollout budgets or concurrency")
         if prefixes is not None and len(prefixes) != len(starts):
             raise ValueError("prefixes length must match starts length")
-        items: list[tuple[str, str, int, str, int, int, bool, bool]] = []
-        for character, seed, ascension, run_id, group_slot, policy_seed, record_steps, audit in starts:
-            if "\0" in character or "\0" in seed or not 0 <= ascension <= 255:
-                raise EngineError("Invalid native start parameters")
-            items.append((
-                normalize_character_name(character),
-                seed,
-                ascension,
-                run_id,
-                group_slot,
-                policy_seed,
-                record_steps,
-                audit,
-            ))
-        raw_prefixes: list[list[int]] | None = None
-        if prefixes is not None:
-            raw_prefixes = [[int(o) for o in seq] for seq in prefixes]
-            if any(o < 0 for seq in raw_prefixes for o in seq):
-                raise EngineError("Invalid negative prefix action ordinal")
+        items = self._normalize_starts(starts)
+        raw_prefixes = self._normalize_prefixes(prefixes)
         self._remaining = len(starts)
         self._closed = False
         try:
@@ -146,10 +132,75 @@ class NativeRollout:
                 privileged,
                 scene_depth,
                 raw_prefixes,
+                self.streaming,
             )
         except RuntimeError as exc:
             raise EngineError(str(exc)) from exc
         return self
+
+    @staticmethod
+    def _normalize_starts(
+        starts: Sequence[tuple[str, str, int, str, int, int, bool, bool]],
+    ) -> list[tuple[str, str, int, str, int, int, bool, bool]]:
+        items: list[tuple[str, str, int, str, int, int, bool, bool]] = []
+        for character, seed, ascension, run_id, group_slot, policy_seed, record_steps, audit in starts:
+            if "\0" in character or "\0" in seed or not 0 <= ascension <= 255:
+                raise EngineError("Invalid native start parameters")
+            items.append((
+                normalize_character_name(character),
+                seed,
+                ascension,
+                run_id,
+                group_slot,
+                policy_seed,
+                record_steps,
+                audit,
+            ))
+        return items
+
+    @staticmethod
+    def _normalize_prefixes(
+        prefixes: Sequence[Sequence[int]] | None,
+    ) -> list[list[int]] | None:
+        if prefixes is None:
+            return None
+        raw_prefixes = [[int(o) for o in seq] for seq in prefixes]
+        if any(o < 0 for seq in raw_prefixes for o in seq):
+            raise EngineError("Invalid negative prefix action ordinal")
+        return raw_prefixes
+
+    def enqueue_starts(
+        self,
+        starts: Sequence[tuple[str, str, int, str, int, int, bool, bool]],
+        *,
+        prefixes: Sequence[Sequence[int]] | None = None,
+    ) -> list[int]:
+        """Enqueue replacement episodes onto a live streaming rollout engine."""
+        if not self.streaming:
+            raise EngineError("enqueue_starts requires a streaming NativeRollout")
+        if not starts:
+            return []
+        if prefixes is not None and len(prefixes) != len(starts):
+            raise ValueError("prefixes length must match starts length")
+        items = self._normalize_starts(starts)
+        raw_prefixes = self._normalize_prefixes(prefixes)
+        with self._lifetime:
+            if self._closed:
+                raise EngineError("Native rollout closed")
+            self._active += 1
+        try:
+            try:
+                slot_ids = list(self._raw.enqueue_starts(items, raw_prefixes))
+            except RuntimeError as exc:
+                raise EngineError(str(exc)) from exc
+            with self._lifetime:
+                self._remaining += len(slot_ids)
+            return slot_ids
+        finally:
+            with self._lifetime:
+                self._active -= 1
+                if self._closed and not self._active:
+                    self._lifetime.notify_all()
 
     def take_batch(
         self, max_width: int, min_batch: int, work_limit: int, wait_ms: int,
@@ -296,7 +347,7 @@ class NativeRollout:
     @property
     def done(self) -> bool:
         with self._lifetime:
-            return self._remaining == 0
+            return self._closed if self.streaming else self._remaining == 0
 
     def stats(self) -> dict[str, int]:
         boundaries, forced, steps, submissions, peak_jobs, live_frame_bytes, peak_frame_bytes = self._raw.stats()

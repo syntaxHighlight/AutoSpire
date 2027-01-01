@@ -982,7 +982,7 @@ impl PyRollout {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (vocab, starts, workers, capacity, budget, timeout_ms, max_steps, retries, privileged, scene_depth, prefixes = None))]
+    #[pyo3(signature = (vocab, starts, workers, capacity, budget, timeout_ms, max_steps, retries, privileged, scene_depth, prefixes = None, streaming = false))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn new_batched(
         vocab: &PyVocabulary,
@@ -996,6 +996,7 @@ impl PyRollout {
         privileged: bool,
         scene_depth: usize,
         prefixes: Option<Vec<Vec<usize>>>,
+        streaming: bool,
     ) -> PyResult<Self> {
         let cfg = RolloutConfig {
             workers,
@@ -1032,9 +1033,51 @@ impl PyRollout {
                 },
             )
             .collect();
-        let inner = Rollout::new_batched(Arc::clone(&vocab.inner), &batched_starts, cfg)
-            .map_err(PyRuntimeError::new_err)?;
+        let inner = Rollout::new_batched_with_mode(
+            Arc::clone(&vocab.inner),
+            &batched_starts,
+            cfg,
+            streaming,
+        )
+        .map_err(PyRuntimeError::new_err)?;
         Ok(Self { inner })
+    }
+
+    #[pyo3(signature = (starts, prefixes = None))]
+    #[allow(clippy::type_complexity)]
+    fn enqueue_starts(
+        &self,
+        starts: Vec<(String, String, u8, String, usize, u64, bool, bool)>,
+        prefixes: Option<Vec<Vec<usize>>>,
+    ) -> PyResult<Vec<usize>> {
+        if let Some(ref ps) = prefixes {
+            if ps.len() != starts.len() {
+                return Err(PyValueError::new_err(
+                    "prefixes length must match starts length",
+                ));
+            }
+        }
+        let mut prefix_iter = prefixes.into_iter().flatten();
+        let batched_starts: Vec<BatchedStart> = starts
+            .into_iter()
+            .map(
+                |(character, seed, ascension, run_id, group_slot, policy_seed, record_steps, audit)| {
+                    BatchedStart {
+                        character,
+                        seed,
+                        ascension,
+                        run_id,
+                        group_slot,
+                        policy_seed,
+                        record_steps: audit || record_steps,
+                        prefix: prefix_iter.next().unwrap_or_default(),
+                    }
+                },
+            )
+            .collect();
+        self.inner
+            .enqueue_starts(&batched_starts)
+            .map_err(PyRuntimeError::new_err)
     }
 
     #[allow(clippy::type_complexity)]
