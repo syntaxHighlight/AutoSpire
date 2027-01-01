@@ -53,6 +53,14 @@ class _Reports:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ProximalBatch:
+    """GPU-resident frozen proximal log ν(·|s) aligned to one device microbatch."""
+
+    selected_logps: torch.Tensor
+    all_logps: torch.Tensor | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class PolicyReportHost:
     """Pure-CPU policy report metadata staged into the joint microbatch single Pinned Slab."""
 
@@ -75,7 +83,6 @@ def _build_policy_report_host(
     advantages_by_episode: Mapping[int, AdvantageSequence],
     policy_scales: _PolicyScales,
     include_behavior: bool,
-    proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
 ) -> PolicyReportHost:
     has_policy_signal = False
     block_entries: list[tuple[_Block, NDArray[np.intp]]] = []
@@ -94,10 +101,10 @@ def _build_policy_report_host(
     if total_choices == 0:
         return PolicyReportHost(0, 0, has_policy_signal, None)
 
-    # 8 rows:
+    # 7 rows:
     # 0: combat_mask, 1: adv, 2: p_scale, 3: ent_scale,
-    # 4: behavior_logp, 5: proximal_logp, 6: tail_scale, 7: char_idx
-    host = np.zeros((8, total_choices), dtype=np.float32)
+    # 4: behavior_logp, 5: tail_scale, 6: char_idx
+    host = np.zeros((7, total_choices), dtype=np.float32)
     cursor = 0
     pol_scale = np.float32(policy_scales.policy_scale)
     c_ent = np.float32(policy_scales.combat_entropy)
@@ -115,12 +122,12 @@ def _build_policy_report_host(
         char_norm = normalize_character_name(episode.character) if episode.character else ""
         char_idx = float(_CHARACTER_INDEX.get(char_norm, -1))
         host[0, cursor:end] = combat_mask
-        host[7, cursor:end] = char_idx
+        host[6, cursor:end] = char_idx
         if episode.policy_signal:
             host[1, cursor:end] = np.asarray(advantages_by_episode[episode.index])[chosen_pos]
             host[2, cursor:end] = pol_scale
             host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
-            host[6, cursor:end] = np.where(combat_mask, np.float32(0.0), tail_base)
+            host[5, cursor:end] = np.where(combat_mask, np.float32(0.0), tail_base)
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
@@ -128,14 +135,10 @@ def _build_policy_report_host(
             else:
                 b_arr = np.fromiter((b_logs[int(p)] for p in chosen_pos), dtype=np.float32, count=m)
             host[4, cursor:end] = b_arr
-            if proximal_logps_by_episode is not None and episode.index in proximal_logps_by_episode:
-                host[5, cursor:end] = proximal_logps_by_episode[episode.index][chosen_pos]
-            else:
-                host[5, cursor:end] = b_arr
         cursor = end
 
     with np.errstate(under="ignore"):
-        active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[6] != 0)
+        active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[5] != 0)
     active_count = int(np.count_nonzero(active))
     return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
 
@@ -145,7 +148,7 @@ def _batch_report(
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
     at_proximal: bool = False,
     prepared: PolicyReportHost, uploaded: DeviceColumns | None,
-    proximal_all_logps: torch.Tensor | None = None,
+    proximal_batch: ProximalBatch | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     device = losses.log_probs.device
     metadata = prepared.bind(device, uploaded)
@@ -173,8 +176,8 @@ def _batch_report(
             reports.policy_objective_decisions += prepared.active_count
         (
             combat_mask, adv, p_scale, ent_scale,
-            behavior_logp, proximal_logp, tail_scale, char_idx,
-        ) = metadata[:8].unbind(0)
+            behavior_logp, tail_scale, char_idx,
+        ) = metadata[:7].unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()
         combat_choice_count = combat_mask.sum()
@@ -222,7 +225,12 @@ def _batch_report(
                 # w_t = clip(nu / mu, 0, c).detach() absorbs sampling lag;
                 # r_t = pi_theta / nu measures intra-round optimization step.
                 # Before the first actor step in the round, pi_theta == nu identically.
-                eff_proximal_logp = current.detach() if at_proximal else proximal_logp
+                if at_proximal:
+                    eff_proximal_logp = current.detach()
+                elif proximal_batch is not None:
+                    eff_proximal_logp = proximal_batch.selected_logps.to(device=device, dtype=torch.float32)
+                else:
+                    eff_proximal_logp = behavior_logp
                 lag_log_ratio = (eff_proximal_logp - behavior_logp).clamp(-20.0, 20.0)
                 w_t = lag_log_ratio.exp().clamp(0.0, options.proximal_weight_clip).detach()
                 update_log_ratio = (current - eff_proximal_logp).clamp(-20.0, 20.0)
@@ -233,6 +241,7 @@ def _batch_report(
                 lag_kl_sum = ((lag_log_ratio.detach().expm1() - lag_log_ratio.detach()) * kl_active).sum()
                 lag_choice_count = kl_active.sum()
                 if not at_proximal:
+                    proximal_all_logps = None if proximal_batch is None else proximal_batch.all_logps
                     if (
                         proximal_all_logps is not None
                         and losses.all_log_probs is not None
@@ -290,7 +299,7 @@ def _differentiate_device_batch(
     at_proximal: bool = False,
     prepared_batch: PreparedTrainingBatch,
     critic_trunk_grad: bool = True,
-    proximal_all_logps: torch.Tensor | None = None,
+    proximal_batch: ProximalBatch | None = None,
 ) -> tuple[bool, float | None]:
     """One shared scene forward with configurable Critic gradient flow into the public trunk."""
     blocks = batch.blocks
@@ -309,7 +318,7 @@ def _differentiate_device_batch(
             reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
             off_policy=off_policy, at_proximal=at_proximal,
             prepared=prepared_batch.policy_report, uploaded=uploaded,
-            proximal_all_logps=proximal_all_logps,
+            proximal_batch=proximal_batch,
         )
         reports.policy.append(values)
         if batch.private is not None:

@@ -254,6 +254,11 @@ class SamplingPolicy(nn.Module):
         self._role_ids = validate_symbols(roles)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
+        self._schedule = schedule
+        self._scene_logit_softcaps = (
+            None if scene_logit_softcaps is None else dict(scene_logit_softcaps)
+        )
+        self._group_logit_softcap = group_logit_softcap
 
         actor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -370,6 +375,82 @@ class SamplingPolicy(nn.Module):
     def disable_frozen_cache(self) -> None:
         self._cache_frozen = False
         self.clear_compute_weights("all", release=False)
+
+    def make_public_snapshot(self) -> SamplingPolicy:
+        """Create an isolated public-only SamplingPolicy mirror for frozen proximal ν evaluation."""
+        from .actor_graph import install_actor_weights
+
+        snapshot = SamplingPolicy(
+            self.entities.embedding.num_embeddings,
+            self.entities.embedding.embedding_dim,
+            operations=tuple(self._operation_ids.keys()),
+            roles=tuple(self._role_ids.keys()),
+            compute_dtype=self.entities.compute_dtype,
+            heads=self.scene.blocks[0].self_attention.num_heads,
+            schedule=self._schedule,
+            character_experts=self._character_experts,
+            noncombat_map_depth=self.noncombat_map_depth,
+            logit_softcap=self.logit_softcap,
+            scene_logit_softcaps=self._scene_logit_softcaps,
+            group_logit_softcap=self._group_logit_softcap,
+            numeric_symbol_ids=tuple(self._numeric_symbol_set),
+        ).to(self.device)
+        snapshot.configuration = self.configuration
+        snapshot.enable_frozen_cache()
+        if self._torch_compiled:
+            snapshot.enable_torch_compile()
+        install_actor_weights(snapshot, self)
+        return snapshot
+
+    @torch.no_grad()
+    def proximal_batch_log_probs(
+        self,
+        packed: PackedV8Batch,
+        *,
+        attention: PackedSceneAttention | None = None,
+        uploaded: DeviceColumns | None = None,
+        policy_inv_order: tuple[int, ...] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Evaluate frozen public log-probabilities on an already-packed V8 training batch."""
+        device = self.device
+        if packed.policy_count <= 0:
+            empty = torch.empty(0, dtype=torch.float32, device=device)
+            return empty, None
+        dev = bind_v8_batch(packed, device, uploaded)
+        packed_output = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, attention=attention, online=False,
+        )
+        assert (
+            dev.action_ops is not None
+            and dev.action_groups is not None
+            and dev.action_refs is not None
+            and dev.action_scalars is not None
+            and dev.decision_scene_kinds is not None
+            and dev.summary_indices is not None
+            and dev.chosen_ordinals is not None
+        )
+        ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
+        context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
+        scores = self.action_head.score_dense(
+            context,
+            action_ops=dev.action_ops,
+            action_groups=dev.action_groups,
+            action_refs=dev.action_refs,
+            action_scalars=dev.action_scalars,
+            decision_scene_kinds=dev.decision_scene_kinds,
+            summary_indices=dev.summary_indices,
+            compute_dtype=self.entities.compute_dtype,
+            compute_entropy=False,
+            compute_tail_barrier=False,
+        )
+        # Keep full-action log ν in FP32 — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
+        all_log_probs = scores.log_probs.detach().to(dtype=torch.float32)
+        selected_lp = all_log_probs.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
+        if policy_inv_order is not None:
+            inv_idx = torch.tensor(policy_inv_order, dtype=torch.long, device=device)
+            selected_lp = selected_lp.index_select(0, inv_idx)
+            all_log_probs = all_log_probs.index_select(0, inv_idx)
+        return selected_lp, all_log_probs
 
     @contextmanager
     def frozen_weights(self) -> Generator[None]:

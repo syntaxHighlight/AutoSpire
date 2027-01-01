@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import torch
@@ -17,7 +17,9 @@ from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
 from autospire.host_workers import host_workers
 from autospire.representation.packing import SlabFloat
 from autospire.representation.recipe_steps import RecipeStep
+from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
+from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import rloo_credit, rloo_update
 from autospire.training._support import (
     memory_active,
@@ -76,6 +78,7 @@ from autospire.training.rloo_plan import (
 from autospire.training.rloo_update import (
     POLICY_CORE_WIDTH,
     POLICY_REPORT_WIDTH,
+    ProximalBatch,
     _differentiate_device_batch,
     _Reports,
     commit_gradient_step,
@@ -90,6 +93,15 @@ __all__ = [
 _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 
 
+def _proximal_mode() -> Literal["prepass", "jit"]:
+    mode = os.environ.get("AUTOSPIRE_PROXIMAL_MODE", "prepass").strip().lower()
+    if mode == "prepass":
+        return "prepass"
+    if mode == "jit":
+        return "jit"
+    raise ValueError(f"AUTOSPIRE_PROXIMAL_MODE must be 'prepass' or 'jit', got {mode!r}")
+
+
 @torch.no_grad()
 def _compute_proximal_logps(
     model: RecipePolicy,
@@ -98,44 +110,31 @@ def _compute_proximal_logps(
     device: torch.device,
     host_executor: ThreadPoolExecutor | None = None,
     start_minibatch: int = 0,
-) -> tuple[dict[int, NDArray[np.float32]], dict[int, torch.Tensor]]:
-    """Snapshot frozen proximal log ν(a|s) once before MB0 so D_lag and D_update stay decoupled.
+) -> dict[tuple[int, int], ProximalBatch]:
+    """Snapshot frozen proximal log ν(·|s) once before MB0, staying GPU-resident per microbatch.
 
-    Returns both per-episode chosen-action log-probs (for importance ratio w_t = ν/μ) and
-    per-batch full-action distributions (for exact zero-variance D_KL(ν || π) without μ bias).
+    Returns batch-aligned FP32 chosen-action log-probs (for importance ratio w_t = ν/μ) and
+    full-action log-probs (for exact zero-variance D_KL(ν || π) without μ bias), keyed by
+    `(minibatch_index, batch_index)` with zero host roundtrip.
     """
     target_plans = mb_plans[start_minibatch:]
     if not target_plans:
-        return {}, {}
+        return {}
 
-    result: dict[int, NDArray[np.float32]] = {}
-    all_logps_by_batch: dict[int, torch.Tensor] = {}
-    work_items: list[tuple[_ActorBatch, list[tuple[int, NDArray[np.intp]]]]] = []
-    for mb_eps, plan in target_plans:
-        for ep in mb_eps:
-            if ep.index not in result:
-                result[ep.index] = np.zeros(len(ep.steps), dtype=np.float32)
-        for batch in plan.shared_batches:
-            chosen_entries: list[tuple[int, NDArray[np.intp]]] = []
-            for block in batch.blocks:
-                chosen_pos = np.fromiter(
-                    (pos for pos in block.positions if block.episode.choices[pos]),
-                    dtype=np.intp,
-                )
-                if chosen_pos.size:
-                    chosen_entries.append((block.episode.index, chosen_pos))
-            if chosen_entries:
-                work_items.append((batch, chosen_entries))
+    proximal_batches: dict[tuple[int, int], ProximalBatch] = {}
+    work_items: list[tuple[int, int, _ActorBatch]] = []
+    for rel_mb_idx, (_, plan) in enumerate(target_plans):
+        mb_idx = start_minibatch + rel_mb_idx
+        for batch_idx, batch in enumerate(plan.shared_batches):
+            if any(block.episode.choices[pos] for block in batch.blocks for pos in block.positions):
+                work_items.append((mb_idx, batch_idx, batch))
 
     if not work_items:
-        return result, all_logps_by_batch
+        return proximal_batches
 
     pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
     prefetch_depth = 6
     next_prefetch = 0
-    gpu_chunks: list[torch.Tensor] = []
-    # Keep full-action log ν in FP32 (~20 MiB/round) — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
-    full_store_dtype = torch.float32
 
     try:
         if host_executor is not None:
@@ -147,19 +146,19 @@ def _compute_proximal_logps(
             for idx in range(upfront):
                 pending_futures.append(host_executor.submit(
                     model.prepare_training_batch,
-                    work_items[idx][0].requests,
+                    work_items[idx][2].requests,
                     critic_inputs=None,
                 ))
             next_prefetch = upfront
 
         with model.frozen_weights():
-            for batch, _ in work_items:
+            for mb_idx, batch_idx, batch in work_items:
                 if host_executor is not None:
                     prepared = pending_futures.popleft().result()
                     while next_prefetch < len(work_items) and len(pending_futures) < prefetch_depth:
                         pending_futures.append(host_executor.submit(
                             model.prepare_training_batch,
-                            work_items[next_prefetch][0].requests,
+                            work_items[next_prefetch][2].requests,
                             critic_inputs=None,
                         ))
                         next_prefetch += 1
@@ -169,31 +168,22 @@ def _compute_proximal_logps(
                         critic_inputs=None,
                     )
                 bound = prepared.bind_device(device)
-                losses = model.training_batch_losses(
-                    batch.requests,
-                    critic_inputs=None,
-                    prepared=bound,
-                    policy_grad=False,
-                    critic_trunk_grad=False,
-                    compute_entropy=False,
-                )
-                gpu_chunks.append(losses.log_probs.detach().float())
-                if losses.all_log_probs is not None:
-                    all_logps_by_batch[id(batch)] = losses.all_log_probs.detach().to(dtype=full_store_dtype)
+                if bound.packed is not None and bound.packed.policy_count > 0:
+                    selected_lp, all_lp = model.proximal_batch_log_probs(
+                        bound.packed,
+                        attention=bound.attention,
+                        uploaded=bound.uploaded,
+                        policy_inv_order=bound.policy_inv_order,
+                    )
+                    proximal_batches[(mb_idx, batch_idx)] = ProximalBatch(
+                        selected_logps=selected_lp,
+                        all_logps=all_lp,
+                    )
     finally:
         for fut in pending_futures:
             fut.cancel()
 
-    if gpu_chunks:
-        all_logps = gpu_chunks[0] if len(gpu_chunks) == 1 else torch.cat(gpu_chunks, dim=0)
-        lp_np = np.asarray(all_logps.cpu().numpy(), dtype=np.float32)
-        cursor = 0
-        for _, chosen_entries in work_items:
-            for ep_idx, chosen_pos in chosen_entries:
-                m = int(chosen_pos.size)
-                result[ep_idx][chosen_pos] = lp_np[cursor:cursor + m]
-                cursor += m
-    return result, all_logps_by_batch
+    return proximal_batches
 
 
 def _prepare_joint_batch(
@@ -205,7 +195,6 @@ def _prepare_joint_batch(
     macro_returns_by_episode: Mapping[int, NDArray[np.float64]],
     policy_scales: PolicyScales,
     include_behavior: bool,
-    proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
 ) -> PreparedTrainingBatch:
     """Build Actor + Critic + Policy/Critic reports into ONE Pinned Slab on a host worker."""
     policy_report = rloo_update._build_policy_report_host(
@@ -213,7 +202,6 @@ def _prepare_joint_batch(
         advantages_by_episode=advantages_by_episode,
         policy_scales=policy_scales,
         include_behavior=include_behavior,
-        proximal_logps_by_episode=proximal_logps_by_episode,
     )
     extra_floats: list[SlabFloat] = []
     if policy_report.metadata is not None:
@@ -257,7 +245,6 @@ class _CrossMinibatchPrefetcher:
         off_policy: bool,
         debug_validation: bool,
         cache_batch_metadata: bool,
-        proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None,
         device: torch.device,
         prefetch_depth: int = 6,
         pre_submitted: Mapping[tuple[int, int], Future[PreparedTrainingBatch]] | None = None,
@@ -268,7 +255,6 @@ class _CrossMinibatchPrefetcher:
         self._lambda_returns = lambda_returns_by_episode
         self._macro_returns = macro_returns_by_episode
         self._mb_scales = mb_scales
-        self._proximal_logps = proximal_logps_by_episode
         self._prefetch_depth = max(1, prefetch_depth)
         self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = (
             dict(pre_submitted) if pre_submitted is not None else {}
@@ -301,7 +287,6 @@ class _CrossMinibatchPrefetcher:
                 macro_returns_by_episode=self._macro_returns,
                 policy_scales=self._mb_scales[mb_idx],
                 include_behavior=include_behavior,
-                proximal_logps_by_episode=self._proximal_logps,
             )
 
     def pop(self, mb_idx: int, batch_idx: int) -> PreparedTrainingBatch:
@@ -334,8 +319,8 @@ def _accumulate_batches(
     cached_prepared: list[PreparedTrainingBatch | None] | None,
     host_executor: ThreadPoolExecutor | None,
     critic_trunk_grad: bool = True,
-    proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
-    proximal_all_logps_by_batch: Mapping[int, torch.Tensor] | None = None,
+    proximal_batches: dict[tuple[int, int], ProximalBatch] | None = None,
+    proximal_model: SamplingPolicy | None = None,
     epoch_prefetcher: _CrossMinibatchPrefetcher | None = None,
     minibatch_index: int = 0,
 ) -> tuple[list[float], list[float], int, bool, float | None, int, int, int]:
@@ -375,7 +360,6 @@ def _accumulate_batches(
                     macro_returns_by_episode=macro_returns_by_episode,
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
-                    proximal_logps_by_episode=proximal_logps_by_episode,
                 ))
             next_prefetch = upfront
 
@@ -399,7 +383,6 @@ def _accumulate_batches(
                         macro_returns_by_episode=macro_returns_by_episode,
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
-                        proximal_logps_by_episode=proximal_logps_by_episode,
                     ))
                     next_prefetch += 1
                 prepared_batch = pending_futures.popleft().result()
@@ -412,7 +395,6 @@ def _accumulate_batches(
                         macro_returns_by_episode=macro_returns_by_episode,
                         policy_scales=policy_scales,
                         include_behavior=include_behavior,
-                        proximal_logps_by_episode=proximal_logps_by_episode,
                     ))
                     next_prefetch += 1
             else:
@@ -423,7 +405,6 @@ def _accumulate_batches(
                     macro_returns_by_episode=macro_returns_by_episode,
                     policy_scales=policy_scales,
                     include_behavior=include_behavior,
-                    proximal_logps_by_episode=proximal_logps_by_episode,
                 )
             assert prepared_batch is not None
             if not reusing_prepared:
@@ -435,6 +416,27 @@ def _accumulate_batches(
             max_width = max(max_width, width)
             if pending_batch_done is not None:
                 pending_batch_done.synchronize()
+            prox_batch: ProximalBatch | None = None
+            if off_policy and not at_proximal and options.policy_update_enabled:
+                if proximal_batches is not None:
+                    key = (minibatch_index, index)
+                    prox_batch = (
+                        proximal_batches.pop(key, None)
+                        if options.ppo_epochs == 1
+                        else proximal_batches.get(key)
+                    )
+                elif (
+                    proximal_model is not None
+                    and prepared_batch.packed is not None
+                    and prepared_batch.packed.policy_count > 0
+                ):
+                    sel_lp, all_lp = proximal_model.proximal_batch_log_probs(
+                        prepared_batch.packed,
+                        attention=prepared_batch.attention,
+                        uploaded=prepared_batch.uploaded,
+                        policy_inv_order=prepared_batch.policy_inv_order,
+                    )
+                    prox_batch = ProximalBatch(selected_logps=sel_lp, all_logps=all_lp)
             base = retries = 0
             sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
             if sample_mem:
@@ -447,9 +449,7 @@ def _accumulate_batches(
                 debug_validation=debug_validation, audit_behavior=audit_behavior,
                 off_policy=off_policy, at_proximal=at_proximal, prepared_batch=prepared_batch,
                 critic_trunk_grad=critic_trunk_grad,
-                proximal_all_logps=(
-                    None if proximal_all_logps_by_batch is None else proximal_all_logps_by_batch.get(id(batch))
-                ),
+                proximal_batch=prox_batch,
             )
             if backpressure:
                 pending_batch_done = torch.cuda.Event()
@@ -639,6 +639,7 @@ def train_rloo(
     host_executor: ThreadPoolExecutor | None = None,
     shuffle_seed: int = 0,
     on_actor_step: Callable[[], None] | None = None,
+    proximal_snapshot: SamplingPolicy | None = None,
 ) -> RLOOMetrics:
     """Freeze dual-timescale credit once, snapshot proximal ν if lagged, then run decoupled PPO + HL-Gauss."""
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
@@ -679,8 +680,8 @@ def train_rloo(
     if host_executor is None and device.type == "cuda" and full_blocks:
         scoped_pool = ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-host")
     active_executor = host_executor if host_executor is not None else scoped_pool
-    proximal_logps: dict[int, NDArray[np.float32]] | None = None
-    proximal_all_logps: dict[int, torch.Tensor] | None = None
+    proximal_batches: dict[tuple[int, int], ProximalBatch] | None = None
+    active_proximal_model: SamplingPolicy | None = None
     last_metrics: RLOOMetrics | None = None
     first_behavior_error = None
     steps_performed = 0
@@ -692,31 +693,37 @@ def train_rloo(
     try:
         if off_policy and options.policy_update_enabled and policy_decisions > 0:
             start_mb = 1 if options.ppo_epochs == 1 else 0
-            # Pre-submit MB0 slab packing before proximal prepass runs on MB1..N (MB0 runs at_proximal
-            # and never reads proximal_logps), so MB0 is already packed the moment prepass finishes.
-            if active_executor is not None and start_mb == 1 and mb_plans:
-                if device.type == "cuda":
-                    from autospire.engine.native import load_native_extension
-
-                    load_native_extension()
-                for b_idx, b_item in enumerate(mb_plans[0][1].shared_batches):
-                    mb0_pre_submitted[(0, b_idx)] = active_executor.submit(
-                        _prepare_joint_batch,
-                        model,
-                        b_item,
-                        advantages_by_episode=advantages,
-                        lambda_returns_by_episode=credit.lambda_returns,
-                        macro_returns_by_episode=credit.macro_returns,
-                        policy_scales=mb_scales[0],
-                        include_behavior=True,
-                        proximal_logps_by_episode=None,
-                    )
             if start_mb < len(mb_plans):
-                proximal_logps, proximal_all_logps = _compute_proximal_logps(
-                    model, mb_plans, device=device,
-                    host_executor=active_executor,
-                    start_minibatch=start_mb,
-                )
+                if _proximal_mode() == "jit":
+                    if proximal_snapshot is not None:
+                        install_actor_weights(proximal_snapshot, model)
+                        active_proximal_model = proximal_snapshot
+                    else:
+                        active_proximal_model = model.make_public_snapshot()
+                else:
+                    # Pre-submit MB0 slab packing before proximal prepass runs on MB1..N (MB0 runs
+                    # at_proximal and never reads proximal_batches), so MB0 is ready immediately.
+                    if active_executor is not None and start_mb == 1 and mb_plans:
+                        if device.type == "cuda":
+                            from autospire.engine.native import load_native_extension
+
+                            load_native_extension()
+                        for b_idx, b_item in enumerate(mb_plans[0][1].shared_batches):
+                            mb0_pre_submitted[(0, b_idx)] = active_executor.submit(
+                                _prepare_joint_batch,
+                                model,
+                                b_item,
+                                advantages_by_episode=advantages,
+                                lambda_returns_by_episode=credit.lambda_returns,
+                                macro_returns_by_episode=credit.macro_returns,
+                                policy_scales=mb_scales[0],
+                                include_behavior=True,
+                            )
+                    proximal_batches = _compute_proximal_logps(
+                        model, mb_plans, device=device,
+                        host_executor=active_executor,
+                        start_minibatch=start_mb,
+                    )
         optimizer.zero_grad(set_to_none=True)
         for epoch_idx in range(options.ppo_epochs):
             if active_executor is not None and epoch_idx == 0 and mb_plans:
@@ -731,7 +738,6 @@ def train_rloo(
                     off_policy=off_policy,
                     debug_validation=debug_validation,
                     cache_batch_metadata=options.ppo_epochs > 1,
-                    proximal_logps_by_episode=proximal_logps,
                     device=device,
                     pre_submitted=mb0_pre_submitted if mb0_pre_submitted else None,
                 )
@@ -767,8 +773,8 @@ def train_rloo(
                         device=device,
                         calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
                         critic_trunk_grad=mb_critic_trunk_grad,
-                        proximal_logps_by_episode=proximal_logps,
-                        proximal_all_logps_by_batch=proximal_all_logps,
+                        proximal_batches=proximal_batches,
+                        proximal_model=active_proximal_model,
                         epoch_prefetcher=epoch_prefetcher,
                         minibatch_index=index,
                     )

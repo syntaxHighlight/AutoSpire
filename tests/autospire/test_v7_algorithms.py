@@ -315,7 +315,7 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
     import torch
 
     from autospire.training.rloo_math import RLOOOptions, TrainingBatchLosses
-    from autospire.training.rloo_update import PolicyReportHost, _batch_report, _Reports
+    from autospire.training.rloo_update import PolicyReportHost, ProximalBatch, _batch_report, _Reports
 
     opts = RLOOOptions(ppo_epochs=1, update_minibatches=2, target_kl=0.015)
 
@@ -330,14 +330,13 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
         n1 = 100 - n0
         n = n0 + n1
         cur_chosen = torch.tensor([math.log(pi_p)] * n0 + [math.log(1.0 - pi_p)] * n1, dtype=torch.float32)
-        nu_chosen = np.array([math.log(nu_p)] * n0 + [math.log(1.0 - nu_p)] * n1, dtype=np.float32)
+        nu_chosen = torch.tensor([math.log(nu_p)] * n0 + [math.log(1.0 - nu_p)] * n1, dtype=torch.float32)
         mu_chosen = np.array([math.log(mu_p)] * n0 + [math.log(1.0 - mu_p)] * n1, dtype=np.float32)
-        host = np.zeros((8, n), dtype=np.float32)
+        host = np.zeros((7, n), dtype=np.float32)
         host[0] = 1.0  # combat_mask
         host[1] = 1.0  # adv
         host[2] = 1.0 / n  # p_scale
         host[4] = mu_chosen
-        host[5] = nu_chosen
         prepared = PolicyReportHost(n, n, True, host)
 
         # 1. Exact full-action path (all_log_probs supplied)
@@ -349,7 +348,8 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
         _, row_full, _ = _batch_report(
             losses_full, opts, reports=_Reports(), debug_validation=False,
             audit_behavior=False, off_policy=True, at_proximal=False,
-            prepared=prepared, uploaded=None, proximal_all_logps=nu_full,
+            prepared=prepared, uploaded=None,
+            proximal_batch=ProximalBatch(selected_logps=nu_chosen, all_logps=nu_full),
         )
         kl_full = float(row_full[0, 8].item() / row_full[0, 10].item())
         assert kl_full == pytest.approx(expected_kl, abs=2e-5)
@@ -359,7 +359,8 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
         _, row_scalar, _ = _batch_report(
             losses_scalar, opts, reports=_Reports(), debug_validation=False,
             audit_behavior=False, off_policy=True, at_proximal=False,
-            prepared=prepared, uploaded=None, proximal_all_logps=None,
+            prepared=prepared, uploaded=None,
+            proximal_batch=ProximalBatch(selected_logps=nu_chosen, all_logps=None),
         )
         kl_scalar = float(row_scalar[0, 8].item() / row_scalar[0, 10].item())
         assert kl_scalar == pytest.approx(expected_kl, abs=2e-5)
@@ -367,17 +368,17 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
     # Identical distributions in FP32 must yield exact zero KL (guards against BF16 quantization drift ~0.0035).
     n = 16
     uni_lp = torch.full((n, 4), math.log(0.25), dtype=torch.float32)
-    host_zero = np.zeros((8, n), dtype=np.float32)
+    host_zero = np.zeros((7, n), dtype=np.float32)
     host_zero[0] = 1.0
     host_zero[1] = 1.0
     host_zero[2] = 1.0 / n
     host_zero[4] = math.log(0.25)
-    host_zero[5] = math.log(0.25)
     _, row_zero, _ = _batch_report(
         TrainingBatchLosses(log_probs=uni_lp[:, 0], entropies=torch.zeros(n), all_log_probs=uni_lp),
         opts, reports=_Reports(), debug_validation=False,
         audit_behavior=False, off_policy=True, at_proximal=False,
-        prepared=PolicyReportHost(n, n, True, host_zero), uploaded=None, proximal_all_logps=uni_lp,
+        prepared=PolicyReportHost(n, n, True, host_zero), uploaded=None,
+        proximal_batch=ProximalBatch(selected_logps=uni_lp[:, 0], all_logps=uni_lp),
     )
     assert float(row_zero[0, 8].item() / row_zero[0, 10].item()) == pytest.approx(0.0, abs=1e-7)
 
@@ -422,7 +423,6 @@ def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
             off_policy=True,
             debug_validation=False,
             cache_batch_metadata=False,
-            proximal_logps_by_episode=None,
             device=torch.device("cpu"),
             prefetch_depth=6,
             pre_submitted=pre_submitted,  # type: ignore[arg-type]
@@ -432,3 +432,111 @@ def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
     assert got_mb0 == mb0
     assert got_mb1 == mb1
     assert submitted == mb1
+
+
+@pytest.mark.parametrize("ppo_epochs", [1, 2])
+def test_proximal_jit_matches_prepass_and_skips_after_early_stop(
+    monkeypatch: pytest.MonkeyPatch, ppo_epochs: int,
+) -> None:
+    """AUTOSPIRE_PROXIMAL_MODE=jit must match prepass numerically, respect owner_tag_perm, and skip on early stop."""
+    import torch
+    from test_rloo import _LARGE_BUDGET, _make_group, _tiny_model, _tiny_optimizer
+
+    from autospire.training import rloo
+    from autospire.training.rloo import RLOOOptions, train_rloo
+
+    base = _tiny_model(seed=53)
+    perm = torch.arange(base.entities.owner_tag_perm.numel(), dtype=torch.long).flip(0)
+    base.entities.set_owner_tag_perm(perm)
+    groups = tuple(
+        _make_group(base, (1.0 if i % 2 == 0 else 0.0,), actions=((0, 1),), bad_logp=-1.4)
+        for i in range(4)
+    )
+    opts = RLOOOptions(ppo_epochs=ppo_epochs, update_minibatches=4, target_kl=None)
+
+    # 1. Reference prepass run
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "prepass")
+    m_pre = _tiny_model(seed=53)
+    m_pre.entities.set_owner_tag_perm(perm)
+    opt_pre = _tiny_optimizer(m_pre, lr=0.02)
+    metrics_pre = train_rloo(
+        m_pre, opt_pre, groups,
+        options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
+        off_policy=True, shuffle_seed=77,
+    )
+
+    # 2. JIT run with persistent reusable public snapshot (must NOT call _compute_proximal_logps)
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "jit")
+    m_jit = _tiny_model(seed=53)
+    m_jit.entities.set_owner_tag_perm(perm)
+    opt_jit = _tiny_optimizer(m_jit, lr=0.02)
+    snapshot = m_jit.make_public_snapshot()
+    prepass_calls = 0
+
+    def fail_prepass(*_args, **_kwargs):
+        nonlocal prepass_calls
+        prepass_calls += 1
+        raise AssertionError("_compute_proximal_logps must not run in jit mode")
+
+    monkeypatch.setattr(rloo, "_compute_proximal_logps", fail_prepass)
+    metrics_jit = train_rloo(
+        m_jit, opt_jit, groups,
+        options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
+        off_policy=True, shuffle_seed=77, proximal_snapshot=snapshot,
+    )
+
+    assert prepass_calls == 0
+    assert metrics_jit.lag_kl == pytest.approx(metrics_pre.lag_kl, rel=1e-5, abs=1e-6)
+    assert metrics_jit.update_kl == pytest.approx(metrics_pre.update_kl, rel=1e-5, abs=1e-6)
+    assert metrics_jit.policy_loss == pytest.approx(metrics_pre.policy_loss, rel=1e-5, abs=1e-6)
+    for (name, p_jit), (_, p_pre) in zip(m_jit.named_parameters(), m_pre.named_parameters(), strict=True):
+        torch.testing.assert_close(p_jit, p_pre, atol=1e-5, rtol=1e-5, msg=f"Parameter mismatch on {name}")
+
+    # 3. Verify JIT skips remaining proximal forwards once KL early stop triggers.
+    if ppo_epochs == 1:
+        m_stop = _tiny_model(seed=53)
+        m_stop.entities.set_owner_tag_perm(perm)
+        opt_stop = _tiny_optimizer(m_stop, lr=0.5)
+        stop_snap = m_stop.make_public_snapshot()
+        jit_calls = 0
+        orig_prox = stop_snap.proximal_batch_log_probs
+
+        def count_prox(*args, **kwargs):
+            nonlocal jit_calls
+            jit_calls += 1
+            return orig_prox(*args, **kwargs)
+
+        monkeypatch.setattr(stop_snap, "proximal_batch_log_probs", count_prox)
+        metrics_stop = train_rloo(
+            m_stop, opt_stop, groups,
+            options=RLOOOptions(ppo_epochs=1, update_minibatches=4, target_kl=1e-6),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+            off_policy=True, shuffle_seed=77, proximal_snapshot=stop_snap,
+        )
+        assert metrics_stop.kl_early_stop is True
+        # MB0 runs at_proximal (0 calls), MB1 triggers early stop (1 call), MB2..3 must be skipped!
+        assert jit_calls == 1
+
+
+def test_phase2_env_knobs_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.training.online import _actor_head_start_seconds
+    from autospire.training.rloo import _proximal_mode
+
+    monkeypatch.delenv("AUTOSPIRE_PROXIMAL_MODE", raising=False)
+    assert _proximal_mode() == "prepass"
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "JIT")
+    assert _proximal_mode() == "jit"
+    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "bogus")
+    with pytest.raises(ValueError, match="AUTOSPIRE_PROXIMAL_MODE"):
+        _proximal_mode()
+
+    monkeypatch.delenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", raising=False)
+    assert _actor_head_start_seconds() == 0.0
+    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "0.35")
+    assert _actor_head_start_seconds() == pytest.approx(0.35)
+    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "-0.1")
+    with pytest.raises(ValueError, match="AUTOSPIRE_ACTOR_HEAD_START_SECONDS"):
+        _actor_head_start_seconds()
+    monkeypatch.setenv("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "nan")
+    with pytest.raises(ValueError, match="AUTOSPIRE_ACTOR_HEAD_START_SECONDS"):
+        _actor_head_start_seconds()

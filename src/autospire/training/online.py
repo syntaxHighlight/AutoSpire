@@ -3,12 +3,14 @@
 import asyncio
 import gc
 import json
+import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
+from math import isfinite
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -78,10 +80,20 @@ from autospire.training.online_runtime import (
     _write_model_graph_preview,
 )
 from autospire.training.publication import CheckpointMirror, CheckpointPublisher, TrainingState
-from autospire.training.rloo import Rollout, prepare_round_work, train_rloo
+from autospire.training.rloo import Rollout, _proximal_mode, prepare_round_work, train_rloo
 from kernels.torch_device import DeviceExecutor, default_device
 
 _GC_INTERVAL = 64
+
+
+def _actor_head_start_seconds() -> float:
+    raw = os.environ.get("AUTOSPIRE_ACTOR_HEAD_START_SECONDS", "0").strip()
+    if not raw:
+        return 0.0
+    value = float(raw)
+    if not isfinite(value) or value < 0.0:
+        raise ValueError(f"AUTOSPIRE_ACTOR_HEAD_START_SECONDS must be a non-negative finite number, got {raw!r}")
+    return value
 
 
 def _round_targets(
@@ -561,6 +573,12 @@ async def train_configured_online(
                         owner_tag_perm=raw.owner_tag_perm,
                     )
 
+                proximal_snapshot = (
+                    await run_learner(model.make_public_snapshot)
+                    if _proximal_mode() == "jit"
+                    else None
+                )
+                actor_head_start = _actor_head_start_seconds()
                 executor = _RoundExecutor(
                     model=model, optimizer=optimizer,
                     debug_validation=debug_validation, memory_budget_bytes=memory_budget_mib * _MIB,
@@ -569,6 +587,7 @@ async def train_configured_online(
                     collect_curriculum=configuration.curriculum is not None,
                     ema=ema,
                     training_seed=training_seed,
+                    proximal_snapshot=proximal_snapshot,
                 )
                 releasing: asyncio.Future[None] | None = None
 
@@ -674,9 +693,17 @@ async def train_configured_online(
                         releasing = None
 
                 async def _commit_after_finalize(
-                    round_idx: int, state: TrainingState, finalized: asyncio.Task[_OnlineBatch],
+                    round_idx: int,
+                    state: TrainingState,
+                    finalized: asyncio.Task[_OnlineBatch],
+                    *,
+                    head_start_until: float | None = None,
                 ) -> TrainingState:
                     batch = await finalized
+                    if head_start_until is not None:
+                        remaining = head_start_until - perf_counter()
+                        if remaining > 0.0:
+                            await asyncio.sleep(remaining)
                     return await commit(round_idx, state, batch)
 
                 async_lag = configuration.async_pipeline_lag
@@ -730,8 +757,15 @@ async def train_configured_online(
                             with suppress(BaseException):
                                 await finalizing
                             raise
+                        head_start_until = (
+                            perf_counter() + actor_head_start
+                            if actor_head_start > 0.0 and round_index < rounds
+                            else None
+                        )
                         committing = asyncio.create_task(
-                            _commit_after_finalize(round_index, training_state, finalizing),
+                            _commit_after_finalize(
+                                round_index, training_state, finalizing, head_start_until=head_start_until,
+                            ),
                         )
                         del finalizing
                     await drain_commit()

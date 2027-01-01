@@ -22,6 +22,7 @@ from autospire.rollouts import native_round
 from autospire.torch_model.actor_graph import ActorGraphs
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor
+from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import online, rloo
 from autospire.training.optimizing import MoonlightOptimizer
 from kernels.torch_device import default_device
@@ -47,6 +48,7 @@ _NVTX_TARGETS: tuple[tuple[Any, str, str], ...] = (
     (rloo, "commit_gradient_step", "learner/publish"),
     (RecipePolicy, "publish_compute_weights", "model/publish_weights"),
     (RecipePolicy, "prepare_training_batch", "model/prepare_training_batch"),
+    (SamplingPolicy, "proximal_batch_log_probs", "model/proximal_forward"),
     (RecipePolicy, "training_batch_losses", "model/joint_forward"),
     (RecipePolicy, "training_critic_values", "model/critic_values"),
     (MoonlightOptimizer, "step", "learner/optimizer_step"),

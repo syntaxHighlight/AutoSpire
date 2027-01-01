@@ -25,6 +25,7 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.torch_model.recipe_policy import RecipePolicy
+from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
@@ -244,6 +245,7 @@ class _RoundExecutor:
     collect_curriculum: bool = False
     ema: EMAWeights | None = None
     training_seed: int = 0
+    proximal_snapshot: SamplingPolicy | None = None
 
     def update(
         self,
@@ -257,6 +259,11 @@ class _RoundExecutor:
         shuffle_seed = (self.training_seed ^ (round_index * 0x9E3779B1)) & 0xFFFFFFFF
         ema = self.ema
         on_actor_step = (lambda: ema.update(self.model)) if ema is not None else None
+        extra_kwargs = (
+            {"proximal_snapshot": self.proximal_snapshot}
+            if self.proximal_snapshot is not None
+            else {}
+        )
         try:
             metrics = self.train_step(
                 self.model, self.optimizer, batch.groups, options=round_options,
@@ -266,6 +273,7 @@ class _RoundExecutor:
                 host_executor=self.host_executor,
                 shuffle_seed=shuffle_seed,
                 on_actor_step=on_actor_step,
+                **extra_kwargs,
             )
         except RLOOBehaviorAuditError as error:
             write_json(batch.attempt / "behavior-audit.json", {
