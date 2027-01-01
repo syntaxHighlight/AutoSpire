@@ -1,7 +1,8 @@
-# V8 高并发解耦异步 PPO（512×1 / 8 minibatch，保持每步 64 局更新频率不变）+ 双尺度差异化奖励 + 三幕单次补考 FDR。
-rounds: 4096
+# V8 高并发解耦异步 PPO（512×1 / 8 minibatch，保持每步 64 局更新频率不变）+ 连续流式采集（Lag<=3）+ 双尺度差异化奖励 + 三幕单次补考 FDR。
+rounds: 6144
 groupsPerRound: 512
 groupSize: 1
+asyncPipelineLag: 3
 trainingSeed: 20261231
 checkpointEveryRounds: 32
 checkpointArchiveEveryRounds: 512
