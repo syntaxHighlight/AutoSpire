@@ -1017,6 +1017,60 @@ impl NativeTrainingEngine {
         }
     }
 
+    pub(crate) fn reset_training_with_prefix(
+        &mut self,
+        character: &str,
+        seed: &str,
+        ascension: u8,
+        prefix: &[usize],
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<TrainingStep, String> {
+        if prefix.is_empty() {
+            return self.reset_training(character, seed, ascension);
+        }
+        self.training_candidates = None;
+        self.deck_ver = None;
+        self.deck_cache = None;
+        self.deck_static = None;
+        self.map_topo_ver = None;
+        self.map_topo = None;
+        self.map_ver = None;
+        self.map_static = None;
+        self.future_ver = None;
+        let ch = if character.starts_with("CHARACTER.") {
+            character.to_owned()
+        } else {
+            format!("CHARACTER.{}", character.to_uppercase())
+        };
+        self.current = Some(Campaign::reset_training(&ch, seed, ascension)?);
+        self.new_episode(None, ascension);
+        for &ord in prefix {
+            Self::check_replay_control(cancel, deadline)?;
+            let candidates = self.advance_forced_silent(cancel, deadline)?;
+            if ord >= candidates.len() {
+                return Err(format!(
+                    "Restart prefix action {ord} out of range (len={})",
+                    candidates.len()
+                ));
+            }
+            self.training_candidates = None;
+            let progress = self
+                .current
+                .as_mut()
+                .ok_or("No active campaign")?
+                .advance_training(ord)?;
+            if progress.boss_act == Some(3) {
+                self.cleared_act3_first_boss = true;
+            }
+            self.version += 1;
+        }
+        self.advance_forced_silent(cancel, deadline)?;
+        Self::check_replay_control(cancel, deadline)?;
+        self.deck_ver = None;
+        self.training_observation(StepProgress::default())
+    }
+
     pub(crate) fn replay_prefix_and_step(
         &mut self,
         character: &str,

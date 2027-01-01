@@ -95,6 +95,7 @@ class NativeRollout:
         retries: int = 1,
         capacity: int,
         scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
+        prefixes: Sequence[Sequence[int]] | None = None,
     ) -> NativeRollout:
         self = cls.__new__(cls)
         self.number = next(_rounds)
@@ -109,6 +110,8 @@ class NativeRollout:
         self.budget = rust_frame_budget_bytes()
         if min(self.workers, self.budget, max_steps, timeout_ms) <= 0 or retries < 0 or scene_depth < 0:
             raise ValueError("Invalid rollout budgets or concurrency")
+        if prefixes is not None and len(prefixes) != len(starts):
+            raise ValueError("prefixes length must match starts length")
         items: list[tuple[str, str, int, str, int, int, bool, bool]] = []
         for character, seed, ascension, run_id, group_slot, policy_seed, record_steps, audit in starts:
             if "\0" in character or "\0" in seed or not 0 <= ascension <= 255:
@@ -123,6 +126,11 @@ class NativeRollout:
                 record_steps,
                 audit,
             ))
+        raw_prefixes: list[list[int]] | None = None
+        if prefixes is not None:
+            raw_prefixes = [[int(o) for o in seq] for seq in prefixes]
+            if any(o < 0 for seq in raw_prefixes for o in seq):
+                raise EngineError("Invalid negative prefix action ordinal")
         self._remaining = len(starts)
         self._closed = False
         try:
@@ -137,6 +145,7 @@ class NativeRollout:
                 retries,
                 privileged,
                 scene_depth,
+                raw_prefixes,
             )
         except RuntimeError as exc:
             raise EngineError(str(exc)) from exc

@@ -97,6 +97,7 @@ pub struct BatchedStart {
     pub group_slot: usize,
     pub policy_seed: u64,
     pub record_steps: bool,
+    pub prefix: Vec<usize>,
 }
 
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -385,6 +386,7 @@ struct Slot {
     cached_work: (usize, usize, usize, usize, usize),
     ready_at: Option<Instant>,
     was_in_combat_before_current: bool,
+    start_prefix: Vec<usize>,
     is_fork_start: bool,
     fork_prefix_actions: Vec<usize>,
     fork_parent_slot: Option<usize>,
@@ -463,11 +465,15 @@ impl Slot {
             is_fork_start: self.is_fork_start,
             fork_prefix: if self.is_fork_start && !self.fork_prefix_actions.is_empty() {
                 self.fork_prefix_actions.as_ptr()
+            } else if f.before.is_none() && !self.start_prefix.is_empty() {
+                self.start_prefix.as_ptr()
             } else {
                 ptr::null()
             },
             fork_prefix_len: if self.is_fork_start {
                 self.fork_prefix_actions.len()
+            } else if f.before.is_none() {
+                self.start_prefix.len()
             } else {
                 0
             },
@@ -1016,6 +1022,7 @@ impl Rollout {
                 cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
                 was_in_combat_before_current: false,
+                start_prefix: start.prefix.clone(),
                 is_fork_start: false,
                 fork_prefix_actions: Vec::new(),
                 fork_parent_slot: None,
@@ -1507,6 +1514,7 @@ impl Rollout {
                 cached_work: (0, 0, 0, 0, 0),
                 ready_at: None,
                 was_in_combat_before_current,
+                start_prefix: Vec::new(),
                 is_fork_start: true,
                 fork_prefix_actions: prefix_actions,
                 fork_parent_slot: Some(spec.parent_slot),
@@ -1651,6 +1659,7 @@ mod tests {
                 group_slot: i,
                 policy_seed: 100 + i as u64,
                 record_steps: true,
+                prefix: Vec::new(),
             })
             .collect();
         let cfg = Config {
@@ -1764,6 +1773,7 @@ mod tests {
             group_slot,
             policy_seed: 101 + group_slot as u64,
             record_steps: false,
+            prefix: Vec::new(),
         }
     }
 
@@ -1904,6 +1914,7 @@ mod tests {
             group_slot: 0,
             policy_seed: 7,
             record_steps: true,
+            prefix: Vec::new(),
         }];
         let cfg = Config {
             workers: 1,
@@ -1984,6 +1995,7 @@ mod tests {
             group_slot: 0,
             policy_seed: 123,
             record_steps: true,
+            prefix: Vec::new(),
         }];
         let cfg = Config {
             workers: 2,
@@ -2067,6 +2079,7 @@ mod tests {
             group_slot: 0,
             policy_seed: 123,
             record_steps: true,
+            prefix: Vec::new(),
         }];
         let ref_cfg = Config {
             workers: 1,
@@ -2283,5 +2296,114 @@ mod tests {
             distinct.len()
         );
         run.close();
+    }
+
+    #[test]
+    fn restart_with_prefix_matches_full_run_suffix_exactly() {
+        let vocab = default_test_vocab();
+        let make_cfg = || Config {
+            workers: 1,
+            capacity: 1,
+            budget: 128 << 20,
+            timeout_ms: 15_000,
+            max_steps: 1500,
+            retries: 0,
+            privileged: true,
+            scene_depth: 5,
+        };
+        let full_run = Rollout::new_batched(
+            vocab.clone(),
+            &[BatchedStart {
+                character: "CHARACTER.IRONCLAD".into(),
+                seed: "FDR-PREFIX-01".into(),
+                ascension: 0,
+                run_id: "full-0".into(),
+                group_slot: 0,
+                policy_seed: 77,
+                record_steps: true,
+                prefix: Vec::new(),
+            }],
+            make_cfg(),
+        )
+        .unwrap();
+        let mut full_done = Vec::new();
+        loop {
+            let out = full_run.take_batch(1, 1, 1 << 20, 5000).unwrap();
+            full_done.extend(out.ended);
+            if out.done {
+                break;
+            }
+            if let Some(batch) = out.batch {
+                let it = &batch.items[0];
+                full_run
+                    .submit_batch(
+                        batch.rollout_id,
+                        &[it.slot],
+                        &[it.visible_key],
+                        &[0],
+                        Some(&[-0.5]),
+                        &[None],
+                    )
+                    .unwrap();
+            }
+        }
+        full_run.close();
+        assert_eq!(full_done.len(), 1);
+        let full = &full_done[0];
+        assert!(full.failure.is_none());
+        assert!(full.steps.len() >= 6, "expected >= 6 steps, got {}", full.steps.len());
+
+        let k = 3;
+        let prefix: Vec<usize> = full.steps[..k].iter().map(|s| s.action_ordinal).collect();
+        let restart_run = Rollout::new_batched(
+            vocab,
+            &[BatchedStart {
+                character: "CHARACTER.IRONCLAD".into(),
+                seed: "FDR-PREFIX-01".into(),
+                ascension: 0,
+                run_id: "restart-0".into(),
+                group_slot: 0,
+                policy_seed: 77,
+                record_steps: true,
+                prefix,
+            }],
+            make_cfg(),
+        )
+        .unwrap();
+        let mut restart_done = Vec::new();
+        loop {
+            let out = restart_run.take_batch(1, 1, 1 << 20, 5000).unwrap();
+            restart_done.extend(out.ended);
+            if out.done {
+                break;
+            }
+            if let Some(batch) = out.batch {
+                let it = &batch.items[0];
+                restart_run
+                    .submit_batch(
+                        batch.rollout_id,
+                        &[it.slot],
+                        &[it.visible_key],
+                        &[0],
+                        Some(&[-0.5]),
+                        &[None],
+                    )
+                    .unwrap();
+            }
+        }
+        restart_run.close();
+        assert_eq!(restart_done.len(), 1);
+        let restarted = &restart_done[0];
+        assert!(restarted.failure.is_none(), "restart failed: {:?}", restarted.failure);
+        assert_eq!(restarted.victory, full.victory);
+        assert_eq!(restarted.steps.len(), full.steps.len() - k);
+        assert_eq!(
+            restarted.steps[0].after_view.floor,
+            full.steps[k].after_view.floor
+        );
+        assert_eq!(
+            restarted.steps[0].after_view.act,
+            full.steps[k].after_view.act
+        );
     }
 }

@@ -291,6 +291,8 @@ pub(super) unsafe fn training_reset(
     seed: *const c_char,
     ascension: u8,
     privileged: bool,
+    prefix: *const usize,
+    prefix_len: usize,
     cancel: *const AtomicBool,
     timeout_ms: u64,
     out: *mut View,
@@ -301,13 +303,26 @@ pub(super) unsafe fn training_reset(
             .to_str()
             .map_err(|e| e.to_string())?;
         let seed = CStr::from_ptr(seed).to_str().map_err(|e| e.to_string())?;
+        let prefix_slice: &[usize] = if prefix_len == 0 || prefix.is_null() {
+            &[]
+        } else {
+            std::slice::from_raw_parts(prefix, prefix_len)
+        };
         let engine = &mut (*handle).engine;
         let mut chain = Settlement::new(None, cancel.as_ref(), timeout_ms);
+        let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
         let frame = chain
             .run(&*v, None, |index| match index {
                 None => {
                     engine.privileged = privileged;
-                    engine.reset_training(character, seed, ascension)
+                    engine.reset_training_with_prefix(
+                        character,
+                        seed,
+                        ascension,
+                        prefix_slice,
+                        cancel.as_ref(),
+                        deadline,
+                    )
                 }
                 Some(i) => engine.step_training(i),
             })

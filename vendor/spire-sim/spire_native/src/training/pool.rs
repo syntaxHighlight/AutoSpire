@@ -193,6 +193,8 @@ impl Job {
                 self.seed,
                 self.ascension,
                 self.privileged,
+                self.fork_prefix,
+                self.fork_prefix_len,
                 self.cancel,
                 self.timeout_ms,
                 self.out,
