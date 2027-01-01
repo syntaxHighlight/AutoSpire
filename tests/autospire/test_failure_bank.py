@@ -27,13 +27,31 @@ class _FakeStep:
     has_choice: bool = True
 
 
-def test_extract_failure_bookmarks_captures_losing_combat_and_act_entry() -> None:
+def test_extract_failure_bookmarks_ignores_act1_and_act2_losses() -> None:
+    for final_act in (1, 2):
+        steps = [
+            _FakeStep(1, _FakeDecision(_FakeFrame(1))),
+            _FakeStep(2, _FakeDecision(_FakeFrame(final_act))),
+            _FakeStep(3, _FakeDecision(_FakeFrame(final_act))),
+        ]
+        credit = [
+            CriticCreditStep(in_combat=False, battle=0),
+            CriticCreditStep(in_combat=True, battle=1),
+            CriticCreditStep(in_combat=True, battle=1),
+        ]
+        bms = extract_failure_bookmarks(
+            "CHARACTER.FOOL", f"SEED-A{final_act}", 0, steps, credit,  # type: ignore[arg-type]
+        )
+        assert bms == ()
+
+
+def test_extract_failure_bookmarks_captures_act3_combat_and_act3_entry() -> None:
     steps = [
         _FakeStep(1, _FakeDecision(_FakeFrame(1))),  # Act 1 non-combat
-        _FakeStep(2, _FakeDecision(_FakeFrame(1))),  # Act 1 battle 1
-        _FakeStep(0, _FakeDecision(_FakeFrame(2))),  # Act 2 entry (non-combat)
-        _FakeStep(3, _FakeDecision(_FakeFrame(2))),  # Act 2 battle 2 step 0
-        _FakeStep(1, _FakeDecision(_FakeFrame(2))),  # Act 2 battle 2 death
+        _FakeStep(2, _FakeDecision(_FakeFrame(2))),  # Act 2 battle 1
+        _FakeStep(0, _FakeDecision(_FakeFrame(3))),  # Act 3 entry (non-combat)
+        _FakeStep(3, _FakeDecision(_FakeFrame(3))),  # Act 3 battle 2 step 0
+        _FakeStep(1, _FakeDecision(_FakeFrame(3))),  # Act 3 battle 2 death
     ]
     credit = [
         CriticCreditStep(in_combat=False, battle=0),
@@ -42,19 +60,18 @@ def test_extract_failure_bookmarks_captures_losing_combat_and_act_entry() -> Non
         CriticCreditStep(in_combat=True, battle=2),
         CriticCreditStep(in_combat=True, battle=2),
     ]
-    next_id = [1]
     bms = extract_failure_bookmarks(
-        "CHARACTER.FOOL", "SEED-1", 0, steps, credit, next_id=next_id,  # type: ignore[arg-type]
+        "CHARACTER.FOOL", "SEED-A3", 0, steps, credit,  # type: ignore[arg-type]
     )
     assert len(bms) == 2
     by_kind = {bm.kind: bm for bm in bms}
     assert by_kind["combat"].prefix == (1, 2, 0)
-    assert by_kind["combat"].act == 2
+    assert by_kind["combat"].act == 3
     assert by_kind["act"].prefix == (1, 2)
-    assert by_kind["act"].act == 2
+    assert by_kind["act"].act == 3
 
 
-def test_failure_bank_applies_fraction_keeps_full_run_and_resolves_wins() -> None:
+def test_failure_bank_consumes_each_bookmark_once_and_caps_by_available() -> None:
     bank = FailureBank(max_per_bucket=4, seed=42)
     steps = [
         _FakeStep(0, _FakeDecision(_FakeFrame(1))),
@@ -66,28 +83,44 @@ def test_failure_bank_applies_fraction_keeps_full_run_and_resolves_wins() -> Non
         CriticCreditStep(in_combat=False, battle=1),
         CriticCreditStep(in_combat=True, battle=2),
     ]
-    bms = extract_failure_bookmarks(
-        "CHARACTER.DEFECT", "FAIL-SEED", 0, steps, credit, next_id=[1],  # type: ignore[arg-type]
-    )
-    for bm in bms:
+    for bm in extract_failure_bookmarks(
+        "CHARACTER.DEFECT", "FAIL-SEED-1", 0, steps, credit,  # type: ignore[arg-type]
+    ):
         bank.add(bm)
     assert bank.bucket_size("Defect", 0) == 2
 
-    openings = [(f"NEW-{i}", RunTarget("Defect", 0)) for i in range(4)]
-    # min_ascension=1 gates out A0 buckets completely so early A0 stays 100% full runs.
-    gated_openings, gated_assigned = bank.apply_to_openings(openings, restart_fraction=0.25, min_ascension=1)
-    assert gated_assigned == {}
-    assert gated_openings == openings
+    # 12 openings at 0.25 wants 3, but only 2 bookmarks exist -> consumes both once, keeps 10 full runs.
+    openings_12 = [(f"NEW-{i}", RunTarget("Defect", 0)) for i in range(12)]
+    updated, assigned = bank.apply_to_openings(openings_12, restart_fraction=0.25)
+    assert len(assigned) == 2
+    assert {bm.kind for bm in assigned.values()} == {"combat", "act"}
+    assert sum(1 for seed, _ in updated if seed == "FAIL-SEED-1") == 2
+    assert sum(1 for seed, _ in updated if seed.startswith("NEW-")) == 10
+    assert bank.bucket_size("Defect", 0) == 0
 
-    updated, assigned = bank.apply_to_openings(openings, restart_fraction=0.25, min_ascension=0)
-    assert len(assigned) == 1
-    assert sum(1 for seed, _ in updated if seed == "FAIL-SEED") == 1
-    assert sum(1 for seed, _ in updated if seed.startswith("NEW-")) == 3
+    # No new Act-3 failures -> next round automatically drops to 0% restarts.
+    next_updated, next_assigned = bank.apply_to_openings(openings_12, restart_fraction=0.25)
+    assert next_assigned == {}
+    assert next_updated == openings_12
 
-    # Mark resolved removes the bookmark cleanly.
-    resolved_bm = next(iter(assigned.values()))
-    assert bank.mark_resolved("Defect", 0, resolved_bm.bookmark_id) is True
-    assert bank.bucket_size("Defect", 0) == 1
+    # With 4 bookmarks and 4 openings (want=1), each round consumes 1 unique bookmark until drained.
+    for idx in range(2):
+        for bm in extract_failure_bookmarks(
+            "CHARACTER.DEFECT", f"FAIL-SEED-{idx}", 0, steps, credit,  # type: ignore[arg-type]
+        ):
+            bank.add(bm)
+    assert bank.bucket_size("Defect", 0) == 4
+    openings_4 = [(f"FRESH-{i}", RunTarget("Defect", 0)) for i in range(4)]
+    seen: list[tuple[str, str]] = []
+    for remaining in (3, 2, 1, 0):
+        _, round_assigned = bank.apply_to_openings(openings_4, restart_fraction=0.25)
+        assert len(round_assigned) == 1
+        bm = next(iter(round_assigned.values()))
+        seen.append((bm.seed, bm.kind))
+        assert bank.bucket_size("Defect", 0) == remaining
+    assert len(set(seen)) == 4
+    _, empty_assigned = bank.apply_to_openings(openings_4, restart_fraction=0.25)
+    assert empty_assigned == {}
 
 
 def test_curriculum_observations_exclude_restart_rollouts() -> None:

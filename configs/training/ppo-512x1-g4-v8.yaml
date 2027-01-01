@@ -1,4 +1,4 @@
-# V8 高并发解耦异步 PPO（512×1 / 8 minibatch，保持每步 64 局更新频率不变）+ 双尺度差异化奖励 + A1+ 延迟 FDR。
+# V8 高并发解耦异步 PPO（512×1 / 8 minibatch，保持每步 64 局更新频率不变）+ 双尺度差异化奖励 + 三幕单次补考 FDR。
 rounds: 2048
 groupsPerRound: 512
 groupSize: 1
@@ -47,7 +47,6 @@ rolloutConcurrency: 512
 rolloutBatchSize: 128
 rolloutBatchWorkLimit: 262144
 restartFraction: 0.25
-restartMinAscension: 1
 
 # 解耦优化：512 局 ÷ 8 minibatch = 64 局/步，与 256×1 / 4 minibatch 更新频率完全一致。
 criticWarmupRounds: 0

@@ -47,7 +47,6 @@ rolloutConcurrency: 256
 rolloutBatchSize: 128
 rolloutBatchWorkLimit: 262144
 restartFraction: 0.25
-restartMinAscension: 1
 
 # 解耦优化：Actor 由 D_update = KL(ν‖π_θ) 驱动慢升快降自适应 LR；Critic 使用独立学习率。
 criticWarmupRounds: 0

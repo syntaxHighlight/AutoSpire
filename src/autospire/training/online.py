@@ -466,18 +466,15 @@ async def train_configured_online(
                             (f"GRP-{training_seed:X}-{round_index}-{index}", target)
                             for index, target in enumerate(targets, 1)
                         ]
-                        restarts: dict[int, tuple[tuple[int, ...], int, int]] | None = None
+                        restarts: dict[int, tuple[tuple[int, ...], int]] | None = None
                         if failure_bank is not None:
                             openings, assigned = failure_bank.apply_to_openings(
-                                openings,
-                                restart_fraction=configuration.restart_fraction,
-                                min_ascension=configuration.restart_min_ascension,
+                                openings, restart_fraction=configuration.restart_fraction,
                             )
                             if assigned:
                                 restarts = {
                                     idx: (
                                         bm.prefix,
-                                        bm.bookmark_id,
                                         online_policy_seed(training_seed, round_index, idx + 1, bm.seed, 1),
                                     )
                                     for idx, bm in assigned.items()
@@ -507,10 +504,7 @@ async def train_configured_online(
                         )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
                         if failure_bank is not None:
-                            failure_bank.record_round(
-                                plans, collection.groups,
-                                min_ascension=configuration.restart_min_ascension,
-                            )
+                            failure_bank.record_round(plans, collection.groups)
 
                         sampled_values = await asyncio.to_thread(actor.flush_critic_values)
                         capture_compile = await actor.run(actor.model.scene_compile_metrics)

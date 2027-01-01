@@ -153,11 +153,11 @@ class RecipeCollector:
 
     async def prepare_round(
         self, openings: Sequence[tuple[str, RunTarget | None]], group_size: int, *, policy_id: str, policy_seed: int = 0,
-        restarts: Mapping[int, tuple[tuple[int, ...], int, int]] | None = None,
+        restarts: Mapping[int, tuple[tuple[int, ...], int]] | None = None,
     ) -> list[GroupPlan]:
         """Freeze every group in input order without launching a simulator pool.
 
-        Optional `restarts` maps opening index -> (prefix_ordinals, bookmark_id, slot_policy_seed).
+        Optional `restarts` maps opening index -> (prefix_ordinals, slot_policy_seed).
         """
         if not openings:
             raise CollectionError("A round requires at least one opening")
@@ -168,11 +168,11 @@ class RecipeCollector:
         for idx, (seed, target) in enumerate(openings):
             restart = None if restarts is None else restarts.get(idx)
             if restart is not None:
-                prefix, bookmark_id, slot_seed = restart
+                prefix, slot_seed = restart
                 plans.append(GroupPlan.create(
                     probe_start(self.options, seed, target=target),
                     policy_id=policy_id, group_size=group_size, policy_seed=slot_seed,
-                    restart_prefix=prefix, restart_bookmark_id=bookmark_id,
+                    restart_prefix=prefix,
                 ))
             else:
                 plans.append(GroupPlan.create(

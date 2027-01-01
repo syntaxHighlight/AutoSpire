@@ -44,7 +44,6 @@ class GroupPlan:
     policy_id: str
     slots: tuple[GroupSlot, ...]
     restart_prefix: tuple[int, ...] = ()
-    restart_bookmark_id: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -64,7 +63,6 @@ class GroupPlan:
     def create(
         cls, start: EffectiveStart, *, policy_id: str, group_size: int, policy_seed: int,
         restart_prefix: tuple[int, ...] = (),
-        restart_bookmark_id: int | None = None,
     ) -> GroupPlan:
         if type(policy_seed) is not int or not 0 <= policy_seed < 2**64:
             raise LiveArchiveError("base policy seed must be an unsigned 64-bit integer")
@@ -75,11 +73,7 @@ class GroupPlan:
             )
             for index in range(group_size)
         )
-        return cls(
-            start, policy_id, slots,
-            restart_prefix=tuple(restart_prefix),
-            restart_bookmark_id=restart_bookmark_id,
-        )
+        return cls(start, policy_id, slots, restart_prefix=tuple(restart_prefix))
 
 
 @dataclass(frozen=True, slots=True)

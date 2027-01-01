@@ -338,7 +338,6 @@ def _started_event(
         "model_configuration": model_configuration,
         "rollout_concurrency": configuration.rollout.concurrency,
         "restart_fraction": configuration.restart_fraction,
-        "restart_min_ascension": configuration.restart_min_ascension,
         "async_pipeline_lag": configuration.async_pipeline_lag,
         "training_memory_budget_mib": configuration.training_memory_budget_mib,
         "optimizer_updates": version.optimizer_updates,

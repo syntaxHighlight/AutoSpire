@@ -1,4 +1,4 @@
-"""Failure-Driven Restarts (FDR) bookmark ring buffer for late-game & Boss failure recovery."""
+"""Failure-Driven Restarts (FDR) consume-once Act-3 bookmark buffer."""
 
 from __future__ import annotations
 
@@ -17,21 +17,16 @@ from autospire.training.critic_credit import CriticCreditStep
 
 type BookmarkKind = Literal["combat", "act"]
 
-# Priority weights heavily favor Act 2 / Act 3 combat & act-entry restarts where sparse data causes plateaus.
-_PRIORITY_WEIGHTS: dict[tuple[int, BookmarkKind], float] = {
-    (3, "combat"): 5.0,
-    (3, "act"): 4.0,
-    (2, "combat"): 2.5,
-    (2, "act"): 2.0,
-    (1, "combat"): 1.0,
+_KIND_WEIGHTS: dict[BookmarkKind, float] = {
+    "combat": 5.0,
+    "act": 4.0,
 }
 
 
 @dataclass(frozen=True, slots=True)
 class FailureBookmark:
-    """Compact deterministic prefix bookmark pointing to a losing battle or Act 2/3 entry."""
+    """Compact deterministic prefix bookmark pointing to a losing Act-3 battle or Act-3 entry."""
 
-    bookmark_id: int
     character: str
     seed: str
     ascension: int
@@ -41,7 +36,7 @@ class FailureBookmark:
 
     @property
     def weight(self) -> float:
-        return _PRIORITY_WEIGHTS.get((self.act, self.kind), 1.0)
+        return _KIND_WEIGHTS[self.kind]
 
 
 def _step_act(step: RecipeStep) -> int:
@@ -56,31 +51,30 @@ def extract_failure_bookmarks(
     ascension: int,
     steps: Sequence[RecipeStep],
     critic_credit: Sequence[CriticCreditStep],
-    *,
-    next_id: list[int],
 ) -> tuple[FailureBookmark, ...]:
-    """Extract up to two restart bookmarks (losing combat start + Act 2/3 entry) from a full losing run."""
+    """Extract up to two Act-3 restart bookmarks (losing Act-3 combat start + Act-3 entry) from a losing run."""
     n = len(steps)
     if n < 2 or len(critic_credit) != n:
         return ()
 
-    bookmarks: list[FailureBookmark] = []
     last = n - 1
+    final_act = _step_act(steps[last])
+    if final_act < 3:
+        return ()
+
+    bookmarks: list[FailureBookmark] = []
     k_combat: int | None = None
 
-    # 1. Start of the losing combat (first decision of the final battle).
+    # 1. Start of the losing Act-3 combat (first decision of the final battle).
     losing_battle = critic_credit[last].battle
     if losing_battle > 0 and critic_credit[last].in_combat:
         for idx in range(n):
             if critic_credit[idx].battle == losing_battle and critic_credit[idx].in_combat:
-                if idx > 0:
+                if idx > 0 and _step_act(steps[idx]) >= 3:
                     k_combat = idx
                 break
         if k_combat is not None:
-            bid = next_id[0]
-            next_id[0] += 1
             bookmarks.append(FailureBookmark(
-                bookmark_id=bid,
                 character=character,
                 seed=seed,
                 ascension=ascension,
@@ -89,40 +83,34 @@ def extract_failure_bookmarks(
                 kind="combat",
             ))
 
-    # 2. Entry to the losing Act (Act 2 or Act 3) so deck-building/routing in that act can also be replayed.
-    final_act = _step_act(steps[last])
-    if final_act >= 2:
-        k_act: int | None = None
-        for idx in range(n):
-            if _step_act(steps[idx]) >= final_act:
-                if idx > 0:
-                    k_act = idx
-                break
-        if k_act is not None and k_act != k_combat:
-            bid = next_id[0]
-            next_id[0] += 1
-            bookmarks.append(FailureBookmark(
-                bookmark_id=bid,
-                character=character,
-                seed=seed,
-                ascension=ascension,
-                prefix=tuple(int(steps[i].command_ordinal) for i in range(k_act)),
-                act=final_act,
-                kind="act",
-            ))
+    # 2. Entry to Act 3 so Act-3 routing/deck-building can also be replayed once.
+    k_act: int | None = None
+    for idx in range(n):
+        if _step_act(steps[idx]) >= final_act:
+            if idx > 0:
+                k_act = idx
+            break
+    if k_act is not None and k_act != k_combat:
+        bookmarks.append(FailureBookmark(
+            character=character,
+            seed=seed,
+            ascension=ascension,
+            prefix=tuple(int(steps[i].command_ordinal) for i in range(k_act)),
+            act=final_act,
+            kind="act",
+        ))
 
     return tuple(bookmarks)
 
 
 class FailureBank:
-    """Per-(character, ascension) rolling failure bookmark bank for Failure-Driven Restarts."""
+    """Per-(character, ascension) consume-once Act-3 failure bookmark bank for FDR."""
 
     def __init__(self, *, max_per_bucket: int = 96, seed: int = 0) -> None:
         if type(max_per_bucket) is not int or max_per_bucket < 1:
             raise ValueError("max_per_bucket must be a positive integer")
         self._max_per_bucket = max_per_bucket
         self._buckets: dict[tuple[str, int], deque[FailureBookmark]] = {}
-        self._next_id = [1]
         self._rng = Random(seed)
 
     @staticmethod
@@ -144,38 +132,15 @@ class FailureBank:
             self._buckets[key] = bucket
         bucket.append(bookmark)
 
-    def mark_resolved(self, character: str, ascension: int, bookmark_id: int) -> bool:
-        """Remove a bookmark once the policy beats it on a restart."""
-        bucket = self._buckets.get(self._key(character, ascension))
-        if not bucket:
-            return False
-        kept = [item for item in bucket if item.bookmark_id != bookmark_id]
-        if len(kept) == len(bucket):
-            return False
-        bucket.clear()
-        bucket.extend(kept)
-        return True
-
     def record_round(
         self,
         plans: Sequence[GroupPlan],
         groups: Sequence[RecipeGroupResult],
-        *,
-        min_ascension: int = 0,
-    ) -> tuple[int, int]:
-        """Ingest losing full runs (at ascension >= min_ascension) and resolve beaten restart bookmarks."""
+    ) -> int:
+        """Ingest Act-3 losing full runs into the consume-once bookmark bank."""
         added = 0
-        resolved = 0
         for plan, result in zip(plans, groups, strict=True):
             if plan.is_restart:
-                if (
-                    plan.restart_bookmark_id is not None
-                    and any(ep is not None and ep.outcome.victory_score > 0 for ep in result.episodes)
-                    and self.mark_resolved(plan.start.character, plan.start.ascension, plan.restart_bookmark_id)
-                ):
-                    resolved += 1
-                continue
-            if plan.start.ascension < min_ascension:
                 continue
             for report, episode in zip(result.reports, result.episodes, strict=True):
                 if not report.qualified or episode is None:
@@ -188,38 +153,50 @@ class FailureBank:
                     plan.start.ascension,
                     episode.steps,
                     episode.critic_credit,
-                    next_id=self._next_id,
                 ):
                     self.add(bm)
                     added += 1
-        return added, resolved
+        return added
 
     def sample_bucket(self, character: str, ascension: int, count: int) -> list[FailureBookmark]:
-        """Sample up to `count` bookmarks for `(character, ascension)` weighted by late-act priority."""
+        """Consume up to `count` bookmarks without replacement (each bookmark is replayed at most once)."""
         if count <= 0:
             return []
         bucket = self._buckets.get(self._key(character, ascension))
         if not bucket:
             return []
+        k = min(count, len(bucket))
+        if k == len(bucket):
+            picked = list(bucket)
+            bucket.clear()
+            return picked
         pool = list(bucket)
-        weights = [item.weight for item in pool]
-        return self._rng.choices(pool, weights=weights, k=count)
+        total = len(pool)
+        available = list(range(total))
+        chosen: list[int] = []
+        for _ in range(k):
+            weights = [pool[i].weight * (1.0 + i / total) for i in available]
+            pick = self._rng.choices(available, weights=weights, k=1)[0]
+            chosen.append(pick)
+            available.remove(pick)
+        chosen_set = set(chosen)
+        picked = [pool[i] for i in chosen]
+        bucket.clear()
+        bucket.extend(pool[i] for i in range(total) if i not in chosen_set)
+        return picked
 
     def apply_to_openings(
         self,
         openings: Sequence[tuple[str, RunTarget | None]],
         *,
         restart_fraction: float,
-        min_ascension: int = 0,
     ) -> tuple[list[tuple[str, RunTarget | None]], dict[int, FailureBookmark]]:
-        """Replace up to `restart_fraction` of each eligible `(character, ascension)` bucket with FDR bookmarks."""
+        """Replace up to `restart_fraction` of each `(character, ascension)` bucket with consume-once Act-3 bookmarks."""
         if restart_fraction <= 0.0 or not openings:
             return list(openings), {}
         by_bucket: dict[tuple[str, int], list[int]] = {}
         for idx, (_, target) in enumerate(openings):
             if target is None or target.character is None or target.ascension is None:
-                continue
-            if target.ascension < min_ascension:
                 continue
             key = self._key(target.character, target.ascension)
             by_bucket.setdefault(key, []).append(idx)
