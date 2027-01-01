@@ -1774,8 +1774,8 @@ mod tests {
             let mut rest = rows_src;
             while let Some(pos) = rest.find(needle) {
                 rest = &rest[pos + needle.len()..];
-                if let Some(q1) = rest.find('"') {
-                    let after_q1 = &rest[q1 + 1..];
+                let trimmed = rest.trim_start();
+                if let Some(after_q1) = trimmed.strip_prefix('"') {
                     if let Some(q2) = after_q1.find('"') {
                         let field = &after_q1[..q2];
                         if !field.is_empty() {

@@ -16,7 +16,24 @@
          state.combat_log.doom_applied_by_player_this_turn = true;
      }
      apply_power_to_creature(state, target_uid, kind, amount);
-@@ -4730,7 +4732,7 @@
+@@ -4158,6 +4160,7 @@
+         let len = state.player.draw.len();
+         let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
+         state.player.draw.insert(idx, uid);
++        state.player.public_draw.unknown_added(len);
+     }
+     // Every caller passes `creator: Owner` (see below), so the generation counts
+     // toward Supermassive — TeaOfDiscourtesy's Dazed and FuneraryMask's Souls
+@@ -4629,7 +4632,8 @@
+                     let len = state.player.draw.len();
+                     // Inclusive [0, len] — len+1 possible slots (true append).
+                     let idx = state.run_rng.combat_card_selection.next_int(0, len as i32) as usize;
+                     state.player.draw.insert(idx, uid);
++                    state.player.public_draw.unknown_added(len);
+                 }
+             } else {
+                 state.player.draw.insert(0, uid);
+@@ -4730,7 +4734,7 @@
      // `CombatManager.IsEnding` (v0.107.1 CardCmd.cs:371-374, v0.111.0
      // :373-376), before anything moves or rolls.
      let pile = find_card_pile(state, old_uid)?;
@@ -25,7 +42,7 @@
  }
  
  /// Hand slots of one batch `CardCmd.Transform(list)` (v0.114.0
-@@ -4790,7 +4792,28 @@
+@@ -4790,7 +4794,28 @@
      if !state.player.play.contains(&old_uid) {
          return None;
      }
@@ -55,7 +72,7 @@
  }
  
  /// `pile` is the pile holding `old_uid`; `None` is the Play pile, which
-@@ -4800,8 +4823,9 @@
+@@ -4800,8 +4825,9 @@
      old_uid: CardUid,
      mut new_card: crate::cards::Card,
      pile: Option<PileKind>,
@@ -66,7 +83,7 @@
          return None;
      }
      // Allocate a fresh arena row.
-@@ -4830,6 +4854,10 @@
+@@ -4830,6 +4856,10 @@
      // `state.player.<pile>` is a `SmallVec` with a different inline
      // capacity, so `&mut`s to different piles have different types.
      match pile {
@@ -77,7 +94,7 @@
          Some(PileKind::Hand) => {
              let pos = state
                  .player
-@@ -4847,6 +4875,9 @@
+@@ -4847,6 +4877,9 @@
                  .position(|&u| u == old_uid)
                  .expect("uid present per find_card_pile above");
              state.player.draw[pos] = new_uid;

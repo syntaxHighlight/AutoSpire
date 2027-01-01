@@ -66,6 +66,20 @@ pub(super) fn for_game(campaign:&Campaign, candidates:&[Candidate])->Value{
                 "card":card.as_ref().map(|c|cards_public::instance(c,game.game_version))}));
         }
         inputs["shop"]=Value::Object(entries);
+        let shop_potions: Vec<Value> = shop
+            .potions
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let kind = item.potion_kind?;
+                Some(json!({
+                    "idx": idx,
+                    "item": format!("POTION.{}", kind.python_name()),
+                    "price": shop.cost(&relics, item.price),
+                }))
+            })
+            .collect();
+        inputs["shop_potions"] = Value::Array(shop_potions);
     }
     if let Some(ids)=sts2_content::events::dispatch::present(rs){
         let mut options=Vec::new();

@@ -232,6 +232,9 @@ impl ActMapTopology {
         let mut floors_to_boss = vec![0u32; n];
         let mut min_counts = vec![[0u32; 5]; n];
         let mut max_counts = vec![[0u32; 5]; n];
+        let mut floors_to_next_rest = vec![u32::MAX; n];
+        let mut floors_to_next_elite = vec![u32::MAX; n];
+        let mut next_has = vec![[false; 4]; n]; // [rest, elite, shop, event]
 
         for &u in &order {
             if children[u].is_empty() {
@@ -240,11 +243,33 @@ impl ActMapTopology {
             let mut best_floors = 0u32;
             let mut lo = [u32::MAX; 5];
             let mut hi = [0u32; 5];
+            let mut best_rest = u32::MAX;
+            let mut best_elite = u32::MAX;
+            let mut nh = [false; 4];
             for &v in &children[u] {
                 best_floors = best_floors.max(1 + floors_to_boss[v]);
                 for k in 0..5 {
                     lo[k] = lo[k].min(self_flags[v][k] + min_counts[v][k]);
                     hi[k] = hi[k].max(self_flags[v][k] + max_counts[v][k]);
+                }
+                match point_types[v] {
+                    sts2_core::map::MapPointType::RestSite => {
+                        nh[0] = true;
+                        best_rest = 1;
+                    }
+                    sts2_core::map::MapPointType::Elite => {
+                        nh[1] = true;
+                        best_elite = 1;
+                    }
+                    sts2_core::map::MapPointType::Shop => nh[2] = true,
+                    sts2_core::map::MapPointType::Unknown => nh[3] = true,
+                    _ => {}
+                }
+                if floors_to_next_rest[v] < u32::MAX {
+                    best_rest = best_rest.min(1 + floors_to_next_rest[v]);
+                }
+                if floors_to_next_elite[v] < u32::MAX {
+                    best_elite = best_elite.min(1 + floors_to_next_elite[v]);
                 }
                 if act_boss[u].is_none() {
                     act_boss[u] = act_boss[v].clone();
@@ -253,6 +278,9 @@ impl ActMapTopology {
             floors_to_boss[u] = best_floors;
             min_counts[u] = lo;
             max_counts[u] = hi;
+            floors_to_next_rest[u] = best_rest;
+            floors_to_next_elite[u] = best_elite;
+            next_has[u] = nh;
         }
 
         for u in 0..n {
@@ -262,6 +290,22 @@ impl ActMapTopology {
                 min_counts[u],
                 max_counts[u],
             );
+            base_entities[u].insert("next_has_rest".into(), Value::from(next_has[u][0]));
+            base_entities[u].insert("next_has_elite".into(), Value::from(next_has[u][1]));
+            base_entities[u].insert("next_has_shop".into(), Value::from(next_has[u][2]));
+            base_entities[u].insert("next_has_event".into(), Value::from(next_has[u][3]));
+            if floors_to_next_rest[u] < u32::MAX {
+                base_entities[u].insert(
+                    "floors_to_next_rest".into(),
+                    Value::from(floors_to_next_rest[u]),
+                );
+            }
+            if floors_to_next_elite[u] < u32::MAX {
+                base_entities[u].insert(
+                    "floors_to_next_elite".into(),
+                    Value::from(floors_to_next_elite[u]),
+                );
+            }
         }
 
         let mut coord_to_u: HashMap<sts2_core::map::MapCoord, usize> = HashMap::with_capacity(n);
@@ -854,6 +898,7 @@ pub(crate) fn classify_scene_kind(in_combat: bool, phase: &str, candidates: &[Ca
 pub(crate) struct TrainingObservation {
     pub progress: StepProgress,
     pub victory: Option<bool>,
+    pub terminal_hp_fraction: Option<f32>,
     pub cleared_act3_first_boss: bool,
     pub in_combat: bool,
     pub scene_kind: u8,
@@ -1145,9 +1190,22 @@ impl NativeTrainingEngine {
             } else {
                 victory
             };
+            let terminal_hp_fraction = if victory {
+                let (hp, max_hp) = campaign.game.combat.as_ref().map_or(
+                    (
+                        campaign.game.run_state.current_hp,
+                        campaign.game.run_state.max_hp,
+                    ),
+                    |c| (c.player.current_hp, c.player.max_hp),
+                );
+                (max_hp > 0).then(|| (f64::from(hp) / f64::from(max_hp)).clamp(0.0, 1.0) as f32)
+            } else {
+                Some(0.0)
+            };
             return Ok(TrainingStep::Observed(TrainingObservation {
                 progress,
                 victory: Some(victory),
+                terminal_hp_fraction,
                 cleared_act3_first_boss,
                 ..Default::default()
             }));

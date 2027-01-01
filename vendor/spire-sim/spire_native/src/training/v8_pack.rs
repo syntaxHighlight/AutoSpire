@@ -106,6 +106,7 @@ fn is_numeric_id(is_numeric: &[u8], sym_id: u32) -> bool {
 
 /// Append one CSR entity row's terms into fixed-width `[V8_CAT_SLOTS]` / `[V8_NUM_SLOTS]` buffers.
 /// Discrete IDs are deduplicated; duplicate numeric IDs sum their coefficients.
+/// Returns `(cat_overflows, num_overflows)` for terms dropped when a fixed slot cap is exceeded.
 #[inline]
 pub(crate) fn merge_csr_row_into_fixed(
     indices: &[u32],
@@ -116,7 +117,9 @@ pub(crate) fn merge_csr_row_into_fixed(
     num_id_out: &mut [i32],
     num_val_out: &mut [f32],
     num_len: &mut usize,
-) {
+) -> (usize, usize) {
+    let mut cat_overflows = 0usize;
+    let mut num_overflows = 0usize;
     for (&sym_u32, &w) in indices.iter().zip(weights.iter()) {
         if sym_u32 == 0 {
             continue;
@@ -135,10 +138,14 @@ pub(crate) fn merge_csr_row_into_fixed(
                     break;
                 }
             }
-            if !found && cur < V8_NUM_SLOTS {
-                num_id_out[cur] = sym;
-                num_val_out[cur] = w;
-                *num_len = cur + 1;
+            if !found {
+                if cur < V8_NUM_SLOTS {
+                    num_id_out[cur] = sym;
+                    num_val_out[cur] = w;
+                    *num_len = cur + 1;
+                } else {
+                    num_overflows += 1;
+                }
             }
         } else {
             let cur = *cat_len;
@@ -149,12 +156,17 @@ pub(crate) fn merge_csr_row_into_fixed(
                     break;
                 }
             }
-            if !found && cur < V8_CAT_SLOTS {
-                cat_out[cur] = sym;
-                *cat_len = cur + 1;
+            if !found {
+                if cur < V8_CAT_SLOTS {
+                    cat_out[cur] = sym;
+                    *cat_len = cur + 1;
+                } else {
+                    cat_overflows += 1;
+                }
             }
         }
     }
+    (cat_overflows, num_overflows)
 }
 
 /// Pack a single raw CSR row (e.g., hidden map node for Critic) into fixed-width `[32]` slots.

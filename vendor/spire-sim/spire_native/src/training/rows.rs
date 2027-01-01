@@ -1551,8 +1551,48 @@ impl Rows {
             self.emit_bool(v, p, "lost_hp_this_turn", b);
         }
         if let Some(c) = &pl.counters {
-            // Emit non-zero combat counters (plus always-informative turn/arrow state) so the player
-            // token stays compact inside V8's fixed 32-slot warp-aligned feature budget.
+            // Keep high-signal turn/arrow/melody state on the player token; general combat
+            // counters live on the dedicated `combat` token so neither exceeds V8's 32-slot cap.
+            for (field, val) in [
+                ("melody_wah_this_turn", f64::from(c.melody_wah_this_turn)),
+                ("melody_cho_this_turn", f64::from(c.melody_cho_this_turn)),
+                ("melody_ki_this_turn", f64::from(c.melody_ki_this_turn)),
+            ] {
+                if val != 0.0 {
+                    self.emit_num(p, field, val)?;
+                }
+            }
+            self.emit_num(p, "player_turn_number", f64::from(c.player_turn_number))?;
+            if let Some(x) = c.arrow_capacity {
+                self.emit_num(p, "arrow_capacity", x as f64)?;
+            }
+            if let Some(x) = c.available_arrows {
+                self.emit_num(p, "available_arrows", f64::from(x))?;
+            }
+        }
+        if let Some(s) = &pl.noncombat_summary {
+            self.emit_num(p, "deck_size", f64::from(s.deck_size))?;
+            self.emit_num(p, "deck_attack_count", f64::from(s.deck_attack_count))?;
+            self.emit_num(p, "deck_skill_count", f64::from(s.deck_skill_count))?;
+            self.emit_num(p, "deck_power_count", f64::from(s.deck_power_count))?;
+            self.emit_num(p, "deck_curse_status_count", f64::from(s.deck_curse_status_count))?;
+            self.emit_num(p, "deck_mean_cost", s.deck_mean_cost)?;
+            self.emit_num(p, "floors_to_boss", f64::from(s.floors_to_boss))?;
+            self.emit_num(p, "reachable_elites", f64::from(s.reachable_elites))?;
+            self.emit_num(p, "reachable_rests", f64::from(s.reachable_rests))?;
+            self.emit_num(p, "reachable_shops", f64::from(s.reachable_shops))?;
+        }
+        self.finish()
+    }
+
+    pub fn combat_counters(
+        &mut self,
+        v: &Vocabulary,
+        counters: Option<&crate::sim::typed::PlayerCombatCounters>,
+    ) -> Result<(), String> {
+        let p = v.projection();
+        self.symbol(&p.kinds, "kind:", "combat")?;
+        if let Some(c) = counters {
             for (field, val) in [
                 ("cards_played_this_turn", f64::from(c.cards_played_this_turn)),
                 ("attacks_played_this_turn", f64::from(c.attacks_played_this_turn)),
@@ -1585,33 +1625,11 @@ impl Rows {
                 ("hp_loss_events_this_combat", f64::from(c.hp_loss_events_this_combat)),
                 ("unblocked_hits_last_player_turn", f64::from(c.unblocked_hits_last_player_turn)),
                 ("unblocked_hits_this_turn", f64::from(c.unblocked_hits_this_turn)),
-                ("melody_wah_this_turn", f64::from(c.melody_wah_this_turn)),
-                ("melody_cho_this_turn", f64::from(c.melody_cho_this_turn)),
-                ("melody_ki_this_turn", f64::from(c.melody_ki_this_turn)),
             ] {
                 if val != 0.0 {
                     self.emit_num(p, field, val)?;
                 }
             }
-            self.emit_num(p, "player_turn_number", f64::from(c.player_turn_number))?;
-            if let Some(x) = c.arrow_capacity {
-                self.emit_num(p, "arrow_capacity", x as f64)?;
-            }
-            if let Some(x) = c.available_arrows {
-                self.emit_num(p, "available_arrows", f64::from(x))?;
-            }
-        }
-        if let Some(s) = &pl.noncombat_summary {
-            self.emit_num(p, "deck_size", f64::from(s.deck_size))?;
-            self.emit_num(p, "deck_attack_count", f64::from(s.deck_attack_count))?;
-            self.emit_num(p, "deck_skill_count", f64::from(s.deck_skill_count))?;
-            self.emit_num(p, "deck_power_count", f64::from(s.deck_power_count))?;
-            self.emit_num(p, "deck_curse_status_count", f64::from(s.deck_curse_status_count))?;
-            self.emit_num(p, "deck_mean_cost", s.deck_mean_cost)?;
-            self.emit_num(p, "floors_to_boss", f64::from(s.floors_to_boss))?;
-            self.emit_num(p, "reachable_elites", f64::from(s.reachable_elites))?;
-            self.emit_num(p, "reachable_rests", f64::from(s.reachable_rests))?;
-            self.emit_num(p, "reachable_shops", f64::from(s.reachable_shops))?;
         }
         self.finish()
     }

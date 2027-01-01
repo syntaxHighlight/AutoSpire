@@ -618,6 +618,7 @@ pub(super) fn project(
             }
         }
         let mut used: HashSet<i64> = HashSet::new();
+        let mut used_shop_potions: HashSet<i64> = HashSet::new();
         let mut next_card = deck_len;
         let legal = frame["legal"].as_array().unwrap();
         for (i, action) in legal.iter().enumerate() {
@@ -697,6 +698,9 @@ pub(super) fn project(
                 || obj.contains_key("buy_relic")
                 || obj.contains_key("buy_potion")
             {
+                if let Some(p_idx) = obj.get("buy_potion").and_then(|v| v.as_i64()) {
+                    used_shop_potions.insert(p_idx);
+                }
                 let rf = format!("shop:{i}");
                 let offer = &room_inputs["shop"][i.to_string()];
                 let mut out = if let Some(v) = named.get(&rf) {
@@ -711,6 +715,26 @@ pub(super) fn project(
                     next_card += 1;
                     entities.push(Value::Object(offered_face(&offer["card"], "shop", cref.clone())?));
                     relations.push(crate::sim::typed::TypedRelation::new(rf.clone(), cref, "offers"));
+                }
+            }
+        }
+        if phase == "shop" {
+            if let Some(arr) = room_inputs.get("shop_potions").and_then(|v| v.as_array()) {
+                for p in arr {
+                    let Some(idx) = p.get("idx").and_then(|v| v.as_i64()) else {
+                        continue;
+                    };
+                    if !used_shop_potions.insert(idx) {
+                        continue;
+                    }
+                    let Some(item) = p.get("item").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let mut out = row("shop_item", format!("shop:unbuyable_potion:{idx}"), item);
+                    if let Some(price) = p.get("price") {
+                        out.insert("price".into(), price.clone());
+                    }
+                    entities.push(Value::Object(out));
                 }
             }
         }

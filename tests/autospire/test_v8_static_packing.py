@@ -210,3 +210,61 @@ def test_evaluate_checkpoint_rejects_missing_character_expert_override(tmp_path:
     assert not out_dir.exists()
     # Ensure patch import is referenced cleanly if needed.
     assert patch is not None
+
+
+def test_v8_rows_stay_within_32_slots_across_all_characters() -> None:
+    """Guard against V8 32-slot silent truncation on Fool, Regent, Necrobinder, and base characters."""
+    from autospire.engine import EngineOptions, load_catalog, probe_start
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import numeric_symbol_ids
+
+    fork = Path("vendor/spire-sim")
+    catalog = load_catalog(fork)
+    num_ids = set(numeric_symbol_ids(catalog) or ())
+    for character in ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"):
+        start = probe_start(EngineOptions(fork=fork, character=character, ascension=10), f"slot-test-{character}")
+        eng = NativeRollout.new_batched(
+            catalog,
+            [(start.character, start.seed, 10, "r0", 0, 101, True, True)],
+            workers=1,
+            privileged=True,
+            timeout_ms=10_000,
+            max_steps=80,
+            retries=0,
+            capacity=1,
+        )
+        try:
+            while True:
+                batch, ended, done = eng.take_batch(1, 1, 1 << 20, 5000)
+                if batch is not None:
+                    eng.submit_batch(
+                        batch.slots, [0] * len(batch.slots), [-0.5] * len(batch.slots), [None] * len(batch.slots),
+                    )
+                for slot in ended:
+                    prev_after = None
+                    for step_i, rec in enumerate(slot.materialize_steps()):
+                        frame = rec[0] if rec[0] is not None else prev_after
+                        prev_after = rec[1]
+                        assert frame is not None
+                        offsets = frame.column(0)
+                        indices = frame.column(1)
+                        weights = frame.column(2)
+                        for r in range(len(offsets) - 1):
+                            lo, hi = int(offsets[r]), int(offsets[r + 1])
+                            cats: set[int] = set()
+                            nums: set[int] = set()
+                            for sym, weight in zip(indices[lo:hi], weights[lo:hi], strict=True):
+                                si = int(sym)
+                                if si == 0:
+                                    continue
+                                if si in num_ids:
+                                    if float(weight) != 0.0:
+                                        nums.add(si)
+                                else:
+                                    cats.add(si)
+                            assert len(nums) <= 32, f"{character} step {step_i} row {r} overflowed num slots: {len(nums)}"
+                            assert len(cats) <= 32, f"{character} step {step_i} row {r} overflowed cat slots: {len(cats)}"
+                if done:
+                    break
+        finally:
+            eng.close()

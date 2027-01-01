@@ -214,6 +214,7 @@ fn push_powers_typed(
     rows: &mut Vec<crate::sim::typed::TypedEntity>,
     c: &CombatState,
     owner: &str,
+    owner_uid: Option<sts2_core::CreatureUid>,
     powers: &[PowerUid],
 ) {
     use crate::sim::typed::{TypedEntity, TypedPower};
@@ -267,6 +268,16 @@ fn push_powers_typed(
             "IMPALED" => {
                 row.counter = Some(counter);
                 row.stat_overrides[0] = Some(("HitCounter", f64::from(counter)));
+                if let (Some(target_uid), Some(fool)) = (owner_uid, c.player.fool.as_deref()) {
+                    let arrows = fool
+                        .impaled
+                        .iter()
+                        .find(|(u, _)| *u == target_uid)
+                        .map_or(0, |(_, slots)| slots.len() as i32);
+                    if arrows > 0 {
+                        row.count = Some(arrows);
+                    }
+                }
             }
             "TORIC_TOUGHNESS" => {
                 let val = c
@@ -504,18 +515,18 @@ pub(super) fn public_rows_typed(
     )));
     if let Some(c) = combat {
         let player_powers = c.player_power_uids();
-        let mut owners = vec![("player".to_string(), player_powers.as_slice())];
+        let mut owners = vec![("player".to_string(), None, player_powers.as_slice())];
         for (uid, position) in public_creatures(c) {
             let Some(e) = c.creatures.iter().find(|e| e.id == uid.0) else {
                 continue;
             };
             let reference = format!("creature:{}", owners.len());
             push_creature_typed(&mut rows, c, e, position, &reference);
-            owners.push((reference, &e.powers));
+            owners.push((reference, Some(uid), &e.powers));
         }
         push_orbs_typed(&mut rows, c);
-        for (owner, powers) in owners {
-            push_powers_typed(&mut rows, c, &owner, powers);
+        for (owner, owner_uid, powers) in owners {
+            push_powers_typed(&mut rows, c, &owner, owner_uid, powers);
         }
     }
     rows

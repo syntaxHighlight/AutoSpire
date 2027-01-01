@@ -501,10 +501,11 @@ impl Frame {
         &mut self,
         v: &Vocabulary,
         records: &mut Vec<Record<'_>>,
+        counters: Option<&crate::sim::typed::PlayerCombatCounters>,
     ) -> Result<(), String> {
         static COMBAT: TypedEntity = TypedEntity::Combat;
         let marker = self.count();
-        self.rows.push_kind(v, "combat")?;
+        self.rows.combat_counters(v, counters)?;
         records.push(Record::Typed(&COMBAT));
         self.section(v, "combat", marker)
     }
@@ -1199,6 +1200,7 @@ pub(super) fn encode_after(
         }
         out.outcome = if victory { 1 } else { 2 };
         out.cleared_act3_first_boss = split.cleared_act3_first_boss;
+        out.player_hp_fraction = split.terminal_hp_fraction.unwrap_or(-1.0);
         return Ok(out);
     }
     if candidates.is_empty() {
@@ -1541,7 +1543,11 @@ pub(super) fn encode_after(
             }
             out.in_combat = split.in_combat;
             if out.in_combat {
-                out.emit_combat_marker(v, &mut records)?;
+                let counters = match first {
+                    Record::Typed(TypedEntity::Player(pl)) => pl.counters.as_ref(),
+                    _ => None,
+                };
+                out.emit_combat_marker(v, &mut records, counters)?;
             }
         }
     }
@@ -2441,7 +2447,7 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
             };
             out.in_combat = in_combat;
             if out.in_combat {
-                out.emit_combat_marker(v, &mut records)?;
+                out.emit_combat_marker(v, &mut records, None)?;
             }
         }
     }
