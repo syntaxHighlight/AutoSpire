@@ -410,7 +410,6 @@ class StreamingRolloutPool:
         output: Path,
         write_summary: Callable[[Path, JSONObject], None] = write_json,
         on_slot_finished: Callable[[int], None] | None = None,
-        release_backpressure: bool = True,
     ) -> StreamingRoundResult:
         """Wait for `target_groups` completed episodes, stamp per-step perms, and return a round batch."""
         started = perf_counter()
@@ -436,12 +435,8 @@ class StreamingRolloutPool:
                 raise self._error
             for _ in range(target_groups):
                 taken.append(self._completed.popleft())
-            if release_backpressure and len(self._completed) < self._max_buffered:
+            if len(self._completed) < self._max_buffered:
                 self._backpressure_event.set()
-            elif not release_backpressure:
-                # Hold Actor until the next refresh_weights() installs fresh Learner weights,
-                # avoiding queueing an extra stale round behind an in-flight Learner commit.
-                self._backpressure_event.clear()
             epochs_snapshot = dict(self._epochs)
             fallback_epoch = self._current_epoch
 
