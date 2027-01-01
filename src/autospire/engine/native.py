@@ -17,7 +17,7 @@ def default_extension_path(fork: Path | None = None) -> Path:
 
 
 def _default_rust_frame_mib() -> int:
-    """Scale default native frame budget to 25% of host RAM (capped at 64 GiB) for streaming pools."""
+    """Scale default native frame budget to 50% of host RAM (capped at 96 GiB) for streaming pools."""
     try:
         pages = os.sysconf("SC_PHYS_PAGES")
         page_size = os.sysconf("SC_PAGE_SIZE")
@@ -26,7 +26,7 @@ def _default_rust_frame_mib() -> int:
     if pages <= 0 or page_size <= 0:
         return 2048
     total_mib = (pages * page_size) >> 20
-    return min(65536, max(2048, total_mib // 4))
+    return min(98304, max(2048, total_mib // 2))
 
 
 def rust_frame_budget_bytes() -> int:

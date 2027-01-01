@@ -587,8 +587,6 @@ class ActionBucketPlan:
 def _round_action_g_cap(raw_g: int) -> int:
     if raw_g <= 4:
         return min(4, V8_ACTION_MAX_GROUPS)
-    if raw_g <= 8:
-        return min(8, V8_ACTION_MAX_GROUPS)
     return V8_ACTION_MAX_GROUPS
 
 

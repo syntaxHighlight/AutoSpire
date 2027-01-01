@@ -347,11 +347,22 @@ class SamplingPolicy(nn.Module):
             or os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") == "0"
         ):
             return self._torch_compiled
-        # Separate autograd and no-grad compiled wrappers so proximal_logps / eval calls never
-        # collide with training dispatch keys and trip Dynamo's recompile_limit.
+        # Raise Dynamo recompile limit and use distinct wrapper code objects for train vs eval
+        # so multi-g_max ActionHead buckets never collide on dispatch keys or fall back to eager.
+        if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+            cfg = torch._dynamo.config
+            if getattr(cfg, "recompile_limit", 32) < 32:
+                cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
         raw_score_dense = self.action_head.score_dense
-        compiled_eval = torch.compile(raw_score_dense, dynamic=True)
-        compiled_train = torch.compile(raw_score_dense, dynamic=True)
+
+        def _score_dense_eval(context: torch.Tensor, *args: Any, **kwargs: Any) -> Any:
+            return raw_score_dense(context, *args, **kwargs)
+
+        def _score_dense_train(context: torch.Tensor, *args: Any, **kwargs: Any) -> Any:
+            return raw_score_dense(context, *args, **kwargs)
+
+        compiled_eval = torch.compile(_score_dense_eval, dynamic=True)
+        compiled_train = torch.compile(_score_dense_train, dynamic=True)
 
         def _dispatch_score_dense(context: torch.Tensor, *args: Any, **kwargs: Any) -> Any:
             if torch.is_grad_enabled() and context.requires_grad:
