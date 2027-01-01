@@ -469,7 +469,9 @@ async def train_configured_online(
                         restarts: dict[int, tuple[tuple[int, ...], int, int]] | None = None
                         if failure_bank is not None:
                             openings, assigned = failure_bank.apply_to_openings(
-                                openings, restart_fraction=configuration.restart_fraction,
+                                openings,
+                                restart_fraction=configuration.restart_fraction,
+                                min_ascension=configuration.restart_min_ascension,
                             )
                             if assigned:
                                 restarts = {
@@ -505,7 +507,10 @@ async def train_configured_online(
                         )
                         _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
                         if failure_bank is not None:
-                            failure_bank.record_round(plans, collection.groups)
+                            failure_bank.record_round(
+                                plans, collection.groups,
+                                min_ascension=configuration.restart_min_ascension,
+                            )
 
                         sampled_values = await asyncio.to_thread(actor.flush_critic_values)
                         capture_compile = await actor.run(actor.model.scene_compile_metrics)

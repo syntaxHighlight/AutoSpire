@@ -383,6 +383,7 @@
     "group_size": "每组局数",
     "rollout_concurrency": "对局采集并发数",
     "restart_fraction": "失败驱动重启比例 (FDR)",
+    "restart_min_ascension": "FDR 启用最低进阶",
     "async_pipeline_lag": "流水线滞后 (Lag)",
     "training_seed": "训练种子",
     "character": "默认角色",

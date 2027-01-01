@@ -31,8 +31,7 @@ _DEFAULT_CHAR_RANK = {
 }
 _MIN_PREFETCH_SPLIT_STEPS = 512
 _MIN_PREFETCH_BATCHES = 2
-_MAX_MICROBATCH_DECISIONS = 4096
-_MAX_MICROBATCH_WORKSPACE_BYTES = 24 << 30
+_MAX_MICROBATCH_DECISIONS = 8192
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,10 +201,13 @@ def _character_rank(
 
 def _actor_groups(
     work: Sequence[RecipeEpisodeWork],
+    shapes: Column,
     *,
     character_order: Mapping[str, int] | None = None,
 ) -> list[Column]:
-    """Group by private-target presence and cluster canonically by (character, scene) for grouped_mm/dense GEMM."""
+    """Group by private-target presence, keep characters contiguous, and sort by action count within each cluster."""
+    from autospire.representation.planning import WORK_COLUMN
+
     grouped: dict[bool, dict[tuple[tuple[int, int | str], int], list[Column]]] = {}
     for item in work:
         episode = item.block.episode
@@ -225,23 +227,18 @@ def _actor_groups(
             for sk in np.unique(scene_kinds):
                 sk_int = int(sk)
                 clusters.setdefault((char_key, sk_int), []).append(offsets[scene_kinds == sk_int])
+    action_bytes = shapes[WORK_COLUMN.root_score_bytes]
     ordered: list[Column] = []
     for clusters in grouped.values():
-        parts = [part for key in sorted(clusters) for part in clusters[key]]
+        parts: list[Column] = []
+        for key in sorted(clusters):
+            merged = np.concatenate(clusters[key]) if len(clusters[key]) > 1 else clusters[key][0]
+            if merged.size > 1:
+                merged = merged[np.argsort(action_bytes[merged], kind="stable")]
+            parts.append(merged)
         if parts:
             ordered.append(np.concatenate(parts))
     return ordered
-
-
-def _sort_group_by_action_count(group: Column, shapes: Column) -> Column:
-    """Sort decisions by action count K so rare high-K outliers never inflate `[B, K_max]` padding."""
-    if group.size <= 1:
-        return group
-    from autospire.representation.planning import WORK_COLUMN
-
-    action_bytes = shapes[WORK_COLUMN.root_score_bytes, group]
-    order = np.argsort(action_bytes, kind="stable")
-    return group[order]
 
 
 def _emit_planned_batches(
@@ -265,16 +262,11 @@ def _plan_actor_batches(
     min_prefetch_batches: int = _MIN_PREFETCH_BATCHES,
 ) -> tuple[ActorBatch, ...]:
     planned: list[ActorBatch] = []
-    groups = _actor_groups(work.episodes, character_order=character_order)
+    groups = _actor_groups(work.episodes, work.shapes, character_order=character_order)
     need_prefetch_split = len(groups) < min_prefetch_batches
-    # Cap single-microbatch workspace on large-VRAM GPUs (e.g. 96 GB G4) so greedy cuts never
-    # stuff 95%+ of VRAM into Cut #1 and OOM on high-K or long-episode variance.
-    soft_cap = max(memory.step_base + _MAX_MICROBATCH_WORKSPACE_BYTES, memory.step_base * 2)
-    effective_budget = min(budget, soft_cap)
-    for raw_group in groups:
-        group = _sort_group_by_action_count(raw_group, work.shapes)
+    for group in groups:
         shapes = work.shapes.take(group, axis=1)
-        cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=effective_budget)
+        cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget)
         if cuts is None:
             raise RLOOError("Training memory budget cannot fit a joint training batch")
         count_splits = (len(group) + _MAX_MICROBATCH_DECISIONS - 1) // _MAX_MICROBATCH_DECISIONS
@@ -291,7 +283,7 @@ def _plan_actor_batches(
             slices = [part for part in np.array_split(group, target_splits) if part.size]
             for sub_group in slices:
                 sub_shapes = work.shapes.take(sub_group, axis=1)
-                sub_cuts = memory.plan_scenes(sub_shapes, resident_bytes=resident, budget_bytes=effective_budget)
+                sub_cuts = memory.plan_scenes(sub_shapes, resident_bytes=resident, budget_bytes=budget)
                 if sub_cuts is None:
                     raise RLOOError("Training memory budget cannot fit a joint training batch")
                 _emit_planned_batches(work, sub_group, sub_shapes, sub_cuts, planned)

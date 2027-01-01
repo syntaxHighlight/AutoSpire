@@ -309,7 +309,18 @@ class SamplingPolicy(nn.Module):
             or os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") == "0"
         ):
             return self._torch_compiled
-        self.action_head.score_dense = torch.compile(self.action_head.score_dense, dynamic=True)  # type: ignore[method-assign]
+        # Separate autograd and no-grad compiled wrappers so proximal_logps / eval calls never
+        # collide with training dispatch keys and trip Dynamo's recompile_limit.
+        raw_score_dense = self.action_head.score_dense
+        compiled_eval = torch.compile(raw_score_dense, dynamic=True)
+        compiled_train = torch.compile(raw_score_dense, dynamic=True)
+
+        def _dispatch_score_dense(context: torch.Tensor, *args: Any, **kwargs: Any) -> Any:
+            if torch.is_grad_enabled() and context.requires_grad:
+                return compiled_train(context, *args, **kwargs)
+            return compiled_eval(context, *args, **kwargs)
+
+        self.action_head.score_dense = _dispatch_score_dense  # type: ignore[method-assign]
         self.entities._owner_tag_tail = torch.compile(self.entities._owner_tag_tail, dynamic=True)  # type: ignore[method-assign]
         self._torch_compiled = True
         return True

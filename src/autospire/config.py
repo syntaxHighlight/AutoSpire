@@ -985,7 +985,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
-    "restartFraction", "restartBankSize",
+    "restartFraction", "restartBankSize", "restartMinAscension",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
     "learningRate", "criticLearningRateMultiplier", "criticLearningRate", "weightDecay",
@@ -1108,6 +1108,7 @@ class TrainingConfig:
     async_pipeline_lag: int = 1
     restart_fraction: float = 0.0
     restart_bank_size: int = 96
+    restart_min_ascension: int = 0
 
     def __post_init__(self) -> None:
         if type(self.rounds) is not int or self.rounds < 1:
@@ -1128,6 +1129,8 @@ class TrainingConfig:
             raise ValueError("restartFraction must be finite and in [0, 0.75]")
         if type(self.restart_bank_size) is not int or self.restart_bank_size < 1:
             raise ValueError("restartBankSize must be a positive integer")
+        if type(self.restart_min_ascension) is not int or not 0 <= self.restart_min_ascension <= 10:
+            raise ValueError("restartMinAscension must be an integer in 0..10")
         if not self.rloo_options.behavior_log_probability_tolerance:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
@@ -1151,6 +1154,7 @@ class TrainingConfig:
             raise ValueError("restartFraction must be a number in [0, 0.75]")
         restart_fraction = float(raw_rf)
         restart_bank_size = integer(fields, "restartBankSize", 96, minimum=1)
+        restart_min_ascension = integer(fields, "restartMinAscension", 0, minimum=0)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
         memory_budget_mib = _training_budget_mib(fields)
@@ -1195,6 +1199,7 @@ class TrainingConfig:
             async_pipeline_lag=async_pipeline_lag,
             restart_fraction=restart_fraction,
             restart_bank_size=restart_bank_size,
+            restart_min_ascension=restart_min_ascension,
         )
 
     @property

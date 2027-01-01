@@ -74,7 +74,12 @@ def test_failure_bank_applies_fraction_keeps_full_run_and_resolves_wins() -> Non
     assert bank.bucket_size("Defect", 0) == 2
 
     openings = [(f"NEW-{i}", RunTarget("Defect", 0)) for i in range(4)]
-    updated, assigned = bank.apply_to_openings(openings, restart_fraction=0.25)
+    # min_ascension=1 gates out A0 buckets completely so early A0 stays 100% full runs.
+    gated_openings, gated_assigned = bank.apply_to_openings(openings, restart_fraction=0.25, min_ascension=1)
+    assert gated_assigned == {}
+    assert gated_openings == openings
+
+    updated, assigned = bank.apply_to_openings(openings, restart_fraction=0.25, min_ascension=0)
     assert len(assigned) == 1
     assert sum(1 for seed, _ in updated if seed == "FAIL-SEED") == 1
     assert sum(1 for seed, _ in updated if seed.startswith("NEW-")) == 3

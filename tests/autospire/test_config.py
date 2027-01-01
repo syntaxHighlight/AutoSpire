@@ -411,6 +411,7 @@ def test_project_preset_collects_full_groups_and_uses_v8_defaults() -> None:
     assert config.optimizer.adaptive_kl_cooldown_rounds == 8
     assert config.optimizer.adaptive_kl_increase_patience == 4
     assert config.restart_fraction == pytest.approx(0.25)
+    assert config.restart_min_ascension == 1
     assert config.rewards.progress_scale == pytest.approx(0.5)
     assert config.rewards.macro_progress_scale == pytest.approx(0.15)
     assert config.rewards.effective_macro_progress_scale == pytest.approx(0.15)

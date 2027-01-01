@@ -1,0 +1,32 @@
+# V8 快速迭代全 6 角色模型（L8 D256 H4 + 8L 全角色 MoE + ReLU² + 4 头 Cross-Attention Critic）：
+# 总参数 22.5M / 激活参数 12.0M，G4 Learner 吞吐较 L12·D512 快 ~2.4x（~19.5k dec/s）。
+width: 256
+heads: 4
+sceneLayers: "[A-H]"
+precision: bfloat16
+characterExperts:
+  layers: "[A-H]"
+  sharedWidth: 512
+  expertWidth: 512
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+noncombatMapDepth: 5
+logitSoftcap: 24.0
+sceneLogitSoftcaps:
+  combat: 14.0
+  card_select: 8.0
+  map: 10.0
+  meta: 10.0
+groupLogitSoftcap: 10.0
+critic:
+  layers: 2
+  readoutLayers: 1
+  hlGaussBins: 128
+  valueMin: -0.5
+  valueMax: 9.5
+  hlGaussSigmaRatio: 0.75
+  stopGradient: false
+  trunkGradScale: 0.2
+  valueLossWeight: 0.5
+  macroValueLossWeight: 0.5
+  winAuxWeight: 0.25
+  hpAuxWeight: 0.10

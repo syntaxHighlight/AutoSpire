@@ -160,8 +160,10 @@ class FailureBank:
         self,
         plans: Sequence[GroupPlan],
         groups: Sequence[RecipeGroupResult],
+        *,
+        min_ascension: int = 0,
     ) -> tuple[int, int]:
-        """Ingest losing full runs into the bank and resolve bookmarks beaten by restarts."""
+        """Ingest losing full runs (at ascension >= min_ascension) and resolve beaten restart bookmarks."""
         added = 0
         resolved = 0
         for plan, result in zip(plans, groups, strict=True):
@@ -172,6 +174,8 @@ class FailureBank:
                     and self.mark_resolved(plan.start.character, plan.start.ascension, plan.restart_bookmark_id)
                 ):
                     resolved += 1
+                continue
+            if plan.start.ascension < min_ascension:
                 continue
             for report, episode in zip(result.reports, result.episodes, strict=True):
                 if not report.qualified or episode is None:
@@ -206,13 +210,16 @@ class FailureBank:
         openings: Sequence[tuple[str, RunTarget | None]],
         *,
         restart_fraction: float,
+        min_ascension: int = 0,
     ) -> tuple[list[tuple[str, RunTarget | None]], dict[int, FailureBookmark]]:
-        """Replace up to `restart_fraction` of each `(character, ascension)` bucket with FDR bookmarks."""
+        """Replace up to `restart_fraction` of each eligible `(character, ascension)` bucket with FDR bookmarks."""
         if restart_fraction <= 0.0 or not openings:
             return list(openings), {}
         by_bucket: dict[tuple[str, int], list[int]] = {}
         for idx, (_, target) in enumerate(openings):
             if target is None or target.character is None or target.ascension is None:
+                continue
+            if target.ascension < min_ascension:
                 continue
             key = self._key(target.character, target.ascension)
             by_bucket.setdefault(key, []).append(idx)
