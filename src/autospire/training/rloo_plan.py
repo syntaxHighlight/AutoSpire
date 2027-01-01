@@ -31,7 +31,7 @@ _DEFAULT_CHAR_RANK = {
 }
 _MIN_PREFETCH_SPLIT_STEPS = 512
 _MIN_PREFETCH_BATCHES = 2
-_MAX_MICROBATCH_DECISIONS = 8192
+_MAX_MICROBATCH_DECISIONS = 16384
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,7 +272,7 @@ def _plan_actor_batches(
         count_splits = (len(group) + _MAX_MICROBATCH_DECISIONS - 1) // _MAX_MICROBATCH_DECISIONS
         prefetch_splits = (
             min(
-                max(min_prefetch_batches, 3 if len(group) >= 3 * _MIN_PREFETCH_SPLIT_STEPS else 2),
+                min_prefetch_batches,
                 max(2, len(group) // 256),
             )
             if need_prefetch_split and len(group) >= _MIN_PREFETCH_SPLIT_STEPS

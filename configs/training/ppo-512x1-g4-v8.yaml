@@ -44,8 +44,8 @@ rolloutAscensions:
   Fool: 10
 
 rolloutConcurrency: 512
-rolloutBatchSize: 128
-rolloutBatchWorkLimit: 262144
+rolloutBatchSize: 256
+rolloutBatchWorkLimit: 524288
 restartFraction: 0.25
 
 # 解耦优化：512 局 ÷ 8 minibatch = 64 局/步，与 256×1 / 4 minibatch 更新频率完全一致。

@@ -57,7 +57,7 @@ def host_workers() -> HostWorkers:
     # - prepare: on-demand legacy actor packing pool (not reserved from rust budget) and
     #   CUDA ActorGraphs host ring sizing input (host_slots = max(4, prepare + 2)).
     prepare = 1
-    host = min(4, max(2, cpus // 3))
+    host = min(8, max(2, cpus // 3))
     rust = min(24, max(1, cpus - host - 2)) if cpus >= 4 else max(1, cpus - 1)
     # Explicit overrides allow controlled sweeps, including oversubscription.
     if "AUTOSPIRE_HOST_WORKERS" in os.environ:

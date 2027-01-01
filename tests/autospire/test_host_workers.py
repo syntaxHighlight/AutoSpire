@@ -12,7 +12,7 @@ def test_pools_share_available_cpus(monkeypatch, cpus):
     monkeypatch.setattr(os, "process_cpu_count", lambda: cpus)
     w = host_workers()
     assert min(w.rust, w.settle, w.prepare) >= 1
-    assert w.rust <= 24 and w.host <= 4 and w.prepare == 1
+    assert w.rust <= 24 and w.host <= 8 and w.prepare == 1
     if cpus is not None and cpus >= 5:
         assert w.rust + w.host + 2 <= cpus
 
@@ -22,8 +22,9 @@ def test_pools_match_target_host_profiles(monkeypatch):
         monkeypatch.delenv(f"AUTOSPIRE_{pool}_WORKERS", raising=False)
     for cpus, expected in [
         (12, HostWorkers(6, 4, 1)),
-        (25, HostWorkers(19, 4, 1)),
-        (32, HostWorkers(24, 4, 1)),
+        (25, HostWorkers(15, 8, 1)),
+        (32, HostWorkers(22, 8, 1)),
+        (48, HostWorkers(24, 8, 1)),
     ]:
         monkeypatch.setattr(os, "process_cpu_count", lambda c=cpus: c)
         assert host_workers() == expected

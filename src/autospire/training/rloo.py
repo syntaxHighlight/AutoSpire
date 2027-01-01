@@ -131,7 +131,7 @@ def _compute_proximal_logps(
         return result, all_logps_by_batch
 
     pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
-    prefetch_depth = 3
+    prefetch_depth = 6
     next_prefetch = 0
     gpu_chunks: list[torch.Tensor] = []
     full_store_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
@@ -240,6 +240,81 @@ def _learner_microbatch_backpressure_enabled() -> bool:
     return os.environ.get("AUTOSPIRE_LEARNER_MICROBATCH_BACKPRESSURE", "1") != "0"
 
 
+class _CrossMinibatchPrefetcher:
+    """Overlap CPU slab packing across minibatch boundaries so GPU never stalls between steps."""
+
+    def __init__(
+        self,
+        executor: ThreadPoolExecutor,
+        model: RecipePolicy,
+        mb_plans: Sequence[tuple[Sequence[_Episode[RecipeStep]], _RecipeMemoryPlan]],
+        *,
+        advantages_by_episode: Mapping[int, AdvantageSequence],
+        lambda_returns_by_episode: Mapping[int, NDArray[np.float64]],
+        macro_returns_by_episode: Mapping[int, NDArray[np.float64]],
+        mb_scales: Sequence[PolicyScales],
+        off_policy: bool,
+        debug_validation: bool,
+        cache_batch_metadata: bool,
+        proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None,
+        device: torch.device,
+        prefetch_depth: int = 6,
+        pre_submitted: Mapping[tuple[int, int], Future[PreparedTrainingBatch]] | None = None,
+    ) -> None:
+        self._executor = executor
+        self._model = model
+        self._advantages = advantages_by_episode
+        self._lambda_returns = lambda_returns_by_episode
+        self._macro_returns = macro_returns_by_episode
+        self._mb_scales = mb_scales
+        self._proximal_logps = proximal_logps_by_episode
+        self._prefetch_depth = max(1, prefetch_depth)
+        self._queue: list[tuple[int, int, _ActorBatch, bool]] = []
+        for mb_idx, (_, plan) in enumerate(mb_plans):
+            lagged = off_policy or mb_idx > 0
+            include_behavior = lagged or debug_validation or cache_batch_metadata
+            for batch_idx, batch in enumerate(plan.shared_batches):
+                self._queue.append((mb_idx, batch_idx, batch, include_behavior))
+        self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = (
+            dict(pre_submitted) if pre_submitted is not None else {}
+        )
+        self._next_submit = 0
+        if device.type == "cuda" and self._queue:
+            from autospire.engine.native import load_native_extension
+
+            load_native_extension()
+        self._fill()
+
+    def _fill(self) -> None:
+        while self._next_submit < len(self._queue) and len(self._inflight) < self._prefetch_depth:
+            mb_idx, batch_idx, batch, include_behavior = self._queue[self._next_submit]
+            self._next_submit += 1
+            key = (mb_idx, batch_idx)
+            if key in self._inflight:
+                continue
+            self._inflight[key] = self._executor.submit(
+                _prepare_joint_batch,
+                self._model,
+                batch,
+                advantages_by_episode=self._advantages,
+                lambda_returns_by_episode=self._lambda_returns,
+                macro_returns_by_episode=self._macro_returns,
+                policy_scales=self._mb_scales[mb_idx],
+                include_behavior=include_behavior,
+                proximal_logps_by_episode=self._proximal_logps,
+            )
+
+    def pop(self, mb_idx: int, batch_idx: int) -> PreparedTrainingBatch:
+        fut = self._inflight.pop((mb_idx, batch_idx))
+        self._fill()
+        return fut.result()
+
+    def cancel_all(self) -> None:
+        for fut in self._inflight.values():
+            fut.cancel()
+        self._inflight.clear()
+
+
 def _accumulate_batches(
     model: RecipePolicy,
     batches: Sequence[_ActorBatch],
@@ -261,12 +336,15 @@ def _accumulate_batches(
     critic_trunk_grad: bool = True,
     proximal_logps_by_episode: Mapping[int, NDArray[np.float32]] | None = None,
     proximal_all_logps_by_batch: Mapping[int, torch.Tensor] | None = None,
+    epoch_prefetcher: _CrossMinibatchPrefetcher | None = None,
+    minibatch_index: int = 0,
 ) -> tuple[list[float], list[float], int, bool, float | None, int, int, int]:
     """Run forward/backward over one minibatch's device batches and return raw GPU moment sums."""
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
         item is not None for item in cached_prepared
     )
-    executor = host_executor if batches else None
+    use_epoch_prefetcher = epoch_prefetcher is not None and not reusing_prepared
+    executor = host_executor if (batches and not use_epoch_prefetcher) else None
     pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
     next_prefetch = 0
     prefetch_depth = 3
@@ -306,6 +384,9 @@ def _accumulate_batches(
             if reusing_prepared:
                 assert cached_prepared is not None
                 prepared_batch = cached_prepared[index]
+            elif use_epoch_prefetcher:
+                assert epoch_prefetcher is not None
+                prepared_batch = epoch_prefetcher.pop(minibatch_index, index)
             elif executor is not None:
                 if next_prefetch <= index:
                     next_prefetch = index
@@ -606,9 +687,30 @@ def train_rloo(
     initial_actor_steps = optimizer.actor_step_count
     stop_kl = stop_clip = None
     actor_stopped = False
+    mb0_pre_submitted: dict[tuple[int, int], Future[PreparedTrainingBatch]] = {}
+    epoch_prefetcher: _CrossMinibatchPrefetcher | None = None
     try:
         if off_policy and options.policy_update_enabled and policy_decisions > 0:
             start_mb = 1 if options.ppo_epochs == 1 else 0
+            # Pre-submit MB0 slab packing before proximal prepass runs on MB1..N (MB0 runs at_proximal
+            # and never reads proximal_logps), so MB0 is already packed the moment prepass finishes.
+            if active_executor is not None and start_mb == 1 and mb_plans:
+                if device.type == "cuda":
+                    from autospire.engine.native import load_native_extension
+
+                    load_native_extension()
+                for b_idx, b_item in enumerate(mb_plans[0][1].shared_batches):
+                    mb0_pre_submitted[(0, b_idx)] = active_executor.submit(
+                        _prepare_joint_batch,
+                        model,
+                        b_item,
+                        advantages_by_episode=advantages,
+                        lambda_returns_by_episode=credit.lambda_returns,
+                        macro_returns_by_episode=credit.macro_returns,
+                        policy_scales=mb_scales[0],
+                        include_behavior=True,
+                        proximal_logps_by_episode=None,
+                    )
             if start_mb < len(mb_plans):
                 proximal_logps, proximal_all_logps = _compute_proximal_logps(
                     model, mb_plans, device=device,
@@ -616,7 +718,26 @@ def train_rloo(
                     start_minibatch=start_mb,
                 )
         optimizer.zero_grad(set_to_none=True)
-        for _ in range(options.ppo_epochs):
+        for epoch_idx in range(options.ppo_epochs):
+            if active_executor is not None and epoch_idx == 0 and mb_plans:
+                epoch_prefetcher = _CrossMinibatchPrefetcher(
+                    active_executor,
+                    model,
+                    mb_plans,
+                    advantages_by_episode=advantages,
+                    lambda_returns_by_episode=credit.lambda_returns,
+                    macro_returns_by_episode=credit.macro_returns,
+                    mb_scales=mb_scales,
+                    off_policy=off_policy,
+                    debug_validation=debug_validation,
+                    cache_batch_metadata=options.ppo_epochs > 1,
+                    proximal_logps_by_episode=proximal_logps,
+                    device=device,
+                    pre_submitted=mb0_pre_submitted if mb0_pre_submitted else None,
+                )
+                mb0_pre_submitted.clear()
+            else:
+                epoch_prefetcher = None
             policy_row = [0.0] * POLICY_REPORT_WIDTH
             critic_flat = [0.0] * CRITIC_STAT_WIDTH
             objective_decisions = batch_count = critic_batches = multi_episode = max_width = 0
@@ -648,6 +769,8 @@ def train_rloo(
                         critic_trunk_grad=mb_critic_trunk_grad,
                         proximal_logps_by_episode=proximal_logps,
                         proximal_all_logps_by_batch=proximal_all_logps,
+                        epoch_prefetcher=epoch_prefetcher,
+                        minibatch_index=index,
                     )
                     if error is not None and first_behavior_error is None:
                         first_behavior_error = error
@@ -723,6 +846,10 @@ def train_rloo(
             if actor_stopped or not steps_performed:
                 break
     finally:
+        for fut in mb0_pre_submitted.values():
+            fut.cancel()
+        if epoch_prefetcher is not None:
+            epoch_prefetcher.cancel_all()
         if scoped_pool is not None:
             scoped_pool.shutdown(wait=True)
     assert last_metrics is not None
