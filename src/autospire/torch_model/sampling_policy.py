@@ -105,6 +105,8 @@ class V8DeviceBatch:
     decision_scene_kinds: torch.Tensor | None
     summary_indices: torch.Tensor | None
     chosen_ordinals: torch.Tensor | None
+    action_bucket_order: torch.Tensor | None = None
+    action_bucket_inv_order: torch.Tensor | None = None
 
 
 def v8_slab_columns(
@@ -130,6 +132,8 @@ def v8_slab_columns(
             packed.summary_indices,
             packed.chosen_ordinals,
         ))
+        if packed.action_buckets is not None and packed.action_buckets.order is not None:
+            integers.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
         floats.append(packed.action_scalars)
     return tuple(integers), tuple(floats)
 
@@ -159,9 +163,18 @@ def bind_v8_batch(
                 if packed.chosen_ordinals is not None
                 else None
             )
+            if packed.action_buckets is not None and packed.action_buckets.order is not None:
+                assert packed.action_buckets.inv_order is not None
+                action_bucket_order = uploaded[packed.action_buckets.order].view(packed.action_buckets.order.shape)
+                action_bucket_inv_order = uploaded[packed.action_buckets.inv_order].view(
+                    packed.action_buckets.inv_order.shape,
+                )
+            else:
+                action_bucket_order = action_bucket_inv_order = None
         else:
             action_ops = action_groups = action_refs = action_scalars = None
             decision_scene_kinds = summary_indices = chosen_ordinals = None
+            action_bucket_order = action_bucket_inv_order = None
     else:
         int_cols = [
             packed.cat_ids.reshape(-1),
@@ -180,6 +193,9 @@ def bind_v8_batch(
             ))
             if packed.chosen_ordinals is not None:
                 int_cols.append(packed.chosen_ordinals)
+            if packed.action_buckets is not None and packed.action_buckets.order is not None:
+                assert packed.action_buckets.inv_order is not None
+                int_cols.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
         dev_ints = pack_indices_to_device(int_cols, device, dtype=torch.int32)
         cat_ids = dev_ints[0].view(packed.cat_ids.shape)
         num_ids = dev_ints[1].view(packed.num_ids.shape)
@@ -194,17 +210,25 @@ def bind_v8_batch(
             action_refs = dev_ints[7].view(packed.action_refs.shape)
             decision_scene_kinds = dev_ints[8].view(packed.decision_scene_kinds.shape)
             summary_indices = dev_ints[9].view(packed.summary_indices.shape)
-            chosen_ordinals = (
-                dev_ints[10].view(packed.chosen_ordinals.shape).long()
-                if packed.chosen_ordinals is not None
-                else None
-            )
+            cursor = 10
+            if packed.chosen_ordinals is not None:
+                chosen_ordinals = dev_ints[cursor].view(packed.chosen_ordinals.shape).long()
+                cursor += 1
+            else:
+                chosen_ordinals = None
+            if packed.action_buckets is not None and packed.action_buckets.order is not None:
+                assert packed.action_buckets.inv_order is not None
+                action_bucket_order = dev_ints[cursor].view(packed.action_buckets.order.shape)
+                action_bucket_inv_order = dev_ints[cursor + 1].view(packed.action_buckets.inv_order.shape)
+            else:
+                action_bucket_order = action_bucket_inv_order = None
             action_scalars = to_device(packed.action_scalars.reshape(-1), device, dtype=torch.float32).view(
                 packed.action_scalars.shape,
             )
         else:
             action_ops = action_groups = action_refs = action_scalars = None
             decision_scene_kinds = summary_indices = chosen_ordinals = None
+            action_bucket_order = action_bucket_inv_order = None
 
     return V8DeviceBatch(
         cat_ids=cat_ids,
@@ -221,6 +245,8 @@ def bind_v8_batch(
         decision_scene_kinds=decision_scene_kinds,
         summary_indices=summary_indices,
         chosen_ordinals=chosen_ordinals,
+        action_bucket_order=action_bucket_order,
+        action_bucket_inv_order=action_bucket_inv_order,
     )
 
 
@@ -431,7 +457,7 @@ class SamplingPolicy(nn.Module):
         )
         ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
         context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
-        scores = self.action_head.score_dense(
+        scores = self.action_head.score_dense_bucketed(
             context,
             action_ops=dev.action_ops,
             action_groups=dev.action_groups,
@@ -440,6 +466,9 @@ class SamplingPolicy(nn.Module):
             decision_scene_kinds=dev.decision_scene_kinds,
             summary_indices=dev.summary_indices,
             compute_dtype=self.entities.compute_dtype,
+            bucket_plan=packed.action_buckets,
+            bucket_order=dev.action_bucket_order,
+            bucket_inv_order=dev.action_bucket_inv_order,
             compute_entropy=False,
             compute_tail_barrier=False,
         )

@@ -466,7 +466,7 @@ class RecipePolicy(SamplingPolicy):
             with torch.set_grad_enabled(actor_grad):
                 ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
                 context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
-                scores = self.action_head.score_dense(
+                scores = self.action_head.score_dense_bucketed(
                     context,
                     action_ops=dev.action_ops,
                     action_groups=dev.action_groups,
@@ -475,6 +475,9 @@ class RecipePolicy(SamplingPolicy):
                     decision_scene_kinds=dev.decision_scene_kinds,
                     summary_indices=dev.summary_indices,
                     compute_dtype=self.entities.compute_dtype,
+                    bucket_plan=packed.action_buckets,
+                    bucket_order=dev.action_bucket_order,
+                    bucket_inv_order=dev.action_bucket_inv_order,
                     compute_entropy=compute_entropy,
                     compute_tail_barrier=compute_tail_barrier,
                     tail_uniform_mass=tail_uniform_mass,

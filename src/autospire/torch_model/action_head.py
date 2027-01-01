@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -22,6 +23,9 @@ from autospire.representation.scene_schema import (
 )
 from kernels.v4_ops import relu_squared
 from kernels.v8_ops import sample_dense_actions
+
+if TYPE_CHECKING:
+    from autospire.representation.packing import ActionBucketPlan
 
 from .frozen_weights import (
     ComputeBinding,
@@ -235,6 +239,7 @@ class ActionHead(nn.Module):
         compute_entropy: bool = True,
         compute_tail_barrier: bool = False,
         tail_uniform_mass: float = 0.02,
+        g_max: int = V8_ACTION_MAX_GROUPS,
     ) -> DenseActionScores:
         """Score `[B, K_max]` actions with hierarchical group/leaf distributions in one unified dense pass."""
         bsz, k_max = action_ops.shape
@@ -254,13 +259,16 @@ class ActionHead(nn.Module):
 
         # 1. Action vector encoding in FP32: op + 3 fixed entity refs + 15 dense scalars.
         # Use nn.Embedding / F.embedding so CUDA backward avoids atomicAdd contention on padding index 0.
+        # Unroll the 3 ref slots so eager/compiled paths never materialize `[B, K_max, 3, D]` in FP32.
         op_vec = self.operation_embeddings(action_ops.clamp_min(0).long()).float()
 
-        ref_valid = (action_refs >= 0).float().unsqueeze(-1)  # [B, K_max, 3, 1]
-        safe_refs = action_refs.clamp_min(0).long()
-        ref_ctx = F.embedding(safe_refs, context).float()
-        ref_role = self.ref_role_embeddings.weight.float().view(1, 1, V8_ACTION_REF_SLOTS, self.width)
-        ref_vec = ((ref_ctx + ref_role) * ref_valid).sum(dim=2)
+        ref_role = self.ref_role_embeddings.weight.float()
+        ref_vec = torch.zeros_like(op_vec)
+        for slot in range(V8_ACTION_REF_SLOTS):
+            slot_ref = action_refs[..., slot]
+            slot_valid = (slot_ref >= 0).float().unsqueeze(-1)
+            slot_ctx = F.embedding(slot_ref.clamp_min(0).long(), context).float()
+            ref_vec = ref_vec + (slot_ctx + ref_role[slot]) * slot_valid
 
         scalar_in = action_scalars.to(proj_dtype)
         scalar_vec = policy_linear(self.scalar_proj, scalar_in).float()
@@ -286,8 +294,7 @@ class ActionHead(nn.Module):
         hidden = self.cross_attn(hidden, valid_mask, compute_dtype=compute_dtype)
         hidden = self.cross_attn2(hidden, valid_mask, compute_dtype=compute_dtype)
 
-        # 4. Dense group pooling over G_max = V8_ACTION_MAX_GROUPS + standard SDPA group attention.
-        g_max = V8_ACTION_MAX_GROUPS
+        # 4. Dense group pooling over g_max (<= V8_ACTION_MAX_GROUPS) + standard SDPA group attention.
         g_ids = torch.arange(g_max, device=device, dtype=action_groups.dtype)
         g_mask = (action_groups.unsqueeze(1) == g_ids[None, :, None]) & valid_mask.unsqueeze(1)  # [B, G, K]
         g_mask_f = g_mask.float()
@@ -394,6 +401,163 @@ class ActionHead(nn.Module):
             softcap_sat=softcap_sat,
             dead_option=dead_option,
             strat_multi_mask=strat_multi_mask,
+        )
+
+    def score_dense_bucketed(
+        self,
+        context: torch.Tensor,
+        *,
+        action_ops: torch.Tensor,
+        action_groups: torch.Tensor,
+        action_refs: torch.Tensor,
+        action_scalars: torch.Tensor,
+        decision_scene_kinds: torch.Tensor,
+        summary_indices: torch.Tensor,
+        compute_dtype: torch.dtype,
+        bucket_plan: ActionBucketPlan | None = None,
+        bucket_order: torch.Tensor | None = None,
+        bucket_inv_order: torch.Tensor | None = None,
+        compute_entropy: bool = True,
+        compute_tail_barrier: bool = False,
+        tail_uniform_mass: float = 0.02,
+    ) -> DenseActionScores:
+        """Score `[B, K_max]` actions using CPU-precomputed tight `(k_cap, g_cap)` buckets."""
+        bsz, k_max = action_ops.shape
+        if bucket_plan is None or bsz == 0 or k_max == 0:
+            return self.score_dense(
+                context,
+                action_ops=action_ops,
+                action_groups=action_groups,
+                action_refs=action_refs,
+                action_scalars=action_scalars,
+                decision_scene_kinds=decision_scene_kinds,
+                summary_indices=summary_indices,
+                compute_dtype=compute_dtype,
+                compute_entropy=compute_entropy,
+                compute_tail_barrier=compute_tail_barrier,
+                tail_uniform_mass=tail_uniform_mass,
+            )
+
+        if len(bucket_plan.slices) == 1:
+            _, _, k_cap, g_cap = bucket_plan.slices[0]
+            if k_cap < k_max:
+                sub = self.score_dense(
+                    context,
+                    action_ops=action_ops[:, :k_cap].contiguous(),
+                    action_groups=action_groups[:, :k_cap].contiguous(),
+                    action_refs=action_refs[:, :k_cap].contiguous(),
+                    action_scalars=action_scalars[:, :k_cap].contiguous(),
+                    decision_scene_kinds=decision_scene_kinds,
+                    summary_indices=summary_indices,
+                    compute_dtype=compute_dtype,
+                    compute_entropy=compute_entropy,
+                    compute_tail_barrier=compute_tail_barrier,
+                    tail_uniform_mass=tail_uniform_mass,
+                    g_max=g_cap,
+                )
+                return DenseActionScores(
+                    log_probs=F.pad(sub.log_probs, (0, k_max - k_cap), value=-float("inf")),
+                    context=sub.context,
+                    entropies=sub.entropies,
+                    choice_counts=sub.choice_counts,
+                    tail_barrier=sub.tail_barrier,
+                    raw_max_gap=sub.raw_max_gap,
+                    softcap_sat=sub.softcap_sat,
+                    dead_option=sub.dead_option,
+                    strat_multi_mask=sub.strat_multi_mask,
+                )
+            return self.score_dense(
+                context,
+                action_ops=action_ops,
+                action_groups=action_groups,
+                action_refs=action_refs,
+                action_scalars=action_scalars,
+                decision_scene_kinds=decision_scene_kinds,
+                summary_indices=summary_indices,
+                compute_dtype=compute_dtype,
+                compute_entropy=compute_entropy,
+                compute_tail_barrier=compute_tail_barrier,
+                tail_uniform_mass=tail_uniform_mass,
+                g_max=g_cap,
+            )
+
+        assert bucket_plan.order is not None and bucket_plan.inv_order is not None
+        device = context.device
+        order_l = (
+            bucket_order.long()
+            if bucket_order is not None
+            else torch.as_tensor(bucket_plan.order, dtype=torch.long, device=device)
+        )
+        inv_l = (
+            bucket_inv_order.long()
+            if bucket_inv_order is not None
+            else torch.as_tensor(bucket_plan.inv_order, dtype=torch.long, device=device)
+        )
+
+        ord_ops = action_ops.index_select(0, order_l)
+        ord_groups = action_groups.index_select(0, order_l)
+        ord_refs = action_refs.index_select(0, order_l)
+        ord_scalars = action_scalars.index_select(0, order_l)
+        ord_scenes = decision_scene_kinds.index_select(0, order_l)
+        ord_summaries = summary_indices.index_select(0, order_l)
+
+        log_parts: list[torch.Tensor] = []
+        ent_parts: list[torch.Tensor] = []
+        cnt_parts: list[torch.Tensor] = []
+        tb_parts: list[torch.Tensor] = []
+        gap_parts: list[torch.Tensor] = []
+        sat_parts: list[torch.Tensor] = []
+        dead_parts: list[torch.Tensor] = []
+        strat_parts: list[torch.Tensor] = []
+
+        for start, stop, k_cap, g_cap in bucket_plan.slices:
+            sub = self.score_dense(
+                context,
+                action_ops=ord_ops[start:stop, :k_cap].contiguous(),
+                action_groups=ord_groups[start:stop, :k_cap].contiguous(),
+                action_refs=ord_refs[start:stop, :k_cap].contiguous(),
+                action_scalars=ord_scalars[start:stop, :k_cap].contiguous(),
+                decision_scene_kinds=ord_scenes[start:stop],
+                summary_indices=ord_summaries[start:stop],
+                compute_dtype=compute_dtype,
+                compute_entropy=compute_entropy,
+                compute_tail_barrier=compute_tail_barrier,
+                tail_uniform_mass=tail_uniform_mass,
+                g_max=g_cap,
+            )
+            log_parts.append(
+                sub.log_probs
+                if k_cap == k_max
+                else F.pad(sub.log_probs, (0, k_max - k_cap), value=-float("inf")),
+            )
+            cnt_parts.append(sub.choice_counts)
+            if compute_entropy:
+                assert sub.entropies is not None
+                ent_parts.append(sub.entropies)
+            if compute_tail_barrier:
+                assert (
+                    sub.tail_barrier is not None
+                    and sub.raw_max_gap is not None
+                    and sub.softcap_sat is not None
+                    and sub.dead_option is not None
+                    and sub.strat_multi_mask is not None
+                )
+                tb_parts.append(sub.tail_barrier)
+                gap_parts.append(sub.raw_max_gap)
+                sat_parts.append(sub.softcap_sat)
+                dead_parts.append(sub.dead_option)
+                strat_parts.append(sub.strat_multi_mask)
+
+        return DenseActionScores(
+            log_probs=torch.cat(log_parts, dim=0).index_select(0, inv_l),
+            context=context,
+            entropies=torch.cat(ent_parts, dim=0).index_select(0, inv_l) if compute_entropy else None,
+            choice_counts=torch.cat(cnt_parts, dim=0).index_select(0, inv_l),
+            tail_barrier=torch.cat(tb_parts, dim=0).index_select(0, inv_l) if compute_tail_barrier else None,
+            raw_max_gap=torch.cat(gap_parts, dim=0).index_select(0, inv_l) if compute_tail_barrier else None,
+            softcap_sat=torch.cat(sat_parts, dim=0).index_select(0, inv_l) if compute_tail_barrier else None,
+            dead_option=torch.cat(dead_parts, dim=0).index_select(0, inv_l) if compute_tail_barrier else None,
+            strat_multi_mask=torch.cat(strat_parts, dim=0).index_select(0, inv_l) if compute_tail_barrier else None,
         )
 
 

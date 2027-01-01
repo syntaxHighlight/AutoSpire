@@ -248,7 +248,7 @@ def forward_packed_batch(
         and dev.summary_indices is not None
     )
     context = policy_norm(model.scene.final_norm, packed_output.float())
-    scores = model.action_head.score_dense(
+    scores = model.action_head.score_dense_bucketed(
         context,
         action_ops=dev.action_ops,
         action_groups=dev.action_groups,
@@ -257,6 +257,9 @@ def forward_packed_batch(
         decision_scene_kinds=dev.decision_scene_kinds,
         summary_indices=dev.summary_indices,
         compute_dtype=model.entities.compute_dtype,
+        bucket_plan=packed.action_buckets,
+        bucket_order=dev.action_bucket_order,
+        bucket_inv_order=dev.action_bucket_inv_order,
         compute_entropy=False,
     )
     log_probs = scores.log_probs

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
@@ -30,6 +31,7 @@ from autospire.recipes import (
 from autospire.representation.scene_schema import (
     OPERATIONS,
     SCENE_KINDS,
+    V8_ACTION_MAX_GROUPS,
     V8_ACTION_REF_SLOTS,
     V8_ACTION_SCALAR_DIM,
     V8_CAT_SLOTS,
@@ -567,6 +569,103 @@ class HiddenMapV8:
     num_vals: NDArray[np.float32]
 
 
+_ACTION_K_EDGES = np.asarray((8, 16, 24, 32), dtype=np.int32)
+_MIN_ACTION_BUCKET_ROWS = 32
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ActionBucketPlan:
+    """CPU-precomputed K/G bucketing plan for Learner dense ActionHead (zero D2H syncs)."""
+
+    order: NDArray[np.int32] | None
+    inv_order: NDArray[np.int32] | None
+    # Contiguous slices into ordered policy decisions: (start, stop, k_cap, g_cap)
+    slices: tuple[tuple[int, int, int, int], ...]
+
+
+def _round_action_g_cap(raw_g: int) -> int:
+    if raw_g <= 4:
+        return min(4, V8_ACTION_MAX_GROUPS)
+    if raw_g <= 8:
+        return min(8, V8_ACTION_MAX_GROUPS)
+    return V8_ACTION_MAX_GROUPS
+
+
+def build_action_bucket_plan(action_groups: NDArray[np.int32]) -> ActionBucketPlan | None:
+    """Partition `[B, K_max]` policy decisions into tight `(k_cap, g_cap)` buckets on CPU."""
+    if os.environ.get("AUTOSPIRE_ACTION_HEAD_BUCKETS", "1") == "0":
+        return None
+    if action_groups.ndim != 2:
+        return None
+    bsz, k_max = action_groups.shape
+    if bsz == 0 or k_max == 0:
+        return None
+
+    valid = action_groups >= 0
+    counts = valid.sum(axis=1, dtype=np.int32)
+    max_g = action_groups.max(axis=1)
+    g_all = _round_action_g_cap(int(max_g.max()) + 1)
+
+    if bsz < 64 or k_max <= 8:
+        if g_all < V8_ACTION_MAX_GROUPS:
+            return ActionBucketPlan(None, None, ((0, bsz, k_max, g_all),))
+        return None
+
+    bucket_ids = np.searchsorted(_ACTION_K_EDGES, counts, side="left")
+    raw_buckets: list[tuple[NDArray[np.int32], int, int]] = []
+    edges = (8, 16, 24, 32, k_max)
+    for b_idx, edge in enumerate(edges):
+        idx = np.flatnonzero(bucket_ids == b_idx).astype(np.int32, copy=False)
+        if idx.size == 0:
+            continue
+        k_cap = min(k_max, edge)
+        if k_max >= 2:
+            k_cap = max(2, k_cap)
+        g_cap = _round_action_g_cap(int(max_g[idx].max()) + 1)
+        raw_buckets.append((idx, k_cap, g_cap))
+
+    if not raw_buckets:
+        return None
+
+    # Merge tiny lower-K buckets upward into the next bucket (never inflate a big bucket with high-K tails).
+    merged: list[tuple[NDArray[np.int32], int, int]] = []
+    carry_idx: list[NDArray[np.int32]] = []
+    for pos, (idx, k_cap, g_cap) in enumerate(raw_buckets):
+        if carry_idx:
+            idx = np.concatenate((*carry_idx, idx)).astype(np.int32, copy=False)
+            g_cap = _round_action_g_cap(int(max_g[idx].max()) + 1)
+            carry_idx.clear()
+        if idx.size < _MIN_ACTION_BUCKET_ROWS and pos + 1 < len(raw_buckets):
+            carry_idx.append(idx)
+            continue
+        merged.append((idx, k_cap, g_cap))
+
+    if len(merged) == 1:
+        _, k_cap, g_cap = merged[0]
+        if k_cap < k_max or g_cap < V8_ACTION_MAX_GROUPS:
+            return ActionBucketPlan(None, None, ((0, bsz, k_cap, g_cap),))
+        return None
+
+    # Only pay gather/scatter when weighted ActionHead FLOPs drop by at least 10%.
+    bucketed_work = sum(idx.size * (2.367 * k_cap + 1.049 * g_cap) for idx, k_cap, g_cap in merged)
+    flat_work = bsz * (2.367 * k_max + 1.049 * g_all)
+    if bucketed_work >= 0.90 * flat_work:
+        if g_all < V8_ACTION_MAX_GROUPS:
+            return ActionBucketPlan(None, None, ((0, bsz, k_max, g_all),))
+        return None
+
+    order = np.concatenate([idx for idx, _, _ in merged]).astype(np.int32, copy=False)
+    inv_order = np.empty(bsz, dtype=np.int32)
+    inv_order[order] = np.arange(bsz, dtype=np.int32)
+    slices: list[tuple[int, int, int, int]] = []
+    cursor = 0
+    for idx, k_cap, g_cap in merged:
+        stop = cursor + int(idx.size)
+        slices.append((cursor, stop, k_cap, g_cap))
+        cursor = stop
+    return ActionBucketPlan(order, inv_order, tuple(slices))
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class PackedV8Batch:
     """Contiguous V8 fixed-width token + `[B_pol, K_max]` action batch ready for single Pinned Slab upload."""
@@ -591,6 +690,7 @@ class PackedV8Batch:
     decision_scene_kinds: NDArray[np.int32]
     summary_indices: NDArray[np.int32]
     chosen_ordinals: NDArray[np.int64] | None = None
+    action_buckets: ActionBucketPlan | None = None
 
 
 _ROLE_NAME_TO_V8_SLOT: dict[str, int] = {
@@ -790,6 +890,7 @@ def _pack_v8_python_fallback(
         decision_scene_kinds=decision_scene_kinds,
         summary_indices=summary_indices,
         chosen_ordinals=chosen_arr,
+        action_buckets=build_action_bucket_plan(action_groups),
     )
 
 
@@ -831,6 +932,7 @@ def _apply_owner_tag_perms(
         decision_scene_kinds=packed.decision_scene_kinds,
         summary_indices=packed.summary_indices,
         chosen_ordinals=packed.chosen_ordinals,
+        action_buckets=packed.action_buckets,
     )
 
 
@@ -962,6 +1064,7 @@ def pack_v8_decisions(
         decision_scene_kinds=raw.decision_scene_kinds,
         summary_indices=raw.summary_indices,
         chosen_ordinals=chosen_arr,
+        action_buckets=build_action_bucket_plan(raw.action_groups),
     )
     if owner_tag_perms is not None:
         packed = _apply_owner_tag_perms(packed, order, owner_tag_perms)

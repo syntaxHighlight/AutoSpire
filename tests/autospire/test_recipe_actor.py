@@ -254,7 +254,9 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert graphs.prepare_native_batch(fake_batch(96, 3800)) is not None
     assert graphs.prepare_native_batch(fake_batch(128, 5600)) is not None
     assert graphs.prepare_native_batch(fake_batch(200, 7500)) is not None
-    assert seen_buckets == ["4@128", "8@256", "64@3072", "64:k64", "128@4096", "128@6144", "256@8192"]
+    assert seen_buckets == [
+        "4@128", "8@256", "64@3072:k16", "64:k64", "128@4096:k16", "128@6144:k16", "256@8192:k16",
+    ]
 
     # If a small bucket fails internal packing, prepare_native_batch promotes to the next bucket.
     seen_buckets.clear()
