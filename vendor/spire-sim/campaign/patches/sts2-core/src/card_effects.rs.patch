@@ -16,7 +16,7 @@
          state.combat_log.doom_applied_by_player_this_turn = true;
      }
      apply_power_to_creature(state, target_uid, kind, amount);
-@@ -4158,6 +4160,7 @@
+@@ -4160,6 +4162,7 @@
          let len = state.player.draw.len();
          let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
          state.player.draw.insert(idx, uid);
@@ -24,8 +24,7 @@
      }
      // Every caller passes `creator: Owner` (see below), so the generation counts
      // toward Supermassive — TeaOfDiscourtesy's Dazed and FuneraryMask's Souls
-@@ -4629,7 +4632,8 @@
-                     let len = state.player.draw.len();
+@@ -4630,6 +4633,7 @@
                      // Inclusive [0, len] — len+1 possible slots (true append).
                      let idx = state.run_rng.combat_card_selection.next_int(0, len as i32) as usize;
                      state.player.draw.insert(idx, uid);
@@ -42,14 +41,14 @@
  }
  
  /// Hand slots of one batch `CardCmd.Transform(list)` (v0.114.0
-@@ -4790,7 +4794,28 @@
+@@ -4790,9 +4794,30 @@
      if !state.player.play.contains(&old_uid) {
          return None;
      }
 -    transform_card_in_pile(state, old_uid, new_card, None)
 +    transform_card_in_pile(state, old_uid, new_card, None, None)
-+}
-+
+ }
+ 
 +/// Native CardCmd.Transform batches every removal before the first addition.
 +pub fn transform_hand_batch(
 +    state: &mut CombatState,
@@ -69,9 +68,11 @@
 +    for (index, uid, replacement) in removed {
 +        transform_card_in_pile(state, uid, replacement, Some(PileKind::Hand), Some(index));
 +    }
- }
- 
++}
++
  /// `pile` is the pile holding `old_uid`; `None` is the Play pile, which
+ /// [`PileKind`] does not name.
+ fn transform_card_in_pile(
 @@ -4800,8 +4825,9 @@
      old_uid: CardUid,
      mut new_card: crate::cards::Card,
