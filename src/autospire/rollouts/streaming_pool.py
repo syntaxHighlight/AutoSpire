@@ -33,7 +33,7 @@ from autospire.rollouts.recipe_collection import (
 from autospire.rollouts.ytree_families import (
     FamilyBuffer,
     ReleasedEpisode,
-    compute_child_suffix_return,
+    compute_child_suffix_outcome,
 )
 
 if TYPE_CHECKING:
@@ -476,7 +476,7 @@ class StreamingRolloutPool:
             child_outcomes = [
                 (
                     child,
-                    *compute_child_suffix_return(
+                    *compute_child_suffix_outcome(
                         item, reward_config=self._reward_config, gamma=self._gamma,
                     ),
                     float(getattr(item, "wall_ms", 0.0)),
@@ -486,7 +486,7 @@ class StreamingRolloutPool:
             released_from_children: list[ReleasedEpisode] = []
             with self._lock:
                 epoch_now = self._current_epoch.epoch
-                for child, suffix_ret, failure_reason, wall_ms in child_outcomes:
+                for child, suffix_ret, failure_reason, child_win, child_len, wall_ms in child_outcomes:
                     rel = families.on_child_completed(
                         child,
                         suffix_return=suffix_ret,
@@ -494,6 +494,8 @@ class StreamingRolloutPool:
                         wall_ms=wall_ms,
                         now=now,
                         current_epoch=epoch_now,
+                        child_victory=child_win,
+                        child_suffix_len=child_len,
                     )
                     if rel is not None:
                         released_from_children.append(rel)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 
 import numpy as np
@@ -20,6 +20,7 @@ __all__ = [
     "compute_kway_pairwise_weights",
     "compute_kway_rb_rloo_advantages",
     "compute_suffix_macro_return",
+    "prefix_macro_credit_summary",
     "select_fork_branch_count",
     "wor_subset_probability",
 ]
@@ -445,6 +446,32 @@ def compute_kway_rb_rloo_advantages(
     return np.sum(weights * diffs, axis=1, dtype=np.float64)
 
 
+def prefix_macro_credit_summary(
+    arrays: CreditStepArrays,
+    step_index: int,
+    *,
+    ascension: int,
+    config: RewardConfig,
+) -> tuple[int, int, int, float]:
+    """Compute exact prefix baselines `(floors_before, act1_boss_before, act2_boss_before, prefix_progress)` before `step_index`."""
+    if step_index <= 0 or len(arrays) == 0:
+        return 0, 0, 0, 0.0
+    k = min(step_index, len(arrays))
+    floors_before = int(arrays.floors_so_far[k]) if k < len(arrays) else int(arrays.floor_delta[:k].sum())
+    act1_before = int(arrays.act1_boss_delta[:k].sum())
+    act2_before = int(arrays.act2_boss_delta[:k].sum())
+    prefix_progress = (
+        float(arrays.floor_delta[:k].astype(np.float64).sum()) * config.floor_reward
+        + float(act1_before) * config.act1_boss_reward
+        + float(act2_before) * config.act2_boss_reward
+    )
+    if ascension == 10:
+        prefix_progress += float(arrays.act3_first_boss_delta[:k].astype(np.float64).sum()) * config.act3_first_boss_reward
+    scale = config.progress_scale if config.macro_progress_scale is None else float(config.macro_progress_scale)
+    prefix_progress *= scale
+    return floors_before, act1_before, act2_before, prefix_progress
+
+
 def compute_suffix_macro_return(
     floor_delta: Sequence[int] | NDArray[np.integer],
     act1_boss_delta: Sequence[int] | NDArray[np.integer],
@@ -455,6 +482,10 @@ def compute_suffix_macro_return(
     ascension: int,
     config: RewardConfig,
     gamma: float = 1.0,
+    floors_before: int = 0,
+    act1_boss_before: int = 0,
+    act2_boss_before: int = 0,
+    prefix_progress: float = 0.0,
 ) -> float:
     """Compute discounted macro suffix return strictly matching main-line step_milestone_rewards_numpy."""
     if isinstance(gamma, bool) or not isfinite(gamma) or not 0.0 <= gamma <= 1.0:
@@ -483,15 +514,28 @@ def compute_suffix_macro_return(
         floors_so_far=zeros_i32,
         hp_fraction=ones_f32,
     )
+    base_config = replace(config, pbrs_scale=0.0) if config.pbrs_scale > 0.0 else config
     step_rewards = step_milestone_rewards_numpy(
         arrays,
         victory=victory,
         ascension=ascension,
-        config=config,
+        config=base_config,
         gamma=gamma,
         progress_scale_override=config.macro_progress_scale,
     )
+    if config.withhold_progress_until_win and victory and prefix_progress != 0.0:
+        step_rewards = step_rewards.copy()
+        step_rewards[-1] += prefix_progress
     total = 0.0
     for k in range(n - 1, -1, -1):
         total = float(step_rewards[k]) + gamma * total
+    if config.pbrs_scale > 0.0:
+        # For any gamma in [0, 1], sum_{k=0}^{n-1} gamma^k * (gamma * Phi_{k+1} - Phi_k)
+        # telescopes identically to -Phi(s_{t*}) because Phi(s_terminal) == 0 strictly.
+        phi_start = config.pbrs_scale * (
+            min(1.0, max(0.0, float(floors_before) / 50.0))
+            + 0.15 * min(1.0, float(max(0, act1_boss_before)))
+            + 0.35 * min(1.0, float(max(0, act2_boss_before)))
+        )
+        total -= phi_start
     return total

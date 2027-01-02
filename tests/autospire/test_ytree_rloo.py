@@ -1069,3 +1069,169 @@ def test_family_buffer_kway_pairing_degradation_and_critic_diagnostics() -> None
             [],
             rewards=rewards,
         )
+
+
+def test_suffix_macro_return_matches_full_episode_with_pbrs_and_withhold_progress() -> None:
+    """Prefix-aligned compute_suffix_macro_return must match full-episode step_milestone_rewards_numpy under PBRS & withhold."""
+    from types import SimpleNamespace
+
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.native_steps import RecipeEpisode, _Attempt
+    from autospire.rollouts.qualification import GroupPlan
+    from autospire.rollouts.trajectory import ArchiveOutcome
+    from autospire.rollouts.ytree_families import FamilyBuffer, compute_child_suffix_outcome
+    from autospire.training.critic_credit import CreditStepArrays, step_milestone_rewards_numpy
+    from autospire.training.ytree_rloo import prefix_macro_credit_summary
+
+    for reward_cfg in (
+        RewardConfig(floor_reward=0.05, act1_boss_reward=0.4, act2_boss_reward=0.8, victory_reward=8.0,
+                     progress_scale=0.5, macro_progress_scale=0.25, pbrs_scale=0.3, withhold_progress_until_win=False),
+        RewardConfig(floor_reward=0.05, act1_boss_reward=0.4, act2_boss_reward=0.8, victory_reward=8.0,
+                     progress_scale=0.5, macro_progress_scale=0.25, pbrs_scale=0.2, withhold_progress_until_win=True),
+    ):
+        gamma = 0.97
+        # 5-step episode; fork happens at step_index = 2 (after 6 floors and Act-1 boss in prefix).
+        full_fd = np.array([3, 3, 2, 4, 1], dtype=np.int32)
+        full_a1 = np.array([0, 1, 0, 0, 0], dtype=np.int32)
+        full_a2 = np.array([0, 0, 0, 1, 0], dtype=np.int32)
+        full_a3 = np.array([0, 0, 0, 0, 0], dtype=np.int32)
+        full_floors_so_far = np.array([0, 3, 6, 8, 12], dtype=np.int32)
+        full_arrays = CreditStepArrays(
+            in_combat=np.zeros(5, dtype=np.bool_),
+            battle=np.zeros(5, dtype=np.int32),
+            floor_delta=full_fd,
+            act1_boss_delta=full_a1,
+            act2_boss_delta=full_a2,
+            act3_first_boss_delta=full_a3,
+            floors_so_far=full_floors_so_far,
+            hp_fraction=np.ones(5, dtype=np.float32),
+        )
+        for victory in (True, False):
+            full_step_r = step_milestone_rewards_numpy(
+                full_arrays, victory=victory, ascension=0, config=reward_cfg,
+                gamma=gamma, progress_scale_override=reward_cfg.macro_progress_scale,
+            )
+            expected = 0.0
+            for k in range(4, 1, -1):
+                expected = float(full_step_r[k]) + gamma * expected
+            fb, b1, b2, pprog = prefix_macro_credit_summary(full_arrays, 2, ascension=0, config=reward_cfg)
+            actual = compute_suffix_macro_return(
+                full_fd[2:], full_a1[2:], full_a2[2:], full_a3[2:],
+                victory=victory, ascension=0, config=reward_cfg, gamma=gamma,
+                floors_before=fb, act1_boss_before=b1, act2_boss_before=b2, prefix_progress=pprog,
+            )
+            assert actual == pytest.approx(expected, abs=1e-12)
+
+        # Also verify FamilyBuffer pairing applies exact prefix adjustment to child & survives Reset retry attempt=1.
+        fcfg = ForkingConfig(enabled=True, max_branches=2, max_top1_prob=0.95, min_entropy=0.01,
+                             scene_weights={"card_select": 1.0}, max_fork_budget_fraction=0.5)
+        buf = FamilyBuffer(root_capacity=2, config=fcfg, reward_config=reward_cfg, gamma=gamma, training_seed=7)
+        plan = GroupPlan.create(EffectiveStart(seed="S-PBRS", character="Ironclad", ascension=0),
+                                policy_id="p:0", group_size=1, policy_seed=1)
+        buf.register_roots([plan])
+        r0 = plan.slots[0].run_id
+        lp2 = [math.log(0.6), math.log(0.4)]
+        planned = buf.plan_batch_forks(
+            slots=[0], run_ids=[r0], characters=["Ironclad"], scene_kinds=[1], acts=[2], floors=[6],
+            positions=[2], policy_seeds=[1], visible_keys=[777], action_counts=[2], reset_flags=[True],
+            main_ordinals=[0], kway_ordinals=[[0, 1]], kway_base_logps=[lp2],
+            kway_top1_probs=[0.6], kway_entropies=[0.67], kway_eligible_counts=[2],
+        )
+        assert len(planned) == 1
+        buf.commit_batch_forks(planned, [2], current_epoch=0, current_round=0, dispatched_at=0.0)
+        child_id = planned[0].requests[0].child_run_id
+        child = buf.pop_ended_child(child_id)
+        assert child is not None
+        # Child wins with different suffix deltas [1, 3] (len=2).
+        c_fd = np.array([1, 3], dtype=np.int32)
+        c_a1 = np.array([0, 0], dtype=np.int32)
+        c_a2 = np.array([0, 1], dtype=np.int32)
+        c_a3 = np.array([0, 0], dtype=np.int32)
+        fake_completed = SimpleNamespace(
+            failure=None, victory=True, ascension=0, suffix_credit_deltas=(c_fd, c_a1, c_a2, c_a3),
+        )
+        c_ret, c_fail, c_win, c_len = compute_child_suffix_outcome(fake_completed, reward_config=reward_cfg, gamma=gamma)
+        assert c_fail is None and c_win is True and c_len == 2
+        assert buf.on_child_completed(
+            child, suffix_return=c_ret, failure_reason=None, wall_ms=1.0, now=1.0, current_epoch=0,
+            child_victory=c_win, child_suffix_len=c_len,
+        ) is None
+
+        # Parent completes with attempt=1 (e.g. had an earlier Reset retry) -> must still pair cleanly via visible_key!
+        steps = tuple(SimpleNamespace(visible_key=775 + i, has_choice=True) for i in range(5))
+        ep_parent = RecipeEpisode(
+            run_id=r0, steps=steps, behavior_logps=tuple([lp2[0]] * 5),  # type: ignore[arg-type]
+            outcome=ArchiveOutcome(result="defeat", source="mock"), progress=None, ascension=0,
+            policy_id="p:0", critic_inputs=None, critic_credit=full_arrays,
+        )
+        released = buf.on_parent_materialized(
+            plan, _Attempt({}, run=ep_parent), None, parent_attempt=1, current_epoch=0,
+        )
+        assert released is not None and released[1].run is not None
+        assert len(released[1].run.fork_steps) == 1
+        paired_spec = released[1].run.fork_steps[0]
+
+        # Compare paired child return against constructing a full 4-step episode (2-step prefix + 2-step child suffix).
+        c_full_arrays = CreditStepArrays(
+            in_combat=np.zeros(4, dtype=np.bool_),
+            battle=np.zeros(4, dtype=np.int32),
+            floor_delta=np.concatenate([full_fd[:2], c_fd]),
+            act1_boss_delta=np.concatenate([full_a1[:2], c_a1]),
+            act2_boss_delta=np.concatenate([full_a2[:2], c_a2]),
+            act3_first_boss_delta=np.concatenate([full_a3[:2], c_a3]),
+            floors_so_far=np.array([0, 3, 6, 7], dtype=np.int32),
+            hp_fraction=np.ones(4, dtype=np.float32),
+        )
+        c_full_r = step_milestone_rewards_numpy(
+            c_full_arrays, victory=True, ascension=0, config=reward_cfg,
+            gamma=gamma, progress_scale_override=reward_cfg.macro_progress_scale,
+        )
+        expected_child = float(c_full_r[2]) + gamma * float(c_full_r[3])
+        assert paired_spec.returns[1] == pytest.approx(expected_child, abs=1e-12)
+
+
+def test_completed_streaming_run_resume_with_forking_does_not_hit_batch_adapter() -> None:
+    """Resuming when initial_completed >= rounds with asyncPipelineLag >= 2 & forking enabled must succeed."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from autospire.config import TrainingConfig
+    from autospire.training.online import _OnlineTrainer
+
+    cfg_fields = TrainingConfig.from_json({
+        "rounds": 2,
+        "groupsPerRound": 2,
+        "groupSize": 1,
+        "asyncPipelineLag": 2,
+        "trainingSeed": 11,
+        "checkpointEveryRounds": 1,
+        "learningRate": 1e-4,
+        "rolloutConcurrency": 2,
+        "rolloutBatchSize": 2,
+        "forking": {"enabled": True, "maxBranches": 2},
+        "engine": {"fork": "vendor/spire-sim", "character": "Ironclad", "decisionBudget": 30, "timeoutSeconds": 5},
+    })
+    trainer = object.__new__(_OnlineTrainer)
+    trainer._configuration = cfg_fields
+    trainer.training_state = SimpleNamespace(
+        version=SimpleNamespace(completed_rounds=2, policy_id="p:2", optimizer_updates=8),
+    )
+    events: list[dict[str, object]] = []
+
+    async def _noop_async(*_a: object, **_k: object) -> None:
+        return None
+
+    trainer.evaluate = _noop_async  # type: ignore[method-assign]
+    trainer._bridge = SimpleNamespace(install=_noop_async, seal_graphs=_noop_async)  # type: ignore[assignment]
+    trainer._cpu_sampler = SimpleNamespace(sample=lambda: None)  # type: ignore[assignment]
+    trainer._publisher = SimpleNamespace(publish=_noop_async, close=_noop_async)  # type: ignore[assignment]
+    trainer._emit = events.append  # type: ignore[assignment]
+    trainer._run_id = "run-done"
+    trainer._drain_commit = _noop_async  # type: ignore[method-assign]
+    trainer._drain_releasing = _noop_async  # type: ignore[method-assign]
+    trainer._committing = None
+    trainer._releasing = None
+    trainer._last_commit = 0.0
+
+    asyncio.run(trainer.run())
+    assert events and events[-1]["type"] == "rloo_completed"

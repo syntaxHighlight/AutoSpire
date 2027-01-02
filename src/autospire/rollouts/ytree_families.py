@@ -20,6 +20,7 @@ from autospire.training.ytree_rloo import (
     _scene_name,
     compute_kway_rb_rloo_advantages,
     compute_suffix_macro_return,
+    prefix_macro_credit_summary,
     select_fork_branch_count,
 )
 
@@ -126,6 +127,7 @@ class _PendingFamily:
     act: int
     expected_children: int
     child_returns: dict[int, float] = field(default_factory=dict)
+    child_suffix_meta: dict[int, tuple[bool, int]] = field(default_factory=dict)
     max_observed_epoch: int = 0
     failed_reason: str | None = None
     parent_entry: tuple[GroupPlan, _Attempt, str | None, int] | None = None
@@ -138,15 +140,28 @@ def compute_child_suffix_return(
     gamma: float,
 ) -> tuple[float | None, str | None]:
     """Compute exact suffix macro return for a return-only fork child without `materialize_steps()`."""
+    ret, failure, _victory, _suffix_len = compute_child_suffix_outcome(
+        completed, reward_config=reward_config, gamma=gamma,
+    )
+    return ret, failure
+
+
+def compute_child_suffix_outcome(
+    completed: Any,
+    *,
+    reward_config: RewardConfig,
+    gamma: float,
+) -> tuple[float | None, str | None, bool, int]:
+    """Compute suffix return plus `(victory, suffix_len)` for exact prefix-aligned reward adjustment."""
     failure = getattr(completed, "failure", None)
     if failure is not None:
-        return None, ("child_budget" if str(failure) == "budget" else "child_failure")
+        return None, ("child_budget" if str(failure) == "budget" else "child_failure"), False, 0
     victory = getattr(completed, "victory", None)
     if victory is None:
-        return None, "child_incomplete"
+        return None, "child_incomplete", False, 0
     deltas = getattr(completed, "suffix_credit_deltas", None)
     if deltas is None:
-        return None, "child_missing_deltas"
+        return None, "child_missing_deltas", False, 0
     fd, a1, a2, a3 = deltas
     ascension = int(getattr(completed, "ascension", 0))
     ret = compute_suffix_macro_return(
@@ -159,7 +174,7 @@ def compute_child_suffix_return(
         config=reward_config,
         gamma=gamma,
     )
-    return float(ret), None
+    return float(ret), None, bool(victory), int(len(fd))
 
 
 def compute_fork_critic_diagnostics(
@@ -591,11 +606,16 @@ class FamilyBuffer:
         if self._families_by_parent.get(family.parent_run_id) == family.family_id:
             self._families_by_parent.pop(family.parent_run_id, None)
 
-    def _compute_parent_suffix_return(self, episode: RecipeEpisode, step_index: int) -> float:
+    def _compute_parent_suffix_and_prefix(
+        self, episode: RecipeEpisode, step_index: int,
+    ) -> tuple[float, float, float]:
         if episode.critic_credit is None:
-            return float(episode.victory) * self.reward_config.victory_reward
+            return float(episode.victory) * self.reward_config.victory_reward, 0.0, 0.0
         arrays = ensure_credit_step_arrays(episode.critic_credit)
-        return compute_suffix_macro_return(
+        floors_before, a1_before, a2_before, prefix_progress = prefix_macro_credit_summary(
+            arrays, step_index, ascension=episode.ascension, config=self.reward_config,
+        )
+        parent_ret = compute_suffix_macro_return(
             arrays.floor_delta[step_index:],
             arrays.act1_boss_delta[step_index:],
             arrays.act2_boss_delta[step_index:],
@@ -604,7 +624,19 @@ class FamilyBuffer:
             ascension=episode.ascension,
             config=self.reward_config,
             gamma=self.gamma,
+            floors_before=floors_before,
+            act1_boss_before=a1_before,
+            act2_boss_before=a2_before,
+            prefix_progress=prefix_progress,
         )
+        phi_start = 0.0
+        if self.reward_config.pbrs_scale > 0.0:
+            phi_start = self.reward_config.pbrs_scale * (
+                min(1.0, max(0.0, float(floors_before) / 50.0))
+                + 0.15 * min(1.0, float(max(0, a1_before)))
+                + 0.35 * min(1.0, float(max(0, a2_before)))
+            )
+        return parent_ret, phi_start, prefix_progress
 
     def _pair_family(self, family: _PendingFamily) -> ReleasedEpisode:
         assert family.parent_entry is not None
@@ -612,8 +644,18 @@ class FamilyBuffer:
         episode = attempt.run
         assert episode is not None
         k = len(family.ordinals)
-        parent_return = self._compute_parent_suffix_return(episode, family.step_index)
-        returns = (parent_return, *(family.child_returns[b] for b in range(1, k)))
+        parent_return, phi_start, prefix_progress = self._compute_parent_suffix_and_prefix(
+            episode, family.step_index,
+        )
+        child_rets: list[float] = []
+        for b in range(1, k):
+            ret = family.child_returns[b] - phi_start
+            if self.reward_config.withhold_progress_until_win and prefix_progress != 0.0:
+                c_win, c_len = family.child_suffix_meta.get(b, (False, 0))
+                if c_win and c_len > 0:
+                    ret += (self.gamma ** (c_len - 1)) * prefix_progress
+            child_rets.append(ret)
+        returns = (parent_return, *child_rets)
         base_probs = np.exp(np.asarray(family.base_logps, dtype=np.float64))
         advs = compute_kway_rb_rloo_advantages(base_probs, returns)
         spec = ForkStepSpec(
@@ -649,6 +691,8 @@ class FamilyBuffer:
         wall_ms: float,
         now: float,
         current_epoch: int,
+        child_victory: bool = False,
+        child_suffix_len: int = 0,
     ) -> ReleasedEpisode | None:
         if not child.replay_recorded:
             child.replay_recorded = True
@@ -670,6 +714,7 @@ class FamilyBuffer:
             return None
 
         family.child_returns[child.branch_idx] = suffix_return
+        family.child_suffix_meta[child.branch_idx] = (child_victory, child_suffix_len)
         if (
             family.failed_reason is None
             and family.parent_entry is not None
@@ -707,10 +752,11 @@ class FamilyBuffer:
             family.parent_entry = (plan, attempt, retry_reason, current_epoch)
             return self._degrade_family(family, family.failed_reason)
 
-        # Verify parent attempt & fork step identity (protects against parent retry).
+        # Verify fork step identity via monotonically unique `visible_key` (survives Reset retries cleanly
+        # while still catching post-fork parent retries, which receive fresh visible_keys).
+        _ = parent_attempt
         step_valid = (
-            parent_attempt == family.parent_attempt
-            and 0 <= family.step_index < len(episode.steps)
+            0 <= family.step_index < len(episode.steps)
             and getattr(episode.steps[family.step_index], "visible_key", None) == family.fork_visible_key
             and bool(getattr(episode.steps[family.step_index], "has_choice", False))
         )

@@ -1049,7 +1049,7 @@ class _OnlineTrainer:
                         get_training_state=lambda: self.training_state,
                     )
                     await self._run_rounds(streaming_adapter, start_round=initial_completed + 1)
-            else:
+            elif initial_completed < rounds:
                 batch_adapter = _BatchRoundAdapter(
                     collector=self._collector,
                     vocabulary=self._vocabulary,
