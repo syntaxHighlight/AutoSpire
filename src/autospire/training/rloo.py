@@ -46,6 +46,7 @@ from autospire.training.rloo_math import (
     Rollout,
     TrainingLossRequest,
     build_policy_advantage_arrays,
+    build_policy_and_fork_advantages,
     checked_objective,
     compute_policy_scales,
 )
@@ -102,6 +103,7 @@ def _prepare_joint_batch(
     macro_returns_by_episode: Mapping[int, NDArray[np.float64]],
     policy_scales: PolicyScales,
     include_behavior: bool,
+    fork_advantages_by_episode: Mapping[int, Mapping[int, NDArray[np.float32]]] | None = None,
 ) -> PreparedTrainingBatch:
     """Build Actor + Critic + Policy/Critic reports into ONE Pinned Slab on a host worker."""
     policy_report = rloo_update._build_policy_report_host(
@@ -109,10 +111,18 @@ def _prepare_joint_batch(
         advantages_by_episode=advantages_by_episode,
         policy_scales=policy_scales,
         include_behavior=include_behavior,
+        fork_advantages_by_episode=fork_advantages_by_episode,
     )
+    extra_int32s: list[NDArray[np.int32]] = []
     extra_floats: list[SlabFloat] = []
     if policy_report.metadata is not None:
         extra_floats.append(policy_report.metadata)
+    if policy_report.fork_ordinals is not None:
+        assert policy_report.fork_behavior_logps is not None
+        assert policy_report.fork_advantages is not None
+        extra_int32s.append(policy_report.fork_ordinals)
+        extra_floats.append(policy_report.fork_behavior_logps)
+        extra_floats.append(policy_report.fork_advantages)
     critic_report: CriticReportHost | None = None
     if batch.private is not None:
         critic_report = rloo_credit._build_critic_report_host(
@@ -122,6 +132,8 @@ def _prepare_joint_batch(
     return model.prepare_training_batch(
         batch.requests,
         critic_inputs=batch.private,
+        fork_ordinals=policy_report.fork_ordinals,
+        extra_int32s=extra_int32s,
         extra_floats=extra_floats,
         policy_report=policy_report,
         critic_report=critic_report,
@@ -153,11 +165,13 @@ class _CrossMinibatchPrefetcher:
         debug_validation: bool,
         cache_batch_metadata: bool,
         device: torch.device,
+        fork_advantages_by_episode: Mapping[int, Mapping[int, NDArray[np.float32]]] | None = None,
         prefetch_depth: int = 6,
     ) -> None:
         self._executor = executor
         self._model = model
         self._advantages = advantages_by_episode
+        self._fork_advantages = fork_advantages_by_episode
         self._lambda_returns = lambda_returns_by_episode
         self._macro_returns = macro_returns_by_episode
         self._mb_scales = mb_scales
@@ -190,6 +204,7 @@ class _CrossMinibatchPrefetcher:
                 macro_returns_by_episode=self._macro_returns,
                 policy_scales=self._mb_scales[mb_idx],
                 include_behavior=include_behavior,
+                fork_advantages_by_episode=self._fork_advantages,
             )
 
     def pop(self, mb_idx: int, batch_idx: int) -> PreparedTrainingBatch:
@@ -224,6 +239,7 @@ def _accumulate_batches(
     proximal_model: SamplingPolicy | None = None,
     epoch_prefetcher: _CrossMinibatchPrefetcher | None = None,
     minibatch_index: int = 0,
+    fork_advantages_by_episode: Mapping[int, Mapping[int, NDArray[np.float32]]] | None = None,
 ) -> tuple[list[float], list[float], int, bool, float | None, int, int, int]:
     """Run forward/backward over one minibatch's device batches and return raw GPU moment sums."""
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
@@ -257,6 +273,7 @@ def _accumulate_batches(
                 macro_returns_by_episode=macro_returns_by_episode,
                 policy_scales=policy_scales,
                 include_behavior=include_behavior,
+                fork_advantages_by_episode=fork_advantages_by_episode,
             )
         assert prepared_batch is not None
         if not reusing_prepared:
@@ -384,6 +401,7 @@ def _metrics_from_moments(
     dead_option_sum = policy_row[PolicyStat.DEAD_OPTION_SUM]
     lag_choice_sum = policy_row[PolicyStat.LAG_CHOICE_COUNT]
     strat_multi_sum = policy_row[PolicyStat.STRAT_MULTI_COUNT]
+    fork_steps = int(round(policy_row[PolicyStat.FORK_STEPS]))
 
     dead_by_char = extract_dead_option_by_character(policy_row)
 
@@ -442,6 +460,7 @@ def _metrics_from_moments(
         softcap_sat_frac=softcap_sat_sum / strat_multi_sum if strat_multi_sum > 0 else None,
         dead_option_frac=dead_option_sum / strat_multi_sum if strat_multi_sum > 0 else None,
         dead_option_by_character=dead_by_char,
+        fork_steps=fork_steps,
         combat_exit_value_jump=credit.diagnostics.combat_exit_value_jump,
         credit_diagnostics=credit.diagnostics.summary(),
         mean_abs_advantage=credit.mean_abs_advantage,
@@ -506,9 +525,24 @@ def train_rloo(
         model, _RecipeMemoryPlan(full_blocks, peak_bytes, ()), options, sampled_critic_values=sampled_critic_values,
         curriculum_groups=groups if collect_curriculum else (),
     )
-    advantages = build_policy_advantage_arrays(
-        episodes, credit.advantages, std_floor=options.advantage_std_floor,
-    )
+    fork_steps_by_episode = {
+        ep.index: ep.fork_steps
+        for ep in episodes
+        if ep.policy_signal and ep.fork_steps
+    } or None
+    fork_advantages: Mapping[int, Mapping[int, NDArray[np.float32]]] | None = None
+    if fork_steps_by_episode is not None:
+        advantages, scaled_forks = build_policy_and_fork_advantages(
+            episodes,
+            credit.advantages,
+            std_floor=options.advantage_std_floor,
+            fork_steps_by_episode=fork_steps_by_episode,
+        )
+        fork_advantages = scaled_forks or None
+    else:
+        advantages = build_policy_advantage_arrays(
+            episodes, credit.advantages, std_floor=options.advantage_std_floor,
+        )
     mb_scales = [compute_policy_scales(mb_eps, options) for mb_eps, _ in mb_plans]
     mb_cached_prepared: list[list[PreparedTrainingBatch | None] | None] = [
         [None] * len(plan.shared_batches) if options.ppo_epochs > 1 else None for _, plan in mb_plans
@@ -549,6 +583,7 @@ def train_rloo(
                     debug_validation=debug_validation,
                     cache_batch_metadata=options.ppo_epochs > 1,
                     device=device,
+                    fork_advantages_by_episode=fork_advantages,
                 )
             else:
                 epoch_prefetcher = None
@@ -584,6 +619,7 @@ def train_rloo(
                         proximal_model=active_proximal_model,
                         epoch_prefetcher=epoch_prefetcher,
                         minibatch_index=index,
+                        fork_advantages_by_episode=fork_advantages,
                     )
                     if error is not None and first_behavior_error is None:
                         first_behavior_error = error

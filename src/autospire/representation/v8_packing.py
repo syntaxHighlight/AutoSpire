@@ -166,6 +166,7 @@ class PackedV8Batch:
     summary_indices: NDArray[np.int32]
     chosen_ordinals: NDArray[np.int64] | None = None
     action_buckets: ActionBucketPlan | None = None
+    fork_ordinals: NDArray[np.int32] | None = None
 
 
 def _apply_owner_tag_perms(
@@ -207,6 +208,7 @@ def _apply_owner_tag_perms(
         summary_indices=packed.summary_indices,
         chosen_ordinals=packed.chosen_ordinals,
         action_buckets=packed.action_buckets,
+        fork_ordinals=packed.fork_ordinals,
     )
 
 
@@ -217,6 +219,7 @@ def pack_v8_decisions(
     characters: Sequence[str] | None = None,
     character_order: Mapping[str, int] | None = None,
     chosen_ordinals: Sequence[int] | None = None,
+    fork_ordinals: NDArray[np.int32] | None = None,
     noncombat_map_depth: int = 5,
     numeric_symbol_set: frozenset[int] = frozenset(),
     owner_tag_perms: Sequence[NDArray[np.int32] | None] | None = None,
@@ -251,6 +254,11 @@ def pack_v8_decisions(
                 decision_scene_kinds=empty_i32,
                 summary_indices=empty_i32,
                 chosen_ordinals=np.zeros((0,), dtype=np.int64) if chosen_ordinals is not None else None,
+                fork_ordinals=(
+                    np.ascontiguousarray(fork_ordinals, dtype=np.int32)
+                    if fork_ordinals is not None
+                    else None
+                ),
             ),
             (),
         )
@@ -307,6 +315,18 @@ def pack_v8_decisions(
     )
     pol_cnt = int(raw.policy_count)
     k_max = int(raw.k_max)
+    fork_arr: NDArray[np.int32] | None = None
+    if fork_ordinals is not None:
+        if fork_ordinals.ndim != 2 or fork_ordinals.shape[0] != pol_cnt or fork_ordinals.shape[1] < 1:
+            raise RecipeError(
+                f"fork_ordinals must have shape ({pol_cnt}, M>=1), got {tuple(fork_ordinals.shape)}"
+            )
+        if all(order[i] == i for i in range(n)):
+            fork_arr = np.ascontiguousarray(fork_ordinals, dtype=np.int32)
+        else:
+            orig_to_pol = {orig_i: p for p, orig_i in enumerate(i for i, f in enumerate(policy_flags) if f)}
+            packed_pol_from_orig = [orig_to_pol[oi] for oi in order if policy_flags[oi]]
+            fork_arr = np.ascontiguousarray(fork_ordinals[packed_pol_from_orig], dtype=np.int32)
     packed = PackedV8Batch(
         total_tokens=int(raw.total_tokens),
         cat_ids=raw.cat_ids,
@@ -329,6 +349,7 @@ def pack_v8_decisions(
         summary_indices=raw.summary_indices,
         chosen_ordinals=chosen_arr,
         action_buckets=build_action_bucket_plan(raw.action_groups),
+        fork_ordinals=fork_arr,
     )
     if owner_tag_perms is not None:
         packed = _apply_owner_tag_perms(packed, order, owner_tag_perms)

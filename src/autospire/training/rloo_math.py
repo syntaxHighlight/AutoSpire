@@ -144,6 +144,7 @@ class TrainingBatchLosses[Array](NamedTuple):
     dead_option: Array | None = None
     strat_multi_mask: Array | None = None
     all_log_probs: Array | None = None
+    fork_log_probs: Array | None = None
 
 
 class RLOOBehaviorAuditError(RLOOError):
@@ -187,6 +188,7 @@ class Rollout[Step: RLOOStep]:
     ascension: int | None = None
     run_id: str | None = None
     is_restart: bool = False
+    fork_steps: tuple[ForkStepSpec, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +249,7 @@ class RLOOMetrics:
     optimizer_steps_performed: int = 0
     actor_steps_performed: int = 0
     kl_early_stop: bool = False
+    fork_steps: int = 0
     combat_exit_value_jump: float | None = _metric_field(None, omit_none=True)
     curriculum_observations: tuple[CurriculumObservation, ...] = _metric_field((), json_skip=True)
     credit_diagnostics: JSONObject = field(default_factory=dict)
@@ -297,6 +300,7 @@ class PreparedEpisode[Step: RLOOStep]:
     critic: CriticEpisodeData | None = None
     character: str | None = None
     ascension: int | None = None
+    fork_steps: dict[int, ForkStepSpec] = field(default_factory=dict)
     choice_mask: NDArray[np.bool_] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -370,10 +374,22 @@ def prepare_episodes[Step: RLOOStep](
             policy_signal = choice_count > 0 and options.policy_update_enabled
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
+            ep_fork_steps: dict[int, ForkStepSpec] = {}
+            for spec in run.fork_steps:
+                if spec.step_index >= len(run.steps):
+                    raise RLOOError(
+                        f"Fork step index {spec.step_index} out of range for rollout of length {len(run.steps)}"
+                    )
+                if not choices[spec.step_index]:
+                    raise RLOOError(f"Fork step {spec.step_index} must be a choice step")
+                if spec.step_index in ep_fork_steps:
+                    raise RLOOError(f"Duplicate fork step index {spec.step_index} in rollout")
+                ep_fork_steps[spec.step_index] = spec
             episodes.append(PreparedEpisode(
                 len(episodes), run.steps, choices,
                 run.behavior_log_probabilities, policy_signal, critic,
                 character=run.character, ascension=run.ascension,
+                fork_steps=ep_fork_steps,
             ))
     return episodes, tied_groups, policy_decisions
 

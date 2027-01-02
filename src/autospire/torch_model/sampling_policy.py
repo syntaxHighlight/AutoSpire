@@ -144,6 +144,7 @@ class _ScoredV8Actions:
     softcap_sat: torch.Tensor | None = None
     dead_option: torch.Tensor | None = None
     strat_multi_mask: torch.Tensor | None = None
+    fork_log_probs: torch.Tensor | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -166,6 +167,7 @@ class V8DeviceBatch:
     chosen_ordinals: torch.Tensor | None
     action_bucket_order: torch.Tensor | None = None
     action_bucket_inv_order: torch.Tensor | None = None
+    fork_ordinals: torch.Tensor | None = None
 
 
 def v8_slab_columns(
@@ -199,6 +201,8 @@ def v8_slab_columns(
             int64s.append(packed.chosen_ordinals)
         if packed.action_buckets is not None and packed.action_buckets.order is not None:
             int32s.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
+        if packed.fork_ordinals is not None:
+            int32s.append(packed.fork_ordinals)
         floats.append(packed.action_scalars)
     return tuple(int64s), tuple(int32s), tuple(floats)
 
@@ -235,6 +239,8 @@ def bind_v8_batch(
             if packed.action_buckets is not None and packed.action_buckets.order is not None:
                 assert packed.action_buckets.inv_order is not None
                 int_sources.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
+            if packed.fork_ordinals is not None:
+                int_sources.append(packed.fork_ordinals)
         dev_ints = pack_indices_to_device([arr.reshape(-1) for arr in int_sources], device, dtype=torch.int32)
         int_map = {id(arr): tensor for arr, tensor in zip(int_sources, dev_ints, strict=True)}
 
@@ -246,7 +252,7 @@ def bind_v8_batch(
 
     action_ops = action_groups = action_refs = action_scalars = None
     decision_scene_kinds = summary_indices = chosen_ordinals = None
-    action_bucket_order = action_bucket_inv_order = None
+    action_bucket_order = action_bucket_inv_order = fork_ordinals = None
     if packed.policy_count > 0:
         action_ops = fetch_int(packed.action_ops)
         action_groups = fetch_int(packed.action_groups)
@@ -260,6 +266,8 @@ def bind_v8_batch(
             assert packed.action_buckets.inv_order is not None
             action_bucket_order = fetch_int(packed.action_buckets.order)
             action_bucket_inv_order = fetch_int(packed.action_buckets.inv_order)
+        if packed.fork_ordinals is not None:
+            fork_ordinals = fetch_int(packed.fork_ordinals)
 
     return V8DeviceBatch(
         cat_ids=fetch_int(packed.cat_ids),
@@ -278,6 +286,7 @@ def bind_v8_batch(
         chosen_ordinals=chosen_ordinals,
         action_bucket_order=action_bucket_order,
         action_bucket_inv_order=action_bucket_inv_order,
+        fork_ordinals=fork_ordinals,
     )
 
 
@@ -523,6 +532,7 @@ class SamplingPolicy(nn.Module):
         compute_entropy: bool = False,
         compute_tail_barrier: bool = False,
         tail_uniform_mass: float = 0.02,
+        gather_fork: bool = True,
     ) -> _ScoredV8Actions:
         assert (
             dev.action_ops is not None
@@ -550,8 +560,15 @@ class SamplingPolicy(nn.Module):
             tail_uniform_mass=tail_uniform_mass,
         )
         # Keep full-action log-probs in FP32 — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
-        all_log_probs = scores.log_probs.detach().to(dtype=torch.float32)
-        selected_lp = scores.log_probs.to(dtype=torch.float32).gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
+        logp_f32 = scores.log_probs.to(dtype=torch.float32)
+        all_log_probs = logp_f32.detach()
+        selected_lp = logp_f32.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
+        fork_log_probs: torch.Tensor | None = None
+        if gather_fork and dev.fork_ordinals is not None:
+            fork_valid = dev.fork_ordinals >= 0
+            safe_fork_ord = dev.fork_ordinals.clamp_min(0).long()
+            gathered_fork = logp_f32.gather(1, safe_fork_ord)
+            fork_log_probs = torch.where(fork_valid, gathered_fork, gathered_fork.new_zeros(()))
         if compute_entropy:
             assert scores.entropies is not None
             entropy = scores.entropies
@@ -568,6 +585,8 @@ class SamplingPolicy(nn.Module):
             inv_idx = torch.tensor(policy_inv_order, dtype=torch.long, device=context.device)
             selected_lp = selected_lp.index_select(0, inv_idx)
             all_log_probs = all_log_probs.index_select(0, inv_idx)
+            if fork_log_probs is not None:
+                fork_log_probs = fork_log_probs.index_select(0, inv_idx)
             if compute_entropy:
                 entropy = entropy.index_select(0, inv_idx)
             choice_counts = choice_counts.index_select(0, inv_idx)
@@ -592,6 +611,7 @@ class SamplingPolicy(nn.Module):
             softcap_sat=softcap_sat,
             dead_option=dead_option,
             strat_multi_mask=strat_multi_mask,
+            fork_log_probs=fork_log_probs,
         )
 
     @torch.no_grad()
@@ -612,7 +632,9 @@ class SamplingPolicy(nn.Module):
         context = self._forward_v8_backbone(
             dev, packed.token_starts, packed.character_slices, attention=attention, online=False, normalize=True,
         )
-        scored = self._score_v8_actions(context, packed, dev, policy_inv_order=policy_inv_order)
+        scored = self._score_v8_actions(
+            context, packed, dev, policy_inv_order=policy_inv_order, gather_fork=False,
+        )
         return scored.selected_log_probs, scored.all_log_probs
 
     @contextmanager

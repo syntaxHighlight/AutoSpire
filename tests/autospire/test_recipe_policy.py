@@ -988,3 +988,133 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
     assert set(prep_grads) == set(direct_grads)
     for name in direct_grads:
         torch.testing.assert_close(prep_grads[name], direct_grads[name], rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("use_character_experts", [False, True])
+def test_training_batch_losses_single_forward_fork_log_probs_and_character_reorder(
+    use_character_experts: bool,
+) -> None:
+    from unittest.mock import patch
+
+    from autospire.config import CharacterExpertsConfig
+
+    torch.manual_seed(419)
+    char_cfg = (
+        CharacterExpertsConfig(
+            layers="A",
+            characters=("Ironclad", "Silent"),
+            shared_width=8,
+            expert_width=8,
+        )
+        if use_character_experts
+        else None
+    )
+    model = RecipePolicy(8, 8, heads=2, character_experts=char_cfg)
+    routes = RecipeRoutes((
+        RecipeAction("play_card", 0, (RecipeOperand("source", "row", 0),)),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("play_card", 2, (RecipeOperand("source", "row", 2),)),
+        RecipeAction("end_turn", 3, ()),
+    ))
+    frame_a = _decode(_rows(1, 2, 3), routes)
+    frame_b = _decode(_rows(4, 5, 6), routes)
+    forced = _decode(_rows(2, 3), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
+
+    # Order intentionally puts Silent before Ironclad so character experts trigger policy_inv_order reordering.
+    ch0 = "Silent" if use_character_experts else None
+    ch1 = "Ironclad" if use_character_experts else None
+    steps = (
+        RecipeStep(frame_a, 0, after=frame_a, character=ch0),  # policy row 0: K=3 fork (0, 2, 3)
+        RecipeStep(forced, 0, after=forced, character=ch0),    # forced (not policy)
+        RecipeStep(frame_b, 1, after=frame_b, character=ch1),  # policy row 1: K=2 fork (1, 3, -1)
+        RecipeStep(frame_a, 2, after=frame_a, character=ch1),  # policy row 2: non-fork (-1, -1, -1)
+    )
+    requests = ((steps, (0, 1, 2, 3), (True, False, True, True)),)
+    fork_ordinals = np.array(
+        [
+            [0, 2, 3],
+            [1, 3, -1],
+            [-1, -1, -1],
+        ],
+        dtype=np.int32,
+    )
+
+    # Without fork_ordinals: fork_log_probs is None (zero-overhead path).
+    plain_losses = model.training_batch_losses(requests)
+    assert plain_losses.fork_log_probs is None
+    assert plain_losses.all_log_probs is not None
+    assert not plain_losses.all_log_probs.requires_grad
+    assert plain_losses.all_log_probs.dtype == torch.float32
+
+    # With fork_ordinals: single forward gathers differentiable FP32 fork_log_probs aligned to request order.
+    weights = torch.tensor(
+        [
+            [0.7, -0.5, -0.2],
+            [-0.4, 0.4, 999.0],  # padded slot weight must be ignored (zero value & zero grad)
+            [123.0, -456.0, 789.0],  # non-fork row must be zero
+        ],
+        dtype=torch.float32,
+    )
+    with patch.object(
+        model.action_head, "score_dense_bucketed", wraps=model.action_head.score_dense_bucketed,
+    ) as scored_call:
+        val_fork, grads_fork = _value_and_grads(
+            model,
+            lambda: _fork_weighted_loss(model, requests, fork_ordinals, weights),
+        )
+        assert scored_call.call_count == 1
+
+    # Verify bitwise match of standard outputs and exact gathered values.
+    fork_losses = model.training_batch_losses(requests, fork_ordinals=fork_ordinals)
+    assert fork_losses.fork_log_probs is not None
+    assert fork_losses.fork_log_probs.dtype == torch.float32
+    assert fork_losses.fork_log_probs.shape == (3, 3)
+    assert fork_losses.fork_log_probs.requires_grad
+    assert fork_losses.all_log_probs is not None and not fork_losses.all_log_probs.requires_grad
+    torch.testing.assert_close(fork_losses.log_probs, plain_losses.log_probs, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(fork_losses.entropies, plain_losses.entropies, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(fork_losses.all_log_probs, plain_losses.all_log_probs, atol=0.0, rtol=0.0)
+
+    # Check request-ordered alignment against all_log_probs and exact zeros on -1 slots.
+    assert fork_losses.fork_log_probs[0, 0].item() == pytest.approx(fork_losses.all_log_probs[0, 0].item(), abs=1e-6)
+    assert fork_losses.fork_log_probs[0, 1].item() == pytest.approx(fork_losses.all_log_probs[0, 2].item(), abs=1e-6)
+    assert fork_losses.fork_log_probs[0, 2].item() == pytest.approx(fork_losses.all_log_probs[0, 3].item(), abs=1e-6)
+    assert fork_losses.fork_log_probs[1, 0].item() == pytest.approx(fork_losses.all_log_probs[1, 1].item(), abs=1e-6)
+    assert fork_losses.fork_log_probs[1, 1].item() == pytest.approx(fork_losses.all_log_probs[1, 3].item(), abs=1e-6)
+    assert fork_losses.fork_log_probs[1, 2].item() == 0.0
+    torch.testing.assert_close(fork_losses.fork_log_probs[2], torch.zeros(3), atol=0.0, rtol=0.0)
+
+    # Compare gradients against independent single-action forwards summed per branch.
+    def manual_sum_loss() -> torch.Tensor:
+        terms: list[torch.Tensor] = []
+        for row_idx, step_pos in ((0, 0), (1, 2)):
+            st = steps[step_pos]
+            for col_idx in range(3):
+                ord_val = int(fork_ordinals[row_idx, col_idx])
+                if ord_val < 0:
+                    continue
+                alt_step = RecipeStep(st.decision, ord_val, after=st.decision, character=st.character)
+                lp = model.training_batch_losses((((alt_step,), (0,), (True,)),)).log_probs[0]
+                terms.append(weights[row_idx, col_idx] * lp)
+        return torch.stack(terms).sum()
+
+    val_manual, grads_manual = _value_and_grads(model, manual_sum_loss)
+    assert float(val_fork.item()) == pytest.approx(float(val_manual.item()), abs=1e-5)
+    for name in grads_manual:
+        torch.testing.assert_close(grads_fork[name], grads_manual[name], atol=1e-5, rtol=1e-5, msg=name)
+
+    # Out-of-range fork ordinal must fail fast with RecipeError.
+    bad_ordinals = np.array([[0, 99], [-1, -1], [-1, -1]], dtype=np.int32)
+    with pytest.raises(RecipeError, match="Fork command ordinal"):
+        model.prepare_training_batch(requests, fork_ordinals=bad_ordinals)
+
+
+def _fork_weighted_loss(
+    model: _RealRecipePolicy,
+    requests: Sequence[tuple[Sequence[_RealRecipeStep], tuple[int, ...], tuple[bool, ...]]],
+    fork_ordinals: np.ndarray,
+    weights: torch.Tensor,
+) -> torch.Tensor:
+    out = model.training_batch_losses(requests, fork_ordinals=fork_ordinals)
+    assert out.fork_log_probs is not None
+    return (out.fork_log_probs * weights).sum()

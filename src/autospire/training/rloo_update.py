@@ -71,6 +71,7 @@ class PolicyStat(IntEnum):
     DEAD_OPTION_SUM = 19
     LAG_CHOICE_COUNT = 20
     STRAT_MULTI_COUNT = 21
+    FORK_STEPS = 22
 
 
 POLICY_CORE_WIDTH = len(PolicyStat)
@@ -85,6 +86,7 @@ _REJECTED_POLICY_STATS: tuple[PolicyStat, ...] = (
     PolicyStat.LAG_KL_SUM,
     PolicyStat.TAIL_LOSS_SUM,
     PolicyStat.LAG_CHOICE_COUNT,
+    PolicyStat.FORK_STEPS,
 )
 
 
@@ -139,6 +141,15 @@ class PolicyReportHost:
     active_count: int
     has_policy_signal: bool
     metadata: NDArray[np.float32] | None
+    fork_ordinals: NDArray[np.int32] | None = None
+    fork_behavior_logps: NDArray[np.float32] | None = None
+    fork_advantages: NDArray[np.float32] | None = None
+    fork_mask: NDArray[np.bool_] | None = None
+    is_fork_step: NDArray[np.bool_] | None = None
+
+    @property
+    def has_fork_steps(self) -> bool:
+        return self.fork_ordinals is not None
 
     def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> torch.Tensor | None:
         if self.metadata is None:
@@ -147,6 +158,34 @@ class PolicyReportHost:
             return uploaded[self.metadata].view(self.metadata.shape)
         return to_device(self.metadata, device)
 
+    def bind_fork(
+        self, device: torch.device, uploaded: DeviceColumns | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        if self.fork_ordinals is None:
+            return None
+        assert self.fork_behavior_logps is not None and self.fork_advantages is not None
+        if uploaded is not None:
+            fork_ord = uploaded[self.fork_ordinals].view(self.fork_ordinals.shape)
+            fork_beh = uploaded[self.fork_behavior_logps].view(self.fork_behavior_logps.shape)
+            fork_adv = uploaded[self.fork_advantages].view(self.fork_advantages.shape)
+            fork_mask = fork_ord >= 0
+            is_fork = fork_mask.any(dim=-1)
+        else:
+            fork_ord = to_device(self.fork_ordinals, device, dtype=torch.int32)
+            fork_beh = to_device(self.fork_behavior_logps, device, dtype=torch.float32)
+            fork_adv = to_device(self.fork_advantages, device, dtype=torch.float32)
+            fork_mask = (
+                to_device(self.fork_mask, device, dtype=torch.bool)
+                if self.fork_mask is not None
+                else (fork_ord >= 0)
+            )
+            is_fork = (
+                to_device(self.is_fork_step, device, dtype=torch.bool)
+                if self.is_fork_step is not None
+                else fork_mask.any(dim=-1)
+            )
+        return fork_ord, fork_beh, fork_adv, fork_mask, is_fork
+
 
 def _build_policy_report_host(
     blocks: tuple[_Block, ...],
@@ -154,6 +193,7 @@ def _build_policy_report_host(
     advantages_by_episode: Mapping[int, AdvantageSequence],
     policy_scales: _PolicyScales,
     include_behavior: bool,
+    fork_advantages_by_episode: Mapping[int, Mapping[int, NDArray[np.float32]]] | None = None,
 ) -> PolicyReportHost:
     has_policy_signal = False
     block_entries: list[tuple[_Block, NDArray[np.intp]]] = []
@@ -181,6 +221,7 @@ def _build_policy_report_host(
     c_ent = np.float32(policy_scales.combat_entropy)
     b_ent = np.float32(policy_scales.between_entropy)
     tail_base = np.float32(policy_scales.tail_barrier)
+    matched_forks: list[tuple[int, tuple[int, ...], tuple[float, ...], NDArray[np.float32]]] = []
 
     for block, chosen_pos in block_entries:
         episode = block.episode
@@ -199,6 +240,26 @@ def _build_policy_report_host(
             host[2, cursor:end] = pol_scale
             host[3, cursor:end] = np.where(combat_mask, c_ent, b_ent)
             host[5, cursor:end] = np.where(combat_mask, np.float32(0.0), tail_base)
+            if episode.fork_steps:
+                ep_fork_advs = (
+                    fork_advantages_by_episode.get(episode.index)
+                    if fork_advantages_by_episode is not None
+                    else None
+                )
+                for local_i, pos_val in enumerate(chosen_pos.tolist()):
+                    spec = episode.fork_steps.get(pos_val)
+                    if spec is None:
+                        continue
+                    if ep_fork_advs is None or pos_val not in ep_fork_advs:
+                        raise RLOOError(
+                            f"Missing scaled fork advantages for episode {episode.index} step {pos_val}"
+                        )
+                    scaled_vec = ep_fork_advs[pos_val]
+                    if scaled_vec.shape != (spec.num_branches,):
+                        raise RLOOError(
+                            f"Fork advantage length mismatch at episode {episode.index} step {pos_val}"
+                        )
+                    matched_forks.append((cursor + local_i, spec.ordinals, spec.base_logps, scaled_vec))
         if include_behavior:
             b_logs = episode.behavior_logs
             if isinstance(b_logs, np.ndarray):
@@ -208,13 +269,43 @@ def _build_policy_report_host(
             host[4, cursor:end] = b_arr
         cursor = end
 
+    fork_ordinals: NDArray[np.int32] | None = None
+    fork_behavior_logps: NDArray[np.float32] | None = None
+    fork_advantages: NDArray[np.float32] | None = None
+    fork_mask: NDArray[np.bool_] | None = None
+    is_fork_step: NDArray[np.bool_] | None = None
+    if matched_forks:
+        max_k = max(len(ordinals) for _, ordinals, _, _ in matched_forks)
+        fork_ordinals = np.full((total_choices, max_k), -1, dtype=np.int32)
+        fork_behavior_logps = np.zeros((total_choices, max_k), dtype=np.float32)
+        fork_advantages = np.zeros((total_choices, max_k), dtype=np.float32)
+        for row_idx, ordinals, base_logps, scaled_vec in matched_forks:
+            k = len(ordinals)
+            fork_ordinals[row_idx, :k] = ordinals
+            fork_behavior_logps[row_idx, :k] = base_logps
+            fork_advantages[row_idx, :k] = scaled_vec
+        fork_mask = fork_ordinals >= 0
+        is_fork_step = fork_mask.any(axis=1)
+
     with np.errstate(under="ignore"):
         active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[5] != 0)
+        if fork_advantages is not None and fork_mask is not None:
+            active = active | np.any(fork_mask & ((fork_advantages * host[2][:, None]) != 0), axis=1)
     active_count = int(np.count_nonzero(active))
-    return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
+    return PolicyReportHost(
+        total_choices,
+        active_count,
+        has_policy_signal,
+        host,
+        fork_ordinals=fork_ordinals,
+        fork_behavior_logps=fork_behavior_logps,
+        fork_advantages=fork_advantages,
+        fork_mask=fork_mask,
+        is_fork_step=is_fork_step,
+    )
 
 
-def _policy_report_core(
+def _policy_report_core_impl(
     current: torch.Tensor,
     ent: torch.Tensor,
     metadata: torch.Tensor,
@@ -227,6 +318,12 @@ def _policy_report_core(
     prox_all_logps: torch.Tensor | None,
     cur_all_logps: torch.Tensor | None,
     tail_barrier: torch.Tensor | None,
+    fork_log_probs: torch.Tensor | None,
+    fork_behavior_logps: torch.Tensor | None,
+    fork_advantages: torch.Tensor | None,
+    fork_proximal_logps: torch.Tensor | None,
+    fork_mask: torch.Tensor | None,
+    is_fork_step: torch.Tensor | None,
     *,
     policy_active: bool,
     off_policy: bool,
@@ -243,6 +340,7 @@ def _policy_report_core(
     lag_kl_sum = lag_choice_count = zero
     tail_loss_sum = zero
     raw_max_gap_sum = softcap_sat_sum = dead_option_sum = zero
+    fork_steps_count = zero
     char_dead_sum = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
     char_dead_cnt = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
 
@@ -309,6 +407,31 @@ def _policy_report_core(
             ratio = update_log_ratio.exp()
             clipped = ratio.clamp(1.0 - ppo_clip_eps, 1.0 + ppo_clip_eps)
             surr = w_t * torch.minimum(ratio * adv, clipped * adv)
+            if fork_log_probs is not None:
+                assert (
+                    fork_behavior_logps is not None
+                    and fork_advantages is not None
+                    and fork_mask is not None
+                    and is_fork_step is not None
+                )
+                if at_proximal:
+                    eff_fork_prox_lp = fork_log_probs.detach()
+                elif fork_proximal_logps is not None:
+                    eff_fork_prox_lp = fork_proximal_logps
+                else:
+                    eff_fork_prox_lp = fork_behavior_logps
+                fork_lag_log_ratio = (eff_fork_prox_lp - fork_behavior_logps).clamp(-20.0, 20.0)
+                fork_w = fork_lag_log_ratio.exp().clamp(0.0, proximal_weight_clip).detach()
+                fork_update_log_ratio = (fork_log_probs - eff_fork_prox_lp).clamp(-20.0, 20.0)
+                fork_ratio = fork_update_log_ratio.exp()
+                fork_clipped = fork_ratio.clamp(1.0 - ppo_clip_eps, 1.0 + ppo_clip_eps)
+                fork_term = fork_w * torch.minimum(
+                    fork_ratio * fork_advantages,
+                    fork_clipped * fork_advantages,
+                )
+                fork_surr = torch.where(fork_mask, fork_term, zero).sum(dim=-1)
+                surr = torch.where(is_fork_step, fork_surr, surr)
+                fork_steps_count = (is_fork_step.float() * kl_active).sum()
             policy_loss = -(surr * p_scale).sum()
             lag_kl_sum = ((lag_log_ratio.detach().expm1() - lag_log_ratio.detach()) * kl_active).sum()
             lag_choice_count = kl_active.sum()
@@ -333,7 +456,19 @@ def _policy_report_core(
         else:
             # The first on-policy ratio is exactly one, with gradient through the numerator.
             ratio = (current - current.detach()).exp()
-            policy_loss = -(ratio * adv * p_scale).sum()
+            surr = ratio * adv
+            if fork_log_probs is not None:
+                assert (
+                    fork_advantages is not None
+                    and fork_mask is not None
+                    and is_fork_step is not None
+                )
+                fork_ratio = (fork_log_probs - fork_log_probs.detach()).exp()
+                fork_term = fork_ratio * fork_advantages
+                fork_surr = torch.where(fork_mask, fork_term, zero).sum(dim=-1)
+                surr = torch.where(is_fork_step, fork_surr, surr)
+                fork_steps_count = (is_fork_step.float() * (p_scale > 0).float()).sum()
+            policy_loss = -(surr * p_scale).sum()
         if entropy_enabled:
             policy_loss = policy_loss - (ent * ent_scale).sum()
         if tail_barrier is not None:
@@ -350,11 +485,117 @@ def _policy_report_core(
         combat_norm_ent_sum, between_norm_ent_sum, combat_norm_count, between_norm_count,
         lag_kl_sum, tail_loss_sum,
         raw_max_gap_sum, softcap_sat_sum, dead_option_sum, lag_choice_count, strat_multi_count,
+        fork_steps_count,
     ))
     return total, torch.cat((core, char_dead_sum, char_dead_cnt), dim=0).unsqueeze(0)
 
 
+def _policy_report_core(
+    current: torch.Tensor,
+    ent: torch.Tensor,
+    metadata: torch.Tensor,
+    choice_counts: torch.Tensor | None,
+    strat_multi_mask: torch.Tensor | None,
+    raw_max_gap: torch.Tensor | None,
+    softcap_sat: torch.Tensor | None,
+    dead_option: torch.Tensor | None,
+    eff_proximal_logp: torch.Tensor | None,
+    prox_all_logps: torch.Tensor | None,
+    cur_all_logps: torch.Tensor | None,
+    tail_barrier: torch.Tensor | None,
+    *,
+    policy_active: bool,
+    off_policy: bool,
+    at_proximal: bool,
+    entropy_enabled: bool,
+    ppo_clip_eps: float,
+    proximal_weight_clip: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _policy_report_core_impl(
+        current,
+        ent,
+        metadata,
+        choice_counts,
+        strat_multi_mask,
+        raw_max_gap,
+        softcap_sat,
+        dead_option,
+        eff_proximal_logp,
+        prox_all_logps,
+        cur_all_logps,
+        tail_barrier,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        policy_active=policy_active,
+        off_policy=off_policy,
+        at_proximal=at_proximal,
+        entropy_enabled=entropy_enabled,
+        ppo_clip_eps=ppo_clip_eps,
+        proximal_weight_clip=proximal_weight_clip,
+    )
+
+
+def _policy_report_core_fork(
+    current: torch.Tensor,
+    ent: torch.Tensor,
+    metadata: torch.Tensor,
+    choice_counts: torch.Tensor | None,
+    strat_multi_mask: torch.Tensor | None,
+    raw_max_gap: torch.Tensor | None,
+    softcap_sat: torch.Tensor | None,
+    dead_option: torch.Tensor | None,
+    eff_proximal_logp: torch.Tensor | None,
+    prox_all_logps: torch.Tensor | None,
+    cur_all_logps: torch.Tensor | None,
+    tail_barrier: torch.Tensor | None,
+    fork_log_probs: torch.Tensor,
+    fork_behavior_logps: torch.Tensor,
+    fork_advantages: torch.Tensor,
+    fork_proximal_logps: torch.Tensor | None,
+    fork_mask: torch.Tensor,
+    is_fork_step: torch.Tensor,
+    *,
+    policy_active: bool,
+    off_policy: bool,
+    at_proximal: bool,
+    entropy_enabled: bool,
+    ppo_clip_eps: float,
+    proximal_weight_clip: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _policy_report_core_impl(
+        current,
+        ent,
+        metadata,
+        choice_counts,
+        strat_multi_mask,
+        raw_max_gap,
+        softcap_sat,
+        dead_option,
+        eff_proximal_logp,
+        prox_all_logps,
+        cur_all_logps,
+        tail_barrier,
+        fork_log_probs,
+        fork_behavior_logps,
+        fork_advantages,
+        fork_proximal_logps,
+        fork_mask,
+        is_fork_step,
+        policy_active=policy_active,
+        off_policy=off_policy,
+        at_proximal=at_proximal,
+        entropy_enabled=entropy_enabled,
+        ppo_clip_eps=ppo_clip_eps,
+        proximal_weight_clip=proximal_weight_clip,
+    )
+
+
 _get_compiled_policy_report = _compiled_loss_pair(_policy_report_core)
+_get_compiled_policy_report_fork = _compiled_loss_pair(_policy_report_core_fork)
 
 
 def _batch_report(
@@ -425,7 +666,51 @@ def _batch_report(
         "ppo_clip_eps": options.ppo_clip_eps,
         "proximal_weight_clip": options.proximal_weight_clip,
     }
-    if compile_losses_enabled(device):
+    use_fork = policy_active and prepared.has_fork_steps
+    if use_fork:
+        if losses.fork_log_probs is None:
+            raise RLOOError("Fork policy update requires fork_log_probs from the model forward")
+        fork_log_probs = losses.fork_log_probs.float()
+        bound_fork = prepared.bind_fork(device, uploaded)
+        assert bound_fork is not None
+        fork_ord, fork_beh, fork_adv, fork_mask, is_fork = bound_fork
+        if debug_validation and fork_log_probs.shape != fork_ord.shape:
+            raise RLOOError("RLOO model fork_log_probs shape must match packed fork_ordinals")
+        fork_prox_lp: torch.Tensor | None = None
+        if off_policy and not at_proximal:
+            raw_prox_all = (
+                prox_all_logps
+                if prox_all_logps is not None
+                else (
+                    proximal_batch.all_logps.to(device=device, dtype=torch.float32)
+                    if proximal_batch is not None and proximal_batch.all_logps is not None
+                    else None
+                )
+            )
+            if raw_prox_all is not None:
+                safe_ord = fork_ord.clamp_min(0).long()
+                gathered_prox = raw_prox_all.gather(1, safe_ord)
+                fork_prox_lp = torch.where(fork_mask, gathered_prox, gathered_prox.new_zeros(()))
+        fork_args = (
+            *core_args,
+            fork_log_probs,
+            fork_beh,
+            fork_adv,
+            fork_prox_lp,
+            fork_mask,
+            is_fork,
+        )
+        if compile_losses_enabled(device):
+            needs_grad = torch.is_grad_enabled() and (
+                current.requires_grad
+                or ent.requires_grad
+                or fork_log_probs.requires_grad
+                or (tail_barrier is not None and tail_barrier.requires_grad)
+            )
+            total, report_row = _get_compiled_policy_report_fork(needs_grad)(*fork_args, **core_kwargs)
+        else:
+            total, report_row = _policy_report_core_fork(*fork_args, **core_kwargs)
+    elif compile_losses_enabled(device):
         needs_grad = torch.is_grad_enabled() and (
             current.requires_grad
             or ent.requires_grad

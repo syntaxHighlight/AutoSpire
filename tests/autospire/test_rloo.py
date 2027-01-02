@@ -698,6 +698,7 @@ def test_named_policy_and_critic_stat_helpers() -> None:
     row[PolicyStat.LAG_KL_SUM] = 0.02
     row[PolicyStat.TAIL_LOSS_SUM] = 0.01
     row[PolicyStat.LAG_CHOICE_COUNT] = 4.0
+    row[PolicyStat.FORK_STEPS] = 2.0
 
     assert extract_update_kl(row) == pytest.approx(0.02)
     assert extract_clip_fraction(row) == pytest.approx(0.25)
@@ -705,6 +706,7 @@ def test_named_policy_and_critic_stat_helpers() -> None:
     zero_rejected_policy_stats(row)
     assert row[PolicyStat.POLICY_LOSS] == 0.0
     assert row[PolicyStat.COMBAT_ENTROPY_SUM] == 3.0
+    assert row[PolicyStat.FORK_STEPS] == 0.0
     assert extract_update_kl(row) is None
     assert extract_clip_fraction(row) is None
 
@@ -768,3 +770,172 @@ def test_fork_step_standardization_preserves_zero_gradient_in_batch_report() -> 
     # Tied fork step at index 0 receives exact zero policy gradient despite nonzero domain mean!
     assert float(current.grad[0].item()) == 0.0
     assert float(current.grad[1].item()) != 0.0
+
+
+def test_train_rloo_fork_steps_stat_isolation_proximal_reuse_and_validation() -> None:
+    from dataclasses import replace as dc_replace
+
+    from autospire.training.ytree_rloo import ForkStepSpec, compute_kway_rb_rloo_advantages
+
+    # 1a. Exact stat & Critic count isolation on identical weights (1 minibatch, real optimizer step).
+    m_plain = _tiny_model(seed=91)
+    m_fork = _tiny_model(seed=91)
+    m_fork.load_state_dict(m_plain.state_dict())
+    opt_plain = _tiny_optimizer(m_plain, lr=0.005)
+    opt_fork = _tiny_optimizer(m_fork, lr=0.005)
+
+    base_group0 = _make_group(m_plain, (1.0,), actions=((0, 1),), in_combat=(False, True), character="Ironclad")
+    base_group1 = _make_group(m_plain, (0.0,), actions=((1, 0),), in_combat=(False, True), character="Ironclad")
+
+    with torch.no_grad():
+        lp0 = m_plain.training_batch_losses(
+            ((base_group0[0].steps, (0,), (True,)),),
+        ).all_log_probs
+        assert lp0 is not None
+        beh0 = lp0[0].cpu().numpy().astype(np.float64)
+        lp1 = m_plain.training_batch_losses(
+            ((base_group1[0].steps, (0,), (True,)),),
+        ).all_log_probs
+        assert lp1 is not None
+        beh1 = lp1[0].cpu().numpy().astype(np.float64)
+
+    adv0 = compute_kway_rb_rloo_advantages(np.exp(beh0), (4.0, 0.5))
+    adv1 = compute_kway_rb_rloo_advantages(np.exp(beh1), (0.5, 4.0))
+    spec0 = ForkStepSpec(
+        step_index=0, ordinals=(0, 1),
+        base_logps=(float(beh0[0]), float(beh0[1])),
+        advantages=(float(adv0[0]), float(adv0[1])),
+        returns=(4.0, 0.5),
+    )
+    spec1 = ForkStepSpec(
+        step_index=0, ordinals=(1, 0),
+        base_logps=(float(beh1[1]), float(beh1[0])),
+        advantages=(float(adv1[1]), float(adv1[0])),
+        returns=(0.5, 4.0),
+    )
+    fork_groups = (
+        (dc_replace(base_group0[0], fork_steps=(spec0,)),),
+        (dc_replace(base_group1[0], fork_steps=(spec1,)),),
+    )
+    plain_groups = (base_group0, base_group1)
+
+    opts_single = RLOOOptions(
+        update_minibatches=1,
+        ppo_epochs=1,
+        combat_entropy_weight=0.01,
+        between_combat_entropy_weight=0.02,
+        tail_barrier_weight=0.05,
+        target_kl=None,
+    )
+    met_plain_1 = train_rloo(
+        m_plain, opt_plain, plain_groups, options=opts_single,
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True, shuffle_seed=19,
+    )
+    met_fork_1 = train_rloo(
+        m_fork, opt_fork, fork_groups, options=opts_single,
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True, shuffle_seed=19,
+    )
+    assert met_plain_1.fork_steps == 0
+    assert met_fork_1.fork_steps == 2
+    assert met_fork_1.to_json()["fork_steps"] == 2
+    assert met_fork_1.policy_decision_count == met_plain_1.policy_decision_count
+    assert met_fork_1.critic_decisions == met_plain_1.critic_decisions == 4
+    assert met_fork_1.critic_combat_decisions == met_plain_1.critic_combat_decisions == 2
+    assert met_fork_1.critic_between_combat_decisions == met_plain_1.critic_between_combat_decisions == 2
+    assert met_fork_1.combat_entropy == pytest.approx(met_plain_1.combat_entropy, abs=1e-7)
+    assert met_fork_1.between_combat_entropy == pytest.approx(met_plain_1.between_combat_entropy, abs=1e-7)
+    assert met_fork_1.tail_barrier_loss == pytest.approx(met_plain_1.tail_barrier_loss, abs=1e-7)
+    assert met_fork_1.lag_kl == pytest.approx(met_plain_1.lag_kl, abs=1e-7)
+    assert met_fork_1.critic_value_loss == pytest.approx(met_plain_1.critic_value_loss, abs=1e-7)
+    assert met_fork_1.critic_brier_score == pytest.approx(met_plain_1.critic_brier_score, abs=1e-7)
+
+    # 1b. Multi-minibatch off-policy run reuses proximal_batch.all_logps with ZERO extra proximal forwards.
+    m_mb_plain = _tiny_model(seed=91)
+    m_mb_fork = _tiny_model(seed=91)
+    m_mb_fork.load_state_dict(m_mb_plain.state_dict())
+    opts_mb = RLOOOptions(
+        update_minibatches=2,
+        ppo_epochs=1,
+        combat_entropy_weight=0.01,
+        between_combat_entropy_weight=0.02,
+        tail_barrier_weight=0.05,
+        target_kl=None,
+    )
+    snap_plain = m_mb_plain.make_public_snapshot()
+    snap_fork = m_mb_fork.make_public_snapshot()
+    prox_calls_plain = 0
+    prox_calls_fork = 0
+    orig_plain_prox = snap_plain.proximal_batch_log_probs
+    orig_fork_prox = snap_fork.proximal_batch_log_probs
+
+    def count_plain(*args, **kwargs):
+        nonlocal prox_calls_plain
+        prox_calls_plain += 1
+        return orig_plain_prox(*args, **kwargs)
+
+    def count_fork(*args, **kwargs):
+        nonlocal prox_calls_fork
+        prox_calls_fork += 1
+        return orig_fork_prox(*args, **kwargs)
+
+    with (
+        patch.object(snap_plain, "proximal_batch_log_probs", side_effect=count_plain),
+        patch.object(snap_fork, "proximal_batch_log_probs", side_effect=count_fork),
+    ):
+        met_plain_mb = train_rloo(
+            m_mb_plain, _tiny_optimizer(m_mb_plain, lr=0.005), plain_groups, options=opts_mb,
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+            off_policy=True, shuffle_seed=19, proximal_snapshot=snap_plain,
+        )
+        met_fork_mb = train_rloo(
+            m_mb_fork, _tiny_optimizer(m_mb_fork, lr=0.005), fork_groups, options=opts_mb,
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+            off_policy=True, shuffle_seed=19, proximal_snapshot=snap_fork,
+        )
+
+    assert prox_calls_plain == 1
+    assert prox_calls_fork == 1
+    assert met_fork_mb.fork_steps == 2
+    assert met_fork_mb.critic_decisions == met_plain_mb.critic_decisions == 4
+    assert met_fork_mb.policy_decision_count == met_plain_mb.policy_decision_count
+    assert met_fork_mb.update_kl is not None and met_fork_mb.update_kl > 0.0
+
+    # 2. Non-fork train_rloo runs remain bitwise identical to each other with zero fork overhead.
+    m_a = _tiny_model(seed=91)
+    m_b = _tiny_model(seed=91)
+    m_b.load_state_dict(m_a.state_dict())
+    met_a = train_rloo(
+        m_a, _tiny_optimizer(m_a, lr=0.01), plain_groups, options=opts_mb,
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True, shuffle_seed=19,
+    )
+    met_b = train_rloo(
+        m_b, _tiny_optimizer(m_b, lr=0.01), plain_groups, options=opts_mb,
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        off_policy=True, shuffle_seed=19,
+    )
+    assert met_a.policy_loss == met_b.policy_loss
+    assert met_a.fork_steps == 0
+    for (name, pa), (_, pb) in zip(m_a.named_parameters(), m_b.named_parameters(), strict=True):
+        assert torch.equal(pa, pb), name
+
+    # 3. Rollout.fork_steps validation in prepare_episodes.
+    oob_spec = ForkStepSpec(step_index=9, ordinals=(0, 1), base_logps=(-0.5, -0.5), advantages=(0.0, 0.0), returns=(0.0, 0.0))
+    with pytest.raises(RLOOError, match="out of range"):
+        rloo._prepare(((dc_replace(base_group0[0], fork_steps=(oob_spec,)),),), opts_mb, debug_validation=False)
+
+    with pytest.raises(RLOOError, match="Duplicate fork step"):
+        rloo._prepare(((dc_replace(base_group0[0], fork_steps=(spec0, spec0)),),), opts_mb, debug_validation=False)
+
+    forced_frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end_turn", 0, ()),)))
+    forced_step = _self_step(forced_frame, 0, prepared=m_plain.prepare_decision(forced_frame))
+    assert not forced_step.has_choice
+    forced_rollout = dc_replace(
+        base_group0[0],
+        steps=(forced_step, base_group0[0].steps[1]),
+        fork_steps=(spec0,),
+    )
+    with pytest.raises(RLOOError, match="choice step"):
+        rloo._prepare(((forced_rollout,),), opts_mb, debug_validation=False)

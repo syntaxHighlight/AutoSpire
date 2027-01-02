@@ -543,3 +543,293 @@ def test_fork_branch_target_and_step_spec_validation() -> None:
         )
         eps, _, _ = prepare_episodes(((ep_run,),), RLOOOptions(), debug_validation=False)
         build_policy_advantage_arrays(eps, {0: (0.0, 1.0)}, fork_steps_by_episode={0: {0: (0.1, -0.1)}})
+
+
+@pytest.mark.parametrize("k", [2, 3])
+@pytest.mark.parametrize("off_policy", [False, True])
+def test_single_forward_kway_fork_gradients_match_manual_independent_ppo_sum(
+    k: int, off_policy: bool,
+) -> None:
+    """Single forward + backward matches summing K independent single-action PPO surrogates (<1e-5)."""
+    from unittest.mock import patch
+
+    from test_recipe_critic import _decode, _rows, _self_step
+
+    from autospire.config import CriticConfig
+    from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo_math import compute_policy_scales
+    from autospire.training.rloo_plan import Block
+    from autospire.training.rloo_update import (
+        PolicyReportHost,
+        ProximalBatch,
+        _batch_report,
+        _build_policy_report_host,
+        _Reports,
+    )
+
+    torch.manual_seed(701 + k)
+    model = RecipePolicy(
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        critic=CriticConfig(layers=1),
+    )
+    frame = _decode(
+        _rows(1, 2, 3, 4),
+        RecipeRoutes((
+            RecipeAction("play_card", 0, (RecipeOperand("source", "row", 0),)),
+            RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)),
+            RecipeAction("play_card", 2, (RecipeOperand("source", "row", 2),)),
+            RecipeAction("end_turn", 3, ()),
+        )),
+    )
+    prepared_dec = model.prepare_decision(frame)
+    steps_by_act = tuple(_self_step(frame, i, prepared=prepared_dec) for i in range(4))
+
+    # Create shifted behavior (mu) and proximal (nu) log-probs for off-policy testing.
+    with torch.no_grad():
+        cur_all = model.training_batch_losses(
+            (((steps_by_act[0],), (0,), (True,)),),
+        ).all_log_probs
+        assert cur_all is not None
+        cur_lp_row = cur_all[0].clone()
+        # Perturb model weights slightly to get a distinct proximal snapshot nu != pi_theta.
+        prox_model = model.make_public_snapshot()
+        for p in prox_model.parameters():
+            p.add_(0.08 * torch.randn_like(p))
+        prox_model.publish_compute_weights("all")
+        prox_all = prox_model.decisions((prepared_dec,))[0].root_log_probs.detach().float().unsqueeze(0)
+        beh_logits = prox_all[0] + torch.tensor([0.15, -0.20, 0.10, -0.05], dtype=torch.float32)
+        beh_all = torch.log_softmax(beh_logits, dim=-1)
+
+    ordinals = (0, 2) if k == 2 else (0, 2, 3)
+    returns = (4.0, 0.5) if k == 2 else (4.0, 1.5, 0.0)
+    base_probs = np.exp(beh_all[list(ordinals)].numpy().astype(np.float64))
+    raw_fork_adv = compute_kway_rb_rloo_advantages(
+        base_probs, returns, all_probs=np.exp(beh_all.numpy().astype(np.float64)),
+        selected_ordinals=ordinals,
+    )
+    scaled_fork_adv = (raw_fork_adv / 0.25).astype(np.float32)
+
+    spec = ForkStepSpec(
+        step_index=0,
+        ordinals=ordinals,
+        base_logps=tuple(float(beh_all[o].item()) for o in ordinals),
+        advantages=tuple(float(x) for x in raw_fork_adv),
+        returns=returns,
+    )
+    priv = CriticInputs(frame.revision, None, None, None, None, None)
+    credit = (CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=1),)
+    rollout = Rollout(
+        (steps_by_act[0],),
+        1.0,
+        (float(beh_all[0].item()),),
+        critic_inputs=(priv,),
+        critic_credit=credit,
+        step_rewards=np.array([4.0], dtype=np.float64),
+        character="Ironclad",
+        ascension=10,
+        fork_steps=(spec,),
+    )
+    opts = RLOOOptions(
+        ppo_clip_eps=0.2,
+        proximal_weight_clip=2.0,
+        combat_entropy_weight=0.0,
+        between_combat_entropy_weight=0.0,
+        tail_barrier_weight=0.0,
+    )
+    episodes, _, _ = prepare_episodes(((rollout,),), opts, debug_validation=False)
+    blocks = (Block(episodes[0], (0,)),)
+    report_host = _build_policy_report_host(
+        blocks,
+        advantages_by_episode={0: np.array([float(scaled_fork_adv[0])], dtype=np.float32)},
+        policy_scales=compute_policy_scales(episodes, opts),
+        include_behavior=True,
+        fork_advantages_by_episode={0: {0: scaled_fork_adv}},
+    )
+    assert report_host.fork_ordinals is not None
+    prox_batch = (
+        ProximalBatch(selected_logps=prox_all[:, 0], all_logps=prox_all)
+        if off_policy
+        else None
+    )
+
+    # 1. Single-forward fork path
+    model.zero_grad(set_to_none=True)
+    with patch.object(
+        model.action_head, "score_dense_bucketed", wraps=model.action_head.score_dense_bucketed,
+    ) as score_spy:
+        losses = model.training_batch_losses(
+            (blocks[0].request,), fork_ordinals=report_host.fork_ordinals,
+        )
+        assert score_spy.call_count == 1
+    loss_fork, _, _ = _batch_report(
+        losses, opts, reports=_Reports(), debug_validation=True, audit_behavior=False,
+        off_policy=off_policy, at_proximal=False, prepared=report_host, uploaded=None,
+        proximal_batch=prox_batch,
+    )
+    loss_fork.backward()
+    grads_fork = {
+        name: p.grad.detach().clone()
+        for name, p in model.named_parameters()
+        if p.grad is not None
+    }
+
+    # 2. Manual K independent single-action PPO surrogates summed together
+    model.zero_grad(set_to_none=True)
+    manual_losses: list[torch.Tensor] = []
+    for branch_idx, ord_val in enumerate(ordinals):
+        alt_step = steps_by_act[ord_val]
+        alt_req = (((alt_step,), (0,), (True,)),)
+        alt_out = model.training_batch_losses(alt_req)
+        host_m = np.zeros((7, 1), dtype=np.float32)
+        host_m[0, 0] = 0.0
+        host_m[1, 0] = float(scaled_fork_adv[branch_idx])
+        host_m[2, 0] = 1.0
+        host_m[4, 0] = float(beh_all[ord_val].item())
+        host_m[6, 0] = 0.0
+        prep_m = PolicyReportHost(1, 1, True, host_m)
+        prox_m = (
+            ProximalBatch(selected_logps=prox_all[:, ord_val], all_logps=prox_all)
+            if off_policy
+            else None
+        )
+        loss_m, _, _ = _batch_report(
+            alt_out, opts, reports=_Reports(), debug_validation=True, audit_behavior=False,
+            off_policy=off_policy, at_proximal=False, prepared=prep_m, uploaded=None,
+            proximal_batch=prox_m,
+        )
+        manual_losses.append(loss_m)
+    loss_manual = torch.stack(manual_losses).sum()
+    loss_manual.backward()
+    grads_manual = {
+        name: p.grad.detach().clone()
+        for name, p in model.named_parameters()
+        if p.grad is not None
+    }
+
+    assert loss_fork.item() == pytest.approx(loss_manual.item(), abs=1e-5)
+    assert set(grads_fork) == set(grads_manual)
+    for name, expected_grad in grads_manual.items():
+        torch.testing.assert_close(grads_fork[name], expected_grad, atol=1e-5, rtol=1e-5, msg=name)
+    # Sanity check: cur_lp_row is finite and non-trivial gradient actually flowed!
+    assert bool(torch.isfinite(cur_lp_row).all())
+    assert sum(g.abs().sum().item() for g in grads_fork.values()) > 0.0
+
+
+@pytest.mark.parametrize("off_policy", [False, True])
+def test_p0_2_tied_fork_end_to_end_train_rloo_zero_logit_gradient(off_policy: bool) -> None:
+    """End-to-end train_rloo: tied fork R0 == R1 mixed with nonzero domain advantages emits exact 0 logit grad."""
+    from unittest.mock import patch
+
+    from test_recipe_critic import _decode, _rows, _self_step
+
+    from autospire.config import CriticConfig, OptimizerConfig
+    from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training.rloo import train_rloo
+
+    torch.manual_seed(809)
+    model = RecipePolicy(
+        8, 16, operations=OPERATIONS, roles=ROLES, heads=2,
+        critic=CriticConfig(layers=1, stop_gradient=True),
+    )
+    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.005))
+    frame = _decode(
+        _rows(1, 2, 3),
+        RecipeRoutes((
+            RecipeAction("play_card", 0, (RecipeOperand("source", "row", 0),)),
+            RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)),
+            RecipeAction("end_turn", 2, ()),
+        )),
+    )
+    prepared = model.prepare_decision(frame)
+    steps_t = tuple(_self_step(frame, i, prepared=prepared) for i in range(3))
+    priv = CriticInputs(frame.revision, None, None, None, None, None)
+
+    with torch.no_grad():
+        all_lp = model.training_batch_losses((((steps_t[0],), (0,), (True,)),)).all_log_probs
+        assert all_lp is not None
+        beh = all_lp[0].cpu().numpy().astype(np.float64)
+        base_probs = np.exp(beh[:2])
+
+    # Tied fork at ep 0 step 0: R_0 == R_1 == 2.0 => A_fork == [0.0, 0.0].
+    tied_adv = compute_kway_rb_rloo_advantages(
+        base_probs, (2.0, 2.0), all_probs=np.exp(beh), selected_ordinals=(0, 1),
+    )
+    np.testing.assert_array_equal(tied_adv, np.zeros(2, dtype=np.float64))
+    tied_spec = ForkStepSpec(
+        step_index=0,
+        ordinals=(0, 1),
+        base_logps=(float(beh[0]), float(beh[1])),
+        advantages=(float(tied_adv[0]), float(tied_adv[1])),
+        returns=(2.0, 2.0),
+    )
+    credit = (
+        CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=1),
+        CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=2),
+    )
+    # Ep 0 has tied fork at step 0 and normal step at step 1 (large +3.0 reward); Ep 1 has two normal steps.
+    ep0 = Rollout(
+        (steps_t[0], steps_t[1]),
+        1.0,
+        (float(beh[0]), float(beh[1])),
+        critic_inputs=(priv, priv),
+        critic_credit=credit,
+        step_rewards=np.array([0.0, 3.0], dtype=np.float64),
+        macro_step_rewards=np.array([0.0, 3.0], dtype=np.float64),
+        character="Ironclad",
+        ascension=10,
+        fork_steps=(tied_spec,),
+    )
+    ep1 = Rollout(
+        (steps_t[1], steps_t[2]),
+        0.0,
+        (float(beh[1]), float(beh[2])),
+        critic_inputs=(priv, priv),
+        critic_credit=credit,
+        step_rewards=np.array([0.0, 0.0], dtype=np.float64),
+        macro_step_rewards=np.array([0.0, 0.0], dtype=np.float64),
+        character="Ironclad",
+        ascension=10,
+    )
+
+    captured_logp_grads: list[torch.Tensor] = []
+    orig_score = model.action_head.score_dense_bucketed
+
+    def hooked_score(*args, **kwargs):
+        out = orig_score(*args, **kwargs)
+        if out.log_probs.requires_grad:
+            out.log_probs.register_hook(lambda g: captured_logp_grads.append(g.detach().clone()))
+        return out
+
+    opts = RLOOOptions(
+        update_minibatches=1,
+        ppo_epochs=1,
+        combat_entropy_weight=0.0,
+        between_combat_entropy_weight=0.0,
+        tail_barrier_weight=0.0,
+    )
+    with patch.object(model.action_head, "score_dense_bucketed", side_effect=hooked_score):
+        metrics = train_rloo(
+            model,
+            optimizer,
+            ((ep0, ep1),),
+            options=opts,
+            training_memory_budget_bytes=128 << 20,
+            debug_validation=True,
+            off_policy=off_policy,
+        )
+
+    assert metrics.did_update is True
+    assert metrics.fork_steps == 1
+    assert metrics.critic_decisions == 4
+    assert len(captured_logp_grads) == 1
+    logp_grad = captured_logp_grads[0]
+    assert logp_grad.shape == (4, 3)
+    # Row 0 is episode 0 step 0 (the tied fork step): gradient to ALL action log-probs MUST be strictly 0.0!
+    torch.testing.assert_close(logp_grad[0], torch.zeros(3, dtype=torch.float32), atol=0.0, rtol=0.0)
+    # Normal steps in the same (Ironclad, between-combat) domain receive nonzero policy gradients.
+    assert float(logp_grad[1:].abs().sum().item()) > 0.0

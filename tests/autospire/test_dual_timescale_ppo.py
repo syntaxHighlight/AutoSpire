@@ -436,3 +436,215 @@ def test_proximal_jit_respects_owner_tag_perm_and_skips_after_early_stop(
         assert metrics_stop.kl_early_stop is True
         # MB0 runs at_proximal (0 calls), MB1 triggers early stop (1 call), MB2..3 must be skipped!
         assert jit_calls == 1
+
+
+@pytest.mark.parametrize("at_proximal", [False, True])
+def test_fork_ppo_surrogate_matches_manual_k_independent_sum_and_zero_duplicate_stats(
+    at_proximal: bool,
+) -> None:
+    """K-way fork PPO surrogate matches manual independent sum and never duplicates KL/entropy/tail stats."""
+    import torch
+
+    from autospire.training.rloo_math import RLOOOptions, TrainingBatchLosses
+    from autospire.training.rloo_update import (
+        PolicyReportHost,
+        PolicyStat,
+        ProximalBatch,
+        _batch_report,
+        _Reports,
+    )
+
+    opts = RLOOOptions(
+        ppo_clip_eps=0.2,
+        proximal_weight_clip=1.8,
+        combat_entropy_weight=0.01,
+        between_combat_entropy_weight=0.02,
+        tail_barrier_weight=0.05,
+    )
+
+    # 3 states, 4 legal actions each:
+    # row 0: K=3 fork (ordinals 0, 2, 3), strategic (combat_mask=0)
+    # row 1: K=2 fork (ordinals 1, 3, pad=-1), strategic (combat_mask=0)
+    # row 2: non-fork (main action 2), combat (combat_mask=1)
+    raw_logits = torch.tensor(
+        [
+            [0.4, -0.3, 0.9, -0.7],
+            [-0.2, 0.8, -0.5, 0.1],
+            [0.1, -0.4, 0.6, -0.2],
+        ],
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+    prox_logits = torch.tensor(
+        [
+            [0.1, -0.1, 0.4, -0.2],
+            [0.2, 0.3, -0.1, -0.3],
+            [0.0, -0.2, 0.3, -0.1],
+        ],
+        dtype=torch.float32,
+    )
+    beh_logits = torch.tensor(
+        [
+            [-0.1, 0.0, 0.2, 0.1],
+            [0.0, 0.1, 0.0, -0.1],
+            [0.2, -0.1, 0.1, -0.2],
+        ],
+        dtype=torch.float32,
+    )
+    prox_all = torch.log_softmax(prox_logits, dim=-1)
+    beh_all = torch.log_softmax(beh_logits, dim=-1)
+
+    chosen_ord = torch.tensor([0, 1, 2], dtype=torch.long)
+    fork_ord_np = np.array([[0, 2, 3], [1, 3, -1], [-1, -1, -1]], dtype=np.int32)
+    fork_mask_np = fork_ord_np >= 0
+    is_fork_np = fork_mask_np.any(axis=1)
+    fork_adv_np = np.array(
+        [
+            [0.75, -0.45, -0.30],
+            [-0.60, 0.60, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    fork_beh_np = np.zeros((3, 3), dtype=np.float32)
+    for r in range(3):
+        for c in range(3):
+            if fork_ord_np[r, c] >= 0:
+                fork_beh_np[r, c] = float(beh_all[r, fork_ord_np[r, c]].item())
+
+    host = np.zeros((7, 3), dtype=np.float32)
+    host[0] = np.array([0.0, 0.0, 1.0], dtype=np.float32)  # combat_mask
+    host[1] = np.array([0.75, -0.60, 0.40], dtype=np.float32)  # main adv
+    host[2] = np.full(3, 1.0 / 3.0, dtype=np.float32)  # p_scale
+    host[3] = np.array([0.02 / 3.0, 0.02 / 3.0, 0.01 / 3.0], dtype=np.float32)  # ent_scale
+    host[4] = np.array([float(beh_all[i, chosen_ord[i]].item()) for i in range(3)], dtype=np.float32)
+    host[5] = np.array([0.05 / 3.0, 0.05 / 3.0, 0.0], dtype=np.float32)  # tail_scale
+    host[6] = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+
+    cur_all = torch.log_softmax(raw_logits, dim=-1)
+    cur_probs = cur_all.exp()
+    ent = -(cur_probs * cur_all).sum(dim=-1)
+    tail_barrier = (raw_logits.square().mean(dim=-1) * 0.1)
+    sel_lp = cur_all.gather(1, chosen_ord[:, None]).squeeze(1)
+    safe_fo = torch.from_numpy(np.maximum(fork_ord_np, 0)).long()
+    fork_lp = torch.where(torch.from_numpy(fork_mask_np), cur_all.gather(1, safe_fo), torch.zeros(3, 3))
+
+    prox_batch = (
+        None
+        if at_proximal
+        else ProximalBatch(
+            selected_logps=prox_all.gather(1, chosen_ord[:, None]).squeeze(1),
+            all_logps=prox_all,
+        )
+    )
+
+    prepared_fork = PolicyReportHost(
+        3, 3, True, host,
+        fork_ordinals=fork_ord_np,
+        fork_behavior_logps=fork_beh_np,
+        fork_advantages=fork_adv_np,
+        fork_mask=fork_mask_np,
+        is_fork_step=is_fork_np,
+    )
+    losses_fork = TrainingBatchLosses(
+        log_probs=sel_lp,
+        entropies=ent,
+        choice_counts=torch.full((3,), 4.0),
+        tail_barrier=tail_barrier,
+        all_log_probs=cur_all.detach(),
+        fork_log_probs=fork_lp,
+    )
+    loss_fork, row_fork, _ = _batch_report(
+        losses_fork,
+        opts,
+        reports=_Reports(),
+        debug_validation=True,
+        audit_behavior=False,
+        off_policy=True,
+        at_proximal=at_proximal,
+        prepared=prepared_fork,
+        uploaded=None,
+        proximal_batch=prox_batch,
+    )
+    grad_fork, = torch.autograd.grad(loss_fork, (raw_logits,))
+
+    # Compare against non-fork single-row report on identical states:
+    # KL, entropy, tail_barrier, lag_kl, clip_fraction, and choice counts must be strictly identical (1x).
+    prepared_plain = PolicyReportHost(3, 3, True, host)
+    losses_plain = TrainingBatchLosses(
+        log_probs=sel_lp.detach(),
+        entropies=ent.detach(),
+        choice_counts=torch.full((3,), 4.0),
+        tail_barrier=tail_barrier.detach(),
+        all_log_probs=cur_all.detach(),
+    )
+    _, row_plain, _ = _batch_report(
+        losses_plain,
+        opts,
+        reports=_Reports(),
+        debug_validation=True,
+        audit_behavior=False,
+        off_policy=True,
+        at_proximal=at_proximal,
+        prepared=prepared_plain,
+        uploaded=None,
+        proximal_batch=prox_batch,
+    )
+    for stat in (
+        PolicyStat.COMBAT_ENTROPY_SUM,
+        PolicyStat.BETWEEN_ENTROPY_SUM,
+        PolicyStat.COMBAT_PROB_SUM,
+        PolicyStat.BETWEEN_PROB_SUM,
+        PolicyStat.COMBAT_CHOICE_COUNT,
+        PolicyStat.BETWEEN_CHOICE_COUNT,
+        PolicyStat.UPDATE_KL_SUM,
+        PolicyStat.CLIPPED_COUNT,
+        PolicyStat.PPO_CHOICE_COUNT,
+        PolicyStat.LAG_KL_SUM,
+        PolicyStat.LAG_CHOICE_COUNT,
+        PolicyStat.TAIL_LOSS_SUM,
+    ):
+        assert row_fork[0, stat].item() == pytest.approx(row_plain[0, stat].item(), abs=1e-7), stat.name
+    assert row_fork[0, PolicyStat.FORK_STEPS].item() == 2.0
+    assert row_plain[0, PolicyStat.FORK_STEPS].item() == 0.0
+
+    # Manual reference: independently compute each branch PPO surrogate and sum + 1x entropy + 1x tail barrier.
+    ref_logits = raw_logits.detach().clone().requires_grad_(True)
+    ref_all = torch.log_softmax(ref_logits, dim=-1)
+    ref_ent = -(ref_all.exp() * ref_all).sum(dim=-1)
+    ref_tail = ref_logits.square().mean(dim=-1) * 0.1
+    surr_terms: list[torch.Tensor] = []
+    for r in range(3):
+        p_s = float(host[2, r])
+        if is_fork_np[r]:
+            for c in range(3):
+                if not fork_mask_np[r, c]:
+                    continue
+                act = int(fork_ord_np[r, c])
+                lp = ref_all[r, act]
+                prox_lp = lp.detach() if at_proximal else prox_all[r, act]
+                beh_lp = beh_all[r, act]
+                w = (prox_lp - beh_lp).clamp(-20.0, 20.0).exp().clamp(0.0, opts.proximal_weight_clip).detach()
+                ratio = (lp - prox_lp).clamp(-20.0, 20.0).exp()
+                clipped = ratio.clamp(1.0 - opts.ppo_clip_eps, 1.0 + opts.ppo_clip_eps)
+                adv_m = float(fork_adv_np[r, c])
+                surr_terms.append(-p_s * w * torch.minimum(ratio * adv_m, clipped * adv_m))
+        else:
+            act = int(chosen_ord[r].item())
+            lp = ref_all[r, act]
+            prox_lp = lp.detach() if at_proximal else prox_all[r, act]
+            beh_lp = beh_all[r, act]
+            w = (prox_lp - beh_lp).clamp(-20.0, 20.0).exp().clamp(0.0, opts.proximal_weight_clip).detach()
+            ratio = (lp - prox_lp).clamp(-20.0, 20.0).exp()
+            clipped = ratio.clamp(1.0 - opts.ppo_clip_eps, 1.0 + opts.ppo_clip_eps)
+            adv_r = float(host[1, r])
+            surr_terms.append(-p_s * w * torch.minimum(ratio * adv_r, clipped * adv_r))
+    ref_loss = (
+        torch.stack(surr_terms).sum()
+        - (ref_ent * torch.from_numpy(host[3])).sum()
+        + (ref_tail * torch.from_numpy(host[5])).sum()
+    )
+    grad_ref, = torch.autograd.grad(ref_loss, (ref_logits,))
+
+    assert loss_fork.item() == pytest.approx(ref_loss.item(), abs=1e-6)
+    torch.testing.assert_close(grad_fork, grad_ref, atol=1e-5, rtol=1e-5)

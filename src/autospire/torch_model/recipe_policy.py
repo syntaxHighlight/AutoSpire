@@ -362,7 +362,9 @@ class RecipePolicy(SamplingPolicy):
         requests: Sequence[TrainingLossRequest[RecipeStep]],
         *,
         critic_inputs: Sequence[CriticInputs] | None = None,
+        fork_ordinals: NDArray[np.int32] | None = None,
         extra_integers: Sequence[SlabInteger] = (),
+        extra_int32s: Sequence[NDArray[np.int32] | None] = (),
         extra_floats: Sequence[SlabFloat] = (),
         policy_report: Any | None = None,
         critic_report: Any | None = None,
@@ -399,6 +401,7 @@ class RecipePolicy(SamplingPolicy):
             characters=characters,
             character_order=self._character_order or None,
             chosen_ordinals=chosen_ordinals,
+            fork_ordinals=fork_ordinals,
             noncombat_map_depth=self.noncombat_map_depth,
             numeric_symbol_set=self._numeric_symbol_set,
             owner_tag_perms=owner_tag_perms,
@@ -409,6 +412,14 @@ class RecipePolicy(SamplingPolicy):
             for p_i, ord_val in enumerate(packed.chosen_ordinals.tolist()):
                 if ord_val < 0 or ord_val >= packed.k_max or packed.action_groups[p_i, ord_val] < 0:
                     raise RecipeError("Recipe command is outside the decision routes")
+        if packed.policy_count > 0 and packed.fork_ordinals is not None:
+            fo = packed.fork_ordinals
+            valid_fo = fo >= 0
+            if bool(np.any(valid_fo)):
+                rows, cols = np.nonzero(valid_fo)
+                ords = fo[rows, cols]
+                if bool(np.any(ords >= packed.k_max)) or bool(np.any(packed.action_groups[rows, ords] < 0)):
+                    raise RecipeError("Fork command ordinal is outside the decision routes")
 
         is_identity_order = all(order[i] == i for i in range(len(order)))
         policy_inv_order: tuple[int, ...] | None = None
@@ -437,9 +448,15 @@ class RecipePolicy(SamplingPolicy):
             critic_integers, critic_floats = critic_plan_slab_columns(critic)
 
         v8_ints, v8_i32s, v8_floats = v8_slab_columns(packed)
+        if extra_int32s:
+            v8_i32_ids = {id(col) for col in v8_i32s if col is not None}
+            dedup_extra_i32s = tuple(col for col in extra_int32s if col is not None and id(col) not in v8_i32_ids)
+            int32s: tuple[NDArray[np.int32] | None, ...] = (*v8_i32s, *dedup_extra_i32s)
+        else:
+            int32s = v8_i32s
         integers: tuple[SlabInteger, ...] = (*v8_ints, *critic_integers, *extra_integers)
         floats: tuple[SlabFloat, ...] = (*v8_floats, *critic_floats, *extra_floats)
-        transfer = pack_slab(device, integers, floats, int32s=v8_i32s)
+        transfer = pack_slab(device, integers, floats, int32s=int32s)
 
         return PreparedTrainingBatch(
             actor,
@@ -455,6 +472,7 @@ class RecipePolicy(SamplingPolicy):
     def training_batch_losses(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
         critic_inputs: Sequence[CriticInputs] | None = None,
+        fork_ordinals: NDArray[np.int32] | None = None,
         prepared: PreparedTrainingBatch | None = None,
         policy_grad: bool = True,
         critic_trunk_grad: bool = True,
@@ -463,7 +481,13 @@ class RecipePolicy(SamplingPolicy):
         tail_uniform_mass: float = 0.02,
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
-        batch = self.prepare_training_batch(requests, critic_inputs=critic_inputs) if prepared is None else prepared
+        batch = (
+            self.prepare_training_batch(
+                requests, critic_inputs=critic_inputs, fork_ordinals=fork_ordinals,
+            )
+            if prepared is None
+            else prepared
+        )
         if not batch.actor or batch.packed is None:
             empty = torch.empty(0, dtype=torch.float32, device=device)
             return TrainingBatchLosses(empty, empty)
@@ -502,6 +526,7 @@ class RecipePolicy(SamplingPolicy):
         dead_option: torch.Tensor | None = None
         strat_multi_mask: torch.Tensor | None = None
         all_log_probs: torch.Tensor | None = None
+        fork_log_probs: torch.Tensor | None = None
 
         if packed.policy_count > 0:
             with torch.set_grad_enabled(actor_grad):
@@ -516,6 +541,7 @@ class RecipePolicy(SamplingPolicy):
                 )
             selected_lp = scored.selected_log_probs
             all_log_probs = scored.all_log_probs
+            fork_log_probs = scored.fork_log_probs
             entropy = scored.entropy
             choice_counts = scored.choice_counts
             tail_barrier = scored.tail_barrier
@@ -547,6 +573,7 @@ class RecipePolicy(SamplingPolicy):
             dead_option=dead_option,
             strat_multi_mask=strat_multi_mask,
             all_log_probs=all_log_probs,
+            fork_log_probs=fork_log_probs,
         )
 
     @torch.no_grad()
