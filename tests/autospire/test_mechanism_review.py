@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from autospire.engine.training_vocabulary import native_inventory, reviewed_effects
+from tests.autospire._vocab_audit import native_inventory, reviewed_effects
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"

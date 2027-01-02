@@ -20,8 +20,6 @@ from .frozen_weights import (
     ComputeBinding,
     ComputeBuffer,
     FrozenLinear,
-    clear_compute_weights,
-    publish_compute_weights,
 )
 from .layers import policy_linear, policy_norm
 
@@ -102,11 +100,29 @@ class StructuredTokenEncoder(nn.Module):
             return ()
         return (ComputeBinding(self._embedding_buf, self.embedding.weight),)
 
-    def publish_compute_weights(self, *, check_versions: bool = False) -> None:
-        publish_compute_weights(self, self.compute_dtype, check_versions=check_versions)
-
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        clear_compute_weights(self, release=release)
+    def preview_subnode_wiring(self) -> tuple[set[str], set[str], list[tuple[str, str]]] | None:
+        """Declare parallel discrete/numeric/owner-binding submodule topology for architecture preview."""
+        present = {name for name, _ in self.named_children()}
+        entries = {"embedding", "owner_tag_embedding", "owner_rel_scale", "owner_rel_bias"} & present
+        exits = ({"scene_summary_embed"} & present) or ({"output_norm"} & present)
+        edges = [
+            (a, b)
+            for a, b in (
+                ("embedding", "discrete_norm"),
+                ("embedding", "numeric_norm"),
+                ("discrete_norm", "normalization"),
+                ("numeric_norm", "normalization"),
+                ("normalization", "entity_ffn_in"),
+                ("entity_ffn_in", "entity_ffn_out"),
+                ("entity_ffn_out", "output_norm"),
+                ("owner_tag_embedding", "output_norm"),
+                ("owner_rel_scale", "output_norm"),
+                ("owner_rel_bias", "output_norm"),
+                ("output_norm", "scene_summary_embed"),
+            )
+            if a in present and b in present
+        ]
+        return (entries, exits, edges) if (entries and exits and edges) else None
 
     def shuffle_owner_tag_perm(self, generator: torch.Generator | None = None) -> torch.Tensor:
         """Sample a fresh permutation and copy in-place so CUDA Graph addresses stay fixed."""

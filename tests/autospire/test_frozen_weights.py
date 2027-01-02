@@ -251,8 +251,10 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     assert not no_grad_cached.casts
     assert not no_grad_cached.concatenated
     # Explicit frozen cache (FrozenLinear.frozen) must still take precedence over training_weights in no-grad mode.
+    from autospire.torch_model.frozen_weights import clear_compute_weights, publish_compute_weights
+
     for b in stack.blocks:
-        b.self_attention.qkv_proj.publish_compute_weights(torch.bfloat16)
+        publish_compute_weights(b.self_attention.qkv_proj, torch.bfloat16)
         assert b.self_attention.qkv_proj.frozen_weight is not None
         b.self_attention.qkv_proj.frozen_weight.zero_()
     with torch.no_grad():
@@ -261,10 +263,9 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
             character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
         )
     for b in stack.blocks:
-        b.self_attention.qkv_proj.clear_compute_weights(release=True)
+        clear_compute_weights(b.self_attention.qkv_proj, release=True)
     assert not torch.allclose(frozen_out, cached_out)
-    for layer in stack.blocks:
-        layer.clear_compute_weights(release=True)
+    clear_compute_weights(stack, release=True)
     with torch.no_grad():
         eager_out = stack.packed(
             x, attend, compute_dtype=torch.bfloat16, normalize=False,

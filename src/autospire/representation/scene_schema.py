@@ -53,31 +53,6 @@ class SceneSchema:
             "count_fold_sections": list(self.count_fold_sections),
         }
 
-    def compile_policy(self) -> dict[str, Any]:
-        """Compile symbolic names into dense integer IDs matching Rust `ScenePolicyJson`."""
-        sec_id = {name: i for i, name in enumerate(self.sections)}
-        role_id = {name: i for i, name in enumerate(self.roles)}
-        rel_id = {name: i for i, name in enumerate(self.relations)}
-        op_id = {name: i for i, name in enumerate(OPERATIONS)}
-        return {
-            "version": self.version,
-            "combat_section": sec_id[self.combat_section],
-            "map_nodes_section": sec_id[self.map_nodes_section],
-            "combat_hidden_sections": [sec_id[name] for name in self.combat_hidden_sections],
-            "noncombat_hidden_sections": [sec_id[name] for name in self.noncombat_hidden_sections],
-            "map_origin_relation": rel_id[self.map_origin_relation],
-            "map_child_relation": rel_id[self.map_child_relation],
-            "target_preview_role": role_id[self.target_preview_role],
-            "travel_operation": op_id["travel"],
-            "row_role": role_id["row"],
-            "col_role": role_id["col"],
-            "leaf_fold_kinds": [rel_id[name] for name in self.leaf_fold_kinds],
-            "owner_bind_kinds": [rel_id[name] for name in self.owner_bind_kinds],
-            "preview_source_edges": [rel_id[name] for name in self.preview_source_edges],
-            "preview_target_edges": [rel_id[name] for name in self.preview_target_edges],
-            "count_fold_sections": [sec_id[name] for name in self.count_fold_sections],
-        }
-
 
 @cache
 def _native_schema_metadata() -> dict[str, Any]:
@@ -124,6 +99,7 @@ V8_TAG_SLOTS: int = int(_META["v8_tag_slots"])
 V8_ACTION_REF_SLOTS: int = int(_META["v8_action_ref_slots"])
 V8_ACTION_SCALAR_DIM: int = int(_META["v8_action_scalar_dim"])
 V8_ACTION_MAX_GROUPS: int = int(_META["v8_action_max_groups"])
+V8_MAX_STATIC_SEQ_LEN: int = 256
 
 
 def validate_symbols(values: Sequence[str]) -> dict[str, int]:

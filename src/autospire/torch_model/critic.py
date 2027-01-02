@@ -20,14 +20,16 @@ from autospire.config import (
     normalize_character_name,
 )
 from autospire.representation.critic_inputs import CriticInputs
-from autospire.representation.packing import (
+from autospire.representation.critic_packing import (
     CriticTokenKind,
     PackedCriticAnchors,
     PackedCriticBatch,
-    SlabFloat,
-    SlabInteger,
     pack_critic_batch,
     pack_critic_native,
+)
+from autospire.representation.packing import (
+    SlabFloat,
+    SlabInteger,
     pack_slab,
 )
 from autospire.representation.recipe_steps import RecipeStep
@@ -41,11 +43,7 @@ from kernels.torch_scene_attention import (
     prepare_readout_attention,
 )
 
-from .frozen_weights import (
-    FrozenLinear,
-    clear_compute_weights,
-    publish_compute_weights,
-)
+from .frozen_weights import FrozenLinear
 from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
 from .token_encoder import StructuredTokenEncoder
 
@@ -103,8 +101,7 @@ class CriticLayout:
         self, device: torch.device, indices: Sequence[SlabInteger] = (), values: Sequence[SlabFloat] = (),
     ) -> ColumnTransfer | None:
         """Stage private records and any public or hidden anchors in the same upload."""
-        slab = pack_slab(device, (*self.integers, *indices), (self.packed.availability, *values))
-        return None if slab is None else slab.transfer
+        return pack_slab(device, (*self.integers, *indices), (self.packed.availability, *values))
 
     def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> PreparedCriticBatch:
         if uploaded is None:
@@ -279,15 +276,24 @@ class CriticHead(nn.Module):
         log_probs = F.log_softmax(value_logits.float(), dim=-1)
         return -(target_probs * log_probs).sum(dim=-1)
 
-    def publish_compute_weights(
-        self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,
-    ) -> None:
-        exclude = () if publish_blocks else (self.transformer,)
-        publish_compute_weights(self, dtype, check_versions=check_versions, exclude=exclude)
-
-    def clear_compute_weights(self, *, release: bool = False, clear_blocks: bool = True) -> None:
-        exclude = () if clear_blocks else (self.transformer,)
-        clear_compute_weights(self, release=release, exclude=exclude)
+    def preview_subnode_wiring(self) -> tuple[set[str], set[str], list[tuple[str, str]]] | None:
+        """Declare parallel privileged input embeddings and readout heads for architecture preview."""
+        sub_names = [name for name, _ in self.named_children()]
+        present = set(sub_names)
+        if "transformer" not in present:
+            return None
+        head_names = [n for n in ("readout", "macro_readout", "win_head", "hp_head") if n in present]
+        spine = [n for n in ("transformer", "readout_norm", "readout_blocks") if n in present]
+        non_input = set(spine) | set(head_names)
+        entries = {n for n in sub_names if n not in non_input}
+        exits = set(head_names) if head_names else {spine[-1]}
+        edges = [(inp, "transformer") for inp in sub_names if inp in entries]
+        for a, b in zip(spine, spine[1:], strict=False):
+            edges.append((a, b))
+        pre_head = spine[-1]
+        for head in head_names:
+            edges.append((pre_head, head))
+        return (entries, exits, edges) if (entries and exits and edges) else None
 
     def _project(self, layer: nn.Linear, values: torch.Tensor) -> torch.Tensor:
         dtype = self._compute_dtype if values.is_cuda else torch.float32

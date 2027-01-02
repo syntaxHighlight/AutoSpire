@@ -7,12 +7,13 @@ import torch
 
 from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.rollout import NativeRollout
-from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary, native_inventory
+from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.recipes import RecipeRelation
 from autospire.representation.packing import pack_v8_decisions
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
 from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES
 from autospire.torch_model.token_encoder import StructuredTokenEncoder
+from tests.autospire._vocab_audit import native_inventory
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"

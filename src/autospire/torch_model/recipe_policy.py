@@ -16,17 +16,12 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     CriticConfig,
+    ModelConfig,
 )
 from autospire.recipes import RecipeError
 from autospire.representation.critic_inputs import CriticInputs
-from autospire.representation.packing import (
-    PackedV8Batch,
-    SlabFloat,
-    SlabInteger,
-    pack_actor_critic_batches,
-    pack_slab,
-    pack_v8_decisions,
-)
+from autospire.representation.critic_packing import pack_actor_critic_batches
+from autospire.representation.packing import SlabFloat, SlabInteger, pack_slab
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns
 from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
@@ -34,6 +29,7 @@ from autospire.representation.recipe_steps import (
     forced_recipe_action,
 )
 from autospire.representation.scene_schema import OPERATIONS, ROLES
+from autospire.representation.v8_packing import PackedV8Batch, pack_v8_decisions
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 from kernels.dispatch import use_scene_kernels
@@ -52,8 +48,12 @@ from .critic import (
     plan_critic_batch,
     plan_critic_from_native,
 )
-from .frozen_weights import frozen_compute_weights
-from .sampling_policy import SamplingPolicy, bind_v8_batch, v8_slab_columns
+from .frozen_weights import (
+    clear_compute_weights,
+    frozen_compute_weights,
+    publish_compute_weights,
+)
+from .sampling_policy import PolicyArchitectureSpec, SamplingPolicy, bind_v8_batch, v8_slab_columns
 
 __all__ = [
     "PreparedCriticInputs",
@@ -102,9 +102,10 @@ class PreparedTrainingBatch:
 class RecipePolicy(SamplingPolicy):
     def __init__(
         self,
-        table_size: int,
-        width: int,
+        table_size: int = 0,
+        width: int = 0,
         *,
+        spec: PolicyArchitectureSpec | None = None,
         operations: Sequence[str] = OPERATIONS,
         roles: Sequence[str] = ROLES,
         compute_dtype: torch.dtype | str = torch.float32,
@@ -119,28 +120,31 @@ class RecipePolicy(SamplingPolicy):
         group_logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
-        super().__init__(
-            table_size,
-            width,
-            operations=operations,
-            roles=roles,
-            compute_dtype=compute_dtype,
-            heads=heads,
-            schedule=schedule,
-            character_experts=character_experts,
-            noncombat_map_depth=noncombat_map_depth,
-            logit_softcap=logit_softcap,
-            scene_logit_softcaps=scene_logit_softcaps,
-            group_logit_softcap=group_logit_softcap,
-            numeric_symbol_ids=numeric_symbol_ids,
-        )
+        if spec is not None:
+            super().__init__(spec=spec)
+        else:
+            super().__init__(
+                table_size,
+                width,
+                operations=operations,
+                roles=roles,
+                compute_dtype=compute_dtype,
+                heads=heads,
+                schedule=schedule,
+                character_experts=character_experts,
+                noncombat_map_depth=noncombat_map_depth,
+                logit_softcap=logit_softcap,
+                scene_logit_softcaps=scene_logit_softcaps,
+                group_logit_softcap=group_logit_softcap,
+                numeric_symbol_ids=numeric_symbol_ids,
+            )
         critic_config = CriticConfig() if critic is None else critic
         scene_hidden = self._scene_feed_forward_width
 
         self.critic = CriticHead(
-            width,
+            self._spec.width,
             critic_move_count,
-            heads=heads,
+            heads=self._spec.heads,
             feed_forward_width=scene_hidden,
             compute_dtype=self.entities.compute_dtype,
             characters=self._character_names or DEFAULT_CHARACTER_EXPERT_CHARACTERS,
@@ -148,6 +152,43 @@ class RecipePolicy(SamplingPolicy):
         )
         self._critic_configuration = critic_config
         self._critic_torch_compiled = False
+
+    @classmethod
+    def from_spec(
+        cls,
+        spec: PolicyArchitectureSpec,
+        *,
+        configuration: ModelConfig | None = None,
+        device: torch.device | str | None = None,
+        critic: CriticConfig | None = None,
+        critic_move_count: int = 0,
+    ) -> Self:
+        model = cls(spec=spec, critic=critic, critic_move_count=critic_move_count)
+        if device is not None:
+            model = model.to(device)
+        model.configuration = configuration
+        return model
+
+    @classmethod
+    def from_config(
+        cls,
+        table_size: int,
+        config: ModelConfig,
+        *,
+        device: torch.device | str | None = None,
+        numeric_symbol_ids: Sequence[int] | None = None,
+        critic_move_count: int = 0,
+    ) -> Self:
+        spec = PolicyArchitectureSpec.from_config(
+            table_size, config, numeric_symbol_ids=numeric_symbol_ids,
+        )
+        return cls.from_spec(
+            spec,
+            configuration=config,
+            device=device,
+            critic=config.critic,
+            critic_move_count=critic_move_count,
+        )
 
     def enable_torch_compile(self, *, include_critic: bool = True) -> bool:
         """Compile dense CUDA heads for both Actor/Learner and optionally Critic readout."""
@@ -174,7 +215,7 @@ class RecipePolicy(SamplingPolicy):
         self, scope: Literal["all", "critic", "training"] = "all", *, check_versions: bool = False,
     ) -> None:
         if scope == "critic":
-            self.critic.publish_compute_weights(self.entities.compute_dtype, check_versions=check_versions)
+            publish_compute_weights(self.critic, self.entities.compute_dtype, check_versions=check_versions)
             return
         super().publish_compute_weights(scope, check_versions=check_versions)
 
@@ -182,7 +223,7 @@ class RecipePolicy(SamplingPolicy):
         self, scope: Literal["all", "critic", "training"] = "all", *, release: bool = False,
     ) -> None:
         if scope == "critic":
-            self.critic.clear_compute_weights(release=release)
+            clear_compute_weights(self.critic, release=release)
             return
         super().clear_compute_weights(scope, release=release)
 
@@ -275,8 +316,8 @@ class RecipePolicy(SamplingPolicy):
             numeric_symbol_set=self._numeric_symbol_set,
         )
         ints, i32s, floats = v8_slab_columns(packed)
-        slab = pack_slab(self.device, ints, floats, int32s=i32s)
-        uploaded = None if slab is None else slab.transfer.bind(self.device)
+        transfer = pack_slab(self.device, ints, floats, int32s=i32s)
+        uploaded = None if transfer is None else transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
         output = self._forward_v8_backbone(
             dev, packed.token_starts, packed.character_slices, online=False, normalize=True,
@@ -398,8 +439,7 @@ class RecipePolicy(SamplingPolicy):
         v8_ints, v8_i32s, v8_floats = v8_slab_columns(packed)
         integers: tuple[SlabInteger, ...] = (*v8_ints, *critic_integers, *extra_integers)
         floats: tuple[SlabFloat, ...] = (*v8_floats, *critic_floats, *extra_floats)
-        slab = pack_slab(device, integers, floats, int32s=v8_i32s)
-        transfer = None if slab is None else slab.transfer
+        transfer = pack_slab(device, integers, floats, int32s=v8_i32s)
 
         return PreparedTrainingBatch(
             actor,
@@ -464,63 +504,25 @@ class RecipePolicy(SamplingPolicy):
         all_log_probs: torch.Tensor | None = None
 
         if packed.policy_count > 0:
-            assert (
-                dev.action_ops is not None
-                and dev.action_groups is not None
-                and dev.action_refs is not None
-                and dev.action_scalars is not None
-                and dev.decision_scene_kinds is not None
-                and dev.summary_indices is not None
-                and dev.chosen_ordinals is not None
-            )
             with torch.set_grad_enabled(actor_grad):
-                scores = self.action_head.score_dense_bucketed(
+                scored = self._score_v8_actions(
                     context,
-                    action_ops=dev.action_ops,
-                    action_groups=dev.action_groups,
-                    action_refs=dev.action_refs,
-                    action_scalars=dev.action_scalars,
-                    decision_scene_kinds=dev.decision_scene_kinds,
-                    summary_indices=dev.summary_indices,
-                    compute_dtype=self.entities.compute_dtype,
-                    bucket_plan=packed.action_buckets,
-                    bucket_order=dev.action_bucket_order,
-                    bucket_inv_order=dev.action_bucket_inv_order,
+                    packed,
+                    dev,
+                    policy_inv_order=batch.policy_inv_order,
                     compute_entropy=compute_entropy,
                     compute_tail_barrier=compute_tail_barrier,
                     tail_uniform_mass=tail_uniform_mass,
                 )
-            all_log_probs = scores.log_probs.detach()
-            selected_lp = scores.log_probs.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
-            if compute_entropy:
-                assert scores.entropies is not None
-                entropy = scores.entropies
-            else:
-                entropy = torch.empty(0, dtype=torch.float32, device=device)
-            choice_counts = scores.choice_counts
-            tail_barrier = scores.tail_barrier
-            raw_max_gap = scores.raw_max_gap
-            softcap_sat = scores.softcap_sat
-            dead_option = scores.dead_option
-            strat_multi_mask = scores.strat_multi_mask
-
-            if batch.policy_inv_order is not None:
-                inv_idx = torch.tensor(batch.policy_inv_order, dtype=torch.long, device=device)
-                selected_lp = selected_lp.index_select(0, inv_idx)
-                all_log_probs = all_log_probs.index_select(0, inv_idx)
-                if compute_entropy:
-                    entropy = entropy.index_select(0, inv_idx)
-                choice_counts = choice_counts.index_select(0, inv_idx)
-                if tail_barrier is not None:
-                    tail_barrier = tail_barrier.index_select(0, inv_idx)
-                if raw_max_gap is not None:
-                    raw_max_gap = raw_max_gap.index_select(0, inv_idx)
-                if softcap_sat is not None:
-                    softcap_sat = softcap_sat.index_select(0, inv_idx)
-                if dead_option is not None:
-                    dead_option = dead_option.index_select(0, inv_idx)
-                if strat_multi_mask is not None:
-                    strat_multi_mask = strat_multi_mask.index_select(0, inv_idx)
+            selected_lp = scored.selected_log_probs
+            all_log_probs = scored.all_log_probs
+            entropy = scored.entropy
+            choice_counts = scored.choice_counts
+            tail_barrier = scored.tail_barrier
+            raw_max_gap = scored.raw_max_gap
+            softcap_sat = scored.softcap_sat
+            dead_option = scored.dead_option
+            strat_multi_mask = scored.strat_multi_mask
         else:
             selected_lp = entropy = torch.empty(0, dtype=torch.float32, device=device)
 

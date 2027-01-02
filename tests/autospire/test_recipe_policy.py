@@ -903,7 +903,7 @@ def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.Monke
 
     requests = [(steps, order, (True, True, True))]
     if not use_slab:
-        monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
+        monkeypatch.setattr(native_slab, "pack_slab", lambda *args, **kwargs: None)
     prepared = model.prepare_training_batch(requests)
     assert (prepared.transfer is not None) == use_slab
     monkeypatch.setattr(action_head, "RecipePolicyDecision", lambda *args: pytest.fail("rebuilt a sampling decision"))
@@ -1408,3 +1408,58 @@ def test_sampling_policy_excludes_training_modules_and_strictly_loads_checkpoint
     missing = {k: v for k, v in checkpoint_weights.items() if k != "entities.scene_summary_embed.weight"}
     with pytest.raises(RuntimeError, match="Missing key"):
         actor.load_weights(missing)
+
+
+def test_policy_architecture_spec_from_config_snapshot_and_shared_scoring() -> None:
+    from autospire.config import CharacterExpertsConfig, CriticConfig, ModelConfig
+    from autospire.torch_model.sampling_policy import PolicyArchitectureSpec, SamplingPolicy
+
+    torch.manual_seed(202613)
+    cfg = ModelConfig(
+        width=16,
+        heads=2,
+        scene_schedule="AB",
+        precision="float32",
+        critic=CriticConfig(layers=1),
+        character_experts=CharacterExpertsConfig(
+            layers="B", shared_width=8, expert_width=8, characters=("Ironclad", "Silent"),
+        ),
+        logit_softcap=2.0,
+        group_logit_softcap=1.5,
+    )
+    learner = _RealRecipePolicy.from_config(16, cfg, critic_move_count=4, numeric_symbol_ids=(2, 3))
+    actor = SamplingPolicy.from_config(16, cfg, numeric_symbol_ids=(2, 3))
+    snapshot = learner.make_public_snapshot()
+
+    assert isinstance(learner._spec, PolicyArchitectureSpec)
+    assert learner._spec == actor._spec == snapshot._spec
+    assert learner.configuration is cfg and actor.configuration is cfg and snapshot.configuration is cfg
+    assert not hasattr(snapshot, "critic")
+
+    frame_a = _decode(_rows(1, 2), RecipeRoutes((
+        RecipeAction("play_card", 0, (RecipeOperand("source", "row", 0),)),
+        RecipeAction("end_turn", 1, ()),
+    )))
+    frame_b = _decode(_rows(2, 3, 4), RecipeRoutes((
+        RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 2),)),
+        RecipeAction("end_turn", 2, ()),
+    )))
+    steps = (
+        RecipeStep(frame_a, 1, after=frame_a, character="Silent"),
+        RecipeStep(frame_b, 0, after=frame_b, character="Ironclad"),
+    )
+    requests = ((steps, (0, 1), (True, True)),)
+    prepared = learner.prepare_training_batch(requests)
+    assert prepared.packed is not None
+    losses = learner.training_batch_losses(requests, prepared=prepared)
+    prox_sel, prox_all = snapshot.proximal_batch_log_probs(
+        prepared.packed,
+        attention=prepared.attention,
+        policy_inv_order=prepared.policy_inv_order,
+    )
+    assert prox_all is not None and losses.all_log_probs is not None
+    assert prox_all.dtype == torch.float32
+    assert losses.all_log_probs.dtype == torch.float32
+    torch.testing.assert_close(prox_sel, losses.log_probs.detach(), rtol=0, atol=1e-6)
+    torch.testing.assert_close(prox_all, losses.all_log_probs, rtol=0, atol=1e-6)

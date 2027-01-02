@@ -25,7 +25,13 @@ from autospire.representation.scene_schema import (
     V8_NUM_SLOTS,
     V8_TAG_SLOTS,
 )
-from autospire.torch_model.actor_graph import ActorGraphs, StaticRoot, _v8_bucket_layout
+from autospire.torch_model.actor_graph import (
+    ActorGraphs,
+    StaticRoot,
+    StaticV8Fields,
+    StaticV8HostViews,
+    _v8_bucket_layout,
+)
 from autospire.torch_model.recipe_runtime import recipe_policy
 from autospire.torch_model.static_buckets import StaticActorBucketSpec, default_actor_bucket
 
@@ -39,17 +45,12 @@ def _require_native() -> InstalledVocabulary:
     return InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
 
 
-def _alloc_views(layout: tuple[tuple[int, torch.dtype], ...]) -> tuple[torch.Tensor, list[np.ndarray]]:
-    total = sum(length for length, _ in layout)
-    buf = torch.empty(total, dtype=torch.int32)
-    raw = buf.numpy()
-    views: list[np.ndarray] = []
-    offset = 0
-    for length, dtype in layout:
-        part = raw[offset : offset + length]
-        views.append(part.view(np.float32) if dtype == torch.float32 else part)
-        offset += length
-    return buf, views
+def _alloc_views(
+    layout: StaticV8Fields,
+) -> tuple[torch.Tensor, tuple[np.ndarray, ...], StaticV8HostViews]:
+    buf = torch.empty(layout.total_int32_elements, dtype=torch.int32)
+    views, named = layout.bind_host_views(buf.numpy())
+    return buf, views, named
 
 
 @pytest.mark.parametrize("use_char_experts", [False, True])
@@ -112,23 +113,23 @@ def test_rust_pack_static_v8_forward_matches_eager_and_dynamic_v8(
         # 2) Rust direct pack_static_v8_into + StaticRoot.forward on CPU.
         with model.frozen_weights():
             spec = StaticActorBucketSpec(batch=8, backbone_cap=512, action_k_cap=32)
-            layout_res = _v8_bucket_layout(model, spec)
-            assert layout_res is not None
-            layout, action_off = layout_res
-            buf, views = _alloc_views(layout)
+            layout = _v8_bucket_layout(model, spec)
+            assert layout is not None
+            buf, views, named = _alloc_views(layout)
             char_index = (
                 {c: i for i, c in enumerate(chars)}
                 if use_char_experts
                 else None
             )
             ok = bool(batch_obj.pack_static_v8_into(
-                spec.batch, spec.backbone_cap, spec.action_k_cap, char_index, greedy, views,
+                spec.batch, spec.backbone_cap, spec.action_k_cap, char_index, greedy, list(views),
             ))
             assert ok
 
             from types import SimpleNamespace
 
-            static_root = StaticRoot(spec, SimpleNamespace(views=tuple(views)), layout, action_off)  # type: ignore[arg-type]
+            static_root = StaticRoot(spec, SimpleNamespace(views=views, named=named), layout)  # type: ignore[arg-type]
+            assert static_root.valid_rows == eager_ctx.shape[0]
             with torch.inference_mode():
                 packed_draws, visible_ctx = static_root.forward(model, buf)
 

@@ -24,15 +24,11 @@ from autospire.config import (
 )
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
-from autospire.representation.packing import (
-    PackedV8Batch,
-    pack_slab,
-    pack_v8_decisions,
-    prepare_decision,
-)
+from autospire.representation.packing import pack_slab
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
+from autospire.representation.v8_packing import PackedV8Batch, pack_v8_decisions, prepare_decision
 from kernels.dispatch import fused_owner_tag_tail_flag
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
@@ -55,6 +51,7 @@ from .layers import TransformerStack
 from .token_encoder import StructuredTokenEncoder
 
 __all__ = [
+    "PolicyArchitectureSpec",
     "SamplingPolicy",
     "V8DeviceBatch",
     "active_parameter_numel",
@@ -87,6 +84,66 @@ def active_parameter_numel(name: str, param: torch.Tensor) -> int:
 
 def _is_training_only_weight_key(name: str) -> bool:
     return name.startswith(_TRAINING_ONLY_PREFIXES)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyArchitectureSpec:
+    """Single source of truth for SamplingPolicy, RecipePolicy, and public snapshot construction."""
+
+    table_size: int
+    width: int
+    operations: tuple[str, ...] = OPERATIONS
+    roles: tuple[str, ...] = ROLES
+    compute_dtype: torch.dtype | str = torch.float32
+    heads: int = 1
+    schedule: str = "A"
+    character_experts: CharacterExpertsConfig | None = None
+    noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
+    logit_softcap: float | None = None
+    scene_logit_softcaps: Mapping[str, float] | None = None
+    group_logit_softcap: float | None = None
+    numeric_symbol_ids: tuple[int, ...] = ()
+
+    @classmethod
+    def from_config(
+        cls,
+        table_size: int,
+        config: ModelConfig,
+        *,
+        operations: Sequence[str] = OPERATIONS,
+        roles: Sequence[str] = ROLES,
+        numeric_symbol_ids: Sequence[int] | None = None,
+    ) -> PolicyArchitectureSpec:
+        return cls(
+            table_size=table_size,
+            width=config.width,
+            operations=tuple(operations),
+            roles=tuple(roles),
+            compute_dtype=config.precision,
+            heads=config.heads,
+            schedule=config.scene_schedule,
+            character_experts=config.character_experts,
+            noncombat_map_depth=config.noncombat_map_depth,
+            logit_softcap=config.logit_softcap,
+            scene_logit_softcaps=(
+                None if config.scene_logit_softcaps is None else dict(config.scene_logit_softcaps)
+            ),
+            group_logit_softcap=config.group_logit_softcap,
+            numeric_symbol_ids=() if numeric_symbol_ids is None else tuple(int(x) for x in numeric_symbol_ids),
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ScoredV8Actions:
+    selected_log_probs: torch.Tensor
+    all_log_probs: torch.Tensor
+    entropy: torch.Tensor
+    choice_counts: torch.Tensor
+    tail_barrier: torch.Tensor | None = None
+    raw_max_gap: torch.Tensor | None = None
+    softcap_sat: torch.Tensor | None = None
+    dead_option: torch.Tensor | None = None
+    strat_multi_mask: torch.Tensor | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -152,100 +209,66 @@ def bind_v8_batch(
     uploaded: DeviceColumns | None,
 ) -> V8DeviceBatch:
     if uploaded is not None:
-        cat_ids = uploaded[packed.cat_ids].view(packed.cat_ids.shape)
-        num_ids = uploaded[packed.num_ids].view(packed.num_ids.shape)
-        num_vals = uploaded[packed.num_vals].view(packed.num_vals.shape)
-        owner_tags = uploaded[packed.owner_tags].view(packed.owner_tags.shape)
-        owner_slots = uploaded[packed.owner_slots].view(packed.owner_slots.shape)
-        owner_pos = uploaded[packed.owner_pos].view(packed.owner_pos.shape)
-        summary_scene_kinds = uploaded[packed.summary_scene_kinds].view(packed.summary_scene_kinds.shape)
-        if packed.policy_count > 0:
-            action_ops = uploaded[packed.action_ops].view(packed.action_ops.shape)
-            action_groups = uploaded[packed.action_groups].view(packed.action_groups.shape)
-            action_refs = uploaded[packed.action_refs].view(packed.action_refs.shape)
-            action_scalars = uploaded[packed.action_scalars].view(packed.action_scalars.shape)
-            decision_scene_kinds = uploaded[packed.decision_scene_kinds].view(packed.decision_scene_kinds.shape)
-            summary_indices = uploaded[packed.summary_indices].view(packed.summary_indices.shape)
-            chosen_ordinals = (
-                uploaded[packed.chosen_ordinals].view(packed.chosen_ordinals.shape).long()
-                if packed.chosen_ordinals is not None
-                else None
-            )
-            if packed.action_buckets is not None and packed.action_buckets.order is not None:
-                assert packed.action_buckets.inv_order is not None
-                action_bucket_order = uploaded[packed.action_buckets.order].view(packed.action_buckets.order.shape)
-                action_bucket_inv_order = uploaded[packed.action_buckets.inv_order].view(
-                    packed.action_buckets.inv_order.shape,
-                )
-            else:
-                action_bucket_order = action_bucket_inv_order = None
-        else:
-            action_ops = action_groups = action_refs = action_scalars = None
-            decision_scene_kinds = summary_indices = chosen_ordinals = None
-            action_bucket_order = action_bucket_inv_order = None
+        def fetch_int(arr: NDArray[Any]) -> torch.Tensor:
+            return uploaded[arr].view(arr.shape)
+
+        def fetch_float(arr: NDArray[Any]) -> torch.Tensor:
+            return uploaded[arr].view(arr.shape)
     else:
-        int_cols = [
-            packed.cat_ids.reshape(-1),
-            packed.num_ids.reshape(-1),
-            packed.owner_tags.reshape(-1),
-            packed.owner_slots.reshape(-1),
+        int_sources: list[NDArray[Any]] = [
+            packed.cat_ids,
+            packed.num_ids,
+            packed.owner_tags,
+            packed.owner_slots,
             packed.summary_scene_kinds,
         ]
         if packed.policy_count > 0:
-            int_cols.extend((
-                packed.action_ops.reshape(-1),
-                packed.action_groups.reshape(-1),
-                packed.action_refs.reshape(-1),
+            int_sources.extend((
+                packed.action_ops,
+                packed.action_groups,
+                packed.action_refs,
                 packed.decision_scene_kinds,
                 packed.summary_indices,
             ))
             if packed.chosen_ordinals is not None:
-                int_cols.append(packed.chosen_ordinals)
+                int_sources.append(packed.chosen_ordinals)
             if packed.action_buckets is not None and packed.action_buckets.order is not None:
                 assert packed.action_buckets.inv_order is not None
-                int_cols.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
-        dev_ints = pack_indices_to_device(int_cols, device, dtype=torch.int32)
-        cat_ids = dev_ints[0].view(packed.cat_ids.shape)
-        num_ids = dev_ints[1].view(packed.num_ids.shape)
-        owner_tags = dev_ints[2].view(packed.owner_tags.shape)
-        owner_slots = dev_ints[3].view(packed.owner_slots.shape)
-        summary_scene_kinds = dev_ints[4].view(packed.summary_scene_kinds.shape)
-        num_vals = to_device(packed.num_vals.reshape(-1), device, dtype=torch.float32).view(packed.num_vals.shape)
-        owner_pos = to_device(packed.owner_pos.reshape(-1), device, dtype=torch.float32).view(packed.owner_pos.shape)
-        if packed.policy_count > 0:
-            action_ops = dev_ints[5].view(packed.action_ops.shape)
-            action_groups = dev_ints[6].view(packed.action_groups.shape)
-            action_refs = dev_ints[7].view(packed.action_refs.shape)
-            decision_scene_kinds = dev_ints[8].view(packed.decision_scene_kinds.shape)
-            summary_indices = dev_ints[9].view(packed.summary_indices.shape)
-            cursor = 10
-            if packed.chosen_ordinals is not None:
-                chosen_ordinals = dev_ints[cursor].view(packed.chosen_ordinals.shape).long()
-                cursor += 1
-            else:
-                chosen_ordinals = None
-            if packed.action_buckets is not None and packed.action_buckets.order is not None:
-                assert packed.action_buckets.inv_order is not None
-                action_bucket_order = dev_ints[cursor].view(packed.action_buckets.order.shape)
-                action_bucket_inv_order = dev_ints[cursor + 1].view(packed.action_buckets.inv_order.shape)
-            else:
-                action_bucket_order = action_bucket_inv_order = None
-            action_scalars = to_device(packed.action_scalars.reshape(-1), device, dtype=torch.float32).view(
-                packed.action_scalars.shape,
-            )
-        else:
-            action_ops = action_groups = action_refs = action_scalars = None
-            decision_scene_kinds = summary_indices = chosen_ordinals = None
-            action_bucket_order = action_bucket_inv_order = None
+                int_sources.extend((packed.action_buckets.order, packed.action_buckets.inv_order))
+        dev_ints = pack_indices_to_device([arr.reshape(-1) for arr in int_sources], device, dtype=torch.int32)
+        int_map = {id(arr): tensor for arr, tensor in zip(int_sources, dev_ints, strict=True)}
+
+        def fetch_int(arr: NDArray[Any]) -> torch.Tensor:
+            return int_map[id(arr)].view(arr.shape)
+
+        def fetch_float(arr: NDArray[Any]) -> torch.Tensor:
+            return to_device(arr.reshape(-1), device, dtype=torch.float32).view(arr.shape)
+
+    action_ops = action_groups = action_refs = action_scalars = None
+    decision_scene_kinds = summary_indices = chosen_ordinals = None
+    action_bucket_order = action_bucket_inv_order = None
+    if packed.policy_count > 0:
+        action_ops = fetch_int(packed.action_ops)
+        action_groups = fetch_int(packed.action_groups)
+        action_refs = fetch_int(packed.action_refs)
+        action_scalars = fetch_float(packed.action_scalars)
+        decision_scene_kinds = fetch_int(packed.decision_scene_kinds)
+        summary_indices = fetch_int(packed.summary_indices)
+        if packed.chosen_ordinals is not None:
+            chosen_ordinals = fetch_int(packed.chosen_ordinals).long()
+        if packed.action_buckets is not None and packed.action_buckets.order is not None:
+            assert packed.action_buckets.inv_order is not None
+            action_bucket_order = fetch_int(packed.action_buckets.order)
+            action_bucket_inv_order = fetch_int(packed.action_buckets.inv_order)
 
     return V8DeviceBatch(
-        cat_ids=cat_ids,
-        num_ids=num_ids,
-        num_vals=num_vals,
-        owner_tags=owner_tags,
-        owner_slots=owner_slots,
-        owner_pos=owner_pos,
-        summary_scene_kinds=summary_scene_kinds,
+        cat_ids=fetch_int(packed.cat_ids),
+        num_ids=fetch_int(packed.num_ids),
+        num_vals=fetch_float(packed.num_vals),
+        owner_tags=fetch_int(packed.owner_tags),
+        owner_slots=fetch_int(packed.owner_slots),
+        owner_pos=fetch_float(packed.owner_pos),
+        summary_scene_kinds=fetch_int(packed.summary_scene_kinds),
         action_ops=action_ops,
         action_groups=action_groups,
         action_refs=action_refs,
@@ -263,9 +286,10 @@ class SamplingPolicy(nn.Module):
 
     def __init__(
         self,
-        table_size: int,
-        width: int,
+        table_size: int = 0,
+        width: int = 0,
         *,
+        spec: PolicyArchitectureSpec | None = None,
         operations: Sequence[str] = OPERATIONS,
         roles: Sequence[str] = ROLES,
         compute_dtype: torch.dtype | str = torch.float32,
@@ -279,35 +303,66 @@ class SamplingPolicy(nn.Module):
         numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
+        if spec is None:
+            spec = PolicyArchitectureSpec(
+                table_size=table_size,
+                width=width,
+                operations=tuple(operations),
+                roles=tuple(roles),
+                compute_dtype=compute_dtype,
+                heads=heads,
+                schedule=schedule,
+                character_experts=character_experts,
+                noncombat_map_depth=noncombat_map_depth,
+                logit_softcap=logit_softcap,
+                scene_logit_softcaps=None if scene_logit_softcaps is None else dict(scene_logit_softcaps),
+                group_logit_softcap=group_logit_softcap,
+                numeric_symbol_ids=() if numeric_symbol_ids is None else tuple(int(x) for x in numeric_symbol_ids),
+            )
         self.configuration: ModelConfig | None = None
-        self.entities = StructuredTokenEncoder(table_size, width, compute_dtype=compute_dtype)
-        self._numeric_symbol_set: frozenset[int] = (
-            frozenset(int(x) for x in numeric_symbol_ids) if numeric_symbol_ids is not None else frozenset()
+        self.entities = StructuredTokenEncoder(spec.table_size, spec.width, compute_dtype=spec.compute_dtype)
+        self._spec = PolicyArchitectureSpec(
+            table_size=spec.table_size,
+            width=spec.width,
+            operations=spec.operations,
+            roles=spec.roles,
+            compute_dtype=self.entities.compute_dtype,
+            heads=spec.heads,
+            schedule=spec.schedule,
+            character_experts=spec.character_experts,
+            noncombat_map_depth=spec.noncombat_map_depth,
+            logit_softcap=spec.logit_softcap,
+            scene_logit_softcaps=(
+                None if spec.scene_logit_softcaps is None else dict(spec.scene_logit_softcaps)
+            ),
+            group_logit_softcap=spec.group_logit_softcap,
+            numeric_symbol_ids=spec.numeric_symbol_ids,
         )
-        self._operation_ids = validate_symbols(operations)
-        self._role_ids = validate_symbols(roles)
-        self.noncombat_map_depth = noncombat_map_depth
-        self.logit_softcap = logit_softcap
-        self._schedule = schedule
+        self._numeric_symbol_set: frozenset[int] = frozenset(spec.numeric_symbol_ids)
+        self._operation_ids = validate_symbols(spec.operations)
+        self._role_ids = validate_symbols(spec.roles)
+        self.noncombat_map_depth = spec.noncombat_map_depth
+        self.logit_softcap = spec.logit_softcap
+        self._schedule = spec.schedule
         self._scene_logit_softcaps = (
-            None if scene_logit_softcaps is None else dict(scene_logit_softcaps)
+            None if spec.scene_logit_softcaps is None else dict(spec.scene_logit_softcaps)
         )
-        self._group_logit_softcap = group_logit_softcap
+        self._group_logit_softcap = spec.group_logit_softcap
 
-        actor = parse_scene_schedule(schedule)
+        actor = parse_scene_schedule(spec.schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
-        scene_hidden = scene_feed_forward_width(width)
+        scene_hidden = scene_feed_forward_width(spec.width)
         self._scene_feed_forward_width = scene_hidden
-        self._character_experts = character_experts
-        if character_experts is not None:
-            if not set(character_experts.layers) <= set(actor_symbols):
+        self._character_experts = spec.character_experts
+        if spec.character_experts is not None:
+            if not set(spec.character_experts.layers) <= set(actor_symbols):
                 raise RecipeError("characterExperts.layers must be a subset of actor scene layers")
-            self._character_names = character_experts.characters
+            self._character_names = spec.character_experts.characters
             self._character_order = {name: i for i, name in enumerate(self._character_names)}
             self._character_by_normalized = {
                 normalize_character_name(name): name for name in self._character_names
             }
-            self._expert_block_indices = frozenset(actor_symbols[symbol] for symbol in character_experts.layers)
+            self._expert_block_indices = frozenset(actor_symbols[symbol] for symbol in spec.character_experts.layers)
         else:
             self._character_names = ()
             self._character_order = {}
@@ -315,30 +370,58 @@ class SamplingPolicy(nn.Module):
             self._expert_block_indices = frozenset()
 
         self.action_head = ActionHead(
-            width,
-            heads,
-            num_operations=len(operations),
-            logit_softcap=logit_softcap,
-            scene_logit_softcaps=scene_logit_softcaps,
-            group_logit_softcap=group_logit_softcap,
+            spec.width,
+            spec.heads,
+            num_operations=len(spec.operations),
+            logit_softcap=spec.logit_softcap,
+            scene_logit_softcaps=spec.scene_logit_softcaps,
+            group_logit_softcap=spec.group_logit_softcap,
         )
         self.scene = TransformerStack(
-            width,
-            heads,
+            spec.width,
+            spec.heads,
             len(actor_symbols),
             scene_hidden,
             expert_layers=tuple(sorted(self._expert_block_indices)),
-            shared_hidden=character_experts.shared_width if character_experts is not None else None,
-            expert_hidden=character_experts.expert_width if character_experts is not None else None,
+            shared_hidden=spec.character_experts.shared_width if spec.character_experts is not None else None,
+            expert_hidden=spec.character_experts.expert_width if spec.character_experts is not None else None,
             characters=self._character_names,
         )
 
         self._actor_order = tuple(actor_symbols[symbol] for symbol in actor)
-        self._head_width = width // heads
+        self._head_width = spec.width // spec.heads
         self._online_buckets: Counter[str] = Counter()
         self._cache_frozen = False
         self._frozen_cache_valid = False
         self._torch_compiled = False
+
+    @classmethod
+    def from_spec(
+        cls,
+        spec: PolicyArchitectureSpec,
+        *,
+        configuration: ModelConfig | None = None,
+        device: torch.device | str | None = None,
+    ) -> Self:
+        model = cls(spec=spec)
+        if device is not None:
+            model = model.to(device)
+        model.configuration = configuration
+        return model
+
+    @classmethod
+    def from_config(
+        cls,
+        table_size: int,
+        config: ModelConfig,
+        *,
+        device: torch.device | str | None = None,
+        numeric_symbol_ids: Sequence[int] | None = None,
+    ) -> Self:
+        spec = PolicyArchitectureSpec.from_config(
+            table_size, config, numeric_symbol_ids=numeric_symbol_ids,
+        )
+        return cls.from_spec(spec, configuration=config, device=device)
 
     def enable_torch_compile(self) -> bool:
         """Compile dense elementwise-heavy CUDA heads (ActionHead + owner-tag tail) with Inductor."""
@@ -421,46 +504,26 @@ class SamplingPolicy(nn.Module):
         """Create an isolated public-only SamplingPolicy mirror for frozen proximal ν evaluation."""
         from .actor_graph import install_actor_weights
 
-        snapshot = SamplingPolicy(
-            self.entities.embedding.num_embeddings,
-            self.entities.embedding.embedding_dim,
-            operations=tuple(self._operation_ids.keys()),
-            roles=tuple(self._role_ids.keys()),
-            compute_dtype=self.entities.compute_dtype,
-            heads=self.scene.blocks[0].self_attention.num_heads,
-            schedule=self._schedule,
-            character_experts=self._character_experts,
-            noncombat_map_depth=self.noncombat_map_depth,
-            logit_softcap=self.logit_softcap,
-            scene_logit_softcaps=self._scene_logit_softcaps,
-            group_logit_softcap=self._group_logit_softcap,
-            numeric_symbol_ids=tuple(self._numeric_symbol_set),
-        ).to(self.device)
-        snapshot.configuration = self.configuration
+        snapshot = SamplingPolicy.from_spec(
+            self._spec, configuration=self.configuration, device=self.device,
+        )
         snapshot.enable_frozen_cache()
         if self._torch_compiled:
             snapshot.enable_torch_compile()
         install_actor_weights(snapshot, self)
         return snapshot
 
-    @torch.no_grad()
-    def proximal_batch_log_probs(
+    def _score_v8_actions(
         self,
+        context: torch.Tensor,
         packed: PackedV8Batch,
+        dev: V8DeviceBatch,
         *,
-        attention: PackedSceneAttention | None = None,
-        uploaded: DeviceColumns | None = None,
         policy_inv_order: tuple[int, ...] | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Evaluate frozen public log-probabilities on an already-packed V8 training batch."""
-        device = self.device
-        if packed.policy_count <= 0:
-            empty = torch.empty(0, dtype=torch.float32, device=device)
-            return empty, None
-        dev = bind_v8_batch(packed, device, uploaded)
-        context = self._forward_v8_backbone(
-            dev, packed.token_starts, packed.character_slices, attention=attention, online=False, normalize=True,
-        )
+        compute_entropy: bool = False,
+        compute_tail_barrier: bool = False,
+        tail_uniform_mass: float = 0.02,
+    ) -> _ScoredV8Actions:
         assert (
             dev.action_ops is not None
             and dev.action_groups is not None
@@ -482,17 +545,75 @@ class SamplingPolicy(nn.Module):
             bucket_plan=packed.action_buckets,
             bucket_order=dev.action_bucket_order,
             bucket_inv_order=dev.action_bucket_inv_order,
-            compute_entropy=False,
-            compute_tail_barrier=False,
+            compute_entropy=compute_entropy,
+            compute_tail_barrier=compute_tail_barrier,
+            tail_uniform_mass=tail_uniform_mass,
         )
-        # Keep full-action log ν in FP32 — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
+        # Keep full-action log-probs in FP32 — BF16 rounding introduces ~0.0035 KL bias even at ν == π.
         all_log_probs = scores.log_probs.detach().to(dtype=torch.float32)
-        selected_lp = all_log_probs.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
+        selected_lp = scores.log_probs.to(dtype=torch.float32).gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
+        if compute_entropy:
+            assert scores.entropies is not None
+            entropy = scores.entropies
+        else:
+            entropy = torch.empty(0, dtype=torch.float32, device=context.device)
+        choice_counts = scores.choice_counts
+        tail_barrier = scores.tail_barrier
+        raw_max_gap = scores.raw_max_gap
+        softcap_sat = scores.softcap_sat
+        dead_option = scores.dead_option
+        strat_multi_mask = scores.strat_multi_mask
+
         if policy_inv_order is not None:
-            inv_idx = torch.tensor(policy_inv_order, dtype=torch.long, device=device)
+            inv_idx = torch.tensor(policy_inv_order, dtype=torch.long, device=context.device)
             selected_lp = selected_lp.index_select(0, inv_idx)
             all_log_probs = all_log_probs.index_select(0, inv_idx)
-        return selected_lp, all_log_probs
+            if compute_entropy:
+                entropy = entropy.index_select(0, inv_idx)
+            choice_counts = choice_counts.index_select(0, inv_idx)
+            if tail_barrier is not None:
+                tail_barrier = tail_barrier.index_select(0, inv_idx)
+            if raw_max_gap is not None:
+                raw_max_gap = raw_max_gap.index_select(0, inv_idx)
+            if softcap_sat is not None:
+                softcap_sat = softcap_sat.index_select(0, inv_idx)
+            if dead_option is not None:
+                dead_option = dead_option.index_select(0, inv_idx)
+            if strat_multi_mask is not None:
+                strat_multi_mask = strat_multi_mask.index_select(0, inv_idx)
+
+        return _ScoredV8Actions(
+            selected_log_probs=selected_lp,
+            all_log_probs=all_log_probs,
+            entropy=entropy,
+            choice_counts=choice_counts,
+            tail_barrier=tail_barrier,
+            raw_max_gap=raw_max_gap,
+            softcap_sat=softcap_sat,
+            dead_option=dead_option,
+            strat_multi_mask=strat_multi_mask,
+        )
+
+    @torch.no_grad()
+    def proximal_batch_log_probs(
+        self,
+        packed: PackedV8Batch,
+        *,
+        attention: PackedSceneAttention | None = None,
+        uploaded: DeviceColumns | None = None,
+        policy_inv_order: tuple[int, ...] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Evaluate frozen public log-probabilities on an already-packed V8 training batch."""
+        device = self.device
+        if packed.policy_count <= 0:
+            empty = torch.empty(0, dtype=torch.float32, device=device)
+            return empty, None
+        dev = bind_v8_batch(packed, device, uploaded)
+        context = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, attention=attention, online=False, normalize=True,
+        )
+        scored = self._score_v8_actions(context, packed, dev, policy_inv_order=policy_inv_order)
+        return scored.selected_log_probs, scored.all_log_probs
 
     @contextmanager
     def frozen_weights(self) -> Generator[None]:
@@ -630,8 +751,8 @@ class SamplingPolicy(nn.Module):
             numeric_symbol_set=self._numeric_symbol_set,
         )
         ints, i32s, floats = v8_slab_columns(packed)
-        slab = pack_slab(self.device, ints, floats, int32s=i32s)
-        uploaded = None if slab is None else slab.transfer.bind(self.device)
+        transfer = pack_slab(self.device, ints, floats, int32s=i32s)
+        uploaded = None if transfer is None else transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
         context = self._forward_v8_backbone(
             dev, packed.token_starts, packed.character_slices, online=online, normalize=True,

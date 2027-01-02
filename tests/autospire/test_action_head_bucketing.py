@@ -203,7 +203,7 @@ def test_score_dense_bucketed_matches_unbucketed_fwd_and_bwd() -> None:
 
 
 def test_column_transfer_and_native_slab_preserve_int32_columns() -> None:
-    from autospire.engine.packing import pack as pack_slab
+    from autospire.engine.packing import pack_slab
     from kernels.torch_device import ColumnTransfer
 
     i64_col = np.asarray([0, 3, 7], dtype=np.int64)
@@ -218,10 +218,9 @@ def test_column_transfer_and_native_slab_preserve_int32_columns() -> None:
     assert np.array_equal(ct._buffer[ct.i32_offset :].view(np.float32), f32_col)
 
     # 2. Rust spire_pack_slab host slab round-trip + bind()
-    slab = pack_slab(torch.device("cpu"), (i64_col,), (f32_col,), int32s=(i32_col,))
-    assert slab is not None
-    assert slab.transfer.size == 8 * 3 + 4 * 5 + 4 * 3
-    bound_slab = slab.transfer.bind(torch.device("cpu"))
+    transfer = pack_slab(torch.device("cpu"), (i64_col,), (f32_col,), int32s=(i32_col,))
+    assert transfer.size == 8 * 3 + 4 * 5 + 4 * 3
+    bound_slab = transfer.bind(torch.device("cpu"))
     assert bound_slab[i64_col].dtype == torch.int64
     assert bound_slab[i32_col].dtype == torch.int32
     assert bound_slab[f32_col].dtype == torch.float32

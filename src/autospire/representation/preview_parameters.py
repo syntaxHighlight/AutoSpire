@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import torch
@@ -10,6 +10,7 @@ import torch
 from autospire.config import ModelConfig
 
 if TYPE_CHECKING:
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.torch_model.sampling_policy import SamplingPolicy
 
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -63,7 +64,7 @@ def _subgroup_for_name(name: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class PreviewModelSummary:
-    """Parameter counts and actual per-layer widths extracted from a meta-device RecipePolicy."""
+    """Parameter counts, actual per-layer widths, and meta model extracted from a meta-device RecipePolicy."""
 
     counts: dict[str, int]
     subcounts: dict[str, int]
@@ -72,6 +73,7 @@ class PreviewModelSummary:
     actor_dense_layers: str
     critic_ffn_width: int
     critic_readout_out_features: int
+    model: RecipePolicy = field(repr=False, compare=False)
 
 
 def actor_layer_layout(config: ModelConfig, model: SamplingPolicy) -> tuple[dict[str, int], str]:
@@ -88,12 +90,12 @@ def actor_layer_layout(config: ModelConfig, model: SamplingPolicy) -> tuple[dict
 def inspect_preview_model(
     config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
 ) -> PreviewModelSummary:
-    """Instantiate RecipePolicy once on torch.device('meta') to extract exact counts and widths."""
-    from autospire.torch_model.recipe_runtime import recipe_policy
+    """Instantiate RecipePolicy once on torch.device('meta') to extract exact counts, widths, and model."""
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.torch_model.sampling_policy import active_parameter_numel
 
     with torch.device("meta"):
-        model = recipe_policy(
+        model = RecipePolicy.from_config(
             vocabulary_size,
             config,
             critic_move_count=critic_move_count,
@@ -128,6 +130,7 @@ def inspect_preview_model(
         actor_dense_layers=actor_dense_layers,
         critic_ffn_width=critic_block.active_feed_forward_width,
         critic_readout_out_features=int(model.critic.readout.out_features),
+        model=model,
     )
 
 

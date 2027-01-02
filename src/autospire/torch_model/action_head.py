@@ -25,14 +25,12 @@ from kernels.nn_ops import relu_squared
 from kernels.token_action_ops import fused_action_refs, sample_dense_actions
 
 if TYPE_CHECKING:
-    from autospire.representation.packing import ActionBucketPlan
+    from autospire.representation.v8_packing import ActionBucketPlan
 
 from .frozen_weights import (
     ComputeBinding,
     ComputeBuffer,
     FrozenLinear,
-    clear_compute_weights,
-    publish_compute_weights,
 )
 from .layers import policy_linear, policy_norm
 
@@ -219,11 +217,27 @@ class ActionHead(nn.Module):
     def _compute_bindings(self) -> tuple[ComputeBinding, ...]:
         return (ComputeBinding(self._scene_embed_buf, self.scene_embed.weight, cuda_only=True),)
 
-    def publish_compute_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
-        publish_compute_weights(self, dtype, check_versions=check_versions, include_cuda_only=True)
-
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        clear_compute_weights(self, release=release)
+    def preview_subnode_wiring(self) -> tuple[set[str], set[str], list[tuple[str, str]]] | None:
+        """Declare parallel descriptor encoder + Scene FiLM submodule topology for architecture preview."""
+        present = {name for name, _ in self.named_children()}
+        entries = {"operation_embeddings", "ref_role_embeddings", "scalar_proj", "scene_embed"} & present
+        exits = {"group_attn"} & present
+        edges = [
+            (a, b)
+            for a, b in (
+                ("operation_embeddings", "action_norm"),
+                ("ref_role_embeddings", "action_norm"),
+                ("scalar_proj", "action_norm"),
+                ("action_norm", "scorer_in"),
+                ("scene_embed", "scene_film"),
+                ("scorer_in", "cross_attn"),
+                ("scene_film", "cross_attn"),
+                ("cross_attn", "cross_attn2"),
+                ("cross_attn2", "group_attn"),
+            )
+            if a in present and b in present
+        ]
+        return (entries, exits, edges) if (entries and exits and edges) else None
 
     def score_dense(
         self,

@@ -27,9 +27,7 @@ from .frozen_weights import (
     ComputeBinding,
     ComputeBuffer,
     FrozenLinear,
-    clear_compute_weights,
     clear_training_weights,  # noqa: F401
-    publish_compute_weights,
     refresh_training_weights,  # noqa: F401
 )
 
@@ -165,32 +163,6 @@ class StaticMoEBranch(nn.Module):
     @property
     def frozen_w_out(self) -> torch.Tensor | None:
         return self._w_out_buf.tensor
-
-    def publish_compute_weights(
-        self, dtype: torch.dtype, *, active: bool = True, check_versions: bool = False,
-    ) -> None:
-        self._w_in_buf.publish(
-            self.w_in, dtype, active=active, training=not active, check_versions=check_versions,
-        )
-        self._w_out_buf.publish(
-            self.w_out, dtype, active=active, training=not active, check_versions=check_versions,
-        )
-
-    def publish_training_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
-        self._w_in_buf.publish(
-            self.w_in, dtype, active=False, training=True, check_versions=check_versions,
-        )
-        self._w_out_buf.publish(
-            self.w_out, dtype, active=False, training=True, check_versions=check_versions,
-        )
-
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        self._w_in_buf.clear(release=release)
-        self._w_out_buf.clear(release=release)
-
-    def clear_training_weights(self, *, release: bool = False) -> None:
-        self._w_in_buf.clear_training(release=release)
-        self._w_out_buf.clear_training(release=release)
 
     def compute_weights(self, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
         return self._w_in_buf.get(self.w_in, dtype), self._w_out_buf.get(self.w_out, dtype)
@@ -337,16 +309,6 @@ class TransformerLayer(nn.Module):
         if qkv.frozen_weight is not None and (qkv.frozen or qkv.training_cached):
             return LayerComputeState(frozen=qkv.frozen, dtype=qkv.frozen_weight.dtype)
         return None
-
-    def publish_compute_weights(
-        self, dtype: torch.dtype, *, frozen: bool, check_versions: bool = False,
-    ) -> None:
-        publish_compute_weights(
-            self, dtype, active=frozen, training=not frozen, check_versions=check_versions,
-        )
-
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        clear_compute_weights(self, release=release)
 
     def _attention(
         self, normalized: torch.Tensor, attention: PackedSelfAttention | PackedReadout, weight: torch.Tensor,

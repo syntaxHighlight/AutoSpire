@@ -114,11 +114,12 @@ def test_static_bucket_specs_propagate_to_layout() -> None:
 
     model = SamplingPolicy(16, 16, heads=2, schedule="A")
     custom = StaticActorBucketSpec(batch=2, backbone_cap=40, action_k_cap=16)
-    res = _v8_bucket_layout(model, custom)
-    assert res is not None
-    layout, action_off = res
-    assert layout[0][0] == 40 * 32
-    assert layout[action_off][0] == 2 * 16
+    layout = _v8_bucket_layout(model, custom)
+    assert layout is not None
+    by_name = {field.name: field for field in layout.fields}
+    assert by_name["cat_ids"].numel == 40 * 32
+    assert by_name["action_ops"].numel == 2 * 16
+    assert "char_group_ids" not in by_name
 
     spec = default_actor_bucket(128, action_k_cap=64)
     assert spec.backbone_cap == 128 * 64 and spec.action_k_cap == 64

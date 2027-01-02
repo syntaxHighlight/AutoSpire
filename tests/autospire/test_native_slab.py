@@ -23,12 +23,11 @@ def test_cuda_slab_survives_replay_and_reuses_completed_slots(monkeypatch: pytes
 
     def replay(i: int) -> list[torch.Tensor]:
         col = np.array([i], dtype=np.int32)
-        slab = native_slab.pack(device, (np.arange(200 + i, dtype=np.int32),), int32s=(col,))
-        assert slab is not None
+        transfer = native_slab.pack_slab(device, (np.arange(200 + i, dtype=np.int32),), int32s=(col,))
         out = []
         for stream in streams:
             with torch.cuda.stream(stream):
-                out.append(slab.transfer.bind(device)[col])
+                out.append(transfer.bind(device)[col])
         return out
 
     for i in range(8):
@@ -51,9 +50,8 @@ def test_mixed_slab_preserves_slices_dense_weights_and_storage() -> None:
     strided = np.array([3, 8, 5], np.uint8)[::2]
     weights = np.array([[0.5, 1.5]], np.float32)
     ids32 = np.array([5, 6, 70000], np.int32)
-    slab = native_slab.pack(device, (unaligned, None, strided), (weights,), int32s=(ids32,))
-    assert slab is not None
-    views = slab.transfer.bind(device)
+    transfer = native_slab.pack_slab(device, (unaligned, None, strided), (weights,), int32s=(ids32,))
+    views = transfer.bind(device)
     base_ptr = views[unaligned].untyped_storage().data_ptr()
     for column in (unaligned, strided, weights, ids32):
         assert views[column].untyped_storage().data_ptr() == base_ptr
@@ -64,7 +62,7 @@ def test_mixed_slab_preserves_slices_dense_weights_and_storage() -> None:
     weights.fill(0)
     strided.fill(0)
     ids32.fill(0)
-    replay = slab.transfer.bind(device)
+    replay = transfer.bind(device)
     assert replay[weights].tolist() == [0.5, 1.5]
     assert replay[strided].tolist() == [3, 5]
     assert replay[ids32].tolist() == [5, 6, 70000]
@@ -132,7 +130,7 @@ def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch
 
     # 2. Independent per-sample reference path with native slab packing disabled
     #    (never calls training_critic_values or batched training_batch_losses).
-    monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
+    monkeypatch.setattr(native_slab, "pack_slab", lambda *args, **kwargs: None)
     ref_state_a = model.decisions((item_a,))[0]
     ref_state_b = model.decisions((item_b,))[0]
     ref_log_probs = torch.stack((

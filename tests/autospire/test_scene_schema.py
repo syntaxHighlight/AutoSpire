@@ -20,6 +20,7 @@ from autospire.representation.scene_schema import (
     RELATIONS,
     ROLES,
     SECTIONS,
+    V8_MAX_STATIC_SEQ_LEN,
     default_scene_schema,
 )
 from autospire.rollouts.native_round import _UniformActor
@@ -120,11 +121,8 @@ def test_default_scene_schema_exported_from_rust_ssot() -> None:
         "version", "sections", "roles", "relations", "leaf_fold_kinds", "owner_bind_kinds",
         "combat_section", "map_nodes_section", "combat_hidden_sections", "count_fold_sections",
     }
-
-    compiled = schema.compile_policy()
-    assert compiled["version"] == schema.version
-    assert len(compiled["leaf_fold_kinds"]) == len(schema.leaf_fold_kinds)
-    assert len(compiled["owner_bind_kinds"]) == len(schema.owner_bind_kinds)
+    assert V8_MAX_STATIC_SEQ_LEN == 256
+    assert not hasattr(schema, "compile_policy")
 
 
 def test_rust_training_install_rejects_unknown_and_missing_scene_policy_fields() -> None:
@@ -165,8 +163,7 @@ def test_scene_schema_groups_card_piles_and_hides_only_combat_exclusions() -> No
     assert schema.count_fold_sections == ("deck", "draw_pile", "discard_pile", "exhaust_pile")
     assert set(schema.combat_hidden_sections) == {"deck", "map_nodes", "run_memory"}
     assert schema.noncombat_hidden_sections == ()
-    policy = schema.compile_policy()
-    assert [SECTIONS[idx] for idx in policy["count_fold_sections"]] == list(schema.count_fold_sections)
+    assert set(schema.count_fold_sections) <= set(SECTIONS)
 
 
 def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(

@@ -277,21 +277,3 @@ class FrozenLinear(nn.Linear):
 
     def compute_weight(self, dtype: torch.dtype) -> torch.Tensor:
         return self._weight_buf.get(self.weight, dtype)
-
-    def publish_compute_weights(
-        self, dtype: torch.dtype, *, active: bool = True, check_versions: bool = False,
-    ) -> None:
-        self._weight_buf.publish(
-            self.weight, dtype, active=active, training=not active, check_versions=check_versions,
-        )
-
-    def publish_training_weights(self, dtype: torch.dtype, *, check_versions: bool = False) -> None:
-        self._weight_buf.publish(
-            self.weight, dtype, active=False, training=True, check_versions=check_versions,
-        )
-
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        self._weight_buf.clear(release=release)
-
-    def clear_training_weights(self, *, release: bool = False) -> None:
-        self._weight_buf.clear_training(release=release)

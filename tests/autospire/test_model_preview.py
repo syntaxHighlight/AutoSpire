@@ -35,41 +35,44 @@ def test_preview_resolves_the_network_without_importing_training(
     module, = graph["modules"]
     nodes = {node["name"]: node for node in module["nodes"]}
     attributes = {name: {item["name"]: item["value"] for item in node["attributes"]} for name, node in nodes.items()}
-    assert attributes["Structured Token Encoder"]["embedding_width"] == 64
-    assert attributes["Structured Token Encoder"]["output_width"] == 64
-    assert attributes["Structured Token Encoder"]["unbound_parameters"] == "64 × entity vocabulary rows"
+    assert attributes["entities"]["embedding_width"] == 64
+    assert attributes["entities"]["output_width"] == 64
+    assert attributes["entities"]["unbound_parameters"] == "64 × entity vocabulary rows"
     entity_subnodes = {
         sub["name"]: {item["name"]: item["value"] for item in sub["attributes"]}
-        for sub in nodes["Structured Token Encoder"]["subnodes"]
+        for sub in nodes["entities"]["subnodes"]
     }
-    assert set(entity_subnodes) == {"Fixed-width Dual Bag", "Token Norm & FFN", "4-Slot Owner Binding & Scene CLS"}
+    assert {"embedding", "discrete_norm", "numeric_norm", "entity_ffn_in", "owner_tag_embedding", "scene_summary_embed"} <= set(entity_subnodes)
     assert "Settled decision history" not in nodes
-    assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
+    assert "entities->scene:scene_tokens" in {port["name"] for port in nodes["scene"]["inputs"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
-    assert attributes["Public scene"]["weight_set"] == "scene"
-    assert attributes["Public scene"]["schedule"] == "ABA"
-    assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert attributes["Public scene"]["feed_forward_width"] == 256
-    assert attributes["Public scene"]["activation"] == "ReLU²"
-    assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
-    assert {port["value"][0] for port in nodes["Dense Action Head"]["inputs"]} == {
-        "actor_residual", "legal_action_routes",
+    assert attributes["scene"]["weight_set"] == "scene"
+    assert attributes["scene"]["schedule"] == "ABA"
+    assert attributes["scene"]["distinct_blocks"] == 2
+    assert attributes["scene"]["feed_forward_width"] == 256
+    assert attributes["scene"]["activation"] == "ReLU²"
+    assert attributes["scene"]["normalization"] == "Pre-RMSNorm"
+    assert {port["value"][0] for port in nodes["action_head"]["inputs"]} == {
+        "scene->action_head:actor_residual", "legal_action_routes",
     }
-    assert nodes["Dense Action Head"]["type"]["name"] == "Hierarchical Action Head"
-    assert attributes["Privileged value estimation"]["weight_set"] == "critic"
-    assert attributes["Privileged value estimation"]["readout"] == "Linear"
+    assert nodes["action_head"]["type"]["name"] == "ActionHead"
+    assert "target_preview" not in attributes["action_head"]["operand_fusion"]
+    assert "scalar_projection" not in attributes["action_head"]
+    assert attributes["critic"]["weight_set"] == "critic"
+    assert attributes["critic"]["readout"] == "Linear"
+    assert "floors" not in attributes["critic"]["heads_output"]
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
-        assert attributes["Privileged value estimation"][key] == attributes["Public scene"][key]
-    assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
-        "actor_residual", "privileged_columns",
+        assert attributes["critic"][key] == attributes["scene"][key]
+    assert {port["value"][0] for port in nodes["critic"]["inputs"]} == {
+        "scene->critic:actor_residual", "privileged_columns",
     }
     critic_outputs = ["win_logit"]
-    assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
+    assert [port["name"] for port in nodes["critic"]["outputs"]] == critic_outputs
     assert [port["name"] for port in module["outputs"]][-len(critic_outputs):] == critic_outputs
-    assert attributes["Privileged value estimation"]["layers"] == 4
-    assert "bins" not in attributes["Privileged value estimation"]
-    assert "hl_gauss_sigma_ratio" not in attributes["Privileged value estimation"]
+    assert attributes["critic"]["layers"] == 4
+    assert "bins" not in attributes["critic"]
+    assert "hl_gauss_sigma_ratio" not in attributes["critic"]
 
 
 @pytest.mark.parametrize("move_count", [17, 0])
@@ -92,9 +95,9 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     raw_nodes = {node["name"]: node for node in graph["modules"][0]["nodes"]}
     layers = {name: {item["name"]: item["value"] for item in node["attributes"]}
               for name, node in raw_nodes.items()}
-    entity_subnodes = raw_nodes["Structured Token Encoder"]["subnodes"]
-    assert {sub["name"] for sub in entity_subnodes} == {
-        "Fixed-width Dual Bag", "Token Norm & FFN", "4-Slot Owner Binding & Scene CLS",
+    entity_subnodes = raw_nodes["entities"]["subnodes"]
+    assert {"embedding", "discrete_norm", "numeric_norm", "entity_ffn_in", "output_norm", "scene_summary_embed"} <= {
+        sub["name"] for sub in entity_subnodes
     }
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
@@ -149,8 +152,8 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert total > active > 0
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
              for node in graph["modules"][0]["nodes"]}
-    assert "Value token" in nodes["Privileged value estimation"]["query"]
-    scene = nodes["Public scene"]
+    assert "Value token" in nodes["critic"]["query"]
+    scene = nodes["scene"]
     assert scene["character_expert_layers"] == "CD"
     assert scene["character_expert_shared_width"] == 48
     assert scene["character_expert_width"] == 48
@@ -210,16 +213,19 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]} for node in module["nodes"]}
     assert "Action-conditioned successor" not in nodes
     assert "Successor entity prediction" not in nodes
-    assert nodes["Public scene"]["active_feed_forward_width"] == 2048
-    assert nodes["Public scene"]["character_expert_layers"] == "ABCDEFGHIJKL"
-    assert nodes["Public scene"]["character_expert_shared_width"] == 1024
-    assert nodes["Public scene"]["dense_layers"] == ""
-    assert nodes["Dense Action Head"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
-    assert nodes["Dense Action Head"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
-    assert nodes["Dense Action Head"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
-    critic_node = nodes["Privileged value estimation"]
+    assert nodes["scene"]["active_feed_forward_width"] == 2048
+    assert nodes["scene"]["character_expert_layers"] == "ABCDEFGHIJKL"
+    assert nodes["scene"]["character_expert_shared_width"] == 1024
+    assert nodes["scene"]["dense_layers"] == ""
+    assert nodes["action_head"]["joint_log_probability"] == "log P(group | state) + log P(action | group, state)"
+    assert nodes["action_head"]["scene_output_heads"] == ["combat", "card_select", "map", "meta"]
+    assert nodes["action_head"]["scene_conditioning"] == "Scene Embedding + FiLM (scale/shift)"
+    assert "target_preview" not in nodes["action_head"]["operand_fusion"]
+    assert "scalar_projection" not in nodes["action_head"]
+    critic_node = nodes["critic"]
     assert "domain_readouts" not in critic_node
     assert "HL-Gauss" in critic_node["heads_output"]
+    assert "floors" not in critic_node["heads_output"]
     assert critic_node["feed_forward_width"] == 2048
     assert critic_node["readout_out_features"] == 128
     assert not any("expert" in key for key in critic_node)
@@ -238,12 +244,16 @@ def test_preview_renders_v8_with_character_expert_layers_and_hl_gauss_critic(tmp
     assert [p["name"] for p in reflected["outputs"]] == ["action_scores", "win_logit"]
     assert live["scene"]["dense_layers"] == ""
     assert live["scene"]["character_expert_layers"] == "ABCDEFGHIJKL"
-    assert live["action_head"]["joint_log_probability"] == nodes["Dense Action Head"]["joint_log_probability"]
+    assert live["action_head"]["joint_log_probability"] == nodes["action_head"]["joint_log_probability"]
     assert live["critic"]["readout_out_features"] == 128
     assert "SuccessorHead" not in reflected_kinds
     assert "ActionHead" in reflected_kinds
     assert "ModuleDict" not in reflected_kinds
     assert "CriticHead" in reflected_kinds
+
+    sample_graph = json.loads(out_sample.read_text(encoding="utf-8"))
+    sample_nodes = {n["name"] for n in sample_graph["modules"][0]["nodes"]}
+    assert sample_nodes == {"entities", "scene", "action_head"}
 
 
 def test_preview_heterogeneous_character_expert_layers_and_dense_critic(tmp_path: Path) -> None:
@@ -291,11 +301,11 @@ def test_preview_heterogeneous_character_expert_layers_and_dense_critic(tmp_path
         "A": 640, "B": 640, "C": 640, "D": 640,
         "E": 1024, "F": 1024, "G": 1024, "H": 1024,
     }
-    scene_node = nodes["Public scene"]
+    scene_node = nodes["scene"]
     assert scene_node["layer_active_feed_forward_widths"] == expected_layer_widths
     assert scene_node["active_feed_forward_width"] == expected_layer_widths
 
-    critic_node = nodes["Privileged value estimation"]
+    critic_node = nodes["critic"]
     expected_critic_ffn = meta_model.critic.transformer.blocks[0].active_feed_forward_width
     assert expected_critic_ffn == 1024
     assert critic_node["feed_forward_width"] == expected_critic_ffn

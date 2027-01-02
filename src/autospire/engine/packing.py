@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -13,21 +12,17 @@ from autospire.engine.native import load_native_extension
 from autospire.recipes import RecipeError
 from kernels.torch_device import ColumnTransfer, host_slab
 
-type Integer = NDArray[np.integer] | Sequence[int] | None
-type Float = NDArray[np.float32] | None
+type SlabInteger = NDArray[np.integer] | Sequence[int] | None
+type SlabFloat = NDArray[np.float32] | None
 
 
-class Slab(NamedTuple):
-    transfer: ColumnTransfer
-
-
-def pack(
+def pack_slab(
     device: torch.device,
-    integers: Sequence[Integer],
-    floats: Sequence[Float] = (),
+    integers: Sequence[SlabInteger],
+    floats: Sequence[SlabFloat] = (),
     *,
     int32s: Sequence[NDArray[np.int32] | None] = (),
-) -> Slab:
+) -> ColumnTransfer:
     """Pack integer/int32/float columns into one pinned host slab via Rust."""
     ext = load_native_extension()
     descriptors: list[tuple[int, int, int]] = []
@@ -62,4 +57,4 @@ def pack(
         failed = ext.spire_pack_slab(descriptors, raw[:size])
         if failed:
             raise RecipeError(f"Invalid slab column {failed - 1}")
-    return Slab(ColumnTransfer(integers, floats, int32s=int32s, slab=host))
+    return ColumnTransfer(integers, floats, int32s=int32s, slab=host)
