@@ -39,6 +39,7 @@
     "signal": [
       { "id": "entropy", "label": "联合动作熵与采样概率" },
       { "id": "advantage", "label": "优势、统一 GAE 与组内区分度" },
+      { "id": "forking", "label": "Y-Tree 分叉反事实" },
       { "id": "volume", "label": "决策与有效样本规模" }
     ],
     "sys": [
@@ -99,6 +100,16 @@
       ["bootstrap_critic_bce", "bootstrap/critic_bce"],
       ["bootstrap_critic_brier", "bootstrap/critic_brier"],
       ["bootstrap_critic_ev", "bootstrap/critic_ev"]
+    ],
+    "forking": [
+      ["fork_steps", "signal/fork_steps"],
+      ["fork_trigger_rate", "signal/fork_trigger_rate"],
+      ["fork_mean_k", "signal/fork_mean_k"],
+      ["fork_family_fallback_rate", "signal/fork_family_fallback_rate"],
+      ["fork_intra_family_epoch_span", "signal/fork_intra_family_epoch_span"],
+      ["fork_prefix_replay_cpu_ms", "sys/fork_prefix_replay_cpu_ms"],
+      ["fork_macro_critic_pair_accuracy", "critic/fork_macro_critic_pair_accuracy"],
+      ["fork_macro_critic_mae", "critic/fork_macro_critic_mae"]
     ],
     "gpu": ["utilization.gpu", "memory.used", "power.draw"],
     "namespace_rules": [
@@ -202,6 +213,8 @@
     { "id": "cr_cbrier", "tab": "critic", "group": "calibration", "title": "战斗胜率 Brier 分数", "kind": "round", "key": "critic/combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_bbrier", "tab": "critic", "group": "calibration", "title": "局外胜率 Brier 分数", "kind": "round", "key": "critic/between_combat_brier_score", "fmt": "num4", "y_bounds": [0, 1] },
     { "id": "cr_exit_jump", "tab": "critic", "group": "calibration", "title": "跨战斗边界估值跃迁 (V战后 − V战末)", "kind": "round", "key": "critic/combat_exit_value_jump", "fmt": "num4" },
+    { "id": "cr_fork_pair_acc", "tab": "critic", "group": "calibration", "title": "分叉宏观 Critic 配对准确率", "kind": "round", "key": "critic/fork_macro_critic_pair_accuracy", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "cr_fork_mae", "tab": "critic", "group": "calibration", "title": "分叉宏观 Critic MAE", "kind": "round", "key": "critic/fork_macro_critic_mae", "fmt": "num4", "y_min": 0 },
     { "id": "cr_act_ev", "tab": "critic", "group": "calibration", "title": "分幕 Critic 解释方差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_explained_variance", "fmt": "num3" },
     { "id": "cr_act_bias", "tab": "critic", "group": "calibration", "title": "分幕 Critic 预测偏差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_bias", "fmt": "num4" },
     { "id": "cr_act_brier", "tab": "critic", "group": "calibration", "title": "分幕 Critic 均方误差", "kind": "credit", "buckets": ["act1", "act2", "act3"], "field": "critic_brier", "fmt": "num4", "y_min": 0 },
@@ -236,6 +249,11 @@
     { "id": "sig_adv", "tab": "signal", "group": "advantage", "title": "策略优势绝对值均值 (|A|)", "kind": "round", "key": "signal/mean_abs_advantage", "fmt": "num4", "y_min": 0 },
     { "id": "sig_nonzero_adv", "tab": "signal", "group": "advantage", "title": "非零优势占比", "kind": "round", "key": "signal/nonzero_advantage_fraction", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "sig_tie", "tab": "signal", "group": "advantage", "title": "平局组占比", "kind": "round", "key": "signal/tied_groups", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "sig_fork_steps", "tab": "signal", "group": "forking", "title": "Y-Tree 分叉决策步数", "kind": "round", "key": "signal/fork_steps", "fmt": "int", "y_min": 0, "smoothable": false },
+    { "id": "sig_fork_trigger", "tab": "signal", "group": "forking", "title": "Y-Tree 分叉触发率", "kind": "round", "key": "signal/fork_trigger_rate", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "sig_fork_mean_k", "tab": "signal", "group": "forking", "title": "Y-Tree 平均分支数 (K)", "kind": "round", "key": "signal/fork_mean_k", "fmt": "num2", "y_min": 2 },
+    { "id": "sig_fork_fallback", "tab": "signal", "group": "forking", "title": "Y-Tree 家族退化率", "kind": "round", "key": "signal/fork_family_fallback_rate", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "sig_fork_epoch_span", "tab": "signal", "group": "forking", "title": "Y-Tree 家族内权重跨度 (Epoch)", "kind": "round", "key": "signal/fork_intra_family_epoch_span", "fmt": "num2", "y_min": 0 },
     { "id": "sig_active_frac", "tab": "signal", "group": "volume", "title": "策略有效决策占比", "kind": "round", "key": "extra/policy_active_decision_fraction", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "sig_pol_dec", "tab": "signal", "group": "volume", "title": "策略梯度决策数", "kind": "round", "key": "sys/policy_decision_count", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sig_pol_obj_dec", "tab": "signal", "group": "volume", "title": "策略目标决策数", "kind": "round", "key": "sys/policy_objective_decision_count", "fmt": "int", "y_min": 0, "smoothable": false },
@@ -273,6 +291,7 @@
     { "id": "sys_upd", "tab": "sys", "group": "perf", "title": "模型更新耗时", "kind": "round", "key": "sys/update_s", "fmt": "sec", "y_min": 0 },
     { "id": "sys_qual", "tab": "sys", "group": "perf", "title": "资格汇总与规划耗时", "kind": "round", "key": "sys/qualification_seconds", "fmt": "sec", "y_min": 0 },
     { "id": "sys_replay", "tab": "sys", "group": "perf", "title": "Rust 确定性重放耗时", "kind": "round", "key": "sys/replay_seconds", "fmt": "sec", "y_min": 0 },
+    { "id": "sys_fork_replay_ms", "tab": "sys", "group": "perf", "title": "分叉前缀重放耗时 (ms)", "kind": "round", "key": "sys/fork_prefix_replay_cpu_ms", "fmt": "num1", "y_min": 0 },
     { "id": "sys_epoch", "tab": "sys", "group": "perf", "title": "单轮预热总耗时", "kind": "round", "key": "sys/epoch_seconds", "fmt": "sec", "y_min": 0 },
     { "id": "sys_dev_batch", "tab": "sys", "group": "cpu_batch", "title": "Actor 设备微批次数", "kind": "round", "key": "sys/device_batch_count", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_multi_ep", "tab": "sys", "group": "cpu_batch", "title": "多局合并批次数", "kind": "round", "key": "sys/multi_episode_batch_count", "fmt": "int", "y_min": 0, "smoothable": false },
@@ -329,7 +348,7 @@
     {
       "id": "rollout",
       "label": "采样、架构与资源",
-      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "async_pipeline_lag", "rollout_characters", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
+      "keys": ["groups_per_round", "group_size", "rollout_concurrency", "async_pipeline_lag", "forking", "rollout_characters", "training_memory_budget_mib", "checkpoint_every_rounds", "checkpoint_archive_every_rounds"]
     }
   ],
   "config_layout": [
@@ -383,6 +402,19 @@
     "rollout_concurrency": "对局采集并发数",
     "restart_fraction": "失败驱动重启比例 (FDR)",
     "async_pipeline_lag": "流水线滞后 (Lag)",
+    "forking": "Y-Tree 分叉反事实配置",
+    "enabled": "启用开关",
+    "maxBranches": "最大分叉分支数 (K)",
+    "minActionProb": "分支扩展最小动作概率",
+    "maxTop1Prob": "触发门控最大 Top-1 概率",
+    "minEntropy": "触发门控最小策略熵",
+    "minFloor": "触发最小楼层",
+    "maxAct": "触发最大幕次",
+    "minWinRate": "触发最小胜率门槛",
+    "maxWinRate": "触发最大胜率上限",
+    "sceneWeights": "分场景触发概率",
+    "maxForkBudgetFraction": "分叉子路容量占比上限",
+    "maxFamilyLagRounds": "家族最大滞后等待轮数",
     "training_seed": "训练种子",
     "character": "默认角色",
     "ascension": "默认进阶",

@@ -833,3 +833,239 @@ def test_p0_2_tied_fork_end_to_end_train_rloo_zero_logit_gradient(off_policy: bo
     torch.testing.assert_close(logp_grad[0], torch.zeros(3, dtype=torch.float32), atol=0.0, rtol=0.0)
     # Normal steps in the same (Ironclad, between-combat) domain receive nonzero policy gradients.
     assert float(logp_grad[1:].abs().sum().item()) > 0.0
+
+
+def test_select_fork_branch_count_precomputed_eligible_count_parity() -> None:
+    cfg = ForkingConfig(
+        enabled=True,
+        max_branches=4,
+        min_action_prob=0.10,
+        max_top1_prob=0.85,
+        min_entropy=0.20,
+        min_floor=1,
+        max_act=3,
+        scene_weights={"card_select": 1.0, "map": 1.0},
+    )
+    probs = np.array([0.40, 0.30, 0.20, 0.05, 0.05], dtype=np.float64)
+    ent = _softmax_entropy(probs)
+
+    expected = select_fork_branch_count(
+        probs_or_logps=probs,
+        top1_prob=0.40,
+        entropy=ent,
+        scene_kind="card_select",
+        act=1,
+        floor=2,
+        config=cfg,
+        recent_win_rate=None,
+        free_fork_slots=4,
+        remaining_round_fork_budget=4,
+        rng_draw=0.1,
+    )
+    fast = select_fork_branch_count(
+        probs_or_logps=None,
+        top1_prob=0.40,
+        entropy=ent,
+        scene_kind=1,
+        act=1,
+        floor=2,
+        config=cfg,
+        recent_win_rate=None,
+        free_fork_slots=4,
+        remaining_round_fork_budget=4,
+        rng_draw=0.1,
+        legal_action_count=5,
+        eligible_action_count=3,
+    )
+    assert expected == fast == 3
+
+    with pytest.raises(ValueError, match="eligible_action_count"):
+        select_fork_branch_count(
+            probs_or_logps=None,
+            top1_prob=0.40,
+            entropy=ent,
+            scene_kind="card_select",
+            act=1,
+            floor=2,
+            config=cfg,
+            recent_win_rate=None,
+            free_fork_slots=4,
+            remaining_round_fork_budget=4,
+            rng_draw=0.1,
+            legal_action_count=5,
+        )
+
+
+def test_family_buffer_kway_pairing_degradation_and_critic_diagnostics() -> None:
+    from types import SimpleNamespace
+
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.native_steps import RecipeEpisode, _Attempt
+    from autospire.rollouts.qualification import GroupPlan, SlotReport
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.rollouts.trajectory import ArchiveOutcome
+    from autospire.rollouts.ytree_families import FamilyBuffer, compute_fork_critic_diagnostics
+    from autospire.training.online_outcomes import _group_objectives
+
+    cfg = ForkingConfig(
+        enabled=True,
+        max_branches=3,
+        min_action_prob=0.05,
+        max_top1_prob=0.95,
+        min_entropy=0.10,
+        min_floor=1,
+        max_act=3,
+        scene_weights={"card_select": 1.0},
+        max_fork_budget_fraction=0.5,
+        max_family_lag_rounds=2,
+    )
+    rewards = RewardConfig(floor_reward=0.1, victory_reward=4.0, progress_scale=1.0, macro_progress_scale=1.0)
+    buf = FamilyBuffer(
+        root_capacity=4,
+        config=cfg,
+        reward_config=rewards,
+        gamma=1.0,
+        training_seed=123,
+    )
+    assert buf.fork_reserve == 2
+    assert buf.native_capacity == 6
+
+    plans = [
+        GroupPlan.create(EffectiveStart(seed=f"S{i}", character="Ironclad", ascension=0), policy_id="p:0", group_size=1, policy_seed=i + 1)
+        for i in range(4)
+    ]
+    buf.register_roots(plans)
+    assert buf.in_flight_roots == 4
+    assert buf.free_fork_slots == 2
+
+    # Trigger a K=3 fork on root 0 (uses all 2 reserve slots); root 1 in the same batch must skip cleanly.
+    r0 = plans[0].slots[0].run_id
+    r1 = plans[1].slots[0].run_id
+    lp3 = [math.log(0.5), math.log(0.3), math.log(0.2)]
+    planned = buf.plan_batch_forks(
+        slots=[0, 1],
+        run_ids=[r0, r1],
+        characters=["Ironclad", "Ironclad"],
+        scene_kinds=[1, 1],
+        acts=[1, 1],
+        floors=[3, 3],
+        positions=[0, 0],
+        policy_seeds=[1, 2],
+        visible_keys=[100, 101],
+        action_counts=[3, 3],
+        reset_flags=[True, True],
+        main_ordinals=[0, 0],
+        kway_ordinals=[[0, 1, 2], [0, 1, 2]],
+        kway_base_logps=[lp3, lp3],
+        kway_top1_probs=[0.5, 0.5],
+        kway_entropies=[1.0, 1.0],
+        kway_eligible_counts=[3, 3],
+    )
+    assert len(planned) == 1
+    assert planned[0].parent_run_id == r0
+    assert len(planned[0].requests) == 2
+    assert buf.reserved_fork_slots == 2
+    assert buf.free_fork_slots == 0
+
+    buf.commit_batch_forks(planned, [4, 5], current_epoch=0, current_round=0, dispatched_at=1.0)
+    assert buf.in_flight_children == 2
+    assert buf.reserved_fork_slots == 0
+    assert buf.is_fork_child_slot(4) and buf.is_fork_child_slot(5)
+    assert not buf.is_fork_child_slot(0)
+
+    # Parent finishes BEFORE children -> parked in FamilyBuffer.
+    buf.on_root_ended(r0)
+    step0 = SimpleNamespace(visible_key=100, has_choice=True)
+    credit = CreditStepArrays(
+        in_combat=np.array([False], dtype=np.bool_),
+        battle=np.array([0], dtype=np.int32),
+        floor_delta=np.array([2], dtype=np.int32),
+        act1_boss_delta=np.array([0], dtype=np.int32),
+        act2_boss_delta=np.array([0], dtype=np.int32),
+        act3_first_boss_delta=np.array([0], dtype=np.int32),
+        floors_so_far=np.array([0], dtype=np.int32),
+        hp_fraction=np.array([1.0], dtype=np.float32),
+    )
+    ep0 = RecipeEpisode(
+        run_id=r0,
+        steps=(step0,),  # type: ignore[arg-type]
+        behavior_logps=(lp3[0],),
+        outcome=ArchiveOutcome(result="victory", source="mock"),
+        progress=None,
+        ascension=0,
+        policy_id="p:0",
+        critic_inputs=None,
+        critic_credit=credit,
+    )
+    assert buf.on_parent_materialized(
+        plans[0], _Attempt(row={"stop": "terminal"}, run=ep0), None, parent_attempt=0, current_epoch=1,
+    ) is None
+
+    # Child 1 finishes -> still waiting for child 2.
+    c1_id = planned[0].requests[0].child_run_id
+    c2_id = planned[0].requests[1].child_run_id
+    c1 = buf.pop_ended_child(c1_id)
+    assert c1 is not None
+    assert not buf.is_fork_child_slot(4)
+    assert buf.in_flight_children == 1
+    assert buf.on_child_completed(c1, suffix_return=1.0, failure_reason=None, wall_ms=4.0, now=1.01, current_epoch=1) is None
+
+    # Child 2 finishes -> family pairs immediately and returns parent with K=3 ForkStepSpec!
+    c2 = buf.pop_ended_child(c2_id)
+    assert c2 is not None
+    released = buf.on_child_completed(c2, suffix_return=0.2, failure_reason=None, wall_ms=5.0, now=1.02, current_epoch=2)
+    assert released is not None
+    assert buf.in_flight_children == 0
+    paired_ep = released[1].run
+    assert paired_ep is not None
+    assert len(paired_ep.fork_steps) == 1
+    spec = paired_ep.fork_steps[0]
+    assert spec.num_branches == 3
+    assert spec.ordinals == (0, 1, 2)
+    assert abs(sum(spec.advantages)) < 1e-12
+    assert spec.returns[0] == pytest.approx(4.2)  # 2 floors * 0.1 + 4.0 victory
+    assert spec.returns[1] == pytest.approx(1.0)
+    assert spec.returns[2] == pytest.approx(0.2)
+
+    # Verify offline Critic pair accuracy & MAE on two forked episodes.
+    step1 = SimpleNamespace(visible_key=200, has_choice=True)
+    spec_low = ForkStepSpec(
+        step_index=0, ordinals=(0, 1), base_logps=(math.log(0.5), math.log(0.5)),
+        advantages=(0.0, 0.0), returns=(0.2, 0.2),
+    )
+    ep_low = RecipeEpisode(
+        run_id="r-low", steps=(step1,), behavior_logps=(math.log(0.5),),  # type: ignore[arg-type]
+        outcome=ArchiveOutcome(result="defeat", source="mock"), progress=None, ascension=0, policy_id="p:0",
+        fork_steps=(spec_low,),
+    )
+    pair_acc, mae = compute_fork_critic_diagnostics(
+        [paired_ep, ep_low], {100: (0.0, 2.5), 200: (0.0, 0.5)},
+    )
+    assert pair_acc == pytest.approx(1.0)
+    assert mae is not None and mae > 0.0
+
+    # Verify _group_objectives forwards fork_steps and rejects fork_child episodes.
+    report = SlotReport(plans[0].slots[0], "terminal", 1, 1, paired_ep.outcome, 1.0)
+    rollouts = _group_objectives(
+        plans[0],
+        RecipeGroupResult(manifest={}, reports=(report,), episodes=(paired_ep,), scores=(1.0,)),
+        [],
+        [],
+        rewards=rewards,
+    )
+    assert len(rollouts) == 1
+    assert rollouts[0].fork_steps == (spec,)
+
+    bad_child = RecipeEpisode(
+        run_id="child-leak", steps=(), behavior_logps=(),
+        outcome=ArchiveOutcome(result="defeat", source="mock"), progress=None, ascension=0, policy_id="p:0",
+        episode_kind="fork_child",
+    )
+    with pytest.raises(ValueError, match="fork_child"):
+        _group_objectives(
+            plans[0],
+            RecipeGroupResult(manifest={}, reports=(report,), episodes=(bad_child,), scores=(0.0,)),
+            [],
+            [],
+            rewards=rewards,
+        )

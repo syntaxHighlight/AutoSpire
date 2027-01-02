@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from collections import deque
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext, suppress
@@ -108,6 +109,52 @@ def _targets_slice(
     targets: Sequence[RunTarget], start_index: int, count: int,
 ) -> tuple[RunTarget, ...]:
     return tuple(targets[index % len(targets)] for index in range(start_index, start_index + count))
+
+
+class _RecentWinRateTracker:
+    """Thread-safe rolling window of recent root-only win rates per character for fork gating."""
+
+    def __init__(self, *, window_rounds: int = 16) -> None:
+        self._window_rounds = max(1, int(window_rounds))
+        self._lock = Lock()
+        self._history: dict[str, deque[tuple[int, int]]] = {}
+
+    def record_summary(self, summary: JSONObject) -> None:
+        openings = summary.get("by_opening")
+        if not isinstance(openings, list):
+            return
+        per_char: dict[str, list[int]] = {}
+        for row in openings:
+            if not isinstance(row, dict):
+                continue
+            char_raw = row.get("character")
+            valid = row.get("valid_runs")
+            wins = row.get("wins")
+            if not isinstance(char_raw, str) or type(valid) is not int or type(wins) is not int or valid <= 0:
+                continue
+            key = normalize_character_name(char_raw)
+            bucket = per_char.setdefault(key, [0, 0])
+            bucket[0] += wins
+            bucket[1] += valid
+        if not per_char:
+            return
+        with self._lock:
+            for key, (wins_sum, valid_sum) in per_char.items():
+                hist = self._history.get(key)
+                if hist is None:
+                    hist = deque(maxlen=self._window_rounds)
+                    self._history[key] = hist
+                hist.append((wins_sum, valid_sum))
+
+    def recent_win_rate(self, character: str) -> float | None:
+        key = normalize_character_name(character)
+        with self._lock:
+            hist = self._history.get(key)
+            if not hist:
+                return None
+            total_wins = sum(w for w, _ in hist)
+            total_valid = sum(v for _, v in hist)
+        return (total_wins / total_valid) if total_valid > 0 else None
 
 
 class ActorWeightBridge:
@@ -399,6 +446,11 @@ class _BatchRoundAdapter:
         self._bridge = bridge
         self._planner = planner
         self._configuration = configuration
+        if configuration.forking is not None and configuration.forking.enabled:
+            raise ValueError(
+                "Y-Tree K-way forking requires streaming rollout mode (asyncPipelineLag >= 2); "
+                f"got asyncPipelineLag={configuration.async_pipeline_lag}",
+            )
         self._write_evidence = write_evidence
         self._emit = emit
         self._debug_validation = debug_validation
@@ -630,6 +682,7 @@ class _OnlineTrainer:
         self._started = started
         self._run_id = run_id
         self._fixed_openings = fixed_targets(configuration)
+        self._recent_win_rates = _RecentWinRateTracker()
         self.training_state = initial_state
         self._process_peak = memory_peak()
         self._last_commit = perf_counter()
@@ -781,6 +834,10 @@ class _OnlineTrainer:
         groups, sources, summary, precomputed = await asyncio.get_running_loop().run_in_executor(
             self._host_pool, _finalize_and_plan,
         )
+        self._recent_win_rates.record_summary(summary)
+        fork_diag = raw.batching.get("fork_diagnostics")
+        if isinstance(fork_diag, dict):
+            summary.update(fork_diag)
         for event in events_buffer:
             self._emit(event)
         ready = perf_counter()
@@ -976,6 +1033,11 @@ class _OnlineTrainer:
                     privileged=True,
                     audit=self._debug_validation,
                     initial_epoch=initial_epoch,
+                    forking=cfg.forking,
+                    reward_config=cfg.rewards,
+                    gamma=cfg.rloo_options.gamma,
+                    win_rate_provider=self._recent_win_rates.recent_win_rate,
+                    training_seed=cfg.training_seed,
                 ) as stream_pool:
                     streaming_adapter = _StreamingRoundAdapter(
                         pool=stream_pool,
@@ -1079,6 +1141,15 @@ async def train_configured_online(
     if restored is not None and init_from is not None:
         raise ValueError("Cannot combine a resumed checkpoint with --init-from")
     validate_rl_training_config(model_config, configuration)
+    if (
+        configuration.forking is not None
+        and configuration.forking.enabled
+        and configuration.async_pipeline_lag < 2
+    ):
+        raise ValueError(
+            "Y-Tree K-way forking requires streaming rollout mode (asyncPipelineLag >= 2); "
+            f"got asyncPipelineLag={configuration.async_pipeline_lag}",
+        )
     options = configuration.rloo_options
     memory_budget_mib = configuration.training_memory_budget_mib
     optimizer_config = configuration.optimizer_configuration()

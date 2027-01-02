@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -20,6 +20,9 @@ from autospire.rollouts.trajectory import (
     NativeMilestones,
 )
 from autospire.training.critic_credit import CreditStepArrays, CreditStepInput
+from autospire.training.ytree_rloo import ForkStepSpec
+
+type EpisodeKind = Literal["root", "restart", "fork_child"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,8 @@ class RecipeEpisode:
     critic_credit: CreditStepInput | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
     terminal_hp_fraction: float | None = None
+    fork_steps: tuple[ForkStepSpec, ...] = ()
+    episode_kind: EpisodeKind = "root"
 
     @property
     def victory(self) -> bool:

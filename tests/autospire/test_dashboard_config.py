@@ -365,3 +365,74 @@ def test_interesting_event_markers_deduped_and_model_preview_round_selection(tmp
 
     (run_dir / "model-graph.json").write_bytes(b'{"precomputed":true}')
     assert load_or_render_model_graph_bytes(run_dir, "run-preview", model_cfg, {}) == b'{"precomputed":true}'
+
+
+def test_dashboard_registers_and_ingests_ytree_fork_diagnostics(tmp_path: Path) -> None:
+    events_path = tmp_path / "ytree-run" / "events.jsonl"
+    _write_events(events_path, [
+        {
+            "type": "rloo_started",
+            "rounds": 16,
+            "async_pipeline_lag": 3,
+            "forking": {
+                "enabled": True,
+                "maxBranches": 3,
+                "maxForkBudgetFraction": 0.25,
+                "maxFamilyLagRounds": 4,
+            },
+        },
+        {
+            "type": "rloo_round_committed",
+            "round": 1,
+            "committed_policy_decisions": 512,
+            "summary": {
+                "valid_runs": 8,
+                "wins": 2,
+                "fork_steps": 6,
+                "fork_trigger_rate": 0.15,
+                "fork_mean_k": 2.5,
+                "fork_family_fallback_rate": 0.125,
+                "fork_intra_family_epoch_span": 0.5,
+                "fork_prefix_replay_cpu_ms": 3.2,
+                "fork_macro_critic_pair_accuracy": 0.75,
+                "fork_macro_critic_mae": 0.42,
+                "fork_fallback_breakdown": {"paired": 7, "fallback": 1, "by_reason": {"timeout": 1}},
+            },
+        },
+    ])
+    cache = RunCache(run_id="ytree-run", path=events_path)
+    assert cache.refresh()
+    metrics = cache.series_payload(max_points=None)["round_metrics"]
+    assert metrics["signal/fork_steps"] == [pytest.approx(6.0)]
+    assert metrics["signal/fork_trigger_rate"] == [pytest.approx(0.15)]
+    assert metrics["signal/fork_mean_k"] == [pytest.approx(2.5)]
+    assert metrics["signal/fork_family_fallback_rate"] == [pytest.approx(0.125)]
+    assert metrics["signal/fork_intra_family_epoch_span"] == [pytest.approx(0.5)]
+    assert metrics["sys/fork_prefix_replay_cpu_ms"] == [pytest.approx(3.2)]
+    assert metrics["critic/fork_macro_critic_pair_accuracy"] == [pytest.approx(0.75)]
+    assert metrics["critic/fork_macro_critic_mae"] == [pytest.approx(0.42)]
+    assert "extra/fork_fallback_breakdown" not in metrics
+
+    cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
+    charts_by_key = {c["key"]: c for c in cfg["charts"] if "key" in c}
+    for key in (
+        "signal/fork_steps",
+        "signal/fork_trigger_rate",
+        "signal/fork_mean_k",
+        "signal/fork_family_fallback_rate",
+        "signal/fork_intra_family_epoch_span",
+        "sys/fork_prefix_replay_cpu_ms",
+        "critic/fork_macro_critic_pair_accuracy",
+        "critic/fork_macro_critic_mae",
+    ):
+        assert key in charts_by_key
+    for label_key in (
+        "forking",
+        "maxBranches",
+        "minActionProb",
+        "maxTop1Prob",
+        "minEntropy",
+        "maxForkBudgetFraction",
+        "maxFamilyLagRounds",
+    ):
+        assert label_key in cfg["config_labels"]

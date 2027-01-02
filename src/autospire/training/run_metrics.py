@@ -31,6 +31,7 @@ _OPTIMIZATION_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, ds
 _CRITIC_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["critic"])
 _SIGNAL_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG["signal"])
 _BOOTSTRAP_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG.get("bootstrap", ()))
+_FORKING_FIELDS: tuple[tuple[str, str], ...] = tuple((src, dst) for src, dst in _METRICS_CFG.get("forking", ()))
 _NAMESPACE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
     (rule["namespace"], tuple(rule["keywords"])) for rule in _METRICS_CFG["namespace_rules"]
 )
@@ -43,8 +44,9 @@ _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_native_progress", "valid_runs", "planned_runs",
     "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
+    "fork_fallback_breakdown",
     "did_update", "optimizer_updates", "round",
-    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS, *_BOOTSTRAP_FIELDS)),
+    *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS, *_BOOTSTRAP_FIELDS, *_FORKING_FIELDS)),
 })
 
 _IGNORED_STARTED_KEYS = frozenset({
@@ -711,6 +713,9 @@ class RunCache:
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
             value = summary.get(src)
             values[dst] = float(value) if src == "kl_early_stop" and isinstance(value, bool) else _finite(value)
+        for src, dst in _FORKING_FIELDS:
+            if src in summary:
+                values[dst] = _finite(summary.get(src))
 
         buckets = summary.get("credit_diagnostics")
         if isinstance(buckets, dict):

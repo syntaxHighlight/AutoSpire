@@ -175,7 +175,7 @@ def _parse_probs_and_legal_count(
 
 def select_fork_branch_count(
     *,
-    probs_or_logps: Sequence[float] | NDArray[np.floating],
+    probs_or_logps: Sequence[float] | NDArray[np.floating] | None = None,
     top1_prob: float,
     entropy: float,
     scene_kind: str | int,
@@ -188,6 +188,7 @@ def select_fork_branch_count(
     rng_draw: float,
     is_log_probs: bool | None = None,
     legal_action_count: int | None = None,
+    eligible_action_count: int | None = None,
 ) -> int:
     """F_{t*}-measurable pre-sampling gate returning K in [2, config.max_branches] or 0 (no fork).
 
@@ -223,11 +224,28 @@ def select_fork_branch_count(
     if not isfinite(rng_draw) or rng_draw < 0.0 or rng_draw >= weight:
         return 0
 
-    probs, legal = _parse_probs_and_legal_count(
-        probs_or_logps,
-        is_log_probs=is_log_probs,
-        legal_action_count=legal_action_count,
-    )
+    if eligible_action_count is not None and (type(eligible_action_count) is not int or eligible_action_count < 0):
+        raise ValueError("eligible_action_count must be a nonnegative integer")
+
+    if probs_or_logps is not None:
+        probs, legal = _parse_probs_and_legal_count(
+            probs_or_logps,
+            is_log_probs=is_log_probs,
+            legal_action_count=legal_action_count,
+        )
+        support_count = (
+            eligible_action_count
+            if eligible_action_count is not None
+            else int(np.count_nonzero(probs >= config.min_action_prob))
+        )
+    else:
+        if legal_action_count is None or type(legal_action_count) is not int or legal_action_count < 0:
+            raise ValueError("legal_action_count must be a nonnegative integer when probs_or_logps is omitted")
+        if eligible_action_count is None:
+            raise ValueError("eligible_action_count is required when probs_or_logps is omitted")
+        legal = legal_action_count
+        support_count = eligible_action_count
+
     upper = min(
         config.max_branches,
         legal,
@@ -237,7 +255,6 @@ def select_fork_branch_count(
     if upper < 2:
         return 0
 
-    support_count = int(np.count_nonzero(probs >= config.min_action_prob))
     return min(upper, max(2, support_count))
 
 

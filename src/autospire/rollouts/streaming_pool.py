@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import perf_counter
@@ -17,20 +17,27 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 from numpy.typing import NDArray
 
-from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, ForkingConfig, RewardConfig
+from autospire.engine import EngineError
 from autospire.engine.rollout import NativeRollout
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, write_json
 from autospire.recipes import RecipeError, RecipeVocabulary
-from autospire.rollouts.native_steps import _Attempt, materialize_completed_slot
+from autospire.rollouts.native_steps import RecipeEpisode, _Attempt, materialize_completed_slot
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import (
     RecipeCollector,
     RecipeGroupResult,
     _group_result,
 )
+from autospire.rollouts.ytree_families import (
+    FamilyBuffer,
+    ReleasedEpisode,
+    compute_child_suffix_return,
+)
 
 if TYPE_CHECKING:
+    from autospire.torch_model.actor_graph import KWaySampleResult
     from autospire.torch_model.recipe_runtime import RecipeActor
 
 
@@ -63,6 +70,7 @@ class StreamingRoundResult:
     ready: float
     batch_stats: JSONObject
     scene_compile: JSONObject
+    fork_diagnostics: JSONObject | None = None
 
 
 @dataclass(slots=True)
@@ -112,6 +120,11 @@ class StreamingRolloutPool:
         initial_epoch: WeightEpoch,
         retries: int = 1,
         max_buffered_completed: int | None = None,
+        forking: ForkingConfig | None = None,
+        reward_config: RewardConfig | None = None,
+        gamma: float = 1.0,
+        win_rate_provider: Callable[[str], float | None] | None = None,
+        training_seed: int = 0,
     ) -> None:
         if capacity <= 0:
             raise ValueError("Streaming rollout pool capacity must be positive")
@@ -129,9 +142,29 @@ class StreamingRolloutPool:
         raw_depth = getattr(getattr(actor, "model", None), "noncombat_map_depth", DEFAULT_NONCOMBAT_MAP_DEPTH)
         self._scene_depth = raw_depth if type(raw_depth) is int and raw_depth >= 0 else DEFAULT_NONCOMBAT_MAP_DEPTH
 
+        self._forking_config = forking if (forking is not None and forking.enabled) else None
+        self._reward_config = reward_config if reward_config is not None else RewardConfig()
+        self._gamma = float(gamma)
+        self._families: FamilyBuffer | None = (
+            FamilyBuffer(
+                root_capacity=capacity,
+                config=self._forking_config,
+                reward_config=self._reward_config,
+                gamma=self._gamma,
+                training_seed=training_seed,
+                win_rate_provider=win_rate_provider,
+            )
+            if self._forking_config is not None
+            else None
+        )
+        self._fork_reserve = self._families.fork_reserve if self._families is not None else 0
+        self._native_capacity = self._capacity + self._fork_reserve
+        self._shutdown_degraded_episodes: tuple[RecipeEpisode, ...] = ()
+
         self._lock = Lock()
         self._epochs: dict[int, WeightEpoch] = {initial_epoch.epoch: initial_epoch}
         self._current_epoch = initial_epoch
+        self._completed_rounds = 0
         self._active_plans: dict[str, GroupPlan] = {}
         self._completed: deque[_CompletedEpisode] = deque()
         self._mat_futures: deque[Future[None]] = deque()
@@ -154,6 +187,59 @@ class StreamingRolloutPool:
         self._engine: NativeRollout | None = None
         self._drive_thread: Thread | None = None
 
+    @property
+    def fork_reserve(self) -> int:
+        return self._fork_reserve
+
+    @property
+    def native_capacity(self) -> int:
+        return self._native_capacity
+
+    @property
+    def family_buffer(self) -> FamilyBuffer | None:
+        return self._families
+
+    @property
+    def shutdown_degraded_episodes(self) -> tuple[RecipeEpisode, ...]:
+        return self._shutdown_degraded_episodes
+
+    def _logical_round_locked(self) -> int:
+        return max(self._completed_rounds, self._current_epoch.epoch)
+
+    def _enqueue_completed_locked(
+        self, released: Sequence[ReleasedEpisode],
+    ) -> asyncio.AbstractEventLoop | None:
+        if not released:
+            return None
+        for plan, attempt, retry_reason in released:
+            self._completed.append(_CompletedEpisode(plan=plan, attempt=attempt, retry_reason=retry_reason))
+        if len(self._completed) >= self._max_buffered:
+            self._backpressure_event.clear()
+        return self._loop
+
+    def _notify_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        if loop is not None:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._wake_waiter_on_loop)
+
+    def _scan_family_timeouts(self) -> None:
+        families = self._families
+        if families is None:
+            return
+        with self._lock:
+            if families.pending_family_count == 0:
+                return
+            released = families.scan_timeouts(self._logical_round_locked())
+            loop = self._enqueue_completed_locked(released)
+        self._notify_loop(loop)
+
+    def _is_fork_child_slot(self, slot_id: int) -> bool:
+        families = self._families
+        if families is None:
+            return False
+        with self._lock:
+            return families.is_fork_child_slot(slot_id)
+
     async def __aenter__(self) -> Self:
         await self._collector.load_catalog()
         if self._privileged:
@@ -168,6 +254,8 @@ class StreamingRolloutPool:
         with self._lock:
             for plan in initial_plans:
                 self._active_plans[plan.slots[0].run_id] = plan
+            if self._families is not None:
+                self._families.register_roots(initial_plans)
         starts, prefixes = _plans_to_starts(initial_plans, record_steps=True, audit=self._audit)
         workers = host_workers()
         self._engine = NativeRollout.new_batched(
@@ -178,7 +266,7 @@ class StreamingRolloutPool:
             timeout_ms=max(1, int(self._collector.options.timeout * 1000)),
             max_steps=self._budget,
             retries=self._retries,
-            capacity=self._capacity,
+            capacity=self._native_capacity,
             scene_depth=self._scene_depth,
             prefixes=prefixes,
             streaming=True,
@@ -241,6 +329,7 @@ class StreamingRolloutPool:
             engine = self._engine
             assert engine is not None
             retry_reason: str | None = item.retry_reason
+            parent_attempt = int(getattr(item, "attempt", 0))
             attempt = materialize_completed_slot(
                 item,
                 engine=engine,
@@ -251,44 +340,179 @@ class StreamingRolloutPool:
                 scene_depth=self._scene_depth,
                 summary_only=False,
             )
+            if attempt.run is not None and plan.is_restart:
+                attempt.run = replace(attempt.run, episode_kind="restart")
             with self._lock:
-                self._completed.append(_CompletedEpisode(plan=plan, attempt=attempt, retry_reason=retry_reason))
-                if len(self._completed) >= self._max_buffered:
-                    self._backpressure_event.clear()
-                loop = self._loop
-            if loop is not None:
-                with suppress(RuntimeError):
-                    loop.call_soon_threadsafe(self._wake_waiter_on_loop)
+                if self._families is not None:
+                    released_item = self._families.on_parent_materialized(
+                        plan,
+                        attempt,
+                        retry_reason,
+                        parent_attempt=parent_attempt,
+                        current_epoch=self._current_epoch.epoch,
+                    )
+                    released: tuple[ReleasedEpisode, ...] = () if released_item is None else (released_item,)
+                else:
+                    released = ((plan, attempt, retry_reason),)
+                loop = self._enqueue_completed_locked(released)
+            self._notify_loop(loop)
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to pool consumer.
             self._record_error(exc)
+
+    def _on_sampled_batch(
+        self,
+        batch: Any,
+        ordinals: list[int],
+        _logps: list[float] | None,
+        kway: KWaySampleResult | None,
+    ) -> None:
+        families = self._families
+        if families is None or self._stop_requested.is_set():
+            return
+        engine = self._engine
+        assert engine is not None
+        now = perf_counter()
+
+        slots = batch.slots
+        with self._lock:
+            families.note_sampled_child_slots(slots, now)
+            timeout_released = families.scan_timeouts(self._logical_round_locked())
+            timeout_loop = self._enqueue_completed_locked(timeout_released)
+        self._notify_loop(timeout_loop)
+
+        if kway is None or not slots:
+            return
+
+        run_ids = batch.run_ids
+        characters = batch.characters
+        scene_kinds = batch.scene_kinds
+        acts = batch.acts
+        floors = batch.floors
+        positions = batch.positions
+        policy_seeds = batch.policy_seeds
+        visible_keys = batch.visible_keys
+        action_counts = batch.action_counts
+        reset_flags = batch.reset_flags
+
+        with self._lock:
+            planned = families.plan_batch_forks(
+                slots=slots,
+                run_ids=run_ids,
+                characters=characters,
+                scene_kinds=scene_kinds,
+                acts=acts,
+                floors=floors,
+                positions=positions,
+                policy_seeds=policy_seeds,
+                visible_keys=visible_keys,
+                action_counts=action_counts,
+                reset_flags=reset_flags,
+                main_ordinals=ordinals,
+                kway_ordinals=kway.ordinals,
+                kway_base_logps=kway.base_logps,
+                kway_top1_probs=kway.top1_probs,
+                kway_entropies=kway.entropies,
+                kway_eligible_counts=kway.eligible_counts,
+            )
+            epoch_now = self._current_epoch.epoch
+            round_now = self._logical_round_locked()
+        if not planned:
+            return
+
+        all_reqs = [req for pf in planned for req in pf.requests]
+        dispatched_at = perf_counter()
+        try:
+            child_slot_ids = engine.fork_batch(batch, all_reqs, immediate_only=True)
+        except EngineError as exc:
+            with self._lock:
+                families.rollback_batch_forks(planned)
+            msg = str(exc)
+            if "Insufficient native rollout capacity" in msg or "Stale" in msg:
+                return
+            raise
+        except BaseException:
+            with self._lock:
+                families.rollback_batch_forks(planned)
+            raise
+
+        with self._lock:
+            families.commit_batch_forks(
+                planned,
+                child_slot_ids,
+                current_epoch=epoch_now,
+                current_round=round_now,
+                dispatched_at=dispatched_at,
+            )
 
     def _on_ended(self, ended_slots: list[Any]) -> None:
         if self._stop_requested.is_set() or not ended_slots:
             return
         engine = self._engine
         assert engine is not None
-        ended_pairs: list[tuple[Any, GroupPlan]] = []
+        families = self._families
+        ended_roots: list[tuple[Any, GroupPlan]] = []
+        ended_children: list[tuple[Any, Any]] = []
         with self._lock:
             for item in ended_slots:
                 run_id = str(item.run_id)
+                if families is not None and families.is_fork_child_run_id(run_id):
+                    child = families.pop_ended_child(run_id)
+                    if child is not None:
+                        ended_children.append((item, child))
+                    continue
                 plan = self._active_plans.pop(run_id, None)
                 if plan is None:
                     raise RecipeError(f"Unknown streaming rollout run_id={run_id!r}")
-                ended_pairs.append((item, plan))
+                if families is not None:
+                    families.on_root_ended(run_id)
+                ended_roots.append((item, plan))
             # Prune already-finished materialization futures to keep deque bounded.
             while self._mat_futures and self._mat_futures[0].done():
                 self._mat_futures.popleft()
 
-        # Refill Rust slots immediately so batch width stays saturated before materializing.
-        if not self._stop_requested.is_set():
-            replacement_plans = self._plan_factory(len(ended_pairs))
+        # Process return-only fork children directly from suffix_credit_deltas (never refill roots!).
+        if ended_children and families is not None:
+            now = perf_counter()
+            child_outcomes = [
+                (
+                    child,
+                    *compute_child_suffix_return(
+                        item, reward_config=self._reward_config, gamma=self._gamma,
+                    ),
+                    float(getattr(item, "wall_ms", 0.0)),
+                )
+                for item, child in ended_children
+            ]
+            released_from_children: list[ReleasedEpisode] = []
+            with self._lock:
+                epoch_now = self._current_epoch.epoch
+                for child, suffix_ret, failure_reason, wall_ms in child_outcomes:
+                    rel = families.on_child_completed(
+                        child,
+                        suffix_return=suffix_ret,
+                        failure_reason=failure_reason,
+                        wall_ms=wall_ms,
+                        now=now,
+                        current_epoch=epoch_now,
+                    )
+                    if rel is not None:
+                        released_from_children.append(rel)
+                released_from_children.extend(families.scan_timeouts(self._logical_round_locked()))
+                loop = self._enqueue_completed_locked(released_from_children)
+            self._notify_loop(loop)
+
+        # Refill Rust slots ONLY for ended roots so root concurrency stays conserved.
+        if ended_roots and not self._stop_requested.is_set():
+            replacement_plans = self._plan_factory(len(ended_roots))
             with self._lock:
                 for new_plan in replacement_plans:
                     self._active_plans[new_plan.slots[0].run_id] = new_plan
+                if families is not None:
+                    families.register_roots(replacement_plans)
             starts, prefixes = _plans_to_starts(replacement_plans, record_steps=True, audit=self._audit)
             engine.enqueue_starts(starts, prefixes=prefixes)
 
-        for item, plan in ended_pairs:
+        for item, plan in ended_roots:
             if self._stop_requested.is_set():
                 return
             fut = self._executor.submit(self._materialize_one, item, plan)
@@ -298,8 +522,10 @@ class StreamingRolloutPool:
     def _drive_loop(self) -> None:
         engine = self._engine
         assert engine is not None
+        fork_cfg = self._forking_config
         try:
             while not self._stop_requested.is_set():
+                self._scan_family_timeouts()
                 if self._pause_requested.is_set():
                     self._paused_ack.set()
                     self._resume_event.wait()
@@ -307,18 +533,37 @@ class StreamingRolloutPool:
                 if not self._backpressure_event.is_set():
                     self._backpressure_event.wait(0.05)
                     continue
-                self._actor.drive_native_rollout(
-                    engine,
-                    on_ended=self._on_ended,
-                    max_width=min(self._actor.batch_width, self._capacity),
-                    scene_depth=self._scene_depth,
-                    read_logps=True,
-                    should_pause=lambda: (
+
+                def _should_pause() -> bool:
+                    self._scan_family_timeouts()
+                    return (
                         self._pause_requested.is_set()
                         or self._stop_requested.is_set()
                         or not self._backpressure_event.is_set()
-                    ),
-                )
+                    )
+
+                if fork_cfg is not None:
+                    self._actor.drive_native_rollout(
+                        engine,
+                        on_ended=self._on_ended,
+                        max_width=min(self._actor.batch_width, self._native_capacity),
+                        scene_depth=self._scene_depth,
+                        read_logps=True,
+                        should_pause=_should_pause,
+                        max_branches=fork_cfg.max_branches,
+                        min_action_prob=fork_cfg.min_action_prob,
+                        is_fork_child_slot=self._is_fork_child_slot,
+                        on_sampled_batch=self._on_sampled_batch,
+                    )
+                else:
+                    self._actor.drive_native_rollout(
+                        engine,
+                        on_ended=self._on_ended,
+                        max_width=min(self._actor.batch_width, self._capacity),
+                        scene_depth=self._scene_depth,
+                        read_logps=True,
+                        should_pause=_should_pause,
+                    )
                 if self._pause_requested.is_set() and not self._stop_requested.is_set():
                     self._paused_ack.set()
                     self._resume_event.wait()
@@ -392,11 +637,17 @@ class StreamingRolloutPool:
                 return out
 
             result = await self._actor.run(_apply_on_actor)
+            loop: asyncio.AbstractEventLoop | None = None
             with self._lock:
                 self._epochs[next_epoch_id] = new_epoch
                 self._current_epoch = new_epoch
+                if self._families is not None:
+                    self._families.refresh_round_budget()
+                    released = self._families.scan_timeouts(self._logical_round_locked())
+                    loop = self._enqueue_completed_locked(released)
                 if len(self._completed) < self._max_buffered:
                     self._backpressure_event.set()
+            self._notify_loop(loop)
             await asyncio.to_thread(self._actor.sync_critic_after_weight_update)
             return result
         finally:
@@ -418,6 +669,9 @@ class StreamingRolloutPool:
         with self._lock:
             if self._error is not None:
                 raise self._error
+            if self._families is not None:
+                timeout_released = self._families.scan_timeouts(self._logical_round_locked())
+                self._enqueue_completed_locked(timeout_released)
             if len(self._completed) < target_groups:
                 wait_fut = loop.create_future()
                 self._waiter_future = wait_fut
@@ -435,6 +689,11 @@ class StreamingRolloutPool:
                 raise self._error
             for _ in range(target_groups):
                 taken.append(self._completed.popleft())
+            self._completed_rounds += 1
+            if self._families is not None:
+                self._families.refresh_round_budget(target_groups=target_groups)
+                timeout_released = self._families.scan_timeouts(self._logical_round_locked())
+                self._enqueue_completed_locked(timeout_released)
             if len(self._completed) < self._max_buffered:
                 self._backpressure_event.set()
             epochs_snapshot = dict(self._epochs)
@@ -482,6 +741,15 @@ class StreamingRolloutPool:
             episode_min_updates.append(ep_min)
             episode_max_updates.append(ep_max)
 
+        fork_diagnostics: JSONObject | None = None
+        if self._families is not None:
+            taken_episodes: list[RecipeEpisode | None] = [entry.attempt.run for entry in taken]
+            with self._lock:
+                fork_diagnostics = self._families.drain_round_diagnostics(
+                    episodes=taken_episodes,
+                    sampled_critic_values=sampled_values,
+                )
+
         output.mkdir(parents=True, exist_ok=True)
         evidence = output / "groups.json"
         plans: list[GroupPlan] = []
@@ -500,6 +768,8 @@ class StreamingRolloutPool:
         batch_stats = self._actor.metrics()
         self._actor.reset_metrics()
         batch_stats["native_pool_cumulative"] = native_stats
+        if fork_diagnostics is not None:
+            batch_stats["fork_diagnostics"] = fork_diagnostics
         scene_compile = await self._actor.run(self._actor.model.scene_compile_metrics)
         ready = perf_counter()
 
@@ -526,6 +796,7 @@ class StreamingRolloutPool:
             ready=ready,
             batch_stats=batch_stats,
             scene_compile=scene_compile,
+            fork_diagnostics=fork_diagnostics,
         )
 
     async def close(self) -> None:
@@ -547,5 +818,10 @@ class StreamingRolloutPool:
         if self._privileged:
             await asyncio.to_thread(self._actor.stop_critic_recording)
         with self._lock:
+            if self._families is not None:
+                degraded = self._families.drain_on_shutdown()
+                self._shutdown_degraded_episodes = tuple(
+                    ep for _, attempt, _ in degraded if (ep := attempt.run) is not None
+                )
             self._completed.clear()
             self._active_plans.clear()

@@ -524,3 +524,90 @@ def test_online_training_critic_warmup_freezes_actor_then_unfreezes_and_resumes_
     assert optimizer2["optimizer.actor_step"].item() == 1
     assert optimizer2["optimizer.critic_step"].item() == 2
     assert json_object(r2_commit["summary"], "summary")["learning_rate"] == pytest.approx(real(base, "learningRate") / 32)
+
+
+def test_checkpoint_v10_seamless_resume_toggling_ytree_forking_false_true_false(tmp_path: Path) -> None:
+    """autospire-checkpoint-v10 resumes seamlessly across forking.enabled False -> True -> False without persisting FamilyBuffer."""
+    from autospire.config import ModelConfig
+    from autospire.json_types import JSONObject
+    from autospire.training.online import train_configured_online
+
+    model_cfg = ModelConfig.from_json({
+        "width": 16,
+        "heads": 2,
+        "sceneLayers": "A",
+        "precision": "float32",
+        "critic": {"layers": 1, "valueMax": 9.5},
+    })
+    exp = tmp_path / "fork-toggle-resume"
+    checkpoints = exp / "checkpoints"
+
+    def _cfg(rounds: int, *, forking_enabled: bool) -> TrainingConfig:
+        fields: JSONObject = {
+            "rounds": rounds,
+            "groupsPerRound": 4,
+            "groupSize": 1,
+            "trainingSeed": 31415,
+            "checkpointEveryRounds": 1,
+            "asyncPipelineLag": 3,
+            "rolloutConcurrency": 4,
+            "rolloutBatchSize": 4,
+            "rolloutCharacters": ["Ironclad"],
+            "rolloutAscensions": {"Ironclad": 0},
+            "learningRate": 0.001,
+            "updateMinibatches": 2,
+            "ppoEpochs": 1,
+            "trainingMemoryBudgetMiB": 512,
+            "forking": {
+                "enabled": forking_enabled,
+                "maxBranches": 2,
+                "minActionProb": 0.01,
+                "maxTop1Prob": 0.99,
+                "minEntropy": 0.0,
+                "minFloor": 0,
+                "maxAct": 3,
+                "sceneWeights": {"combat": 0.6, "card_select": 0.9, "map": 0.9, "meta": 0.6},
+                "maxForkBudgetFraction": 0.5,
+                "maxFamilyLagRounds": 4,
+            },
+            "engine": {
+                "fork": "vendor/spire-sim",
+                "character": "Ironclad",
+                "decisionBudget": 400,
+                "timeoutSeconds": 15.0,
+            },
+        }
+        return TrainingConfig.from_json(fields)
+
+    # Segment 1: forking=False (round 1)
+    ev1: list[JSONValue] = []
+    asyncio.run(train_configured_online(model_cfg, _cfg(1, forking_enabled=False), exp, emit=ev1.append))
+    ckpt1 = load_checkpoint(checkpoints, 1)
+    assert ckpt1.metadata.format == "autospire-checkpoint-v10"
+    r1_summary = json_object(_events_of_type(ev1, "rloo_round_committed")[0]["summary"], "r1 summary")
+    assert r1_summary["fork_steps"] == 0
+    assert "fork_trigger_rate" not in r1_summary
+
+    # Segment 2: resume with forking=True (round 2)
+    ev2: list[JSONValue] = []
+    asyncio.run(train_configured_online(
+        model_cfg, _cfg(2, forking_enabled=True), exp, emit=ev2.append, restored=ckpt1.metadata,
+    ))
+    ckpt2 = load_checkpoint(checkpoints, 2)
+    assert ckpt2.metadata.format == "autospire-checkpoint-v10"
+    assert ckpt2.metadata.optimizer_updates > ckpt1.metadata.optimizer_updates
+    r2_summary = json_object(_events_of_type(ev2, "rloo_round_committed")[0]["summary"], "r2 summary")
+    assert "fork_trigger_rate" in r2_summary
+    assert int(r2_summary["fork_steps"]) > 0  # type: ignore[arg-type]
+
+    # Segment 3: resume with forking=False (round 3)
+    ev3: list[JSONValue] = []
+    asyncio.run(train_configured_online(
+        model_cfg, _cfg(3, forking_enabled=False), exp, emit=ev3.append, restored=ckpt2.metadata,
+    ))
+    ckpt3 = load_checkpoint(checkpoints, 3)
+    assert ckpt3.metadata.format == "autospire-checkpoint-v10"
+    assert ckpt3.metadata.optimizer_updates > ckpt2.metadata.optimizer_updates
+    r3_summary = json_object(_events_of_type(ev3, "rloo_round_committed")[0]["summary"], "r3 summary")
+    assert r3_summary["fork_steps"] == 0
+    assert "fork_trigger_rate" not in r3_summary

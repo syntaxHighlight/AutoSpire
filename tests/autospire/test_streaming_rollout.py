@@ -908,3 +908,425 @@ def test_streaming_pool_close_while_paused_drains_inflight_materialization_witho
             assert actor.critic_active is False
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("max_branches", [2, 3])
+def test_online_training_streaming_ytree_kway_end_to_end(tmp_path: Path, max_branches: int) -> None:
+    """Real native multi-round streaming Y-Tree K-way forking (K=2 and K=3) + train_rloo + diagnostics."""
+    model_cfg = _tiny_model_config()
+    fields: JSONObject = {
+        "rounds": 3,
+        "groupsPerRound": 4,
+        "groupSize": 1,
+        "trainingSeed": 2025 + max_branches,
+        "checkpointEveryRounds": 3,
+        "asyncPipelineLag": 3,
+        "rolloutConcurrency": 4,
+        "rolloutBatchSize": 4,
+        "rolloutCharacters": ["Ironclad"],
+        "rolloutAscensions": {"Ironclad": 0},
+        "learningRate": 0.001,
+        "updateMinibatches": 2,
+        "ppoEpochs": 1,
+        "trainingMemoryBudgetMiB": 512,
+        "forking": {
+            "enabled": True,
+            "maxBranches": max_branches,
+            "minActionProb": 0.01,
+            "maxTop1Prob": 0.99,
+            "minEntropy": 0.0,
+            "minFloor": 0,
+            "maxAct": 3,
+            "sceneWeights": {
+                "combat": 0.5,
+                "card_select": 0.8,
+                "map": 0.8,
+                "meta": 0.5,
+            },
+            "maxForkBudgetFraction": 0.75,
+            "maxFamilyLagRounds": 4,
+        },
+        "engine": {
+            "fork": "vendor/spire-sim",
+            "character": "Ironclad",
+            "decisionBudget": 500,
+            "timeoutSeconds": 15.0,
+        },
+    }
+    train_cfg = TrainingConfig.from_json(fields)
+    exp = tmp_path / f"streaming-ytree-k{max_branches}"
+    events: list[JSONValue] = []
+    asyncio.run(train_configured_online(model_cfg, train_cfg, exp, emit=events.append))
+
+    commits = [e for e in events if isinstance(e, dict) and e.get("type") == "rloo_round_committed"]
+    assert [c["round"] for c in commits] == [1, 2, 3]
+    total_fork_steps = 0
+    observed_mean_ks: list[float] = []
+    for c in commits:
+        summary = c["summary"]
+        assert isinstance(summary, dict)
+        # Main-line root counts must NEVER be inflated by fork_child slots.
+        assert summary["planned_runs"] == 4
+        assert summary["valid_runs"] == 4
+        for diag_key in (
+            "fork_steps",
+            "fork_trigger_rate",
+            "fork_mean_k",
+            "fork_family_fallback_rate",
+            "fork_intra_family_epoch_span",
+            "fork_prefix_replay_cpu_ms",
+            "fork_macro_critic_pair_accuracy",
+            "fork_macro_critic_mae",
+            "fork_fallback_breakdown",
+        ):
+            assert diag_key in summary
+        fork_steps_val = summary["fork_steps"]
+        assert isinstance(fork_steps_val, int)
+        total_fork_steps += fork_steps_val
+        mean_k = summary["fork_mean_k"]
+        if isinstance(mean_k, (int, float)):
+            observed_mean_ks.append(float(mean_k))
+    assert total_fork_steps > 0, f"Expected paired Y-Tree fork steps for K={max_branches}"
+    assert observed_mean_ks
+    if max_branches == 3:
+        assert max(observed_mean_ks) > 2.0, f"Expected K=3 branches to trigger, got mean_ks={observed_mean_ks}"
+
+
+def test_streaming_pool_ytree_capacity_ledger_and_zero_critic_leak(tmp_path: Path) -> None:
+    """Real native pool enforces in_flight <= capacity + fork_reserve and skips fork_child Critic values."""
+    from autospire.config import ForkingConfig, RewardConfig
+
+    async def _run() -> None:
+        engine_opts = EngineOptions(fork=Path("vendor/spire-sim"), character="Ironclad", timeout=15.0)
+        model_cfg = _tiny_model_config()
+        fork_cfg = ForkingConfig(
+            enabled=True,
+            max_branches=3,
+            min_action_prob=0.01,
+            max_top1_prob=0.99,
+            min_entropy=0.0,
+            min_floor=0,
+            max_act=3,
+            scene_weights={"combat": 0.6, "card_select": 0.9, "map": 0.9, "meta": 0.6},
+            max_fork_budget_fraction=0.5,
+            max_family_lag_rounds=4,
+        )
+        async with RecipeCollector(engine_opts, concurrency=4, critic_inputs=True) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = recipe_vocabulary(catalog)
+            _, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
+            learner_model = recipe_policy(
+                vocabulary.table_size, model_cfg, critic_move_count=critic_move_count, device="cpu",
+            )
+
+            def make_actor_model():
+                return recipe_policy(
+                    vocabulary.table_size, model_cfg, critic_move_count=critic_move_count, device="cpu",
+                )
+
+            counter = 0
+
+            def plan_factory(count: int) -> list[GroupPlan]:
+                nonlocal counter
+                out: list[GroupPlan] = []
+                for _ in range(count):
+                    counter += 1
+                    out.append(GroupPlan.create(
+                        probe_start(engine_opts, f"YPOOL-{counter}", target=RunTarget("Ironclad", 0)),
+                        policy_id="p:0", group_size=1, policy_seed=100 + counter,
+                    ))
+                return out
+
+            n_tags = learner_model.entities.owner_tag_perm.numel()
+            perm0 = np.arange(n_tags, dtype=np.int32)
+            async with RecipeActor(
+                make_actor_model, width=4, concurrency=4, wait_seconds=0.005, work_limit=65536,
+            ) as actor:
+                await actor.run(lambda: install_actor_weights(actor.model, learner_model))
+                async with StreamingRolloutPool(
+                    collector=collector,
+                    vocabulary=vocabulary,
+                    actor=actor,
+                    plan_factory=plan_factory,
+                    capacity=4,
+                    decision_budget=500,
+                    privileged=True,
+                    audit=False,
+                    initial_epoch=WeightEpoch(0, "p:0", 0, perm0),
+                    retries=0,
+                    forking=fork_cfg,
+                    reward_config=RewardConfig(),
+                    gamma=1.0,
+                    training_seed=99,
+                ) as pool:
+                    assert pool.fork_reserve == 2
+                    assert pool.native_capacity == 6
+                    buf = pool.family_buffer
+                    assert buf is not None
+
+                    paired_specs = []
+                    for r in range(1, 4):
+                        batch = await pool.take_round_batch(target_groups=4, output=tmp_path / f"yr{r}")
+                        assert len(batch.groups) == 4
+                        assert batch.fork_diagnostics is not None
+                        for grp in batch.groups:
+                            for ep in grp.episodes:
+                                assert ep is not None
+                                assert ep.episode_kind == "root"
+                                paired_specs.extend(ep.fork_steps)
+                        assert buf.peak_total_in_flight <= 6
+                        assert buf.peak_children_in_flight <= 2
+                        assert buf.in_flight_roots <= 4
+
+                    assert paired_specs, "Expected at least one paired ForkStepSpec across 3 streaming rounds"
+                    for spec in paired_specs:
+                        assert 2 <= spec.num_branches <= 3
+                        assert abs(sum(spec.advantages)) < 1e-6
+
+                # After close(), critic values map must be empty (zero residual fork_child leak).
+                assert len(actor._critic._values) == 0
+
+    asyncio.run(_run())
+
+
+def test_streaming_pool_ytree_degradation_on_child_failure_timeout_and_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify conservative degradation on child failure, lag timeout (without round deadlock), and close()."""
+    from autospire.config import ForkingConfig, RewardConfig
+    from autospire.torch_model.actor_graph import KWaySampleResult
+
+    class _MockForkBatch:
+        def __init__(self, slots: list[int], run_ids: list[str], vkeys: list[int]) -> None:
+            self.slots = slots
+            self.run_ids = run_ids
+            self.characters = ["Ironclad"] * len(slots)
+            self.scene_kinds = [1] * len(slots)  # card_select
+            self.acts = [1] * len(slots)
+            self.floors = [3] * len(slots)
+            self.positions = [0] * len(slots)
+            self.policy_seeds = [11 + i for i in range(len(slots))]
+            self.visible_keys = vkeys
+            self.action_counts = [3] * len(slots)
+            self.reset_flags = [True] * len(slots)
+
+        def __len__(self) -> int:
+            return len(self.slots)
+
+    class _MockForkEngine:
+        def __init__(self, starts: list[tuple[Any, ...]], *, capacity: int) -> None:
+            self.capacity = capacity
+            self._lock = Lock()
+            self.stopped = Event()
+            self.closed = False
+            self.next_slot = len(starts)
+            self.roots: list[tuple[int, str]] = [(i, str(s[3])) for i, s in enumerate(starts)]
+            self.fork_calls: list[tuple[int, bool]] = []
+            self.children: list[tuple[int, str]] = []
+            self.enqueued_roots = 0
+
+        def fork_batch(self, _batch: Any, reqs: list[Any], immediate_only: bool = False) -> list[int]:
+            with self._lock:
+                self.fork_calls.append((len(reqs), immediate_only))
+                ids: list[int] = []
+                for req in reqs:
+                    sid = self.next_slot
+                    self.next_slot += 1
+                    ids.append(sid)
+                    self.children.append((sid, str(req.child_run_id)))
+                return ids
+
+        def enqueue_starts(self, starts: list[tuple[Any, ...]], *, prefixes: Any = None) -> list[int]:
+            del prefixes
+            with self._lock:
+                ids: list[int] = []
+                for s in starts:
+                    sid = self.next_slot
+                    self.next_slot += 1
+                    ids.append(sid)
+                    self.roots.append((sid, str(s[3])))
+                    self.enqueued_roots += 1
+                return ids
+
+        def stats(self) -> dict[str, int]:
+            return {"enqueued_roots": self.enqueued_roots}
+
+        def stop(self) -> None:
+            self.stopped.set()
+
+        def close(self) -> None:
+            self.closed = True
+
+    def _run_scenario(mode: str) -> None:
+        engines: list[_MockForkEngine] = []
+        vkey_by_run: dict[str, int] = {}
+        next_vkey = 1000
+        step_done = Event()
+        root_ended = Event()
+
+        def _new_batched(_vocab: Any, starts: list[tuple[Any, ...]], *, capacity: int, **_kwargs: Any) -> _MockForkEngine:
+            eng = _MockForkEngine(starts, capacity=capacity)
+            engines.append(eng)
+            return eng
+
+        monkeypatch.setattr(streaming_pool_mod.NativeRollout, "new_batched", staticmethod(_new_batched))
+
+        def _materialize(item: Any, *, policy_id: str, **_kwargs: Any) -> _Attempt:
+            rid = str(item.run_id)
+            vk = vkey_by_run.get(rid, 9999)
+            step = SimpleNamespace(visible_key=vk, has_choice=True, owner_tag_perm=None)
+            ep = RecipeEpisode(
+                run_id=rid,
+                steps=cast(Any, (step,)),
+                behavior_logps=(-0.7,),
+                outcome=ArchiveOutcome(result="defeat", source="mock"),
+                progress=None,
+                ascension=0,
+                policy_id=policy_id,
+            )
+            return _Attempt(row={"stop": "terminal", "failure": None}, run=ep)
+
+        monkeypatch.setattr(streaming_pool_mod, "materialize_completed_slot", _materialize)
+
+        def _drive(
+            _actor: Any,
+            engine: _MockForkEngine,
+            on_ended: Any,
+            should_pause: Any,
+            on_sampled_batch: Any,
+        ) -> None:
+            nonlocal next_vkey
+            if should_pause():
+                return
+            if not step_done.is_set():
+                step_done.set()
+                with engine._lock:
+                    slot_id, rid = engine.roots.pop(0)
+                vk = next_vkey
+                next_vkey += 1
+                vkey_by_run[rid] = vk
+                batch = _MockForkBatch([slot_id], [rid], [vk])
+                kway = KWaySampleResult(
+                    ordinals=[[0, 1, 2]],
+                    base_logps=[[-0.693147, -1.203973, -1.609438]],
+                    top1_probs=[0.5],
+                    entropies=[1.0],
+                    eligible_counts=[2],
+                )
+                on_sampled_batch(batch, [0], [-0.693147], kway)
+                # End parent immediately so it parks waiting for its child.
+                on_ended([SimpleNamespace(run_id=rid, retry_reason=None, attempt=0)])
+                root_ended.set()
+                if mode == "child_failure":
+                    with engine._lock:
+                        _csid, crid = engine.children.pop(0)
+                    # Child fails with budget -> parked parent must degrade immediately!
+                    on_ended([SimpleNamespace(
+                        run_id=crid, failure="budget", victory=None,
+                        suffix_credit_deltas=None, wall_ms=2.0, ascension=0,
+                    )])
+            engine.stopped.wait(0.01)
+
+        class _ForkFakeActor(_FakeActor):
+            def drive_native_rollout(
+                self,
+                engine: Any,
+                *,
+                on_ended: Any,
+                max_width: int,
+                scene_depth: int,
+                read_logps: bool,
+                should_pause: Any,
+                max_branches: int = 1,
+                min_action_prob: float = 0.0,
+                is_fork_child_slot: Any = None,
+                on_sampled_batch: Any = None,
+            ) -> None:
+                del max_width, scene_depth, read_logps, max_branches, min_action_prob, is_fork_child_slot
+                _drive(self, engine, on_ended, should_pause, on_sampled_batch)
+
+        fork_cfg = ForkingConfig(
+            enabled=True,
+            max_branches=2,
+            min_action_prob=0.05,
+            max_top1_prob=0.95,
+            min_entropy=0.1,
+            min_floor=1,
+            max_act=3,
+            scene_weights={"card_select": 1.0},
+            max_fork_budget_fraction=0.5,
+            max_family_lag_rounds=2,
+        )
+
+        async def _run() -> None:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                actor = _ForkFakeActor(drive_fn=None, batch_width=2)
+                pool = StreamingRolloutPool(
+                    collector=cast(Any, _FakeCollector(executor)),
+                    vocabulary=_fake_vocab(),
+                    actor=cast(Any, actor),
+                    plan_factory=_make_fake_plan_factory(),
+                    capacity=2,
+                    decision_budget=50,
+                    privileged=False,
+                    audit=False,
+                    initial_epoch=WeightEpoch(0, "p:0", 0, None),
+                    retries=0,
+                    forking=fork_cfg,
+                    reward_config=RewardConfig(),
+                    gamma=1.0,
+                    training_seed=7,
+                )
+                async with pool:
+                    assert engines[0].capacity == 3  # 2 roots + 1 fork_reserve
+                    assert await asyncio.to_thread(root_ended.wait, 2.0)
+                    # Wait briefly for parent materialization to run.
+                    await asyncio.sleep(0.05)
+                    assert engines[0].fork_calls == [(1, True)]  # immediate_only=True
+                    # Ending the child must NEVER enqueue a replacement root (only the 1 ended root refilled).
+                    assert engines[0].enqueued_roots == 1
+
+                    if mode == "child_failure":
+                        batch = await asyncio.wait_for(
+                            pool.take_round_batch(target_groups=1, output=tmp_path / f"deg-{mode}"),
+                            timeout=2.0,
+                        )
+                        ep = batch.groups[0].episodes[0]
+                        assert ep is not None and ep.fork_steps == ()
+                        assert batch.fork_diagnostics is not None
+                        assert batch.fork_diagnostics["fork_family_fallback_rate"] == pytest.approx(1.0)
+                        bd = batch.fork_diagnostics["fork_fallback_breakdown"]
+                        assert isinstance(bd, dict) and bd["by_reason"] == {"child_budget": 1}
+                    elif mode == "timeout":
+                        assert pool.family_buffer is not None
+                        assert pool.family_buffer.pending_family_count == 1
+                        assert len(pool._completed) == 0
+                        # Advance epochs past max_family_lag_rounds=2 -> timeout scan degrades parent!
+                        for ep_idx in range(1, 4):
+                            await pool.refresh_weights(
+                                lambda: None, policy_id=f"p:{ep_idx}", optimizer_updates=ep_idx, owner_tag_perm=None,
+                            )
+                        batch = await asyncio.wait_for(
+                            pool.take_round_batch(target_groups=1, output=tmp_path / f"deg-{mode}"),
+                            timeout=2.0,
+                        )
+                        ep = batch.groups[0].episodes[0]
+                        assert ep is not None and ep.fork_steps == ()
+                        assert batch.fork_diagnostics is not None
+                        assert batch.fork_diagnostics["fork_family_fallback_rate"] == pytest.approx(1.0)
+                        bd = batch.fork_diagnostics["fork_fallback_breakdown"]
+                        assert isinstance(bd, dict) and bd["by_reason"] == {"timeout": 1}
+                    elif mode == "close":
+                        assert pool.family_buffer is not None
+                        assert pool.family_buffer.pending_family_count == 1
+                        assert len(pool._completed) == 0
+
+                if mode == "close":
+                    assert len(pool.shutdown_degraded_episodes) == 1
+                    assert pool.shutdown_degraded_episodes[0].fork_steps == ()
+                    assert pool.shutdown_degraded_episodes[0].episode_kind == "root"
+
+        asyncio.run(_run())
+
+    for scenario in ("child_failure", "timeout", "close"):
+        _run_scenario(scenario)

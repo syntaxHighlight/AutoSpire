@@ -8,6 +8,7 @@ from dataclasses import replace
 from math import inf
 from pathlib import Path
 from threading import Event, Thread, current_thread, get_ident
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -18,7 +19,7 @@ from autospire.config import (
     read_config,
 )
 from autospire.engine import RunTarget
-from autospire.json_types import JSONValue, json_object
+from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.rollouts.qualification import (
     GroupPlan,
     SlotReport,
@@ -838,3 +839,117 @@ def test_actor_pause_recording_and_weight_bridge_eval_mode_restore_state() -> No
                 actor.stop_streaming_tracking()
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("lag", [0, 1])
+def test_non_streaming_forking_enabled_fails_fast(tmp_path: Path, lag: int) -> None:
+    """Enabling Y-Tree forking with asyncPipelineLag < 2 must fail fast instead of silently ignoring config."""
+    from autospire.training.online import train_configured_online
+
+    fields = _base_fields(
+        asyncPipelineLag=lag,
+        groupSize=1,
+        forking={"enabled": True, "maxBranches": 2},
+    )
+    cfg = TrainingConfig.from_json(fields)
+    with pytest.raises(ValueError, match="asyncPipelineLag >= 2"):
+        asyncio.run(train_configured_online(_default_model_config(), cfg, tmp_path / f"lag-{lag}", emit=lambda _: None))
+
+
+def test_streaming_ytree_fork_children_never_pollute_failure_bank_curriculum_or_win_rates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fork children are strictly isolated from FailureBank, curriculum observations, and root win-rate stats."""
+    from autospire.config import ModelConfig
+    from autospire.training.failure_bank import FailureBank
+    from autospire.training.online import train_configured_online
+
+    recorded_episode_kinds: list[str] = []
+    recorded_group_counts: list[int] = []
+    orig_record_round = FailureBank.record_round
+
+    def _spy_record_round(self: FailureBank, plans: Any, groups: Any) -> int:
+        recorded_group_counts.append(len(groups))
+        for grp in groups:
+            for ep in grp.episodes:
+                if ep is not None:
+                    recorded_episode_kinds.append(ep.episode_kind)
+        return orig_record_round(self, plans, groups)
+
+    monkeypatch.setattr(FailureBank, "record_round", _spy_record_round)
+
+    model_cfg = ModelConfig.from_json({
+        "width": 16,
+        "heads": 2,
+        "sceneLayers": "A",
+        "precision": "float32",
+        "critic": {"layers": 1, "valueMax": 9.5},
+    })
+    fields: JSONObject = {
+        "rounds": 2,
+        "groupsPerRound": 4,
+        "groupSize": 1,
+        "trainingSeed": 777,
+        "checkpointEveryRounds": 2,
+        "asyncPipelineLag": 3,
+        "restartFraction": 0.25,
+        "rolloutConcurrency": 4,
+        "rolloutBatchSize": 4,
+        "rolloutCharacters": ["Ironclad"],
+        "rolloutAscensions": {"Ironclad": 0},
+        "learningRate": 0.001,
+        "updateMinibatches": 2,
+        "ppoEpochs": 1,
+        "trainingMemoryBudgetMiB": 512,
+        "forking": {
+            "enabled": True,
+            "maxBranches": 2,
+            "minActionProb": 0.01,
+            "maxTop1Prob": 0.99,
+            "minEntropy": 0.0,
+            "minFloor": 0,
+            "maxAct": 3,
+            "sceneWeights": {"combat": 0.6, "card_select": 0.9, "map": 0.9, "meta": 0.6},
+            "maxForkBudgetFraction": 0.5,
+            "maxFamilyLagRounds": 4,
+        },
+        "curriculum": {
+            "initialAscension": 0,
+            "frontierFraction": 1.0,
+            "previousFraction": 0.0,
+            "previewFraction": 0.0,
+            "retentionFraction": 0.0,
+            "promotionWinRate": 0.5,
+            "cooldownRounds": 0,
+        },
+        "evaluation": {
+            "everyRounds": 2,
+            "greedy": True,
+            "seeds": ["EV-ISO-1"],
+        },
+        "engine": {
+            "fork": "vendor/spire-sim",
+            "character": "Ironclad",
+            "decisionBudget": 400,
+            "timeoutSeconds": 15.0,
+        },
+    }
+    events: list[JSONValue] = []
+    asyncio.run(train_configured_online(
+        model_cfg, TrainingConfig.from_json(fields), tmp_path / "iso-exp", emit=events.append,
+    ))
+
+    # FailureBank saw exactly 4 root/restart groups per round and zero fork_child episodes.
+    assert recorded_group_counts == [4, 4]
+    assert recorded_episode_kinds and all(k in ("root", "restart") for k in recorded_episode_kinds)
+
+    commits = _events_of_type(events, "rloo_round_committed")
+    assert len(commits) == 2
+    assert sum(int(json_object(c["summary"], "summary")["fork_steps"]) for c in commits) > 0  # type: ignore[arg-type]
+    for c in commits:
+        summary = json_object(c["summary"], "summary")
+        openings = summary["by_opening"]
+        assert isinstance(openings, list)
+        total_opening_valid = sum(int(o["valid_runs"]) for o in openings if isinstance(o, dict))  # type: ignore[arg-type]
+        restart_runs = int(summary["restart_runs"])  # type: ignore[arg-type]
+        assert total_opening_valid + restart_runs == 4

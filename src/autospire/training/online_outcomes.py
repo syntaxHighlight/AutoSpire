@@ -141,6 +141,10 @@ def _group_objectives(
         if not report.qualified:
             continue
         assert episode is not None
+        if getattr(episode, "episode_kind", "root") == "fork_child":
+            raise ValueError(
+                f"fork_child episode {episode.run_id!r} must never enter training objectives or win-rate stats",
+            )
         victory = episode.outcome.victory_score
         step_rewards = None
         macro_step_rewards = None
@@ -179,6 +183,7 @@ def _group_objectives(
                 ascension=ascension,
                 run_id=episode.run_id,
                 is_restart=plan.is_restart,
+                fork_steps=getattr(episode, "fork_steps", ()),
             ))
             sources.append(episode.run_id)
     outcomes.append(_GroupOutcome(
