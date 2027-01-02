@@ -517,7 +517,7 @@
     "Value token + character, scene, ascension (embedding + scalar + char residual) and act embeddings": "价值 Token + 角色/场景/进阶（嵌入+标量+角色残差）/幕次嵌入",
     "Scene Embedding + FiLM (scale/shift)": "场景嵌入 + FiLM（缩放/平移调制）",
     "2-layer candidate cross-action attention, learned group attention pooling and group self-attention with independent linear scores": "两层候选动作交叉注意力 + 分组注意力池化与组间自注意力 + 独立线性打分",
-    "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)": "操作类型 + 角色化上下文操作数表征 + 战斗目标预览（同步折叠至手牌 Token）",
+    "Operation + 3 role-typed contextual entity refs (source/target/map_node) + 15 dense action scalars": "操作类型 + 3 槽角色化上下文实体引用（来源/目标/地图节点）+ 15 维稠密动作标量",
     "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node": "按楼层、层内序位与地图节点上下文对合法路线评分",
     "incomplete_evaluation": "评估不完整",
     "non_greedy": "非贪心评估",

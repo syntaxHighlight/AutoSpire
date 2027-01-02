@@ -43,7 +43,7 @@ Pure V7（[ADR-0009](0009-v7-dual-timescale-rl-and-plateau-escape.md)）在 RL �
 ### 2. 统一 `StructuredTokenEncoder` + 全稠密标准算子 `ActionHead`
 
 - **删除** `EntityRecipeEncoder`（`recipe_embedding.py`）、`SceneEncoder`（`scene_encoder.py`）与 `static_actions.py`。
-- **新增** `StructuredTokenEncoder`（`token_encoder.py`）与 2 个极简矩形 Triton 核（`src/kernels/_triton_v8.py` + `src/kernels/v8_ops.py`）：
+- **新增** `StructuredTokenEncoder`（`token_encoder.py`）与 2 个极简矩形 Triton 核（`src/kernels/_triton_v8.py` + `src/kernels/v8_ops.py`，现已重命名为 `src/kernels/token_action_ops.py`）：
   1. `structured_token_bag`：单核定宽 `32+32` FP32 累加（零 CSR 偏移、零 `numeric_mask` 分支）；
   2. `sample_dense_actions`：在 `[B, K_max]` 上执行严格 FP64 CDF 与贪心首次最大采样，零主机同步，原生兼容 CUDA Graph。
 - **重写** `ActionHead`（`action_head.py`）：

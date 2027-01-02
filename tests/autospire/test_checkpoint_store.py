@@ -793,3 +793,42 @@ def test_ema_checkpoint_completeness_aligned_across_stores_listing_and_watch(tmp
     assert list_storage(local_loc)["experiments"] == [{"name": "exp-ema", "latest_round": 2}]
     assert list_storage(s3_loc, backend=backend)["experiments"] == [{"name": "exp-ema", "latest_round": 2}]
     assert inspect_remote_experiment(backend, "exp-ema")["latest_checkpoint_round"] == 2
+
+
+def test_open_readonly_checkpoint_relative_path_and_explicit_missing_with_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training.checkpoint_store import open_readonly_checkpoint
+
+    monkeypatch.chdir(tmp_path)
+    rel_round = Path("exports/exp-rel/checkpoints/round-3")
+    saved = save_checkpoint(
+        rel_round.parent,
+        completed_rounds=3,
+        model_configuration={"width": 16},
+        vocabulary=_VOCAB,
+        optimizer_configuration=_OPTIMIZER,
+        weights={},
+        optimizer_state={},
+        optimizer_updates=3,
+        online_policy_id="sess:3",
+    )
+    assert saved.directory == rel_round
+
+    backend, _ = make_s3_backend("s3://bucket")
+    s3_store = S3CheckpointStore(backend, "exp-remote", _TRAINING)
+    assert s3_store.sync(saved)
+
+    # Multi-segment relative path without `./` prefix still resolves locally even when remote/local_root is set.
+    with open_readonly_checkpoint(
+        "exports/exp-rel/checkpoints/round-3", remote=backend, scratch_parent=tmp_path / "scratch",
+    ) as meta:
+        assert meta.completed_rounds == 3
+        assert meta.directory == rel_round
+
+    # Explicit nonexistent Path must fail locally instead of falling through to remote with the same name.
+    with (
+        pytest.raises(CheckpointError, match="Could not find checkpoint source"),
+        open_readonly_checkpoint(Path("exp-remote"), remote=backend, scratch_parent=tmp_path / "scratch"),
+    ):
+        pass

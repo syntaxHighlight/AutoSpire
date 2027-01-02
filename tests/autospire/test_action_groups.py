@@ -65,8 +65,10 @@ def test_public_group_ids_follow_legal_ordinals(
     )
     frame = BorrowedFrame(load_native_extension().encode_public_frame(installed_vocab._raw, json.dumps(payload)))
     scene = native_layout(frame, 3)._native
-    assert scene is not None and scene.actions is not None
-    groups = scene.actions.group_ids
+    assert scene is not None
+    routes = scene._raw.routes
+    assert routes is not None
+    groups = routes.group_ids
     assert isinstance(groups, np.ndarray) and groups.dtype == np.int32 and not groups.flags.writeable
     assert groups.tolist() == expected
     assert (frame.act, frame.ascension) == (2, 9)

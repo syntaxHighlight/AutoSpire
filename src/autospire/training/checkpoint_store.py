@@ -574,12 +574,21 @@ def open_readonly_checkpoint(
                 return _read_local_weights_round(nested, int(match.group(1)))
         return None
 
-    if explicit_path and (resolved := _try_local_candidate()) is not None:
-        yield resolved
-        return
+    if explicit_path:
+        if (resolved := _try_local_candidate()) is not None:
+            yield resolved
+            return
+        raise CheckpointError(f"Could not find checkpoint source: {source_str}")
+
+    try:
+        exp_name, round_number = _parse_experiment_source(source_str)
+    except CheckpointError:
+        if (resolved := _try_local_candidate()) is not None:
+            yield resolved
+            return
+        raise
 
     if local_root is not None:
-        exp_name, round_number = _parse_experiment_source(source_str)
         base = local_root / exp_name / "checkpoints"
         if base.is_dir():
             if round_number is not None:
@@ -590,7 +599,6 @@ def open_readonly_checkpoint(
         raise CheckpointError(f"Could not find checkpoint source in {local_root}: {source_str}")
 
     if remote is not None:
-        exp_name, round_number = _parse_experiment_source(source_str)
         parent = scratch_parent if scratch_parent is not None else Path(".local/runtime/readonly-checkpoints")
         parent.mkdir(parents=True, exist_ok=True)
         temp_root = Path(tempfile.mkdtemp(prefix=".readonly-ckpt-", dir=parent))
@@ -603,22 +611,16 @@ def open_readonly_checkpoint(
             shutil.rmtree(temp_root, ignore_errors=True)
         return
 
-    if not explicit_path:
-        # Bare `<experiment>` / `<experiment>/round-N` prefers `.local/runs/train/<experiment>` before CWD.
-        try:
-            exp_name, round_number = _parse_experiment_source(source_str)
-        except CheckpointError:
-            exp_name, round_number = None, None
-        if exp_name is not None:
-            checkpoints_dir = Path(".local/runs") / "train" / exp_name / "checkpoints"
-            if checkpoints_dir.is_dir():
-                if round_number is not None:
-                    yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
-                else:
-                    yield _resolve_local_readonly_checkpoint(checkpoints_dir)
-                return
-        if (resolved := _try_local_candidate()) is not None:
-            yield resolved
-            return
+    # Bare `<experiment>` / `<experiment>/round-N` prefers `.local/runs/train/<experiment>` before CWD.
+    checkpoints_dir = Path(".local/runs") / "train" / exp_name / "checkpoints"
+    if checkpoints_dir.is_dir():
+        if round_number is not None:
+            yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
+        else:
+            yield _resolve_local_readonly_checkpoint(checkpoints_dir)
+        return
+    if (resolved := _try_local_candidate()) is not None:
+        yield resolved
+        return
 
     raise CheckpointError(f"Could not find checkpoint source: {source_str}")
