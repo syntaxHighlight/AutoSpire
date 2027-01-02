@@ -1,15 +1,17 @@
 ---
 id: ADR-0006
 date: 2026-12-29
-status: accepted
+status: superseded
 deciders: [项目维护者]
+supersedes: [ADR-0003, ADR-0004, ADR-0005]
+superseded_by: ADR-0008
 ---
 
 # V5 保留 RLOO，简化信用分配与胜率估计
 
 ## 状态
 
-已采纳。V5 采用[课程配置](../../configs/training/rloo-192x2-g4-v5.yaml)和[新模型](../../configs/models/scene-l12-d384-v5.yaml)，场景输入见 [ADR-0007](0007-direct-pile-groups.md)。本决定取代 ADR-0003 至 ADR-0005 中的旧奖励、价值头、策略路由、动作评分和训练控制器。以下参数是首轮实验选择，尚无 V5 整局胜率结论。
+已替代（由 [ADR-0008](0008-v6-from-scratch-rl.md) 取代）。V5 历史采用课程配置 `configs/training/rloo-192x2-g4-v5.yaml` 和模型配置 `configs/models/scene-l12-d384-v5.yaml`，场景输入见 [ADR-0007](0007-direct-pile-groups.md)。本决定取代 ADR-0003 至 ADR-0005 中的旧奖励、价值头、策略路由、动作评分和训练控制器。以下参数是首轮实验选择，尚无 V5 整局胜率结论。
 
 ## 已确认的边界
 

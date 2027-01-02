@@ -1,3 +1,12 @@
+---
+id: ADR-0008
+date: 2026-12-30
+status: superseded
+deciders: [user, antigravity]
+supersedes: [ADR-0006]
+superseded_by: ADR-0009
+---
+
 # ADR-0008：AutoSpire V6 从零起步统一 RL、HL-Gauss 分布 Critic 与历史包袱清理
 
 - 状态：已替代（取代 ADR-0006；已被 [ADR-0009](0009-v7-dual-timescale-rl-and-plateau-escape.md) 替代）

@@ -63,13 +63,13 @@ autospire train R1 --storage s3://autospire --dashboard-storage none
 
 ### 对象存储目录布局与同步频率
 
-- 评估面板区分课程胜率与固定面板胜率。课程表列出各角色进阶、有效终局数、采样期 Critic EV 与 BSS、升阶状态及预览统计。比较跨轮策略强度时需保持评估进阶一致。
+- 评估面板区分课程胜率与固定面板胜率。课程表列出各角色当前前沿进阶、有效终局数、晋级/冷却/回退状态及预览统计。比较跨轮策略强度时需保持评估进阶一致。
 - 远端检查点跳过 `round-0` 初始随机权重上传，周期同步默认每 64 轮一次（`checkpointEveryRounds: 64`），滚动保留最近 2 份完整副本，并每 1024 轮永久归档一份里程碑检查点（`checkpointArchiveEveryRounds: 1024`）。角色升阶、训练结束和中断保存可立即同步。评估和续训共用恢复时选定的完整轮次与配置，独立评估不改写检查点。
 - 在线面板快照由后台线程默认按每 32 轮（`dashboardEveryRounds: 32`）或 180 秒上限节流推送一次（启动、评估与检查点同步时立即刷新）。
 
 | 前缀 | 内容 |
 |---|---|
-| `experiments/<exp>/checkpoints/round-<N>/` | 完整检查点（先传 `model.pt` / `optimizer.pt`，最后传 `checkpoint.json`，保留最近 2 份） |
+| `experiments/<exp>/checkpoints/round-<N>/` | 完整检查点（先传 `model.pt` / `ema_model.pt`（若启用 EMA）/ `optimizer.pt`，最后传 `checkpoint.json`，保留最近 2 份） |
 | `experiments/<exp>/runs/<run_id>/` | 结束时归档的 `events.jsonl.gz`、`gpu-summary.json`、`version.json` |
 | `experiments/<exp>/eval/<run_id>/` | 留出评估结果 |
 | `bench/<name>/` | 基准摘要与遥测 |

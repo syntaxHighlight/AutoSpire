@@ -13,6 +13,7 @@ from kernels import nn_ops
 from kernels.nn_ops import (
     fused_residual_norm,
     fused_residual_norm_add2,
+    grouped_mm_offsets,
     grouped_moe_ffn,
     liger_rms_norm,
     relu_squared,
@@ -250,6 +251,77 @@ def test_use_host_slices_capability_and_env_override(monkeypatch: pytest.MonkeyP
     assert nn_ops._use_host_slices(dev) is False
     monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "1")
     assert nn_ops._use_host_slices(dev) is True
+
+
+def test_grouped_mm_offsets_device_capability_empty_groups_and_dtype(monkeypatch: pytest.MonkeyPatch) -> None:
+    cpu = torch.device("cpu")
+    cuda = torch.device("cuda:0")
+
+    # CPU always returns None regardless of env override or empty/non-empty starts.
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "0")
+    assert grouped_mm_offsets((0, 4, 8), cpu) is None
+    assert grouped_mm_offsets((0,), cpu) is None
+
+    # CUDA with host-slices architectures (SM80/SM89/SM120) returns None by default.
+    monkeypatch.delenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", raising=False)
+    for cap in ((8, 0), (8, 9), (12, 0)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d, c=cap: c)
+        assert grouped_mm_offsets((0, 4, 8), cuda) is None
+
+    # Explicit AUTOSPIRE_GROUPED_MM_HOST_SLICES=1 suppresses offsets even on SM90/SM100.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (9, 0))
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "1")
+    assert grouped_mm_offsets((0, 4, 8), cuda) is None
+
+    # On SM90/SM100 (or env=0), grouped_mm_offsets constructs int32 tensor of starts[1:] on target device.
+    created: list[tuple[list[int], torch.dtype, torch.device]] = []
+    real_tensor = torch.tensor
+
+    def _capture_tensor(data: Any, *, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+        vals = list(data)
+        created.append((vals, dtype, device))
+        return real_tensor(vals, dtype=dtype, device="cpu")
+
+    monkeypatch.delenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", raising=False)
+    monkeypatch.setattr(nn_ops.torch, "tensor", _capture_tensor)
+    for cap in ((9, 0), (10, 0)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d, c=cap: c)
+        for starts, expected in (
+            ((0,), []),  # zero groups boundary
+            ((0, 0, 0, 0), [0, 0, 0]),  # all-empty groups
+            ((0, 0, 5, 5, 9, 9), [0, 5, 5, 9, 9]),  # leading/middle/trailing empty groups
+            ([0, 12], [12]),  # list Sequence[int] single group
+        ):
+            created.clear()
+            offs = grouped_mm_offsets(starts, cuda)
+            assert offs is not None
+            assert offs.dtype == torch.int32 and offs.ndim == 1 and offs.is_contiguous()
+            assert offs.tolist() == expected
+            assert created == [(expected, torch.int32, cuda)]
+
+    # Override env=0 enables GPU offsets on SM120 as well.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (12, 0))
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "0")
+    created.clear()
+    offs_override = grouped_mm_offsets((0, 0, 3, 7), cuda)
+    assert offs_override is not None and offs_override.tolist() == [0, 3, 7]
+    assert created == [([0, 3, 7], torch.int32, cuda)]
+
+
+@_CUDA
+def test_cuda_grouped_mm_offsets_real_device_and_empty_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    device = torch.device("cuda")
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "1")
+    assert grouped_mm_offsets((0, 4, 8), device) is None
+
+    monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "0")
+    for starts, expected in (((0,), []), ((0, 0, 5, 5, 9), [0, 5, 5, 9])):
+        offs = grouped_mm_offsets(starts, device)
+        assert offs is not None
+        assert offs.device.type == "cuda"
+        assert offs.dtype == torch.int32
+        assert offs.stride() == (1,)
+        assert offs.cpu().tolist() == expected
 
 
 def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:

@@ -8,7 +8,8 @@
     "commands": [
       "uv run --project . --locked ruff check",
       "uv run --project . --locked ty check",
-      "uv run --project . --locked python -m pytest -q tests/autospire"
+      "uv run --project . --locked python -m pytest -q tests/autospire tests/kernels",
+      "cd dashboard && npm run typecheck && npm test"
     ]
   },
   "git": {

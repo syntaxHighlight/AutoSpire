@@ -1,8 +1,10 @@
 ---
 id: ADR-0005
 date: 2026-12-27
-status: accepted
+status: superseded
 deciders: [项目维护者]
+supersedes: [ADR-0004]
+superseded_by: ADR-0006
 ---
 
 # AutoSpire V4：架构减法、统一 StaticMoEBranch、采样期异步 Critic 估值与离线软标签 Bootstrap

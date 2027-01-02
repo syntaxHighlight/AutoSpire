@@ -1,7 +1,7 @@
 ---
 id: ADR-0009
 date: 2026-12-31
-status: accepted
+status: superseded
 deciders: [user, antigravity, astra-max]
 supersedes: [ADR-0008]
 superseded_by: ADR-0010

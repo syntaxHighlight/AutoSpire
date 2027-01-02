@@ -1,6 +1,6 @@
 # 关键问题与工程教训（Lessons Learned）
 
-本文沉淀 AutoSpire 演进至 v1.0.0 过程中已验证的工程教训、实测反例与架构取舍，避免后续迭代重复踩坑。配套设计详见 [架构总览](architecture.md) 与 [训练与运维指南](training-guide.md)。
+本文沉淀 AutoSpire 从 V1 演进至 V8 过程中已验证的工程教训、实测反例与架构取舍，避免后续迭代重复踩坑。配套设计详见 [架构总览](architecture.md) 与 [训练与运维指南](training-guide.md)。
 
 ---
 
@@ -23,12 +23,14 @@
 - **实长打包布局远优于固定槽位**：早期固定槽位原型在样本上仅占 `18.62%` 有效槽，稠密注意力位置对数量是实长布局的 **`23.75×`**。现行变长打包 + 配方驱动结构彻底消除了无效填充。
 - **单一权威源（Rust SSOT）**：词表索引、字段变换、实体行配方、动作路由与场景布局统一由 Rust 生成并只读借给 Python，避免双端推算错位与重复 JSON 解析；实机推理路径（`encode_public_frame`）同样复用 Rust 词表。
 - **词表不变量是跨版本续训的生命线**：在线检查点强依赖实体词表大小（现行 `v0.115.0` 为 `table_size == 4799`，历史 `v0.114.0` 为 `4302`）与 `critic_move_count == 330` 等形状。游戏版本升级时，仅更新数值/机制实现而保持既有词表 ID 稳定（或经 `vocab_migration` 显式重映射），才能支持长跑实验无缝续训。
-- **检查点校验**使用显式版本号（现行 `autospire-checkpoint-v7`）和张量形状、dtype、有限值校验。仅可加载的教师能导出 `autospire-bootstrap-v2` 语料。旧语料与 V4 权重不能直接用于 V5。
-- **特权 Critic 隔离**见 [ADR-0006](adr/0006-v5-rloo-and-value-design.md)。采样时以同一冻结版本记录动作概率与胜率。Critic 使用特权信息和停止梯度的公开表示，校准或联合训练均不向公开主干及共享实体嵌入回传梯度。
-- **CUDA 训练单栈 Fail-Fast，消灭静默降级**：V3 曾因 `CriticHead.plan_batch` 键序与第 3 层 `readout` 漏传路由元数据导致单测全绿却线上静默跌回 `_mixed_character_ffn`。V4 统一 `StaticMoEBranch`、共享条件化 `ActionHead` 并强制 CUDA 训练 BF16 + Pinned Slab + 融合内核单栈，缺失前置条件立即抛错；同时 `scene_summary` 与 `ActionHead.scene_embed` 必须纳入 `ComputeBuffer` 冻结缓存，避免每次前向触发隐性 FP32→BF16 重转。
-- **`F.grouped_mm` 在 SM89 vs SM90+ 上的实测边界**：`F.grouped_mm` 反向要求 contiguous `grad_out`（否则在 broadcast 梯度上报 stride 错误）且不支持 CUDA Graph 捕获；此外在 **SM89（L4）** 上，PyTorch `F.grouped_mm` 每次前反向都会触发 `offs` 的设备到主机同步拷贝，因此 V5 在 SM89 上改为按主机已知边界直接派发 `_SlicedMM + liger_swiglu`，在 **SM90+**（如 H100 / G4）上继续走设备端原生 `F.grouped_mm`，Actor 静态图全架构沿用 Triton 分组投影，共享同一 3D `[E, ...]` 权重。曾尝试在 SM89 专家层额外融合 SwiGLU，但 72 轮配对实测端到端增益仅 `+0.20%`（p=0.714，不显著）且需单行回退，已撤回。
-- **V5 采样与训练精度对齐**：CUDA 采样直接读取 FP32 实体嵌入主权重并在加权和完成后再舍入至 BF16、动作头在 RMSNorm 之后再舍入、主干在 `head_width == 64` 时复用训练端 32×32 Triton 注意力，L4 第 79 轮权重上超 `0.005` 行为 logP 误差的动作数由 16/1,158 降至 1/2,340（最大 `0.008485`）；残余差异主要源于 MoE 分组 GEMM 路径与非确定性原子加，继续保留 `0.005` 严格调试校验阈值。
-- **`LigerSiLUMulFunction` 与视图切片**：`liger-kernel==0.8.7` 的 `LigerSiLUMulFunction` 使用 `@ensure_contiguous`，对 `[M, 2H]` 投影结果的 `.chunk(2, dim=-1)` 会触发双份拷贝；对 `[M, 2H]` 布局继续派发零拷贝 `kernels._triton_cuda.swiglu`，独立 `(gate, up)` 张量再走 `LigerSiLUMulFunction`。
+- **检查点校验与词表迁移**使用显式版本号（现行 **`autospire-checkpoint-v10`**，启用 EMA 时同步校验 `ema_model.pt`）与张量形状、dtype、有限值校验；跨代历史权重不做兼容探测，而同代跨 STS2 补丁词表变动通过统一 `vocab_migration` 重映射权重与优化器状态。仅可加载的现行教师能导出 `autospire-bootstrap-v2` 语料。
+- **V7 双时间尺度信用分配与防死锁演进**（[ADR-0009](adr/0009-v7-dual-timescale-rl-and-plateau-escape.md)）：历史上 V5 `1/√L` 逆局长加权与单战斗截断 GAE 曾在低胜率 A10 导致 Critic 低估归零并切断跨战斗信用；V6 单尺度 400 步 $\lambda=0.99$ 又使一层选牌信用衰减至 $0.018$，且 `logitSoftcap=24` + Shannon 熵导致尾部核心牌永久灭绝。V7/V8 通过双时间尺度 SMDP GAE（战斗不截断 $\lambda=0.99$ + 战略子序列 $\lambda_M=0.97$）、组内去中心化分场景 `softcap`、静态截断尾屏障 `L_tail` 与 $\mu/\nu/\pi_\theta$ 解耦自适应 KL（隔离 `D_lag` 与 `D_update`）从数学根源消除了上述退化。
+- **V8 定宽规整化输入与全稠密算子栈**（[ADR-0010](adr/0010-v8-structured-fixed-width-architecture.md)）：早期变长 CSR `DualEmbeddingBag`、`SceneEncoder` GNN（FP32 原子加）、`sceneExperts` 全局重排与稀疏 `CrossActionAttention` 带来了高昂的定制核与搬运摩擦。V8 在 Rust `v8_pack.rs` 直接编译定宽 `32+32` Token 槽与 `[B, K_max]` 矩形动作、前移叶折叠（Token 编码行数约 `-43%`）并停发无用 `TargetDamage` preview 实体/边、用 `StructuredTokenEncoder` + 4 槽 `owner_tag` 绑定替代 GNN、用标准 SDPA 稠密分层 `ActionHead` 替代稀疏动作头、彻底移除 `sceneExperts`（全 12 层 `[A-L]` 角色 MoE + 无偏置 2 矩阵 `ReLU²` FFN），并将 2 层 Cross-Attention Critic 改为仅由特权行跨注意力查询 `[private + public]`，显著收敛算子面与热路径开销。
+- **特权 Critic 隔离与可配置主干梯度缩放**：采样时以同一冻结版本在独立 CUDA 流异步攒批记录微观与宏观预期回报；评估与实机推理永不请求特权输入。与历史 V5 严格 `stopGradient: true` 不同，现行 V7/V8 保留 `stopGradient` 开关并默认通过可配置 **`trunkGradScale`**（默认 `0.2`）向共享公开主干按比例回传表征监督梯度，同时让 Critic 保持独立学习率（`criticLearningRate`），避免 Actor KL 控制器波动拉偏 Critic。
+- **CUDA 训练单栈 Fail-Fast，消灭静默降级**：V3 曾因 `CriticHead.plan_batch` 键序与第 3 层 `readout` 漏传路由元数据导致单测全绿却线上静默跌回 `_mixed_character_ffn`。V4 起统一 `StaticMoEBranch` 并强制 CUDA 训练 BF16 + 自由线程 + Pinned Slab + 融合内核单栈，缺失前置条件立即抛错；外围权重与嵌入缓冲须纳入 `ComputeBuffer` 冻结缓存，避免每次前向触发隐性 FP32→BF16 重转。
+- **`F.grouped_mm` 在 SM89 / SM120 vs SM90 / SM100 上的实测边界**：`F.grouped_mm` 反向要求 contiguous `grad_out`（否则在 broadcast 梯度上报 stride 错误）且不支持 CUDA Graph 捕获；此外在 **SM89（L4）与 SM120（G4 / RTX PRO 6000）** 上，PyTorch 2.15 的 `F.grouped_mm` 会回退为 `offs` 的设备到主机同步拷贝，因此现行 `nn_ops.py` 在 `major not in (9, 10)` 设备上按主机已知边界派发 `_SlicedMM`，在 **SM90 / SM100**（如 H100 / B200）上走设备端原生 `F.grouped_mm`，Actor CUDA Graph 全架构沿用 Triton 分组 `ReLU²` 投影（保留中间 BF16 舍入对齐），共享同一 3D `[E, ...]` 权重。历史上曾尝试在 SM89 专家层额外融合 SwiGLU，但 72 轮配对实测端到端增益仅 `+0.20%`（p=0.714，不显著）且需单行回退，已撤回。
+- **历史 V5 采样与训练精度对齐教训**：CUDA 采样直接读取 FP32 实体嵌入主权重并在加权和完成后再舍入至 BF16、动作头在 RMSNorm 之后再舍入、主干在 `head_width == 64` 时复用训练端 32×32 Triton 注意力；历史 V5 L4 第 79 轮权重上超 `0.005` 行为 logP 误差的动作数由 16/1,158 降至 1/2,340（最大 `0.008485`），继续保留 `0.005` 严格调试校验阈值（`train --debug-validation`）。
+- **（历史 V4–V7）`LigerSiLUMulFunction` 与视图切片**：`liger-kernel==0.8.7` 的 `LigerSiLUMulFunction` 使用 `@ensure_contiguous`，对 `[M, 2H]` 投影结果的 `.chunk(2, dim=-1)` 会触发双份拷贝；V8 主干 FFN 已切换为无偏置 2 矩阵 `ReLU²`（单次 Triton 核 `relu_squared`），RMSNorm 在输入/输出 dtype 一致时继续复用 `LigerRMSNormFunction`，跨 dtype 场景则走零额外 DRAM 往返的融合 Triton 核。
 
 ---
 
@@ -38,7 +40,7 @@
 - **先消除重复工作，再谈局部算子**：跨 PPO epoch 复用 `PreparedTrainingBatch`、消除逐项跨进程传输与重复序列化，端到端收益远高于微算子调优；将 `critic_batches` 按 4 切片在 `host_executor` 并行打包后，`L16-D384` 上 `149.57 ms` 的 `frozen_credit` GPU 空泡降至 `<1.3 ms`（`-99%+`）。
 - **用剖析工具追踪瓶颈迁移**：CPU 打包与 FFI 瓶颈消除后，A100 上热点会迁移至 GPU kernel、轮次边界同步（`nsys` 检出 `<outside_nvtx>` 空泡 `833–861 ms`）与轨迹长尾气泡（`rollout/take_batch` `330–962 ms`）。统一使用 `autospire bench online` 配合 `--cpu-profile`、`--profile-update`、`--memory-snapshot` 及 `autospire bench profile`（`nsys` / `ncu`）做稳态剖析。
 - **以实测为准，及时撤回无收益算子**：所有局部算子须经同机实测仲裁，劣化或无端到端收益即撤回，不长期维护多套后端。
-- **数值精度底线**：CUDA BF16 模式下，RMSNorm、注意力内部累加、主干最终输出、最终 logits、胜率 BCE 与损失归约须保留 FP32（历史上 V2/V3 阶段的 HL-Gauss 与 PCGrad 归约亦遵循此底线）；动作采样累计分布使用 FP64，防止强偏好下尾部合法候选因舍入丢失。
+- **数值精度底线**：CUDA BF16 模式下，RMSNorm、注意力内部累加、主干最终输出、最终 logits、近端策略 `all_log_probs`、HL-Gauss / BCE / SmoothL1 损失归约须保留 FP32；动作采样累计分布使用 FP64，防止强偏好下尾部合法候选因舍入丢失。
 
 ### 已验证关键数据速查
 

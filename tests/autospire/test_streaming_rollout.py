@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Lock
 from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -14,9 +17,12 @@ from autospire.config import ModelConfig, TrainingConfig
 from autospire.engine import EngineOptions, RunTarget, load_catalog, probe_start
 from autospire.engine.rollout import NativeRollout
 from autospire.json_types import JSONObject, JSONValue
+from autospire.rollouts import streaming_pool as streaming_pool_mod
+from autospire.rollouts.native_steps import RecipeEpisode, _Attempt
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeCollector, recipe_vocabulary
 from autospire.rollouts.streaming_pool import StreamingRolloutPool, WeightEpoch
+from autospire.rollouts.trajectory import ArchiveOutcome
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training.online import train_configured_online
@@ -111,21 +117,25 @@ def test_online_batch_prepare_commit_filters_stale_episodes_under_streaming_lag(
     from autospire.training._support import PolicyVersion
 
     batch = _OnlineBatch(
-        behavior=PolicyVersion("sess:0", 0, 0),
+        behavior=PolicyVersion(completed_rounds=0, optimizer_updates=0, policy_id="sess:0"),
         attempt=tmp_path,
         started=0.0,
         ready=1.0,
         summary={},
         batching={},
         scene_compile={},
-        groups=[[SimpleNamespace()], [SimpleNamespace()], [SimpleNamespace()]],  # type: ignore[list-item]
+        groups=cast(Any, [[SimpleNamespace()], [SimpleNamespace()], [SimpleNamespace()]]),
         sources=["ep-stale", "ep-mid", "ep-fresh"],
         precomputed="cached-work",
         run_min_updates={"ep-stale": 0, "ep-mid": 16, "ep-fresh": 24},
         mean_step_updates=20.0,
         per_step_owner_tag_perm=True,
     )
-    state = TrainingState(version=PolicyVersion("sess:32", 32, 4), ready=None, evaluated_round=None)
+    state = TrainingState(
+        version=PolicyVersion(completed_rounds=4, optimizer_updates=32, policy_id="sess:32"),
+        ready=None,
+        evaluated_round=0,
+    )
     opts = RLOOOptions(ppo_epochs=1, update_minibatches=8)
 
     # max_round_lag=3 -> max_update_lag = 24. ep-stale has lag 32 > 24 and must be dropped.
@@ -276,3 +286,625 @@ def test_online_training_streaming_mode_end_to_end_with_periodic_eval(tmp_path: 
         assert "stale_dropped_runs" in summary
         assert "max_policy_lag_updates" in summary
         assert "mean_policy_lag_updates" in summary
+
+
+# ---------------------------------------------------------------------------
+# Deterministic streaming_pool & max_lag regression harness
+# ---------------------------------------------------------------------------
+
+
+class _FakeStep:
+    def __init__(self, visible_key: int) -> None:
+        self.visible_key = visible_key
+        self.owner_tag_perm: np.ndarray | None = None
+
+
+class _FakeNativeEngine:
+    def __init__(self, initial_starts: list[tuple[Any, ...]]) -> None:
+        self._lock = Lock()
+        self.active_run_ids: list[str] = [str(s[3]) for s in initial_starts]
+        self.stopped = Event()
+        self.closed = False
+        self.enqueued_batches: list[int] = []
+
+    def pop_one_ended(self) -> SimpleNamespace | None:
+        with self._lock:
+            if not self.active_run_ids:
+                return None
+            run_id = self.active_run_ids.pop(0)
+            return SimpleNamespace(run_id=run_id, retry_reason=None)
+
+    def enqueue_starts(self, starts: list[tuple[Any, ...]], *, prefixes: Any = None) -> list[int]:
+        with self._lock:
+            self.enqueued_batches.append(len(starts))
+            for s in starts:
+                self.active_run_ids.append(str(s[3]))
+            return list(range(len(starts)))
+
+    def stats(self) -> dict[str, int]:
+        return {"enqueued": sum(self.enqueued_batches)}
+
+    def stop(self) -> None:
+        self.stopped.set()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeCollector:
+    def __init__(self, executor: ThreadPoolExecutor) -> None:
+        self._host_executor = executor
+        self.options = SimpleNamespace(timeout=5.0)
+
+    async def load_catalog(self) -> None:
+        return None
+
+    async def bind_critic_vocabulary(self, _vocab: Any) -> tuple[str, int]:
+        return "fake-critic-vocab", 4
+
+
+class _FakeActor:
+    def __init__(
+        self,
+        *,
+        drive_fn: Any,
+        batch_width: int = 4,
+    ) -> None:
+        self._drive_fn = drive_fn
+        self.batch_width = batch_width
+        self.model = SimpleNamespace(
+            noncombat_map_depth=2,
+            scene_compile_metrics=lambda: {"compiled": 1},
+        )
+        self._lock = Lock()
+        self.current_epoch = 0
+        self.step_epochs: dict[int, int] = {}
+        self.tracking_active = False
+        self.critic_active = False
+        self.drain_calls = 0
+        self.sync_calls = 0
+
+    def reset_metrics(self) -> None:
+        return None
+
+    def metrics(self) -> JSONObject:
+        return {"batches": 1}
+
+    def begin_streaming_tracking(self, epoch: int) -> None:
+        with self._lock:
+            self.current_epoch = epoch
+            self.tracking_active = True
+
+    def stop_streaming_tracking(self) -> None:
+        with self._lock:
+            self.tracking_active = False
+
+    def set_weight_epoch(self, epoch: int) -> None:
+        with self._lock:
+            self.current_epoch = epoch
+
+    def begin_critic_recording(self) -> None:
+        self.critic_active = True
+
+    def stop_critic_recording(self) -> None:
+        self.critic_active = False
+
+    def drain_critic_inflight(self) -> None:
+        self.drain_calls += 1
+
+    def sync_critic_after_weight_update(self) -> None:
+        self.sync_calls += 1
+
+    def extract_critic_values(self, visible_keys: list[int]) -> dict[int, tuple[float, float]]:
+        return {k: (0.5, 0.5) for k in visible_keys}
+
+    def extract_step_epochs(self, visible_keys: list[int]) -> dict[int, int]:
+        with self._lock:
+            return {k: self.step_epochs.pop(k) for k in visible_keys if k in self.step_epochs}
+
+    async def run(self, fn: Any) -> Any:
+        return fn()
+
+    def drive_native_rollout(
+        self,
+        engine: _FakeNativeEngine,
+        *,
+        on_ended: Any,
+        max_width: int,
+        scene_depth: int,
+        read_logps: bool,
+        should_pause: Any,
+    ) -> None:
+        self._drive_fn(self, engine, on_ended, should_pause)
+
+
+def _make_fake_plan_factory() -> Any:
+    counter = 0
+    lock = Lock()
+    opts = EngineOptions(fork=Path("vendor/spire-sim"), character="Ironclad", timeout=5.0)
+
+    def _factory(count: int) -> list[GroupPlan]:
+        nonlocal counter
+        plans: list[GroupPlan] = []
+        with lock:
+            for _ in range(count):
+                counter += 1
+                plans.append(GroupPlan.create(
+                    probe_start(opts, f"MOCK-{counter}", target=RunTarget("Ironclad", 0)),
+                    policy_id="p:0",
+                    group_size=1,
+                    policy_seed=counter,
+                ))
+        return plans
+
+    return _factory
+
+
+def _fake_vocab() -> Any:
+    return SimpleNamespace(message=SimpleNamespace(vocabulary_id="fake-vocab"))
+
+
+def test_streaming_pool_backpressure_throttles_and_releases_without_sawtooth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Backpressure halts driving when completed queue hits cap and releases immediately on take/refresh."""
+    key_counter = 0
+    key_lock = Lock()
+    drive_steps = 0
+    backpressure_hits = Event()
+    resumed_after_take = Event()
+    post_take_watch = Event()
+    engines: list[_FakeNativeEngine] = []
+
+    def _new_batched(_vocab: Any, starts: list[tuple[Any, ...]], **_kwargs: Any) -> _FakeNativeEngine:
+        eng = _FakeNativeEngine(starts)
+        engines.append(eng)
+        return eng
+
+    monkeypatch.setattr(streaming_pool_mod.NativeRollout, "new_batched", staticmethod(_new_batched))
+
+    def _materialize(item: Any, *, policy_id: str, **_kwargs: Any) -> _Attempt:
+        nonlocal key_counter
+        with key_lock:
+            key_counter += 1
+            k1 = key_counter
+            key_counter += 1
+            k2 = key_counter
+        steps = (_FakeStep(k1), _FakeStep(k2))
+        ep = RecipeEpisode(
+            run_id=str(item.run_id),
+            steps=cast(Any, steps),
+            behavior_logps=(-0.4, -0.3),
+            outcome=ArchiveOutcome(result="defeat", source="mock"),
+            progress=None,
+            ascension=0,
+            policy_id=policy_id,
+        )
+        return _Attempt(row={"stop": "terminal", "failure": None}, run=ep)
+
+    monkeypatch.setattr(streaming_pool_mod, "materialize_completed_slot", _materialize)
+
+    def _drive(actor: _FakeActor, engine: _FakeNativeEngine, on_ended: Any, should_pause: Any) -> None:
+        nonlocal drive_steps
+        while not engine.stopped.is_set():
+            if should_pause():
+                backpressure_hits.set()
+                return
+            item = engine.pop_one_ended()
+            if item is None:
+                return
+            drive_steps += 1
+            if post_take_watch.is_set():
+                resumed_after_take.set()
+            # Stamp upcoming keys with current epoch before materializing.
+            with actor._lock:
+                epoch_now = actor.current_epoch
+            with key_lock:
+                base = key_counter
+            with actor._lock:
+                for offset in range(1, 5):
+                    actor.step_epochs.setdefault(base + offset, epoch_now)
+            on_ended([item])
+            # Yield briefly so executor materialization can update _completed and trip backpressure.
+            engine.stopped.wait(0.002)
+
+    async def _run() -> None:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            actor = _FakeActor(drive_fn=_drive, batch_width=2)
+            perm0 = np.array([0, 1, 2, 3], dtype=np.int32)
+            async with StreamingRolloutPool(
+                collector=cast(Any, _FakeCollector(executor)),
+                vocabulary=_fake_vocab(),
+                actor=cast(Any, actor),
+                plan_factory=_make_fake_plan_factory(),
+                capacity=2,
+                decision_budget=50,
+                privileged=True,
+                audit=False,
+                initial_epoch=WeightEpoch(0, "p:0", 0, perm0),
+                retries=0,
+                max_buffered_completed=2,
+            ) as pool:
+                # 1. Wait for completion queue to fill to capacity=2 and trigger backpressure.
+                for _ in range(200):
+                    if not pool._backpressure_event.is_set() and backpressure_hits.is_set():
+                        break
+                    await asyncio.sleep(0.005)
+                assert not pool._backpressure_event.is_set(), "Backpressure must clear event once buffer is full"
+                assert len(pool._completed) >= 2
+                steps_at_throttle = drive_steps
+                await asyncio.sleep(0.03)
+                assert drive_steps == steps_at_throttle, "Drive loop must stay paused while backpressured"
+
+                # 2. pause() while backpressured must NOT deadlock, and resume() while still full keeps backpressure.
+                await asyncio.wait_for(pool.pause(), timeout=1.0)
+                assert pool._paused is True
+                pool.resume()
+                assert pool._paused is False
+                assert not pool._backpressure_event.is_set()
+
+                # 3. Taking a round batch must immediately release backpressure and resume driving.
+                post_take_watch.set()
+                batch1 = await asyncio.wait_for(
+                    pool.take_round_batch(target_groups=2, output=tmp_path / "r1"),
+                    timeout=2.0,
+                )
+                assert len(batch1.groups) == 2
+                assert pool._backpressure_event.is_set() or resumed_after_take.is_set()
+                assert await asyncio.to_thread(resumed_after_take.wait, 1.0), "Drive loop must resume after take_round_batch"
+
+                # 4. Run consecutive odd/even rounds interleaved with refresh_weights (no sawtooth stall).
+                for round_idx in range(2, 5):
+                    perm = np.roll(perm0, round_idx).astype(np.int32)
+                    updates = round_idx * 8
+                    await asyncio.wait_for(
+                        pool.refresh_weights(
+                            lambda: None,
+                            policy_id=f"p:{updates}",
+                            optimizer_updates=updates,
+                            owner_tag_perm=perm,
+                        ),
+                        timeout=1.0,
+                    )
+                    batch = await asyncio.wait_for(
+                        pool.take_round_batch(target_groups=2, output=tmp_path / f"r{round_idx}"),
+                        timeout=2.0,
+                    )
+                    assert len(batch.groups) == 2
+                    assert batch.sampled_critic_values
+                    assert batch.min_step_updates <= batch.max_step_updates
+                    assert batch.behavior_optimizer_updates == batch.min_step_updates
+                    # Every materialized step receives an owner_tag_perm array from its weight epoch.
+                    for grp in batch.groups:
+                        for ep in grp.episodes:
+                            assert ep is not None
+                            for step in ep.steps:
+                                assert step.owner_tag_perm is not None
+
+            assert engines and engines[0].closed is True
+            assert actor.tracking_active is False
+            assert actor.critic_active is False
+
+    asyncio.run(_run())
+
+
+def test_online_batch_prepare_commit_max_lag_boundaries_and_eviction(tmp_path: Path) -> None:
+    """Verify lag-1 strict bounds, exact max_lag boundary keep/drop, all-fresh, all-stale, and fallback."""
+    from autospire.training._support import PolicyVersion
+
+    opts = RLOOOptions(ppo_epochs=2, update_minibatches=4)  # steps_per_round = 8
+
+    def _make_batch(
+        *,
+        behavior_updates: int,
+        behavior_rounds: int,
+        run_min_updates: dict[str, int] | None,
+        mean_step_updates: float | None = None,
+    ) -> _OnlineBatch:
+        sources = list(run_min_updates.keys()) if run_min_updates is not None else ["ep-a", "ep-b"]
+        return _OnlineBatch(
+            behavior=PolicyVersion(
+                completed_rounds=behavior_rounds,
+                optimizer_updates=behavior_updates,
+                policy_id=f"s:{behavior_updates}",
+            ),
+            attempt=tmp_path,
+            started=0.0,
+            ready=1.0,
+            summary={},
+            batching={},
+            scene_compile={},
+            groups=cast(Any, [[SimpleNamespace()] for _ in sources]),
+            sources=sources,
+            precomputed="cached",
+            run_min_updates=run_min_updates,
+            mean_step_updates=mean_step_updates,
+            per_step_owner_tag_perm=True,
+        )
+
+    # 1. max_round_lag == 1: exact boundary passes, +1 or negative raises.
+    state_lag1 = TrainingState(
+        version=PolicyVersion(completed_rounds=1, optimizer_updates=8, policy_id="s:8"),
+        ready=None,
+        evaluated_round=0,
+    )
+    off, _ = _make_batch(behavior_updates=0, behavior_rounds=0, run_min_updates=None).prepare_commit(
+        2, state_lag1, opts, max_round_lag=1,
+    )
+    assert off is True
+    off0, _ = _make_batch(behavior_updates=8, behavior_rounds=1, run_min_updates=None).prepare_commit(
+        2, state_lag1, opts, max_round_lag=1,
+    )
+    assert off0 is False
+    with pytest.raises(ValueError, match="lag-1 pipeline bounds"):
+        _make_batch(behavior_updates=0, behavior_rounds=0, run_min_updates=None).prepare_commit(
+            2,
+            TrainingState(
+                version=PolicyVersion(completed_rounds=1, optimizer_updates=9, policy_id="s:9"),
+                ready=None,
+                evaluated_round=0,
+            ),
+            opts,
+            max_round_lag=1,
+        )
+    with pytest.raises(ValueError, match="lag-1 pipeline bounds"):
+        _make_batch(behavior_updates=0, behavior_rounds=0, run_min_updates=None).prepare_commit(
+            2,
+            TrainingState(
+                version=PolicyVersion(completed_rounds=2, optimizer_updates=8, policy_id="s:8"),
+                ready=None,
+                evaluated_round=0,
+            ),
+            opts,
+            max_round_lag=1,
+        )
+
+    # 2. max_round_lag == 3 -> max_update_lag = 24: lag==24 kept, lag==25 dropped, precomputed cleared.
+    state_cur = TrainingState(
+        version=PolicyVersion(completed_rounds=5, optimizer_updates=40, policy_id="s:40"),
+        ready=None,
+        evaluated_round=0,
+    )
+    boundary_batch = _make_batch(
+        behavior_updates=15,
+        behavior_rounds=2,
+        run_min_updates={"ep-drop-25": 15, "ep-keep-24": 16, "ep-fresh-0": 40},
+        mean_step_updates=28.0,
+    )
+    off_b, _ = boundary_batch.prepare_commit(6, state_cur, opts, max_round_lag=3)
+    assert off_b is True
+    assert boundary_batch.sources == ["ep-keep-24", "ep-fresh-0"]
+    assert len(boundary_batch.groups) == 2
+    assert boundary_batch.precomputed is None
+    assert boundary_batch.summary["stale_dropped_runs"] == 1
+    assert boundary_batch.summary["max_policy_lag_updates"] == 24
+    assert boundary_batch.summary["mean_policy_lag_updates"] == pytest.approx(12.0)
+
+    # 3. All-fresh batch keeps precomputed and reports off_policy=False.
+    fresh_batch = _make_batch(
+        behavior_updates=40,
+        behavior_rounds=5,
+        run_min_updates={"ep-1": 40, "ep-2": 40},
+        mean_step_updates=40.0,
+    )
+    off_f, _ = fresh_batch.prepare_commit(6, state_cur, opts, max_round_lag=3)
+    assert off_f is False
+    assert fresh_batch.precomputed == "cached"
+    assert fresh_batch.summary["stale_dropped_runs"] == 0
+    assert fresh_batch.summary["max_policy_lag_updates"] == 0
+
+    # 4. All-stale batch never drops the entire round (keeps all episodes and reports true lag).
+    all_stale = _make_batch(
+        behavior_updates=0,
+        behavior_rounds=0,
+        run_min_updates={"ep-old-1": 0, "ep-old-2": 8},
+        mean_step_updates=4.0,
+    )
+    off_s, _ = all_stale.prepare_commit(6, state_cur, opts, max_round_lag=3)
+    assert off_s is True
+    assert all_stale.sources == ["ep-old-1", "ep-old-2"]
+    assert all_stale.precomputed == "cached"
+    assert all_stale.summary["stale_dropped_runs"] == 0
+    assert all_stale.summary["max_policy_lag_updates"] == 40
+    assert all_stale.summary["mean_policy_lag_updates"] == pytest.approx(36.0)
+
+    # 5. Streaming fallback without run_min_updates checks exact max_update_lag boundary.
+    ok_fallback = _make_batch(behavior_updates=16, behavior_rounds=2, run_min_updates=None)
+    assert ok_fallback.prepare_commit(6, state_cur, opts, max_round_lag=3)[0] is True
+    with pytest.raises(ValueError, match="streaming pipeline bounds"):
+        _make_batch(behavior_updates=15, behavior_rounds=2, run_min_updates=None).prepare_commit(
+            6, state_cur, opts, max_round_lag=3,
+        )
+
+
+def test_streaming_pool_drive_thread_exception_propagates_and_closes_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An uncaught exception in the background drive thread wakes take_round_batch and drains cleanly."""
+    trigger = Event()
+    engines: list[_FakeNativeEngine] = []
+
+    def _new_batched(_vocab: Any, starts: list[tuple[Any, ...]], **_kwargs: Any) -> _FakeNativeEngine:
+        eng = _FakeNativeEngine(starts)
+        engines.append(eng)
+        return eng
+
+    monkeypatch.setattr(streaming_pool_mod.NativeRollout, "new_batched", staticmethod(_new_batched))
+
+    def _failing_drive(_actor: _FakeActor, _engine: _FakeNativeEngine, _on_ended: Any, _should_pause: Any) -> None:
+        trigger.wait(2.0)
+        raise RuntimeError("simulated drive-thread gpu fault")
+
+    async def _run() -> None:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            actor = _FakeActor(drive_fn=_failing_drive)
+            pool = StreamingRolloutPool(
+                collector=cast(Any, _FakeCollector(executor)),
+                vocabulary=_fake_vocab(),
+                actor=cast(Any, actor),
+                plan_factory=_make_fake_plan_factory(),
+                capacity=2,
+                decision_budget=50,
+                privileged=False,
+                audit=False,
+                initial_epoch=WeightEpoch(0, "p:0", 0, None),
+                retries=0,
+            )
+            async with pool:
+                wait_task = asyncio.create_task(pool.take_round_batch(target_groups=2, output=tmp_path / "r1"))
+                await asyncio.sleep(0.01)
+                trigger.set()
+                with pytest.raises(RuntimeError, match="simulated drive-thread gpu fault"):
+                    await asyncio.wait_for(wait_task, timeout=2.0)
+
+                # Subsequent calls immediately re-raise and pause() is a safe no-op.
+                with pytest.raises(RuntimeError, match="simulated drive-thread gpu fault"):
+                    await pool.take_round_batch(target_groups=1, output=tmp_path / "r2")
+                await asyncio.wait_for(pool.pause(), timeout=1.0)
+                assert engines[0].stopped.is_set()
+
+            assert pool._drive_thread is None
+            assert pool._engine is None
+            assert not pool._completed and not pool._active_plans
+            assert engines[0].closed is True
+            assert actor.tracking_active is False
+
+    asyncio.run(_run())
+
+
+def test_streaming_pool_materialize_worker_exception_propagates_and_drains_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An exception inside a ThreadPoolExecutor materialization worker propagates with no hang or leak."""
+    engines: list[_FakeNativeEngine] = []
+
+    def _new_batched(_vocab: Any, starts: list[tuple[Any, ...]], **_kwargs: Any) -> _FakeNativeEngine:
+        eng = _FakeNativeEngine(starts)
+        engines.append(eng)
+        return eng
+
+    monkeypatch.setattr(streaming_pool_mod.NativeRollout, "new_batched", staticmethod(_new_batched))
+
+    def _bad_materialize(*_args: Any, **_kwargs: Any) -> _Attempt:
+        raise ValueError("corrupt native trajectory payload")
+
+    monkeypatch.setattr(streaming_pool_mod, "materialize_completed_slot", _bad_materialize)
+
+    def _drive(_actor: _FakeActor, engine: _FakeNativeEngine, on_ended: Any, should_pause: Any) -> None:
+        if should_pause():
+            return
+        item = engine.pop_one_ended()
+        if item is not None:
+            on_ended([item])
+        engine.stopped.wait(2.0)
+
+    async def _run() -> None:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            actor = _FakeActor(drive_fn=_drive)
+            pool = StreamingRolloutPool(
+                collector=cast(Any, _FakeCollector(executor)),
+                vocabulary=_fake_vocab(),
+                actor=cast(Any, actor),
+                plan_factory=_make_fake_plan_factory(),
+                capacity=2,
+                decision_budget=50,
+                privileged=False,
+                audit=False,
+                initial_epoch=WeightEpoch(0, "p:0", 0, None),
+                retries=0,
+            )
+            async with pool:
+                with pytest.raises(ValueError, match="corrupt native trajectory payload"):
+                    await asyncio.wait_for(
+                        pool.take_round_batch(target_groups=2, output=tmp_path / "r1"),
+                        timeout=2.0,
+                    )
+
+            assert pool._drive_thread is None
+            assert pool._engine is None
+            assert not pool._mat_futures
+            assert not pool._completed and not pool._active_plans
+            assert engines[0].closed is True
+            assert actor.tracking_active is False
+
+    asyncio.run(_run())
+
+
+def test_streaming_pool_close_while_paused_drains_inflight_materialization_without_hang(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing while paused and with an in-flight materialization future exits cleanly with zero leaks."""
+    mat_started = Event()
+    mat_release = Event()
+    mat_finished = Event()
+    engines: list[_FakeNativeEngine] = []
+
+    def _new_batched(_vocab: Any, starts: list[tuple[Any, ...]], **_kwargs: Any) -> _FakeNativeEngine:
+        eng = _FakeNativeEngine(starts)
+        engines.append(eng)
+        return eng
+
+    monkeypatch.setattr(streaming_pool_mod.NativeRollout, "new_batched", staticmethod(_new_batched))
+
+    def _slow_materialize(item: Any, *, policy_id: str, **_kwargs: Any) -> _Attempt:
+        mat_started.set()
+        mat_release.wait(2.0)
+        mat_finished.set()
+        ep = RecipeEpisode(
+            run_id=str(item.run_id),
+            steps=(),
+            behavior_logps=(),
+            outcome=ArchiveOutcome(result="defeat", source="mock"),
+            progress=None,
+            ascension=0,
+            policy_id=policy_id,
+        )
+        return _Attempt(row={"stop": "terminal", "failure": None}, run=ep)
+
+    monkeypatch.setattr(streaming_pool_mod, "materialize_completed_slot", _slow_materialize)
+
+    emitted = Event()
+
+    def _drive(_actor: _FakeActor, engine: _FakeNativeEngine, on_ended: Any, should_pause: Any) -> None:
+        if not emitted.is_set() and not should_pause():
+            item = engine.pop_one_ended()
+            if item is not None:
+                emitted.set()
+                on_ended([item])
+        engine.stopped.wait(0.01)
+
+    async def _run() -> None:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            actor = _FakeActor(drive_fn=_drive)
+            pool = StreamingRolloutPool(
+                collector=cast(Any, _FakeCollector(executor)),
+                vocabulary=_fake_vocab(),
+                actor=cast(Any, actor),
+                plan_factory=_make_fake_plan_factory(),
+                capacity=2,
+                decision_budget=50,
+                privileged=True,
+                audit=False,
+                initial_epoch=WeightEpoch(0, "p:0", 0, None),
+                retries=0,
+            )
+            await pool.__aenter__()
+            assert await asyncio.to_thread(mat_started.wait, 2.0)
+            await asyncio.wait_for(pool.pause(), timeout=1.0)
+            assert pool._paused is True
+
+            close_task = asyncio.create_task(pool.close())
+            await asyncio.sleep(0.02)
+            assert not close_task.done(), "close() should drain in-flight materialization future before returning"
+            mat_release.set()
+            await asyncio.wait_for(close_task, timeout=2.0)
+
+            assert mat_finished.is_set()
+            assert pool._drive_thread is None
+            assert pool._engine is None
+            assert not pool._completed and not pool._active_plans
+            assert engines[0].closed is True
+            assert actor.tracking_active is False
+            assert actor.critic_active is False
+
+    asyncio.run(_run())

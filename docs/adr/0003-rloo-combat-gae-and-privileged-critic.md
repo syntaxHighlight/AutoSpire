@@ -1,8 +1,9 @@
 ---
 id: ADR-0003
 date: 2026-12-24
-status: accepted
+status: superseded
 deciders: [项目维护者]
+superseded_by: ADR-0004
 ---
 
 # Route B 分域信用分配（非战斗残差因果基线 + 战斗 GAE）与特权 3 头 Critic

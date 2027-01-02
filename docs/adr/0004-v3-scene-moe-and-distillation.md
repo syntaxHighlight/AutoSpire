@@ -1,8 +1,10 @@
 ---
 id: ADR-0004
 date: 2026-12-27
-status: accepted
+status: superseded
 deciders: [项目维护者]
+supersedes: [ADR-0003]
+superseded_by: ADR-0005
 ---
 
 # AutoSpire V3：精悍高吞吐场景 MoE、确定性后果特征、4 头 A10 自适应训练与独立蒸馏

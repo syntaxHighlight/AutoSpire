@@ -30,8 +30,8 @@ uv run --no-default-groups autospire train R1 --gpu L4
 # 高内存 A100、普通 A100、L4，最多循环两轮。六次申请均失败时退出
 uv run --no-default-groups autospire train R2 --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60
 
-# 指定项目配置和单项覆盖
-uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l12-d384-v5.yaml
+# 指定项目配置和单项覆盖（如切换至 V8 512×1 连续流式训练计划或中小模型）
+uv run --no-default-groups autospire train R3 --gpu G4 --config configs/autospire.yaml --model configs/models/scene-l12-d512-v8.yaml --training configs/training/ppo-512x1-g4-v8.yaml
 ```
 
 - 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
