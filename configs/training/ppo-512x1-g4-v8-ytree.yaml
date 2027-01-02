@@ -1,0 +1,105 @@
+# V8 高并发解耦异步 PPO（512×1 / 8 minibatch）+ 连续流式采集（Lag<=6）+ 通用 K=3 路 Y-Tree 无放回反事实 RB-RLOO。
+rounds: 8192
+groupsPerRound: 512
+groupSize: 1
+asyncPipelineLag: 6
+trainingSeed: 20261231
+checkpointEveryRounds: 32
+checkpointArchiveEveryRounds: 512
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+
+curriculum:
+  initialAscension: 0
+  maxAscension: 10
+  frontierFraction: 0.55
+  previousFraction: 0.20
+  previewFraction: 0.15
+  retentionFraction: 0.10
+  promotionWinRate: 0.55
+  forcePromotionWinRate: 0.85
+  consecutivePasses: 2
+  cooldownRounds: 16
+  backoffWinRate: 0.10
+  backoffRecoveryWinRate: 0.18
+  backoffEvalDrop: 0.25
+  backoffMinVerified: 64
+
+rewards:
+  floorReward: 0.02
+  act1BossReward: 0.10
+  act2BossReward: 0.50
+  act3FirstBossReward: 1.50
+  victoryReward: 8.00
+  progressScale: 0.5
+  macroProgressScale: 0.15
+  pbrsScale: 0.0
+  withholdProgressUntilWin: false
+
+# 通用 K=3 路 Y-Tree 反事实 RB-RLOO（均衡档）：覆盖选牌/选路/局外战略节点。
+forking:
+  enabled: true
+  maxBranches: 3
+  minActionProb: 0.05
+  maxTop1Prob: 0.85
+  minEntropy: 0.20
+  minFloor: 1
+  maxAct: 2
+  minWinRate: 0.0
+  maxWinRate: 1.0
+  sceneWeights:
+    card_select: 0.12
+    map: 0.06
+    meta: 0.06
+  maxForkBudgetFraction: 0.25
+  maxFamilyLagRounds: 4
+
+# 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
+rolloutAscensions:
+  Ironclad: 10
+  Silent: 10
+  Defect: 10
+  Regent: 10
+  Necrobinder: 10
+  Fool: 10
+
+rolloutConcurrency: 512
+rolloutBatchSize: 256
+rolloutBatchWorkLimit: 524288
+restartFraction: 0.25
+
+# 解耦优化：512 局 ÷ 8 minibatch = 64 局/步。
+criticWarmupRounds: 0
+learningRate: 0.00010
+criticLearningRate: 0.00006
+learningRateSchedule: cosine_restarts
+warmupUpdates: 0
+decayUpdates: 7300
+minLearningRateRatio: 0.2
+
+ppoEpochs: 1
+updateMinibatches: 8
+ppoClipEps: 0.2
+targetKl: 0.015
+proximalWeightClip: 2.0
+gamma: 1.0
+gaeLambda: 0.99
+macroGaeLambda: 0.97
+monteCarloMix: 0.0
+strategicMonteCarloMix: 0.15
+advantageStdFloor: 0.1
+combatEntropyWeight: 0.0045
+betweenCombatEntropyWeight: 0.0065
+tailBarrierWeight: 0.005
+tailUniformMass: 0.02
+emaDecay: 0.999
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 32
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 256}
