@@ -499,9 +499,7 @@ class CriticHead(nn.Module):
             entry_readout=batch.entry_readout, readout=batch.readout,
         ).float()
 
-    def _readout_tail(
-        self, context: torch.Tensor, token_dtype: torch.dtype,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _readout_hidden(self, context: torch.Tensor, token_dtype: torch.dtype) -> torch.Tensor:
         h = context
         if len(self.readout_blocks):
             assert self.readout_norm is not None
@@ -509,13 +507,37 @@ class CriticHead(nn.Module):
             for layer in self.readout_blocks:
                 assert isinstance(layer, FrozenLinear)
                 h = relu_squared(policy_linear(layer, h))
-        h_fp32 = h.float()
+        return h.float()
+
+    def _readout_tail(
+        self, context: torch.Tensor, token_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        h_fp32 = self._readout_hidden(context, token_dtype)
         return (
             self.readout(h_fp32),
             self.macro_readout(h_fp32),
             self.win_head(h_fp32).squeeze(-1),
             self.hp_head(h_fp32).squeeze(-1),
         )
+
+    @torch.no_grad()
+    def forward_values_only(
+        self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
+        packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
+        *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
+        room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
+        stop_gradient: bool | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sampling-time fast path: compute expected micro & macro values only (skip win/hp heads)."""
+        token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
+        context = self._readout_context(
+            batch, packed_visible, packed_enemy_anchors, packed_room_anchors, definition_embedding,
+            enemy_indices=enemy_indices, room_visible_src=room_visible_src, room_order=room_order,
+            packed_hidden_map_anchors=packed_hidden_map_anchors,
+            stop_gradient=stop_gradient,
+        )
+        h_fp32 = self._readout_hidden(context, token_dtype)
+        return self.expected_value(self.readout(h_fp32)), self.expected_macro_value(self.macro_readout(h_fp32))
 
     def forward_prepared(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
@@ -559,6 +581,7 @@ class _CriticPlan:
     layout: CriticLayout
     transfer: ColumnTransfer | None
     uploaded: DeviceColumns | None = None
+    visible_is_identity: bool = False
 
 
 def _anchor_slab_columns(
@@ -610,7 +633,14 @@ def plan_critic_from_native(
     if stage:
         extra_indices, extra_values = _anchor_slab_columns(anchors)
         transfer = layout.stage(device, extra_indices, extra_values)
-    return _CriticPlan(anchors, layout, transfer)
+    vg = anchors.visible_gather
+    visible_is_identity = (
+        vg.size > 0
+        and int(vg[0]) == 0
+        and int(vg[-1]) == vg.size - 1
+        and bool(np.all(np.diff(vg) == 1))
+    )
+    return _CriticPlan(anchors, layout, transfer, visible_is_identity=visible_is_identity)
 
 
 def plan_critic_batch(
@@ -660,7 +690,10 @@ def bind_critic_inputs(
     else:
         visible, enemies, rooms, order, hidden_gather = pack_indices_to_device(columns, device)
     with torch.set_grad_enabled(torch.is_grad_enabled() and not stop_gradient):
-        selected = select_rows(source, visible)
+        if plan.visible_is_identity and len(source) == len(anchors.visible_gather):
+            selected = source
+        else:
+            selected = select_rows(source, visible)
         out_dtype = entities.compute_dtype if source.is_cuda else torch.float32
         packed_visible = selected if pre_normalized else policy_norm(final_norm, selected, out_dtype=out_dtype)
     enemy_indices = enemies if len(enemies) else None

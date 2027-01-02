@@ -248,8 +248,18 @@ class RecipePolicy(SamplingPolicy):
         context: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         prepared = self._bind_critic_inputs(plan, context, pre_normalized=True, stop_gradient=True)
-        out = self._critic_from_prepared(prepared, stop_gradient=True)
-        return self.critic.expected_value(out.value_logits), self.critic.expected_macro_value(out.macro_value_logits)
+        return self.critic.forward_values_only(
+            prepared.batch,
+            prepared.packed_visible,
+            None,
+            prepared.room_hidden,
+            self.entities.embedding,
+            enemy_indices=prepared.enemy_indices,
+            room_visible_src=prepared.room_visible_src,
+            room_order=prepared.room_order,
+            packed_hidden_map_anchors=prepared.hidden_map_nodes,
+            stop_gradient=True,
+        )
 
     @torch.no_grad()
     def _prepare_critic_inputs(

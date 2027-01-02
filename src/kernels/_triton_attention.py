@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from itertools import pairwise
 from typing import Any, Literal, NamedTuple, overload
@@ -569,13 +570,265 @@ def prepare_tiled_self_attention(
     return bind
 
 
+@triton.jit
+def _triton_q1_readout_fwd(
+    Q, K, V, Out, LSE,
+    Q_OFFSETS, K_OFFSETS,
+    stride_qt, stride_qh, stride_qd,
+    stride_kt, stride_kh, stride_kd,
+    stride_vt, stride_vh, stride_vd,
+    stride_ot, stride_oh, stride_od,
+    stride_lt, stride_lh,
+    scale,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    STORE_LSE: tl.constexpr,
+):
+    scene = tl.program_id(0)
+    head = tl.program_id(1)
+    q_start = tl.load(Q_OFFSETS + scene)
+    q_stop = tl.load(Q_OFFSETS + scene + 1)
+    if q_start >= q_stop:
+        return
+    k_start = tl.load(K_OFFSETS + scene)
+    k_stop = tl.load(K_OFFSETS + scene + 1)
+
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < HEAD_DIM
+    q_row = q_start.to(tl.int64)
+    head64 = head.to(tl.int64)
+    q_vec = tl.load(Q + q_row * stride_qt + head64 * stride_qh + offs_d * stride_qd, mask=d_mask, other=0.0).to(
+        tl.float32,
+    )
+
+    m_i = tl.full((), -float("inf"), tl.float32)
+    l_i = tl.full((), 0.0, tl.float32)
+    acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    k_base_h = K + head64 * stride_kh
+    v_base_h = V + head64 * stride_vh
+    k_pos = k_start
+    while k_pos < k_stop:
+        offs_n = k_pos + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < k_stop
+        offs_n64 = offs_n.to(tl.int64)
+        k_blk = tl.load(
+            k_base_h + offs_n64[:, None] * stride_kt + offs_d[None, :] * stride_kd,
+            mask=n_mask[:, None] & d_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        scores = tl.sum(k_blk * q_vec[None, :], axis=1) * scale
+        scores = tl.where(n_mask, scores, -float("inf"))
+        m_blk = tl.max(scores, axis=0)
+        m_new = tl.maximum(m_i, m_blk)
+        alpha = tl.where(m_new > -float("inf"), tl.exp(m_i - m_new), 0.0)
+        p = tl.where(n_mask & (m_new > -float("inf")), tl.exp(scores - m_new), 0.0)
+        v_blk = tl.load(
+            v_base_h + offs_n64[:, None] * stride_vt + offs_d[None, :] * stride_vd,
+            mask=n_mask[:, None] & d_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        acc = acc * alpha + tl.sum(p[:, None] * v_blk, axis=0)
+        l_i = l_i * alpha + tl.sum(p, axis=0)
+        m_i = m_new
+        k_pos += BLOCK_N
+
+    inv_l = tl.where(l_i > 0.0, 1.0 / l_i, 0.0)
+    out_vec = (acc * inv_l).to(Out.dtype.element_ty)
+    tl.store(Out + q_row * stride_ot + head64 * stride_oh + offs_d * stride_od, out_vec, mask=d_mask)
+    if STORE_LSE:
+        lse_val = tl.where(l_i > 0.0, m_i + tl.log(l_i), 0.0)
+        tl.store(LSE + q_row * stride_lt + head64 * stride_lh, lse_val)
+
+
+@triton.jit
+def _triton_q1_readout_bwd(
+    Q, K, V, Out, DO, LSE,
+    DQ, DK, DV,
+    Q_OFFSETS, K_OFFSETS,
+    stride_qt, stride_qh, stride_qd,
+    stride_kt, stride_kh, stride_kd,
+    stride_vt, stride_vh, stride_vd,
+    stride_ot, stride_oh, stride_od,
+    stride_dot, stride_doh, stride_dod,
+    stride_lt, stride_lh,
+    stride_dqt, stride_dqh, stride_dqd,
+    stride_dkt, stride_dkh, stride_dkd,
+    stride_dvt, stride_dvh, stride_dvd,
+    scale,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    scene = tl.program_id(0)
+    head = tl.program_id(1)
+    q_start = tl.load(Q_OFFSETS + scene)
+    q_stop = tl.load(Q_OFFSETS + scene + 1)
+    if q_start >= q_stop:
+        return
+    k_start = tl.load(K_OFFSETS + scene)
+    k_stop = tl.load(K_OFFSETS + scene + 1)
+
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < HEAD_DIM
+    q_row = q_start.to(tl.int64)
+    head64 = head.to(tl.int64)
+
+    q_vec = tl.load(Q + q_row * stride_qt + head64 * stride_qh + offs_d * stride_qd, mask=d_mask, other=0.0).to(
+        tl.float32,
+    )
+    o_vec = tl.load(Out + q_row * stride_ot + head64 * stride_oh + offs_d * stride_od, mask=d_mask, other=0.0).to(
+        tl.float32,
+    )
+    do_vec = tl.load(DO + q_row * stride_dot + head64 * stride_doh + offs_d * stride_dod, mask=d_mask, other=0.0).to(
+        tl.float32,
+    )
+    lse = tl.load(LSE + q_row * stride_lt + head64 * stride_lh)
+    delta = tl.sum(o_vec * do_vec, axis=0)
+    dq_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    k_base_h = K + head64 * stride_kh
+    v_base_h = V + head64 * stride_vh
+    dk_base_h = DK + head64 * stride_dkh
+    dv_base_h = DV + head64 * stride_dvh
+    k_pos = k_start
+    while k_pos < k_stop:
+        offs_n = k_pos + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < k_stop
+        offs_n64 = offs_n.to(tl.int64)
+        k_blk = tl.load(
+            k_base_h + offs_n64[:, None] * stride_kt + offs_d[None, :] * stride_kd,
+            mask=n_mask[:, None] & d_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        v_blk = tl.load(
+            v_base_h + offs_n64[:, None] * stride_vt + offs_d[None, :] * stride_vd,
+            mask=n_mask[:, None] & d_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        scores = tl.sum(k_blk * q_vec[None, :], axis=1) * scale
+        p = tl.where(n_mask, tl.exp(scores - lse), 0.0)
+        dv_blk = (p[:, None] * do_vec[None, :]).to(DV.dtype.element_ty)
+        tl.store(
+            dv_base_h + offs_n64[:, None] * stride_dvt + offs_d[None, :] * stride_dvd,
+            dv_blk,
+            mask=n_mask[:, None] & d_mask[None, :],
+        )
+        dp = tl.sum(v_blk * do_vec[None, :], axis=1)
+        ds = p * (dp - delta) * scale
+        dk_blk = (ds[:, None] * q_vec[None, :]).to(DK.dtype.element_ty)
+        tl.store(
+            dk_base_h + offs_n64[:, None] * stride_dkt + offs_d[None, :] * stride_dkd,
+            dk_blk,
+            mask=n_mask[:, None] & d_mask[None, :],
+        )
+        dq_acc += tl.sum(ds[:, None] * k_blk, axis=0)
+        k_pos += BLOCK_N
+
+    tl.store(
+        DQ + q_row * stride_dqt + head64 * stride_dqh + offs_d * stride_dqd,
+        dq_acc.to(DQ.dtype.element_ty),
+        mask=d_mask,
+    )
+
+
+def _q1_readout_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor,
+    num_scenes: int, *, padded: bool, store_lse: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    if q.dtype not in (torch.bfloat16, torch.float16):
+        raise ValueError(f"Triton Q=1 readout requires bfloat16 or float16, got {q.dtype}")
+    total_rows, heads, head_dim = q.shape
+    out = torch.zeros_like(q) if padded else torch.empty_like(q)
+    lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device) if store_lse else None
+    if num_scenes > 0:
+        block_d = _next_pow2_ge16(head_dim)
+        lse_arg = out if lse is None else lse
+        stride_lt, stride_lh = (0, 0) if lse is None else lse.stride()
+        _triton_q1_readout_fwd[(num_scenes, heads)](
+            q, k, v, out, lse_arg, q_offsets, k_offsets,
+            *q.stride(), *k.stride(), *v.stride(), *out.stride(), stride_lt, stride_lh,
+            head_dim ** -0.5,
+            HEAD_DIM=head_dim, BLOCK_N=32, BLOCK_D=block_d, STORE_LSE=store_lse,
+            num_warps=2, num_stages=2,
+        )
+    return out, lse
+
+
+class _TritonQ1ReadoutFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+        q_offsets: torch.Tensor, k_offsets: torch.Tensor,
+        num_scenes: int, q_active: int,
+    ) -> torch.Tensor:
+        q_in, k_in, v_in = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
+        out, lse = _q1_readout_forward(
+            q_in, k_in, v_in, q_offsets, k_offsets,
+            num_scenes, padded=q_in.shape[0] > q_active, store_lse=True,
+        )
+        assert lse is not None
+        ctx.save_for_backward(q_in, k_in, v_in, out, lse, q_offsets, k_offsets)
+        ctx.num_scenes = num_scenes
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None]:
+        (grad_output,) = grad_outputs
+        q, k, v, out, lse, q_offsets, k_offsets = ctx.saved_tensors
+        do = _unit_inner_stride(grad_output)
+        dq = torch.zeros_like(q)
+        dk = torch.zeros_like(k)
+        dv = torch.zeros_like(v)
+        num_scenes: int = ctx.num_scenes
+        if num_scenes > 0:
+            _, heads, head_dim = q.shape
+            block_d = _next_pow2_ge16(head_dim)
+            _triton_q1_readout_bwd[(num_scenes, heads)](
+                q, k, v, out, do, lse, dq, dk, dv, q_offsets, k_offsets,
+                *q.stride(), *k.stride(), *v.stride(), *out.stride(), *do.stride(), *lse.stride(),
+                *dq.stride(), *dk.stride(), *dv.stride(),
+                head_dim ** -0.5,
+                HEAD_DIM=head_dim, BLOCK_N=32, BLOCK_D=block_d,
+                num_warps=2, num_stages=2,
+            )
+        return dq, dk, dv, None, None, None, None
+
+
 def prepare_tiled_attention(
     query_starts: tuple[int, ...], key_starts: tuple[int, ...], *, device: torch.device,
     tile: AttentionTile | None = None,
 ) -> Callable[[], PackedAttention]:
     """Build host tiles now, deferring transfer to the thread owning the device stream."""
+    max_q = max((b - a for a, b in pairwise(query_starts)), default=0)
+    if tile is None and max_q == 1 and os.environ.get("AUTOSPIRE_Q1_READOUT_KERNEL", "1") != "0":
+        num_scenes = len(query_starts) - 1
+        q_active = query_starts[-1]
+        q_arr = np.asarray(query_starts, dtype=np.int32)
+        k_arr = np.asarray(key_starts, dtype=np.int32)
+
+        def bind_q1() -> PackedAttention:
+            q_offsets, k_offsets = pack_indices_to_device((q_arr, k_arr), device, dtype=torch.int32)
+
+            def attend_q1(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+                if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad):
+                    out = _TritonQ1ReadoutFn.apply(q, k, v, q_offsets, k_offsets, num_scenes, q_active)
+                    assert isinstance(out, torch.Tensor)
+                    return out
+                q_in, k_in, v_in = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
+                out, _ = _q1_readout_forward(
+                    q_in, k_in, v_in, q_offsets, k_offsets,
+                    num_scenes, padded=q_in.shape[0] > q_active, store_lse=False,
+                )
+                return out
+
+            return attend_q1
+
+        return bind_q1
+
     if tile is None:
-        max_q = max((b - a for a, b in pairwise(query_starts)), default=0)
         active_tile = _SHORT_QUERY_TILE if 0 < max_q <= 16 else _LEARNER_TILE
     else:
         active_tile = tile

@@ -171,7 +171,8 @@ class SamplingCriticRecorder:
                     ctx_t.record_stream(stream)
             all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
             v_micro, v_macro = model.evaluate_actor_critic_batch(plan, all_ctx)
-            pairs = list(zip(v_micro.cpu().tolist(), v_macro.cpu().tolist(), strict=True))
+            stacked = torch.stack((v_micro, v_macro), dim=-1).cpu().tolist()
+            pairs = [(float(a), float(b)) for a, b in stacked]
             return pairs, perf_counter() - started
 
         value_pairs, service = critic_exec.submit(_run_on_device).result()
