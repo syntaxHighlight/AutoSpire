@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum
 from math import sqrt
-from typing import Any
 
 import numpy as np
 import torch
@@ -24,16 +23,35 @@ from autospire.training.rloo_math import (
     RLOOError,
     RLOOOptions,
     Rollout,
+    _compiled_loss_pair,
+    compile_losses_enabled,
     explained_variance_from_moments,
 )
 from autospire.training.rloo_plan import Block as _Block
 from autospire.training.rloo_plan import RecipeMemoryPlan as _RecipeMemoryPlan
 from kernels.torch_device import DeviceColumns, to_device
 
-# Two domains (combat, between-combat), each carrying 7 moments:
-# [count, wins, hl_loss, win_bce, win_residual, win_sq_err, hp_loss]
-CRITIC_DOMAIN_WIDTH = 7
+
+class CriticStat(IntEnum):
+    """Per-domain Critic moment column indices packed into each half of the Critic stats vector."""
+
+    COUNT = 0
+    WINS = 1
+    HL_LOSS = 2
+    WIN_BCE = 3
+    WIN_RESIDUAL = 4
+    WIN_SQ_ERR = 5
+    HP_LOSS = 6
+
+
+# Two domains (combat, between-combat), each carrying len(CriticStat) moments.
+CRITIC_DOMAIN_WIDTH = len(CriticStat)
 CRITIC_STAT_WIDTH = 2 * CRITIC_DOMAIN_WIDTH
+
+
+def extract_critic_value_loss_sum(flat: Sequence[float]) -> float:
+    """Sum combat and between-combat HL-Gauss loss totals from a flattened Critic stats row."""
+    return flat[CriticStat.HL_LOSS] + flat[CRITIC_DOMAIN_WIDTH + CriticStat.HL_LOSS]
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,15 +139,6 @@ def _build_critic_report_host(
     return CriticReportHost(metadata)
 
 
-def _compile_critic_losses_enabled(device: torch.device) -> bool:
-    mode = os.environ.get("AUTOSPIRE_COMPILE_LOSSES", "1").strip().lower()
-    if mode == "0":
-        return False
-    if mode == "force":
-        return True
-    return device.type == "cuda" and os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") != "0"
-
-
 def _hl_gauss_loss_tensor(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -194,29 +203,7 @@ def _critic_value_loss_core(
     return loss_sum, stats.unsqueeze(0)
 
 
-_COMPILED_CRITIC_TRAIN: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
-_COMPILED_CRITIC_EVAL: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
-
-
-def _get_compiled_critic_loss(training: bool) -> Callable[..., tuple[torch.Tensor, torch.Tensor]]:
-    global _COMPILED_CRITIC_TRAIN, _COMPILED_CRITIC_EVAL
-    if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
-        cfg = torch._dynamo.config
-        if getattr(cfg, "recompile_limit", 32) < 32:
-            cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
-    if training:
-        if _COMPILED_CRITIC_TRAIN is None:
-            def _critic_train_entry(*args: Any) -> tuple[torch.Tensor, torch.Tensor]:
-                return _critic_value_loss_core(*args)
-
-            _COMPILED_CRITIC_TRAIN = torch.compile(_critic_train_entry, dynamic=True)
-        return _COMPILED_CRITIC_TRAIN
-    if _COMPILED_CRITIC_EVAL is None:
-        def _critic_eval_entry(*args: Any) -> tuple[torch.Tensor, torch.Tensor]:
-            return _critic_value_loss_core(*args)
-
-        _COMPILED_CRITIC_EVAL = torch.compile(_critic_eval_entry, dynamic=True)
-    return _COMPILED_CRITIC_EVAL
+_get_compiled_critic_loss = _compiled_loss_pair(_critic_value_loss_core)
 
 
 def _critic_value_report(
@@ -247,7 +234,7 @@ def _critic_value_report(
         config.win_aux_weight,
         config.hp_aux_weight,
     )
-    if _compile_critic_losses_enabled(metadata.device):
+    if compile_losses_enabled(metadata.device):
         needs_grad = torch.is_grad_enabled() and (
             output.value_logits.requires_grad
             or output.macro_value_logits.requires_grad

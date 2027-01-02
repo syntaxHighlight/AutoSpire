@@ -667,3 +667,48 @@ def test_critic_warmup_does_not_poison_joint_memory_calibrator() -> None:
         )
     assert observed_update_flags and all(flag is True for flag in observed_update_flags)
     assert calibrator.model.observations > 0
+
+
+def test_named_policy_and_critic_stat_helpers() -> None:
+    from autospire.training.rloo_credit import (
+        CRITIC_DOMAIN_WIDTH,
+        CRITIC_STAT_WIDTH,
+        CriticStat,
+        extract_critic_value_loss_sum,
+    )
+    from autospire.training.rloo_update import (
+        POLICY_CORE_WIDTH,
+        POLICY_REPORT_WIDTH,
+        PolicyStat,
+        extract_clip_fraction,
+        extract_update_kl,
+        zero_rejected_policy_stats,
+    )
+
+    assert len(PolicyStat) == POLICY_CORE_WIDTH
+    assert len(CriticStat) == CRITIC_DOMAIN_WIDTH
+
+    row = [0.0] * POLICY_REPORT_WIDTH
+    row[PolicyStat.TOTAL_LOSS] = 1.25
+    row[PolicyStat.POLICY_LOSS] = 0.75
+    row[PolicyStat.COMBAT_ENTROPY_SUM] = 3.0
+    row[PolicyStat.UPDATE_KL_SUM] = 0.08
+    row[PolicyStat.CLIPPED_COUNT] = 1.0
+    row[PolicyStat.PPO_CHOICE_COUNT] = 4.0
+    row[PolicyStat.LAG_KL_SUM] = 0.02
+    row[PolicyStat.TAIL_LOSS_SUM] = 0.01
+    row[PolicyStat.LAG_CHOICE_COUNT] = 4.0
+
+    assert extract_update_kl(row) == pytest.approx(0.02)
+    assert extract_clip_fraction(row) == pytest.approx(0.25)
+
+    zero_rejected_policy_stats(row)
+    assert row[PolicyStat.POLICY_LOSS] == 0.0
+    assert row[PolicyStat.COMBAT_ENTROPY_SUM] == 3.0
+    assert extract_update_kl(row) is None
+    assert extract_clip_fraction(row) is None
+
+    critic_row = [0.0] * CRITIC_STAT_WIDTH
+    critic_row[CriticStat.HL_LOSS] = 1.5
+    critic_row[CRITIC_DOMAIN_WIDTH + CriticStat.HL_LOSS] = 2.25
+    assert extract_critic_value_loss_sum(critic_row) == pytest.approx(3.75)

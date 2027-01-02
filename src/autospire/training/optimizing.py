@@ -27,18 +27,6 @@ _ACTIVE_EXPERTS = "optimizer.active_experts"
 _EXPERT_STEPS = "optimizer.expert_steps"
 _MUON_NS_COEFFICIENTS = (3.4445, -4.775, 2.0315)
 _MUON_EPS = 1e-7
-LEARNING_RATE_SCHEDULE_FIELDS = (
-    ("learningRateSchedule", "learning_rate_schedule"), ("warmupUpdates", "warmup_updates"),
-    ("decayUpdates", "decay_updates"), ("minLearningRateRatio", "min_learning_rate_ratio"),
-    ("adaptiveKlTarget", "adaptive_kl_target"),
-    ("adaptiveKlMinLearningRate", "adaptive_kl_min_learning_rate"),
-    ("adaptiveKlMaxLearningRate", "adaptive_kl_max_learning_rate"),
-    ("adaptiveKlFactor", "adaptive_kl_factor"),
-    ("adaptiveKlIncreaseFactor", "adaptive_kl_increase_factor"),
-    ("adaptiveKlEmaDecay", "adaptive_kl_ema_decay"),
-    ("adaptiveKlCooldownRounds", "adaptive_kl_cooldown_rounds"),
-    ("adaptiveKlIncreasePatience", "adaptive_kl_increase_patience"),
-)
 type _Schedule = Callable[[int], float]
 type ExpertKey = tuple[str, str, str]
 type _SlotTarget = Optimizer | dict[nn.Parameter, dict[str, torch.Tensor]]

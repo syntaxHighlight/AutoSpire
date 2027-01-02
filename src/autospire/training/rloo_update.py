@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum
 from math import isfinite, sqrt
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import torch
@@ -25,6 +25,8 @@ from autospire.training.rloo_math import (
     RLOOError,
     RLOOOptions,
     TrainingBatchLosses,
+    _compiled_loss_pair,
+    compile_losses_enabled,
 )
 from autospire.training.rloo_math import (
     PolicyScales as _PolicyScales,
@@ -42,8 +44,76 @@ type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 _CHARACTER_INDEX = {normalize_character_name(name): idx for idx, name in enumerate(_CHARACTER_NAMES)}
 _NUM_CHARACTERS = len(_CHARACTER_NAMES)
-POLICY_CORE_WIDTH = 22
+
+
+class PolicyStat(IntEnum):
+    """Column indices for the core policy statistics row emitted by `_policy_report_core`."""
+
+    TOTAL_LOSS = 0
+    POLICY_LOSS = 1
+    COMBAT_ENTROPY_SUM = 2
+    BETWEEN_ENTROPY_SUM = 3
+    COMBAT_PROB_SUM = 4
+    BETWEEN_PROB_SUM = 5
+    COMBAT_CHOICE_COUNT = 6
+    BETWEEN_CHOICE_COUNT = 7
+    UPDATE_KL_SUM = 8
+    CLIPPED_COUNT = 9
+    PPO_CHOICE_COUNT = 10
+    COMBAT_NORM_ENTROPY_SUM = 11
+    BETWEEN_NORM_ENTROPY_SUM = 12
+    COMBAT_NORM_COUNT = 13
+    BETWEEN_NORM_COUNT = 14
+    LAG_KL_SUM = 15
+    TAIL_LOSS_SUM = 16
+    RAW_MAX_GAP_SUM = 17
+    SOFTCAP_SAT_SUM = 18
+    DEAD_OPTION_SUM = 19
+    LAG_CHOICE_COUNT = 20
+    STRAT_MULTI_COUNT = 21
+
+
+POLICY_CORE_WIDTH = len(PolicyStat)
 POLICY_REPORT_WIDTH = POLICY_CORE_WIDTH + 2 * _NUM_CHARACTERS
+
+_REJECTED_POLICY_STATS: tuple[PolicyStat, ...] = (
+    PolicyStat.TOTAL_LOSS,
+    PolicyStat.POLICY_LOSS,
+    PolicyStat.UPDATE_KL_SUM,
+    PolicyStat.CLIPPED_COUNT,
+    PolicyStat.PPO_CHOICE_COUNT,
+    PolicyStat.LAG_KL_SUM,
+    PolicyStat.TAIL_LOSS_SUM,
+    PolicyStat.LAG_CHOICE_COUNT,
+)
+
+
+def extract_update_kl(row: Sequence[float]) -> float | None:
+    """Return mean intra-round update KL from a policy stats row, or None if no PPO choices."""
+    count = row[PolicyStat.PPO_CHOICE_COUNT]
+    return row[PolicyStat.UPDATE_KL_SUM] / count if count > 0.0 else None
+
+
+def extract_clip_fraction(row: Sequence[float]) -> float | None:
+    """Return mean PPO clip fraction from a policy stats row, or None if no PPO choices."""
+    count = row[PolicyStat.PPO_CHOICE_COUNT]
+    return row[PolicyStat.CLIPPED_COUNT] / count if count > 0.0 else None
+
+
+def zero_rejected_policy_stats(row: list[float]) -> None:
+    """Zero out policy objective/KL/clip slots for a minibatch rejected by KL early-stop."""
+    for stat in _REJECTED_POLICY_STATS:
+        row[stat] = 0.0
+
+
+def extract_dead_option_by_character(row: Sequence[float]) -> dict[str, float]:
+    """Unpack per-character strategic dead-option fractions appended after core policy stats."""
+    dead_by_char: dict[str, float] = {}
+    for idx, name in enumerate(_CHARACTER_NAMES):
+        cnt = row[POLICY_CORE_WIDTH + _NUM_CHARACTERS + idx]
+        if cnt > 0.0:
+            dead_by_char[name] = row[POLICY_CORE_WIDTH + idx] / cnt
+    return dead_by_char
 
 
 @dataclass(slots=True)
@@ -142,15 +212,6 @@ def _build_policy_report_host(
         active = (host[1] * host[2] != 0) | (host[3] != 0) | (host[5] != 0)
     active_count = int(np.count_nonzero(active))
     return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
-
-
-def _compile_policy_losses_enabled(device: torch.device) -> bool:
-    mode = os.environ.get("AUTOSPIRE_COMPILE_LOSSES", "1").strip().lower()
-    if mode == "0":
-        return False
-    if mode == "force":
-        return True
-    return device.type == "cuda" and os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") != "0"
 
 
 def _policy_report_core(
@@ -293,29 +354,7 @@ def _policy_report_core(
     return total, torch.cat((core, char_dead_sum, char_dead_cnt), dim=0).unsqueeze(0)
 
 
-_COMPILED_POLICY_TRAIN: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
-_COMPILED_POLICY_EVAL: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
-
-
-def _get_compiled_policy_report(training: bool) -> Callable[..., tuple[torch.Tensor, torch.Tensor]]:
-    global _COMPILED_POLICY_TRAIN, _COMPILED_POLICY_EVAL
-    if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
-        cfg = torch._dynamo.config
-        if getattr(cfg, "recompile_limit", 32) < 32:
-            cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
-    if training:
-        if _COMPILED_POLICY_TRAIN is None:
-            def _policy_train_entry(*args: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
-                return _policy_report_core(*args, **kwargs)
-
-            _COMPILED_POLICY_TRAIN = torch.compile(_policy_train_entry, dynamic=True)
-        return _COMPILED_POLICY_TRAIN
-    if _COMPILED_POLICY_EVAL is None:
-        def _policy_eval_entry(*args: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
-            return _policy_report_core(*args, **kwargs)
-
-        _COMPILED_POLICY_EVAL = torch.compile(_policy_eval_entry, dynamic=True)
-    return _COMPILED_POLICY_EVAL
+_get_compiled_policy_report = _compiled_loss_pair(_policy_report_core)
 
 
 def _batch_report(
@@ -386,7 +425,7 @@ def _batch_report(
         "ppo_clip_eps": options.ppo_clip_eps,
         "proximal_weight_clip": options.proximal_weight_clip,
     }
-    if _compile_policy_losses_enabled(device):
+    if compile_losses_enabled(device):
         needs_grad = torch.is_grad_enabled() and (
             current.requires_grad
             or ent.requires_grad

@@ -16,12 +16,24 @@ from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, BinaryIO, Literal, Self
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NoReturn, Protocol, Self
 
 from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_json, write_json
+from autospire.training._checkpoint_errors import (
+    CheckpointError,
+    CheckpointExistsError,
+    ExperimentLockedError,
+)
+from autospire.training.vocab_migration import (
+    VocabMigrationReport,
+    remap_checkpoint_vocabulary,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
+
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.recipes import RecipeVocabulary
 
 __all__ = [
     "CHECKPOINT_FILES", "CHECKPOINT_FILES_SET", "EMA_WEIGHTS_NAME", "MANIFEST_NAME", "OPTIMIZER_NAME",
@@ -30,8 +42,8 @@ __all__ = [
     "CheckpointStatus", "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
     "checkpoint_rounds", "classify_checkpoint_archive", "commit_staged_into_incomplete",
     "inspect_checkpoint_round", "inspect_checkpoint_rounds",
-    "load_checkpoint", "load_checkpoint_ema_weights", "load_checkpoint_tensors", "load_checkpoint_weights",
-    "load_latest_checkpoint",
+    "load_checkpoint", "load_checkpoint_ema_weights", "load_checkpoint_into_model", "load_checkpoint_tensors",
+    "load_checkpoint_weights", "load_latest_checkpoint",
     "load_model_weights_with_vocab_migration",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
     "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "select_latest_complete_checkpoint",
@@ -55,16 +67,16 @@ CheckpointStatus = Literal["complete", "incomplete", "corrupt", "read_error"]
 ArchiveStatus = Literal["archived", "unarchived", "unknown"]
 
 
-class CheckpointError(ValueError):
-    """Checkpoint metadata, compatibility, or tensor loading failed."""
+class _WeightLoadableModel(Protocol):
+    def state_dict(self) -> Mapping[str, Tensor]: ...
+    def load_weights(self, weights: Mapping[str, Tensor]) -> Any: ...
 
 
-class CheckpointExistsError(CheckpointError):
-    """The requested round already has an entry."""
-
-
-class ExperimentLockedError(CheckpointError):
-    """Another trainer is operating on the experiment."""
+def _raise_os_error(error: str | None, err_no: int | None, fallback: str) -> NoReturn:
+    message = error or fallback
+    if err_no is not None:
+        raise OSError(err_no, message)
+    raise OSError(message)
 
 
 class ExperimentLock:
@@ -134,6 +146,21 @@ class CheckpointInspection:
     missing_files: tuple[str, ...] = ()
     error: str | None = None
     errno: int | None = None
+    archive_status: ArchiveStatus = "unknown"
+    archive_error: str | None = None
+    archive_errno: int | None = None
+
+    def raise_if_read_error(self) -> None:
+        if self.status == "read_error":
+            _raise_os_error(self.error, self.errno, f"Could not read checkpoint round-{self.completed_rounds}")
+
+    def raise_if_archive_read_error(self) -> None:
+        if self.archive_status == "unknown" and self.archive_errno is not None:
+            _raise_os_error(
+                self.archive_error,
+                self.archive_errno,
+                f"Could not determine archive status for round-{self.completed_rounds}",
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,30 +637,17 @@ def save_checkpoint(
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(directory):
         inspection = inspect_checkpoint_round(checkpoints_directory, completed_rounds)
-        if inspection.status == "read_error":
-            if inspection.errno is not None:
-                raise OSError(
-                    inspection.errno,
-                    inspection.error or f"Could not read checkpoint round-{completed_rounds}",
-                )
-            raise OSError(inspection.error or f"Could not read checkpoint round-{completed_rounds}")
+        inspection.raise_if_read_error()
         if inspection.status == "complete":
             raise CheckpointExistsError(f"Checkpoint already exists: {directory}")
         if inspection.status == "corrupt":
             raise CheckpointError(f"Refusing to overwrite corrupt checkpoint directory: {directory} ({inspection.error})")
-        archive_status, archive_error, archive_errno = classify_checkpoint_archive(
-            checkpoints_directory, completed_rounds,
-        )
-        if archive_status == "unknown":
-            if archive_errno is not None:
-                raise OSError(
-                    archive_errno,
-                    archive_error or f"Could not determine archive status for round-{completed_rounds}",
-                )
+        if inspection.archive_status == "unknown":
+            inspection.raise_if_archive_read_error()
             raise CheckpointError(
-                f"Refusing to overwrite checkpoint with unknown archive status: {directory} ({archive_error})"
+                f"Refusing to overwrite checkpoint with unknown archive status: {directory} ({inspection.archive_error})"
             )
-        if archive_status == "archived":
+        if inspection.archive_status == "archived":
             raise CheckpointExistsError(f"Archived checkpoint already exists: {directory}")
         stage = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=directory.parent))
         try:
@@ -684,48 +698,15 @@ def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int)
 def classify_checkpoint_archive(
     checkpoints_directory: Path, completed_rounds: int,
 ) -> tuple[ArchiveStatus, str | None, int | None]:
-    """Classify local round archive eligibility independently of file completeness."""
-    directory = round_directory(checkpoints_directory, completed_rounds)
-    try:
-        dir_mode = directory.lstat().st_mode
-    except FileNotFoundError:
-        return "unarchived", None, None
-    except OSError as error:
-        return "unknown", str(error), error.errno
-    if not stat.S_ISDIR(dir_mode):
-        return "unknown", f"Checkpoint is not a directory: {directory}", None
-    manifest_path = directory / _MANIFEST
-    try:
-        manifest_mode = manifest_path.lstat().st_mode
-    except FileNotFoundError:
-        for name in (_WEIGHTS, _OPTIMIZER):
-            entry = directory / name
-            try:
-                entry_mode = entry.lstat().st_mode
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                return "unknown", str(error), error.errno
-            if not stat.S_ISREG(entry_mode):
-                return "unknown", f"Checkpoint entry is not a regular file: {entry}", None
-        return "unarchived", None, None
-    except OSError as error:
-        return "unknown", str(error), error.errno
-    if not stat.S_ISREG(manifest_mode):
-        return "unknown", f"Checkpoint entry is not a regular file: {manifest_path}", None
-    try:
-        metadata = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
-    except OSError as error:
-        return "unknown", str(error), error.errno
-    except CheckpointError as error:
-        return "unknown", str(error), None
-    return ("archived" if metadata.archived else "unarchived"), None, None
+    """Classify local round archive eligibility via single-pass directory inspection."""
+    inspection = inspect_checkpoint_round(checkpoints_directory, completed_rounds)
+    return inspection.archive_status, inspection.archive_error, inspection.archive_errno
 
 
 def inspect_checkpoint_round(
     checkpoints_directory: Path, completed_rounds: int, *, require_optimizer: bool = True,
 ) -> CheckpointInspection:
-    """Classify one round directory into complete, incomplete, corrupt, or read_error."""
+    """Classify one round directory (completeness and archive status) in a single pass."""
     directory = round_directory(checkpoints_directory, completed_rounds)
     required_files = _REQUIRED_FILES if require_optimizer else _READONLY_FILES
     try:
@@ -736,6 +717,7 @@ def inspect_checkpoint_round(
             directory=directory,
             status="incomplete",
             missing_files=required_files,
+            archive_status="unarchived",
         )
     except OSError as error:
         return CheckpointInspection(
@@ -744,13 +726,19 @@ def inspect_checkpoint_round(
             status="read_error",
             error=str(error),
             errno=error.errno,
+            archive_status="unknown",
+            archive_error=str(error),
+            archive_errno=error.errno,
         )
     if not stat.S_ISDIR(dir_mode):
+        msg = f"Checkpoint is not a directory: {directory}"
         return CheckpointInspection(
             completed_rounds=completed_rounds,
             directory=directory,
             status="corrupt",
-            error=f"Checkpoint is not a directory: {directory}",
+            error=msg,
+            archive_status="unknown",
+            archive_error=msg,
         )
     missing: list[str] = []
     for name in required_files:
@@ -767,20 +755,43 @@ def inspect_checkpoint_round(
                 status="read_error",
                 error=str(error),
                 errno=error.errno,
+                archive_status="unknown",
+                archive_error=str(error),
+                archive_errno=error.errno,
             )
         if not stat.S_ISREG(entry_mode):
+            msg = f"Checkpoint entry is not a regular file: {entry}"
             return CheckpointInspection(
                 completed_rounds=completed_rounds,
                 directory=directory,
                 status="corrupt",
-                error=f"Checkpoint entry is not a regular file: {entry}",
+                error=msg,
+                archive_status="unknown",
+                archive_error=msg,
             )
     if missing:
+        archive_status: ArchiveStatus = "unarchived"
+        archive_error: str | None = None
+        archive_errno: int | None = None
+        if _MANIFEST not in missing:
+            try:
+                partial_meta = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+                archive_status = "archived" if partial_meta.archived else "unarchived"
+            except OSError as error:
+                archive_status = "unknown"
+                archive_error = str(error)
+                archive_errno = error.errno
+            except CheckpointError as error:
+                archive_status = "unknown"
+                archive_error = str(error)
         return CheckpointInspection(
             completed_rounds=completed_rounds,
             directory=directory,
             status="incomplete",
             missing_files=tuple(missing),
+            archive_status=archive_status,
+            archive_error=archive_error,
+            archive_errno=archive_errno,
         )
     try:
         metadata = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
@@ -791,6 +802,9 @@ def inspect_checkpoint_round(
             status="read_error",
             error=str(error),
             errno=error.errno,
+            archive_status="unknown",
+            archive_error=str(error),
+            archive_errno=error.errno,
         )
     except CheckpointError as error:
         return CheckpointInspection(
@@ -798,7 +812,10 @@ def inspect_checkpoint_round(
             directory=directory,
             status="corrupt",
             error=str(error),
+            archive_status="unknown",
+            archive_error=str(error),
         )
+    manifest_archive: ArchiveStatus = "archived" if metadata.archived else "unarchived"
     if metadata.has_ema:
         ema_entry = directory / _EMA_WEIGHTS
         try:
@@ -809,6 +826,7 @@ def inspect_checkpoint_round(
                 directory=directory,
                 status="incomplete",
                 missing_files=(_EMA_WEIGHTS,),
+                archive_status=manifest_archive,
             )
         except OSError as error:
             return CheckpointInspection(
@@ -817,19 +835,26 @@ def inspect_checkpoint_round(
                 status="read_error",
                 error=str(error),
                 errno=error.errno,
+                archive_status="unknown",
+                archive_error=str(error),
+                archive_errno=error.errno,
             )
         if not stat.S_ISREG(ema_mode):
+            msg = f"Checkpoint entry is not a regular file: {ema_entry}"
             return CheckpointInspection(
                 completed_rounds=completed_rounds,
                 directory=directory,
                 status="corrupt",
-                error=f"Checkpoint entry is not a regular file: {ema_entry}",
+                error=msg,
+                archive_status="unknown",
+                archive_error=msg,
             )
     return CheckpointInspection(
         completed_rounds=completed_rounds,
         directory=directory,
         status="complete",
         metadata=metadata,
+        archive_status=manifest_archive,
     )
 
 
@@ -850,10 +875,7 @@ def select_latest_complete_checkpoint(
     """Select the newest complete checkpoint, distinguishing incomplete, corrupt, and read errors."""
     corrupt_newer: list[CheckpointInspection] = []
     for entry in inspect_checkpoint_rounds(checkpoints_directory, require_optimizer=require_optimizer):
-        if entry.status == "read_error":
-            if entry.errno is not None:
-                raise OSError(entry.errno, entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
-            raise OSError(entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
+        entry.raise_if_read_error()
         if entry.status == "incomplete":
             continue
         if entry.status == "corrupt":
@@ -935,13 +957,7 @@ def prune_checkpoints(
         if round_index == checkpoint.completed_rounds or round_index in protected:
             continue
         inspection = inspect_checkpoint_round(parent, round_index)
-        if inspection.status == "read_error":
-            if inspection.errno is not None:
-                raise OSError(
-                    inspection.errno,
-                    inspection.error or f"Could not read checkpoint round-{round_index}",
-                )
-            raise OSError(inspection.error or f"Could not read checkpoint round-{round_index}")
+        inspection.raise_if_read_error()
         if inspection.status == "corrupt":
             print(
                 f"[checkpoint] preserving corrupt round-{round_index} during prune ({inspection.error})",
@@ -949,25 +965,20 @@ def prune_checkpoints(
                 flush=True,
             )
             continue
-        archive_status, archive_error, archive_errno = classify_checkpoint_archive(parent, round_index)
-        if archive_status == "unknown":
-            if archive_errno is not None:
-                raise OSError(
-                    archive_errno,
-                    archive_error or f"Could not read archive status for round-{round_index}",
-                )
+        if inspection.archive_status == "unknown":
+            inspection.raise_if_archive_read_error()
             print(
-                f"[checkpoint] preserving round-{round_index} with unknown archive status ({archive_error})",
+                f"[checkpoint] preserving round-{round_index} with unknown archive status ({inspection.archive_error})",
                 file=sys.stderr,
                 flush=True,
             )
             continue
         if round_index > checkpoint.completed_rounds:
             # Reclaim confirmed-incomplete unarchived newer stubs so in-place republication never collides.
-            if inspection.status == "incomplete" and archive_status == "unarchived":
+            if inspection.status == "incomplete" and inspection.archive_status == "unarchived":
                 removable.append(round_index)
             continue
-        if keep_archived and archive_status == "archived":
+        if keep_archived and inspection.archive_status == "archived":
             continue
         removable.append(round_index)
     for round_index in removable:
@@ -1050,7 +1061,42 @@ def load_model_weights_with_vocab_migration(
     return resolved_weights, resolved_opt, report
 
 
-from autospire.training.vocab_migration import (  # noqa: E402
-    VocabMigrationReport,
-    remap_checkpoint_vocabulary,
-)
+def load_checkpoint_into_model(
+    model: _WeightLoadableModel,
+    metadata: CheckpointMetadata,
+    vocabulary: InstalledVocabulary | RecipeVocabulary,
+    *,
+    weights: Mapping[str, Tensor] | None = None,
+    optimizer_state: Mapping[str, Tensor] | None = None,
+    move_id: str | None = None,
+    critic_move_count: int | None = None,
+    allow_migration: bool = True,
+    verify_tensors: bool = True,
+    apply_weights: bool = True,
+    emit: Callable[[JSONValue], None] | None = None,
+    migration_round: int | None = None,
+) -> tuple[dict[str, Tensor], dict[str, Tensor] | None, VocabMigrationReport | None]:
+    """Load checkpoint weights (and optional optimizer state) with vocab migration into a model."""
+    from autospire.engine.training_vocabulary import InstalledVocabulary, vocabulary_symbols
+
+    installed = vocabulary if isinstance(vocabulary, InstalledVocabulary) else vocabulary.message
+    new_moves = installed.moves if (move_id is not None or critic_move_count is not None) else None
+    resolved_weights, resolved_opt, report = load_model_weights_with_vocab_migration(
+        metadata,
+        model.state_dict(),
+        vocabulary_id=installed.vocabulary_id,
+        table_size=vocabulary.table_size,
+        new_symbols=lambda: vocabulary_symbols(installed),
+        weights=weights,
+        optimizer_state=optimizer_state,
+        move_id=move_id,
+        critic_move_count=critic_move_count,
+        new_moves=new_moves,
+        allow_migration=allow_migration,
+        verify_tensors=verify_tensors,
+        emit=emit,
+        migration_round=migration_round,
+    )
+    if apply_weights:
+        model.load_weights(resolved_weights)
+    return resolved_weights, resolved_opt, report

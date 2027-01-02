@@ -2719,3 +2719,54 @@ def test_online_training_jit_proximal_mode_end_to_end(
 
     commits = _events_of_type(events, "rloo_round_committed")
     assert [c["round"] for c in commits] == [1, 2, 3]
+
+
+def test_actor_pause_recording_and_weight_bridge_eval_mode_restore_state() -> None:
+    import torch
+
+    from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+    from autospire.training._support import PolicyVersion
+    from autospire.training.online import ActorWeightBridge
+    from autospire.training.publication import TrainingState
+    from kernels.torch_device import DeviceExecutor
+
+    model_cfg = _default_model_config()
+
+    async def _run() -> None:
+        with DeviceExecutor("test-learner", torch.device("cpu")) as learner:
+            learner_model = recipe_policy(_EMPTY_CATALOG.plan.table_size, model_cfg, critic_move_count=2, device="cpu")
+            actor_model = recipe_policy(_EMPTY_CATALOG.plan.table_size, model_cfg, critic_move_count=2, device="cpu")
+            async with RecipeActor(
+                actor_model, width=2, concurrency=2, wait_seconds=0.001, work_limit=4096,
+            ) as actor:
+                bridge = ActorWeightBridge(
+                    actor=actor,
+                    learner_model=learner_model,
+                    learner=learner,
+                    ema=None,
+                    training_seed=7,
+                )
+                state = TrainingState(
+                    version=PolicyVersion(1, 2, "sess:2"), curriculum=None, ready=None, evaluated_round=0,
+                )
+                await bridge.install(state, perm_round=3)
+                expected_perm = bridge.current_perm.clone()
+                assert not torch.equal(expected_perm, bridge.identity_perm)
+
+                actor.begin_critic_recording()
+                actor.begin_streaming_tracking(initial_epoch=5)
+                assert actor.record_critic_values is True
+                assert actor._track_step_epochs is True
+
+                async with bridge.eval_mode(state, preserve_streaming_state=True):
+                    assert actor.record_critic_values is False
+                    assert actor._track_step_epochs is False
+                    assert torch.equal(actor.model.entities.owner_tag_perm, bridge.identity_perm)
+
+                assert actor.record_critic_values is True
+                assert actor._track_step_epochs is True
+                assert torch.equal(actor.model.entities.owner_tag_perm, expected_perm)
+                actor.stop_critic_recording()
+                actor.stop_streaming_tracking()
+
+    asyncio.run(_run())

@@ -31,7 +31,6 @@ from autospire.training.checkpoint import (
     ArchiveStatus,
     CheckpointError,
     CheckpointMetadata,
-    classify_checkpoint_archive,
     commit_staged_into_incomplete,
     inspect_checkpoint_round,
     inspect_checkpoint_rounds,
@@ -125,24 +124,21 @@ def save_configuration(directory: Path, model: JSONObject, training: JSONObject)
 def _prune_older(store: Path, current_round: int) -> None:
     inspections = {entry.completed_rounds: entry for entry in inspect_checkpoint_rounds(store)}
     for entry in inspections.values():
-        if entry.status == "read_error":
-            if entry.errno is not None:
-                raise OSError(entry.errno, entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
-            raise OSError(entry.error or f"Could not read checkpoint round-{entry.completed_rounds}")
+        entry.raise_if_read_error()
 
     unknown_reasons: dict[int, str] = {}
 
     def classify_archive(index: int) -> ArchiveStatus:
         entry = inspections.get(index)
-        if entry is not None and entry.status == "corrupt":
+        if entry is None:
+            return "unarchived"
+        if entry.status == "corrupt":
             unknown_reasons[index] = entry.error or f"corrupt round-{index}"
             return "unknown"
-        status, err_msg, err_no = classify_checkpoint_archive(store, index)
-        if status == "unknown":
-            if err_no is not None:
-                raise OSError(err_no, err_msg or f"Could not read checkpoint round-{index}")
-            unknown_reasons[index] = err_msg or f"unknown archive eligibility for round-{index}"
-        return status
+        if entry.archive_status == "unknown":
+            entry.raise_if_archive_read_error()
+            unknown_reasons[index] = entry.archive_error or f"unknown archive eligibility for round-{index}"
+        return entry.archive_status
 
     def report_unknown(index: int) -> None:
         reason = unknown_reasons.get(index, "unknown archive eligibility")
@@ -190,28 +186,15 @@ class CheckpointStore:
                 _copy_round(checkpoint.directory, stage)
         else:
             inspection = inspect_checkpoint_round(self.directory, checkpoint.completed_rounds)
-            if inspection.status == "read_error":
-                if inspection.errno is not None:
-                    raise OSError(
-                        inspection.errno,
-                        inspection.error or f"Could not read checkpoint round-{checkpoint.completed_rounds}",
-                    )
-                raise OSError(inspection.error or f"Could not read checkpoint round-{checkpoint.completed_rounds}")
+            inspection.raise_if_read_error()
             if inspection.status == "corrupt":
                 raise CheckpointError(inspection.error or f"Corrupt checkpoint directory: {destination}")
             if inspection.status == "incomplete":
-                archive_status, archive_error, archive_errno = classify_checkpoint_archive(
-                    self.directory, checkpoint.completed_rounds,
-                )
-                if archive_status == "unknown":
-                    if archive_errno is not None:
-                        raise OSError(
-                            archive_errno,
-                            archive_error or f"Could not inspect incomplete checkpoint round-{checkpoint.completed_rounds}",
-                        )
+                if inspection.archive_status == "unknown":
+                    inspection.raise_if_archive_read_error()
                     raise CheckpointError(
                         f"Refusing to overwrite incomplete checkpoint with unreadable manifest: "
-                        f"{destination} ({archive_error})"
+                        f"{destination} ({inspection.archive_error})"
                     )
                 with tempfile.TemporaryDirectory(prefix=".checkpoint-repair-", dir=destination.parent) as temporary:
                     stage = Path(temporary)

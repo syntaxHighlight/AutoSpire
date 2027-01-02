@@ -12,7 +12,6 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
-from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
 from autospire.host_workers import host_workers
 from autospire.representation.packing import SlabFloat
 from autospire.representation.recipe_steps import RecipeStep
@@ -29,11 +28,11 @@ from autospire.training._support import (
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import (
-    CRITIC_DOMAIN_WIDTH,
     CRITIC_STAT_WIDTH,
     CriticReportHost,
     _compute_round_credit,
     _RoundCredit,
+    extract_critic_value_loss_sum,
     unpack_critic_report_stats,
 )
 from autospire.training.rloo_math import (
@@ -75,12 +74,16 @@ from autospire.training.rloo_plan import (
     round_work as _round_work,
 )
 from autospire.training.rloo_update import (
-    POLICY_CORE_WIDTH,
     POLICY_REPORT_WIDTH,
+    PolicyStat,
     ProximalBatch,
     _differentiate_device_batch,
     _Reports,
     commit_gradient_step,
+    extract_clip_fraction,
+    extract_dead_option_by_character,
+    extract_update_kl,
+    zero_rejected_policy_stats,
 )
 
 __all__ = [
@@ -88,8 +91,6 @@ __all__ = [
     "RLOOStep", "Rollout", "TrainingLossRequest",
     "train_rloo", "_plan_recipe_update",
 ]
-
-_CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 
 
 def _prepare_joint_batch(
@@ -366,37 +367,30 @@ def _metrics_from_moments(
     critic_gradient_norm: float | None = None,
     critic_gradient_clip_scale: float | None = None,
 ) -> RLOOMetrics:
-    combat_ent_sum = policy_row[2]
-    between_ent_sum = policy_row[3]
-    combat_prob_sum = policy_row[4]
-    between_prob_sum = policy_row[5]
-    combat_choice_sum = policy_row[6]
-    between_choice_sum = policy_row[7]
-    update_kl_sum = policy_row[8]
-    clipped_sum = policy_row[9]
-    ppo_choice_sum = policy_row[10]
-    combat_norm_ent_sum = policy_row[11]
-    between_norm_ent_sum = policy_row[12]
-    combat_norm_count = policy_row[13]
-    between_norm_count = policy_row[14]
-    lag_kl_sum = policy_row[15]
-    tail_loss_sum = policy_row[16]
-    raw_max_gap_sum = policy_row[17]
-    softcap_sat_sum = policy_row[18]
-    dead_option_sum = policy_row[19]
-    lag_choice_sum = policy_row[20]
-    strat_multi_sum = policy_row[21]
+    combat_ent_sum = policy_row[PolicyStat.COMBAT_ENTROPY_SUM]
+    between_ent_sum = policy_row[PolicyStat.BETWEEN_ENTROPY_SUM]
+    combat_prob_sum = policy_row[PolicyStat.COMBAT_PROB_SUM]
+    between_prob_sum = policy_row[PolicyStat.BETWEEN_PROB_SUM]
+    combat_choice_sum = policy_row[PolicyStat.COMBAT_CHOICE_COUNT]
+    between_choice_sum = policy_row[PolicyStat.BETWEEN_CHOICE_COUNT]
+    combat_norm_ent_sum = policy_row[PolicyStat.COMBAT_NORM_ENTROPY_SUM]
+    between_norm_ent_sum = policy_row[PolicyStat.BETWEEN_NORM_ENTROPY_SUM]
+    combat_norm_count = policy_row[PolicyStat.COMBAT_NORM_COUNT]
+    between_norm_count = policy_row[PolicyStat.BETWEEN_NORM_COUNT]
+    lag_kl_sum = policy_row[PolicyStat.LAG_KL_SUM]
+    tail_loss_sum = policy_row[PolicyStat.TAIL_LOSS_SUM]
+    raw_max_gap_sum = policy_row[PolicyStat.RAW_MAX_GAP_SUM]
+    softcap_sat_sum = policy_row[PolicyStat.SOFTCAP_SAT_SUM]
+    dead_option_sum = policy_row[PolicyStat.DEAD_OPTION_SUM]
+    lag_choice_sum = policy_row[PolicyStat.LAG_CHOICE_COUNT]
+    strat_multi_sum = policy_row[PolicyStat.STRAT_MULTI_COUNT]
 
-    num_chars = len(_CHARACTER_NAMES)
-    dead_by_char: dict[str, float] = {}
-    for idx, name in enumerate(_CHARACTER_NAMES):
-        cnt = policy_row[POLICY_CORE_WIDTH + num_chars + idx]
-        if cnt > 0.0:
-            dead_by_char[name] = policy_row[POLICY_CORE_WIDTH + idx] / cnt
+    dead_by_char = extract_dead_option_by_character(policy_row)
 
     overall, combat, between = unpack_critic_report_stats(critic_flat)
     objective_value = checked_objective(policy_loss, overall.value_loss or 0.0)
-    update_kl = update_kl_sum / ppo_choice_sum if ppo_choice_sum > 0 else None
+    update_kl = extract_update_kl(policy_row)
+    clip_fraction = extract_clip_fraction(policy_row)
     lag_kl = lag_kl_sum / lag_choice_sum if lag_choice_sum > 0 else None
 
     return RLOOMetrics(
@@ -439,7 +433,7 @@ def _metrics_from_moments(
         approx_kl=update_kl,
         lag_kl=lag_kl,
         update_kl=update_kl,
-        clip_fraction=clipped_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
+        clip_fraction=clip_fraction,
         tail_barrier_loss=(
             tail_loss_sum / policy_executed_minibatches
             if options.tail_barrier_weight > 0.0 and policy_executed_minibatches > 0 else None
@@ -593,21 +587,21 @@ def train_rloo(
                     )
                     if error is not None and first_behavior_error is None:
                         first_behavior_error = error
-                    checked_objective(row[1], critic[2] + critic[CRITIC_DOMAIN_WIDTH + 2])
+                    checked_objective(row[PolicyStat.POLICY_LOSS], extract_critic_value_loss_sum(critic))
+                    mb_update_kl = extract_update_kl(row)
                     if (
                         not actor_stopped
-                        and row[10]
+                        and mb_update_kl is not None
                         and options.target_kl is not None
-                        and row[8] / row[10] > options.target_kl
+                        and mb_update_kl > options.target_kl
                     ):
                         # Early stop strictly on intra-round update_kl = KL(nu || pi_theta), never D_lag.
                         # Reuse the already-accumulated critic.* gradients directly (commit_gradient_step
                         # with critic_only=True discards Actor/trunk grads) instead of re-running the minibatch.
-                        stop_kl = row[8] / row[10]
-                        stop_clip = row[9] / row[10]
+                        stop_kl = mb_update_kl
+                        stop_clip = extract_clip_fraction(row)
                         actor_stopped = True
-                        for idx_zero in (0, 1, 8, 9, 10, 15, 16, 20):
-                            row[idx_zero] = 0.0
+                        zero_rejected_policy_stats(row)
                         active = 0
                         has_grads = n_critic > 0
                     if has_grads:
@@ -650,7 +644,9 @@ def train_rloo(
 
             if executed or last_metrics is None:
                 last_metrics = _metrics_from_moments(
-                    policy_row=policy_row, policy_loss=policy_row[1] / max(1, policy_executed), critic_flat=critic_flat,
+                    policy_row=policy_row,
+                    policy_loss=policy_row[PolicyStat.POLICY_LOSS] / max(1, policy_executed),
+                    critic_flat=critic_flat,
                     credit=credit, options=options, group_count=len(groups), tied_groups=tied_groups,
                     policy_decisions=policy_decisions, policy_objective_decisions=objective_decisions,
                     has_grads=steps_performed > 0, max_error=first_behavior_error,

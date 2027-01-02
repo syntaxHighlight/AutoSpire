@@ -704,3 +704,39 @@ def test_fool_fast_v8_presets_are_valid_and_dense() -> None:
     assert training.evaluation is not None
     assert training.evaluation.every_rounds == 32
     assert len(training.evaluation.seeds) == 128
+
+
+def test_optimizer_and_training_event_fields_and_codec_key_derivation() -> None:
+    from autospire.config import _TRAINING_CONFIG_FIELDS, OptimizerConfig, RLOOOptions, _codec_keys
+
+    assert _codec_keys(OptimizerConfig) <= _TRAINING_CONFIG_FIELDS
+    assert _codec_keys(RLOOOptions) <= _TRAINING_CONFIG_FIELDS
+
+    default_cfg = TrainingConfig.from_json(_base_training_fields())
+    default_events = default_cfg.to_event_fields()
+    assert default_events["learning_rate"] == 0.0003
+    assert default_events["weight_decay"] == 0.01
+    assert default_events["critic_learning_rate_multiplier"] == 1.0
+    assert "learning_rate_schedule" not in default_events
+    assert "warmup_updates" not in default_events
+    assert "critic_warmup_rounds" not in default_events
+    assert default_events["target_kl"] == pytest.approx(0.015)
+
+    adaptive_cfg = TrainingConfig.from_json(_base_training_fields(
+        learningRateSchedule="adaptive_kl",
+        warmupUpdates=4,
+        adaptiveKlTarget=0.005,
+        criticLearningRate=0.0005,
+        criticWarmupRounds=2,
+        targetKl=None,
+        maxGradNorm=None,
+    ))
+    adaptive_events = adaptive_cfg.to_event_fields()
+    assert adaptive_events["learning_rate_schedule"] == "adaptive_kl"
+    assert adaptive_events["warmup_updates"] == 4
+    assert adaptive_events["adaptive_kl_target"] == pytest.approx(0.005)
+    assert adaptive_events["critic_learning_rate"] == pytest.approx(0.0005)
+    assert adaptive_events["critic_warmup_rounds"] == 2
+    assert "target_kl" not in adaptive_events
+    assert "max_grad_norm" in adaptive_events and adaptive_events["max_grad_norm"] is None
+    assert OptimizerConfig.from_json(adaptive_cfg.optimizer.to_json()) == adaptive_cfg.optimizer

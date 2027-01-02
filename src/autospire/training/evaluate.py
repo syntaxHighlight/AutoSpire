@@ -3,7 +3,6 @@
 import json
 from collections import Counter
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,7 +17,7 @@ from autospire.config import (
     validate_character_experts,
 )
 from autospire.engine import EngineOptions, RunTarget
-from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
+from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
@@ -27,6 +26,7 @@ from autospire.rollouts.trajectory import native_progress_score
 from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
 from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
+from autospire.training._events import open_event_journal
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
 from autospire.training.checkpoint import (
     EMA_WEIGHTS_NAME,
@@ -34,7 +34,7 @@ from autospire.training.checkpoint import (
     _sync_directory,
     evaluation_budget_exhausted,
     load_checkpoint_ema_weights,
-    load_model_weights_with_vocab_migration,
+    load_checkpoint_into_model,
     validate_evaluation_counts,
     verify_checkpoint_compatibility,
 )
@@ -85,16 +85,14 @@ def load_sampling_policy(
         )
         else None
     )
-    weights, _, _ = load_model_weights_with_vocab_migration(
+    load_checkpoint_into_model(
+        model,
         metadata,
-        model.state_dict(),
-        vocabulary_id=vocabulary.vocabulary_id,
-        table_size=vocabulary.table_size,
-        new_symbols=lambda: vocabulary_symbols(vocabulary),
+        vocabulary,
         weights=preloaded_weights,
         verify_tensors=False,
     )
-    return model.load_weights(weights)
+    return model
 
 
 def fixed_targets(configuration: TrainingConfig) -> tuple[RunTarget, ...]:
@@ -182,13 +180,13 @@ async def evaluate_checkpoint(
             wait_seconds=config.rollout.wait_seconds,
             work_limit=config.rollout.work_limit, greedy=greedy,
         ) as actor:
-            with (output / "events.jsonl").open("x", buffering=1) as journal:
-                def record(event: JSONValue) -> None:
-                    if isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
-                        row = {**event, "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds")}
-                        journal.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
-                        emit(row)
-
+            with open_event_journal(
+                output / "events.jsonl",
+                emit=emit,
+                exclusive=True,
+                skip_types=TRANSIENT_TRAINING_EVENT_TYPES,
+                forward_skipped=False,
+            ) as record:
                 reports = await evaluate_recipes(
                     output, version, actor, vocabulary, config, record, targets=targets, collector=collector,
                     concurrency=concurrency, greedy=greedy,

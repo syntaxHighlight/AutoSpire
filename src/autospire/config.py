@@ -205,6 +205,7 @@ class _CodecSpec:
     minimum: float | None = None
     optional: bool = False
     omit_default: bool = False
+    event_omit: Literal["never", "none", "default"] = "never"
     nested_cls: type[Any] | None = None
     decoder: Callable[[JSONObject, str], Any] | None = None
     encoder: Callable[[Any], JSONValue] | None = None
@@ -218,17 +219,26 @@ def _codec_field(
     minimum: float | None = None,
     optional: bool = False,
     omit_default: bool = False,
+    event_omit: Literal["never", "none", "default"] = "never",
     nested_cls: type[Any] | None = None,
     decoder: Callable[[JSONObject, str], Any] | None = None,
     encoder: Callable[[Any], JSONValue] | None = None,
 ) -> Any:
     spec = _CodecSpec(
         kind=kind, key=key, minimum=minimum, optional=optional, omit_default=omit_default,
-        nested_cls=nested_cls, decoder=decoder, encoder=encoder,
+        event_omit=event_omit, nested_cls=nested_cls, decoder=decoder, encoder=encoder,
     )
     if default is MISSING:
         return field(metadata={"codec": spec})
     return field(default=default, metadata={"codec": spec})
+
+
+def _codec_keys(cls: type[Any]) -> frozenset[str]:
+    return frozenset(
+        spec.key or _to_camel(f.name)
+        for f in dataclass_fields(cast(Any, cls))
+        if (spec := f.metadata.get("codec")) is not None
+    )
 
 
 def _decode_dataclass[T](cls: type[T], raw: JSONObject, *, reject_unknown: bool = False, label: str = "") -> T:
@@ -315,6 +325,26 @@ def _encode_dataclass(instance: Any) -> JSONObject:
             result[key] = value.to_json()
         else:
             result[key] = value
+    return result
+
+
+def _encode_event_fields(instance: Any) -> JSONObject:
+    result: JSONObject = {}
+    for f in dataclass_fields(instance):
+        spec: _CodecSpec | None = f.metadata.get("codec")
+        if spec is None:
+            continue
+        value = getattr(instance, f.name)
+        if spec.event_omit == "none" and value is None:
+            continue
+        if spec.event_omit == "default" and f.default is not MISSING and value == f.default:
+            continue
+        if spec.encoder is not None:
+            result[f.name] = spec.encoder(value)
+        elif spec.kind == "nested":
+            result[f.name] = value.to_json() if value is not None else None
+        else:
+            result[f.name] = value
     return result
 
 
@@ -598,22 +628,28 @@ class EvaluationConfig:
 
 @dataclass(frozen=True, slots=True)
 class OptimizerConfig:
-    learning_rate: float
-    weight_decay: float = 0.01
-    critic_learning_rate_multiplier: float = 1.0
-    critic_learning_rate: float | None = None
-    learning_rate_schedule: LearningRateSchedule = "constant"
-    warmup_updates: int = 0
-    decay_updates: int | None = None
-    min_learning_rate_ratio: float | None = None
-    adaptive_kl_target: float | None = None
-    adaptive_kl_min_learning_rate: float | None = None
-    adaptive_kl_max_learning_rate: float | None = None
-    adaptive_kl_factor: float | None = None
-    adaptive_kl_ema_decay: float | None = None
-    adaptive_kl_increase_factor: float | None = None
-    adaptive_kl_cooldown_rounds: int | None = None
-    adaptive_kl_increase_patience: int | None = None
+    learning_rate: float = _codec_field("real")
+    weight_decay: float = _codec_field("real", default=0.01)
+    critic_learning_rate_multiplier: float = _codec_field("real", default=1.0, omit_default=True)
+    critic_learning_rate: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    learning_rate_schedule: LearningRateSchedule = _codec_field(
+        "str", default="constant", omit_default=True, event_omit="default",
+    )
+    warmup_updates: int = _codec_field("int", default=0, minimum=0, omit_default=True, event_omit="default")
+    decay_updates: int | None = _codec_field("int", default=None, optional=True, event_omit="none")
+    min_learning_rate_ratio: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_target: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_min_learning_rate: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_max_learning_rate: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_factor: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_ema_decay: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_increase_factor: float | None = _codec_field("real", default=None, optional=True, event_omit="none")
+    adaptive_kl_cooldown_rounds: int | None = _codec_field(
+        "int", default=None, optional=True, minimum=0, event_omit="none",
+    )
+    adaptive_kl_increase_patience: int | None = _codec_field(
+        "int", default=None, optional=True, minimum=1, event_omit="none",
+    )
 
     def __post_init__(self) -> None:
         if (
@@ -721,72 +757,20 @@ class OptimizerConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> OptimizerConfig:
-        schedule = cast(LearningRateSchedule, string(fields, "learningRateSchedule", "constant"))
-        decay_updates = _optional_integer(fields, "decayUpdates")
-        min_ratio = real(fields, "minLearningRateRatio") if fields.get("minLearningRateRatio") is not None else None
-        return cls(
-            learning_rate=real(fields, "learningRate"),
-            weight_decay=real(fields, "weightDecay", 0.01),
-            critic_learning_rate_multiplier=real(fields, "criticLearningRateMultiplier", 1.0),
-            critic_learning_rate=(
-                real(fields, "criticLearningRate") if fields.get("criticLearningRate") is not None else None
-            ),
-            learning_rate_schedule=schedule,
-            warmup_updates=integer(fields, "warmupUpdates", 0, minimum=0),
-            decay_updates=decay_updates,
-            min_learning_rate_ratio=min_ratio,
-            adaptive_kl_target=real(fields, "adaptiveKlTarget") if fields.get("adaptiveKlTarget") is not None else None,
-            adaptive_kl_min_learning_rate=(
-                real(fields, "adaptiveKlMinLearningRate") if fields.get("adaptiveKlMinLearningRate") is not None else None
-            ),
-            adaptive_kl_max_learning_rate=(
-                real(fields, "adaptiveKlMaxLearningRate") if fields.get("adaptiveKlMaxLearningRate") is not None else None
-            ),
-            adaptive_kl_factor=real(fields, "adaptiveKlFactor") if fields.get("adaptiveKlFactor") is not None else None,
-            adaptive_kl_ema_decay=(
-                real(fields, "adaptiveKlEmaDecay") if fields.get("adaptiveKlEmaDecay") is not None else None
-            ),
-            adaptive_kl_increase_factor=(
-                real(fields, "adaptiveKlIncreaseFactor") if fields.get("adaptiveKlIncreaseFactor") is not None else None
-            ),
-            adaptive_kl_cooldown_rounds=_optional_integer(fields, "adaptiveKlCooldownRounds", minimum=0),
-            adaptive_kl_increase_patience=_optional_integer(fields, "adaptiveKlIncreasePatience", minimum=1),
-        )
+        return _decode_dataclass(cls, fields)
 
     def to_json(self) -> JSONObject:
-        result: JSONObject = {
-            "learningRate": self.learning_rate,
-            "weightDecay": self.weight_decay,
-        }
-        if self.critic_learning_rate_multiplier != 1.0:
-            result["criticLearningRateMultiplier"] = self.critic_learning_rate_multiplier
-        if self.critic_learning_rate is not None:
-            result["criticLearningRate"] = self.critic_learning_rate
-        if self.learning_rate_schedule == "adaptive_kl":
-            assert self.adaptive_kl_target is not None
-            assert self.adaptive_kl_min_learning_rate is not None
-            assert self.adaptive_kl_max_learning_rate is not None
-            assert self.adaptive_kl_factor is not None
-            assert self.adaptive_kl_ema_decay is not None
-            assert self.adaptive_kl_increase_factor is not None
-            assert self.adaptive_kl_cooldown_rounds is not None
-            assert self.adaptive_kl_increase_patience is not None
-            result.update(
-                adaptiveKlTarget=self.adaptive_kl_target,
-                adaptiveKlMinLearningRate=self.adaptive_kl_min_learning_rate,
-                adaptiveKlMaxLearningRate=self.adaptive_kl_max_learning_rate,
-                adaptiveKlFactor=self.adaptive_kl_factor,
-                adaptiveKlEmaDecay=self.adaptive_kl_ema_decay,
-                adaptiveKlIncreaseFactor=self.adaptive_kl_increase_factor,
-                adaptiveKlCooldownRounds=self.adaptive_kl_cooldown_rounds,
-                adaptiveKlIncreasePatience=self.adaptive_kl_increase_patience,
-            )
-        elif self.learning_rate_schedule != "constant":
-            assert self.decay_updates is not None
-            assert self.min_learning_rate_ratio is not None
-            result.update(decayUpdates=self.decay_updates, minLearningRateRatio=self.min_learning_rate_ratio)
+        result = _encode_dataclass(self)
         if self.warmup_updates or self.learning_rate_schedule != "constant":
-            result.update(learningRateSchedule=self.learning_rate_schedule, warmupUpdates=self.warmup_updates)
+            result["learningRateSchedule"] = self.learning_rate_schedule
+            result["warmupUpdates"] = self.warmup_updates
+        return result
+
+    def to_event_fields(self) -> JSONObject:
+        result = _encode_event_fields(self)
+        if self.warmup_updates or self.learning_rate_schedule != "constant":
+            result["learning_rate_schedule"] = self.learning_rate_schedule
+            result["warmup_updates"] = self.warmup_updates
         return result
 
 
@@ -981,23 +965,13 @@ def _rollout_ascensions(value: JSONValue, characters: tuple[str, ...]) -> dict[s
     return result
 
 
-_TRAINING_CONFIG_FIELDS = frozenset({
+_TRAINING_OWN_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
     "restartFraction", "restartBankSize",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
-    "learningRate", "criticLearningRateMultiplier", "criticLearningRate", "weightDecay",
-    "maxGradNorm", "criticMaxGradNorm", "criticWarmupRounds",
-    "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
-    "adaptiveKlTarget", "adaptiveKlMinLearningRate", "adaptiveKlMaxLearningRate", "adaptiveKlFactor",
-    "adaptiveKlEmaDecay", "adaptiveKlIncreaseFactor", "adaptiveKlCooldownRounds", "adaptiveKlIncreasePatience",
-    "gamma", "gaeLambda", "macroGaeLambda", "monteCarloMix", "strategicMonteCarloMix", "advantageStdFloor",
-    "combatEntropyWeight", "betweenCombatEntropyWeight",
-    "tailBarrierWeight", "tailUniformMass", "proximalWeightClip",
-    "emaDecay",
-    "ppoEpochs", "updateMinibatches", "targetKl", "ppoClipEps",
     "engine", "evaluation",
 })
 
@@ -1016,11 +990,11 @@ class RLOOOptions:
     advantage_std_floor: float = _codec_field("real", default=0.1)
     max_grad_norm: float | None = _codec_field("real", default=DEFAULT_MAX_GRAD_NORM, optional=True)
     critic_max_grad_norm: float = _codec_field("real", default=DEFAULT_CRITIC_MAX_GRAD_NORM)
-    critic_warmup_rounds: int = _codec_field("int", default=0, minimum=0)
+    critic_warmup_rounds: int = _codec_field("int", default=0, minimum=0, event_omit="default")
     policy_update_enabled: bool = True
     ppo_epochs: int = _codec_field("int", default=1)
     update_minibatches: int = _codec_field("int", default=2)
-    target_kl: float | None = _codec_field("real", default=0.015, optional=True)
+    target_kl: float | None = _codec_field("real", default=0.015, optional=True, event_omit="none")
     combat_entropy_weight: float = _codec_field("real", default=0.005)
     between_combat_entropy_weight: float = _codec_field("real", default=0.003)
     tail_barrier_weight: float = _codec_field("real", default=0.005)
@@ -1079,6 +1053,16 @@ class RLOOOptions:
     @classmethod
     def from_config(cls, fields: JSONObject) -> RLOOOptions:
         return _decode_dataclass(cls, fields)
+
+    def to_event_fields(self) -> JSONObject:
+        return _encode_event_fields(self)
+
+
+_TRAINING_CONFIG_FIELDS = (
+    _TRAINING_OWN_FIELDS
+    | _codec_keys(OptimizerConfig)
+    | _codec_keys(RLOOOptions)
+)
 
 
 def default_rollout_concurrency(groups_per_round: int, group_size: int) -> int:
@@ -1205,6 +1189,26 @@ class TrainingConfig:
 
     def optimizer_configuration(self) -> JSONObject:
         return self.optimizer.to_json()
+
+    def to_event_fields(self) -> JSONObject:
+        return {
+            "rounds": self.rounds,
+            "groups_per_round": self.groups_per_round,
+            "group_size": self.group_size,
+            "training_seed": str(self.training_seed),
+            "character": self.engine.character,
+            "ascension": self.engine.ascension,
+            "rollout_characters": list(self.rollout_characters),
+            "rollout_ascensions": dict(self.rollout_ascensions),
+            "curriculum": self.curriculum.to_json() if self.curriculum is not None else None,
+            "rewards": self.rewards.to_json(),
+            "rollout_concurrency": self.rollout.concurrency,
+            "restart_fraction": self.restart_fraction,
+            "async_pipeline_lag": self.async_pipeline_lag,
+            "training_memory_budget_mib": self.training_memory_budget_mib,
+            **self.optimizer.to_event_fields(),
+            **self.rloo_options.to_event_fields(),
+        }
 
 
 def validate_character_experts(model_config: ModelConfig, characters: Sequence[str]) -> None:

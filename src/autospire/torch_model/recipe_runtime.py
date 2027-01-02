@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from time import perf_counter
 from types import TracebackType
 from typing import Any, Self
@@ -19,7 +19,6 @@ from autospire.engine.native import load_native_extension
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import PreparedRecipeDecision
-from autospire.representation.scene_schema import OPERATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
 from .actor_graph import ActorGraphs, InFlight, StaticRoot
@@ -39,18 +38,12 @@ def sampling_policy(
     device: torch.device | str | None = None,
     numeric_symbol_ids: Sequence[int] | None = None,
 ) -> SamplingPolicy:
-    model = SamplingPolicy(
-        table_size, config.width, operations=OPERATIONS, roles=ROLES,
-        compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
-        character_experts=config.character_experts,
-        noncombat_map_depth=config.noncombat_map_depth,
-        logit_softcap=config.logit_softcap,
-        scene_logit_softcaps=config.scene_logit_softcaps,
-        group_logit_softcap=config.group_logit_softcap,
+    return SamplingPolicy.from_config(
+        table_size,
+        config,
+        device=default_device() if device is None else device,
         numeric_symbol_ids=numeric_symbol_ids,
-    ).to(default_device() if device is None else device)
-    model.configuration = config
-    return model
+    )
 
 
 def recipe_policy(
@@ -58,19 +51,13 @@ def recipe_policy(
     device: torch.device | str | None = None,
     numeric_symbol_ids: Sequence[int] | None = None,
 ) -> RecipePolicy:
-    model = RecipePolicy(
-        table_size, config.width, operations=OPERATIONS, roles=ROLES,
-        compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
-        critic=config.critic, critic_move_count=critic_move_count,
-        character_experts=config.character_experts,
-        noncombat_map_depth=config.noncombat_map_depth,
-        logit_softcap=config.logit_softcap,
-        scene_logit_softcaps=config.scene_logit_softcaps,
-        group_logit_softcap=config.group_logit_softcap,
+    return RecipePolicy.from_config(
+        table_size,
+        config,
+        device=default_device() if device is None else device,
         numeric_symbol_ids=numeric_symbol_ids,
-    ).to(default_device() if device is None else device)
-    model.configuration = config
-    return model
+        critic_move_count=critic_move_count,
+    )
 
 
 def _timed[Result, *Args](work: Callable[[*Args], Result], *args: *Args) -> tuple[Result, float]:
@@ -295,6 +282,26 @@ class RecipeActor:
         with self._lock:
             self._track_step_epochs = False
             self._step_epochs.clear()
+
+    @asynccontextmanager
+    async def pause_recording(self, *, preserve_streaming_state: bool = False) -> AsyncGenerator[None]:
+        """Pause critic recording and streaming step-epoch tracking during held-out evaluation."""
+        if preserve_streaming_state:
+            await asyncio.to_thread(self.drain_critic_inflight)
+            with self._lock:
+                saved_critic_recording = self.record_critic_values
+                saved_epoch_tracking = self._track_step_epochs
+                self.record_critic_values = False
+                self._track_step_epochs = False
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self.record_critic_values = saved_critic_recording
+                    self._track_step_epochs = saved_epoch_tracking
+        else:
+            self.stop_critic_recording()
+            yield
 
     def set_weight_epoch(self, epoch: int) -> None:
         """Update active weight epoch on the Actor execution thread right after weight copy."""

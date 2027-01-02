@@ -7,9 +7,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from autospire.json_types import JSONValue
+from autospire.training._checkpoint_errors import CheckpointError
 
 if TYPE_CHECKING:
     from torch import Tensor
+
+__all__ = ["CheckpointError", "VocabMigrationReport", "remap_checkpoint_vocabulary"]
 
 _ENTITY_EMBEDDING_KEYS = frozenset({"entities.embedding.weight"})
 _CRITIC_MOVE_KEY = "critic.enemy_move.weight"
@@ -212,8 +215,3 @@ def remap_checkpoint_vocabulary(
         moves_dropped=tuple(moves_dropped),
     )
     return out_weights, out_opt, report
-
-
-from autospire.training.checkpoint import CheckpointError  # noqa: E402
-
-__all__ = ["CheckpointError", "VocabMigrationReport", "remap_checkpoint_vocabulary"]

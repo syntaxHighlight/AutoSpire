@@ -854,7 +854,7 @@ def test_training_separates_native_progress_from_victory_return(tmp_path: Path) 
     emitted: list[dict[str, object]] = []
     _, _, summary = _round_objectives(
         [collection], [plan], evidence=tmp_path / "g0.json", round_index=1,
-        emit=emitted.append,  # type: ignore[arg-type]
+        emit=emitted.append, emit_groups=True,  # type: ignore[arg-type]
     )
     expected_native = 8.0 / 115.0
     assert summary["mean_native_progress"] == pytest.approx(expected_native)

@@ -27,9 +27,14 @@ from autospire.bootstrap_data import (
     write_bootstrap_manifest,
     write_bootstrap_shard,
 )
-from autospire.config import EngineConfig, ModelConfig, normalize_character_name
+from autospire.config import (
+    DEFAULT_CHARACTER_EXPERT_CHARACTERS,
+    EngineConfig,
+    ModelConfig,
+    normalize_character_name,
+)
 from autospire.engine import EffectiveStart, EngineOptions, critic_move_vocabulary
-from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
+from autospire.engine.training_vocabulary import numeric_symbol_ids
 from autospire.host_workers import host_workers
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
@@ -43,11 +48,9 @@ from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training._support import _configure_memory, forward_packed_batch
 from autospire.training.checkpoint import (
     CheckpointMetadata,
-    load_model_weights_with_vocab_migration,
+    load_checkpoint_into_model,
     verify_checkpoint_compatibility,
 )
-
-_ALL_CHARACTERS: tuple[str, ...] = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,17 +107,13 @@ def _load_teacher_policy(
         device=device,
         numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
     )
-    weights, _, _ = load_model_weights_with_vocab_migration(
+    load_checkpoint_into_model(
+        model,
         teacher_metadata,
-        model.state_dict(),
-        vocabulary_id=vocabulary.message.vocabulary_id,
-        table_size=vocabulary.table_size,
-        new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+        vocabulary,
         move_id=move_id,
         critic_move_count=critic_move_count,
-        new_moves=vocabulary.message.moves,
     )
-    model.load_weights(weights)
     model.eval()
     return model
 
@@ -213,7 +212,7 @@ async def export_bootstrap_dataset(
     *,
     dataset_name: str,
     teacher_source: str,
-    characters: Sequence[str] = _ALL_CHARACTERS,
+    characters: Sequence[str] = DEFAULT_CHARACTER_EXPERT_CHARACTERS,
     ascensions: Sequence[int] = tuple(range(10)),
     episodes_per_pair: int = 60,
     shard_size: int = 256,

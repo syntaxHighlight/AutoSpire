@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections import deque
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
@@ -37,9 +35,9 @@ from autospire.config import (
     read_config,
 )
 from autospire.engine import critic_move_vocabulary, load_catalog
-from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, numeric_symbol_ids, vocabulary_symbols
+from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, numeric_symbol_ids
 from autospire.host_workers import host_workers
-from autospire.json_types import JSONObject, JSONValue, write_json
+from autospire.json_types import JSONObject, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.representation.recipe_steps import RecipeStep
@@ -47,6 +45,7 @@ from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.storage import S3Backend
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.recipe_runtime import recipe_policy
+from autospire.training._events import open_event_journal
 from autospire.training._support import (
     Emit,
     _configure_memory,
@@ -59,7 +58,7 @@ from autospire.training._support import (
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     ExperimentLock,
-    load_model_weights_with_vocab_migration,
+    load_checkpoint_into_model,
     save_checkpoint,
     verify_checkpoint_compatibility,
 )
@@ -449,17 +448,13 @@ def _init_student_model(
     )
     if init_from is not None:
         verify_checkpoint_compatibility(init_from, model_configuration=model_config.to_json(), vocabulary=checkpoint_vocabulary)
-        weights, _, _ = load_model_weights_with_vocab_migration(
+        load_checkpoint_into_model(
+            model,
             init_from,
-            model.state_dict(),
-            vocabulary_id=vocabulary.message.vocabulary_id,
-            table_size=vocabulary.table_size,
-            new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+            vocabulary,
             move_id=move_id,
             critic_move_count=critic_move_count,
-            new_moves=vocabulary.message.moves,
         )
-        model.load_weights(weights)
     if not train_critic:
         # Exclude the Critic entirely when actor-only bootstrap is requested so
         # decoupled weight decay cannot update it either.
@@ -501,18 +496,9 @@ def bootstrap_online(
 
     with (
         ExperimentLock(experiment),
-        (experiment / "events.jsonl").open("ab", buffering=0) as events_file,
+        open_event_journal(experiment / "events.jsonl", emit=emit) as _emit,
         ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-bs") as pool,
     ):
-        def _emit(event: JSONValue) -> None:
-            if isinstance(event, dict):
-                stamped: JSONObject = {**event, "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds")}
-                events_file.write(json.dumps(stamped, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
-                if emit is not None:
-                    emit(stamped)
-            elif emit is not None:
-                emit(event)
-
         vocabulary = recipe_vocabulary(load_catalog(Path(cfg.fork)))
         move_id, critic_move_count = critic_move_vocabulary(vocabulary)
         checkpoint_vocabulary = checkpoint_vocabulary_metadata(vocabulary.message, move_id, critic_move_count)

@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 import torch
 
 from autospire.config import ModelConfig, TrainingConfig
-from autospire.engine.training_vocabulary import vocabulary_symbols
 from autospire.json_types import JSONObject, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
@@ -32,16 +31,15 @@ from autospire.training.checkpoint import (
     CheckpointError,
     CheckpointMetadata,
     LoadedCheckpoint,
+    load_checkpoint_into_model,
     load_checkpoint_tensors,
     load_latest_checkpoint,
-    load_model_weights_with_vocab_migration,
     verify_checkpoint_compatibility,
 )
 from autospire.training.curriculum import CurriculumState
 from autospire.training.ema import EMAWeights
 from autospire.training.online_outcomes import _round_options
 from autospire.training.optimizing import (
-    LEARNING_RATE_SCHEDULE_FIELDS,
     make_optimizer,
     optimizer_learning_rates,
 )
@@ -364,7 +362,6 @@ def _started_event(
     model_config: ModelConfig,
     model_configuration: JSONObject,
     configuration: TrainingConfig,
-    optimizer_config: JSONObject,
     version: PolicyVersion,
     move_id: str,
     critic_move_count: int,
@@ -377,10 +374,6 @@ def _started_event(
     adjustment_note: str | None,
     init_from: str | None = None,
 ) -> JSONObject:
-    options = configuration.rloo_options
-    optimizer_settings: JSONObject = {
-        event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
-    }
     return {
         "type": "rloo_started",
         "policy_id": version.policy_id,
@@ -390,24 +383,9 @@ def _started_event(
         **({"adjustment_note": adjustment_note} if adjustment_note else {}),
         **({"init_from": init_from} if init_from is not None else {}),
         "experiment_dir": str(experiment.resolve()),
-        "rounds": configuration.rounds,
-        "groups_per_round": configuration.groups_per_round,
-        "group_size": configuration.group_size,
-        "training_seed": str(configuration.training_seed),
-        "learning_rate": configuration.optimizer.learning_rate,
-        "character": configuration.engine.character,
-        "ascension": configuration.engine.ascension,
         "completed_rounds": version.completed_rounds,
         "precision": model_config.precision,
-        "rollout_characters": list(configuration.rollout_characters),
-        "rollout_ascensions": dict(configuration.rollout_ascensions),
-        "curriculum": configuration.curriculum.to_json() if configuration.curriculum is not None else None,
-        "rewards": configuration.rewards.to_json(),
         "model_configuration": model_configuration,
-        "rollout_concurrency": configuration.rollout.concurrency,
-        "restart_fraction": configuration.restart_fraction,
-        "async_pipeline_lag": configuration.async_pipeline_lag,
-        "training_memory_budget_mib": configuration.training_memory_budget_mib,
         "optimizer_updates": version.optimizer_updates,
         "checkpoint_every_rounds": checkpoint_every_rounds,
         "checkpoint_archive_every_rounds": checkpoint_archive_every_rounds,
@@ -415,31 +393,9 @@ def _started_event(
         "active_parameter_count": model.active_parameter_count(),
         "elapsed_seconds": elapsed_seconds,
         **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
-        **optimizer_settings,
-        "weight_decay": configuration.optimizer.weight_decay,
-        "critic_learning_rate_multiplier": configuration.optimizer.critic_learning_rate_multiplier,
-        **({"critic_learning_rate": configuration.optimizer.critic_learning_rate} if configuration.optimizer.critic_learning_rate is not None else {}),
-        "max_grad_norm": options.max_grad_norm,
-        "critic_max_grad_norm": options.critic_max_grad_norm,
         "critic_move_vocabulary_id": move_id,
         "critic_move_count": critic_move_count,
-        "gamma": options.gamma,
-        "gae_lambda": options.gae_lambda,
-        "macro_gae_lambda": options.macro_gae_lambda,
-        "monte_carlo_mix": options.monte_carlo_mix,
-        "strategic_monte_carlo_mix": options.strategic_monte_carlo_mix,
-        "advantage_std_floor": options.advantage_std_floor,
-        "combat_entropy_weight": options.combat_entropy_weight,
-        "between_combat_entropy_weight": options.between_combat_entropy_weight,
-        "tail_barrier_weight": options.tail_barrier_weight,
-        "tail_uniform_mass": options.tail_uniform_mass,
-        "proximal_weight_clip": options.proximal_weight_clip,
-        "ema_decay": options.ema_decay,
-        "ppo_clip_eps": options.ppo_clip_eps,
-        **({"critic_warmup_rounds": options.critic_warmup_rounds} if options.critic_warmup_rounds > 0 else {}),
-        "ppo_epochs": options.ppo_epochs,
-        "update_minibatches": options.update_minibatches,
-        **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
+        **configuration.to_event_fields(),
     }
 
 
@@ -486,37 +442,31 @@ def _initialize_learner_state(
     allow_migration = "symbols" in checkpoint_vocabulary
     if checkpoint is None:
         if init_from is not None:
-            weights, _, _ = load_model_weights_with_vocab_migration(
+            load_checkpoint_into_model(
+                model,
                 init_from,
-                model.state_dict(),
-                vocabulary_id=vocabulary.message.vocabulary_id,
-                table_size=vocabulary.table_size,
-                new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+                vocabulary,
                 move_id=move_id,
                 critic_move_count=critic_move_count,
-                new_moves=vocabulary.message.moves,
                 allow_migration=allow_migration,
                 emit=emit,
                 migration_round=0,
             )
-            model.load_weights(weights)
         optimizer = make_optimizer(model, optimizer_config)
         ema = EMAWeights(model, decay=ema_decay) if ema_decay > 0.0 else None
         materialize()
         return model, optimizer, PolicyVersion(0, 0, policy_id(0)), ema
     metadata = checkpoint.metadata
-    weights, opt_state, _ = load_model_weights_with_vocab_migration(
+    weights, opt_state, _ = load_checkpoint_into_model(
+        model,
         metadata,
-        model.state_dict(),
-        vocabulary_id=vocabulary.message.vocabulary_id,
-        table_size=vocabulary.table_size,
-        new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+        vocabulary,
         weights=checkpoint.weights,
         optimizer_state=checkpoint.optimizer_state,
         move_id=move_id,
         critic_move_count=critic_move_count,
-        new_moves=vocabulary.message.moves,
         allow_migration=allow_migration,
+        apply_weights=False,
         emit=emit,
         migration_round=metadata.completed_rounds,
     )
@@ -527,17 +477,15 @@ def _initialize_learner_state(
     model.load_weights(weights)
     ema = EMAWeights(model, decay=ema_decay) if ema_decay > 0.0 else None
     if ema is not None and checkpoint.ema_weights is not None:
-        ema_weights, _, _ = load_model_weights_with_vocab_migration(
+        ema_weights, _, _ = load_checkpoint_into_model(
+            model,
             metadata,
-            model.state_dict(),
-            vocabulary_id=vocabulary.message.vocabulary_id,
-            table_size=vocabulary.table_size,
-            new_symbols=lambda: vocabulary_symbols(vocabulary.message),
+            vocabulary,
             weights=checkpoint.ema_weights,
             move_id=move_id,
             critic_move_count=critic_move_count,
-            new_moves=vocabulary.message.moves,
             allow_migration=allow_migration,
+            apply_weights=False,
         )
         ema.load_state_dict(ema_weights, step=metadata.ema_step)
     materialize()

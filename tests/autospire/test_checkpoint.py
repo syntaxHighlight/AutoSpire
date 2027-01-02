@@ -1064,3 +1064,68 @@ def test_checkpoint_persists_evaluated_openings(tmp_path: Path) -> None:
             evaluated_round=3,
             evaluated_openings=(),
         )
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_single_pass_inspection_tracks_archive_status_and_blocks_incomplete_archived_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archived = save_checkpoint(
+        tmp_path, 4,
+        model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=4, online_policy_id="sess:4",
+        archived=True,
+    )
+    complete_info = checkpoint.inspect_checkpoint_round(tmp_path, 4)
+    assert complete_info.status == "complete"
+    assert complete_info.archive_status == "archived"
+
+    # Remove model.pt so round-4 is incomplete while its archived manifest remains intact.
+    (archived.directory / "model.pt").unlink()
+    partial_info = checkpoint.inspect_checkpoint_round(tmp_path, 4)
+    assert partial_info.status == "incomplete"
+    assert partial_info.missing_files == ("model.pt",)
+    assert partial_info.archive_status == "archived"
+
+    with pytest.raises(CheckpointExistsError, match="Archived checkpoint already exists"):
+        _publish_without_tensors(tmp_path, 4, optimizer_updates=4)
+
+    # Corrupt manifest on incomplete dir marks archive_status="unknown" and blocks overwrite.
+    (archived.directory / "checkpoint.json").write_text("{corrupt", encoding="utf-8")
+    unknown_info = checkpoint.inspect_checkpoint_round(tmp_path, 4)
+    assert unknown_info.status == "incomplete"
+    assert unknown_info.archive_status == "unknown"
+    assert unknown_info.archive_error is not None
+    with pytest.raises(CheckpointError, match="unknown archive status"):
+        _publish_without_tensors(tmp_path, 4, optimizer_updates=4)
+
+    # EIO on manifest while incomplete preserves archive_errno for raise_if_archive_read_error().
+    real_open = checkpoint._open_regular
+
+    def fail_open(path: Path):
+        if path == archived.directory / "checkpoint.json":
+            raise OSError(errno.EIO, "simulated archive manifest EIO")
+        return real_open(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "_open_regular", fail_open)
+        eio_info = checkpoint.inspect_checkpoint_round(tmp_path, 4)
+        assert eio_info.status == "incomplete"
+        assert eio_info.archive_status == "unknown"
+        assert eio_info.archive_errno == errno.EIO
+        with pytest.raises(OSError, match="simulated archive manifest EIO") as exc_info:
+            eio_info.raise_if_archive_read_error()
+        assert exc_info.value.errno == errno.EIO
+
+
+def test_checkpoint_and_vocab_migration_import_without_cycles_or_torch() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "import autospire.training.vocab_migration; "
+        "import autospire.training.checkpoint; "
+        "assert 'torch' not in sys.modules and 'numpy' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

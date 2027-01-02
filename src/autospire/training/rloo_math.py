@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import InitVar, dataclass, field
+import os
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import MISSING, InitVar, dataclass, field
+from dataclasses import fields as dataclass_fields
 from math import isfinite, sqrt
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 
 import numpy as np
 import torch
@@ -46,15 +48,73 @@ __all__ = [
     "TrainingLossRequest",
     "build_policy_advantage_arrays",
     "checked_objective",
+    "compile_losses_enabled",
     "compute_policy_scales",
     "explained_variance_from_moments",
     "prepare_episodes",
     "valid_behavior_logs",
+    "_compiled_loss_pair",
 ]
 
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _EXPLAINED_VARIANCE_MIN_TARGET_VARIANCE = 1e-24
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...]]
+
+
+def compile_losses_enabled(device: torch.device) -> bool:
+    mode = os.environ.get("AUTOSPIRE_COMPILE_LOSSES", "1").strip().lower()
+    if mode == "0":
+        return False
+    if mode == "force":
+        return True
+    return device.type == "cuda" and os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") != "0"
+
+
+def _compiled_loss_pair[**P, R](fn: Callable[P, R]) -> Callable[[bool], Callable[P, R]]:
+    """Lazily build separate dynamic torch.compile wrappers for grad-enabled and eval paths."""
+    compiled: list[Callable[P, R] | None] = [None, None]
+
+    def get(training: bool) -> Callable[P, R]:
+        if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+            cfg = torch._dynamo.config
+            if getattr(cfg, "recompile_limit", 32) < 32:
+                cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
+        slot = 1 if training else 0
+        entry = compiled[slot]
+        if entry is None:
+            def _entry(*args: P.args, **kwargs: P.kwargs) -> R:
+                return fn(*args, **kwargs)
+
+            entry = torch.compile(_entry, dynamic=True)
+            compiled[slot] = entry
+        return entry
+
+    return get
+
+
+def _metric_field(
+    default: Any = MISSING,
+    *,
+    default_factory: Any = MISSING,
+    json_key: str | None = None,
+    omit_none: bool = False,
+    omit_empty: bool = False,
+    json_skip: bool = False,
+) -> Any:
+    meta: dict[str, Any] = {}
+    if json_key is not None:
+        meta["json_key"] = json_key
+    if omit_none:
+        meta["omit_none"] = True
+    if omit_empty:
+        meta["omit_empty"] = True
+    if json_skip:
+        meta["json_skip"] = True
+    if default_factory is not MISSING:
+        return field(default_factory=default_factory, metadata=meta)
+    if default is not MISSING:
+        return field(default=default, metadata=meta)
+    return field(metadata=meta)
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +191,7 @@ class RLOOMetrics:
     policy_loss: float
     max_behavior_log_probability_error: float | None
     group_count: int
-    tied_group_count: int
+    tied_group_count: int = field(metadata={"json_key": "tied_groups"})
     policy_decision_count: int
     policy_objective_decision_count: int
     did_update: bool
@@ -160,9 +220,9 @@ class RLOOMetrics:
     critic_gradient_norm: float | None = None
     critic_gradient_clip_scale: float | None = None
     critic_device_batch_count: int = 0
-    effective_gamma: float | None = None
-    effective_gae_lambda: float | None = None
-    monte_carlo_mix: float | None = None
+    effective_gamma: float | None = _metric_field(None, omit_none=True)
+    effective_gae_lambda: float | None = _metric_field(None, omit_none=True)
+    monte_carlo_mix: float | None = _metric_field(None, omit_none=True)
     combat_entropy: float | None = None
     between_combat_entropy: float | None = None
     combat_normalized_entropy: float | None = None
@@ -171,92 +231,39 @@ class RLOOMetrics:
     between_combat_entropy_alpha: float | None = None
     combat_mean_prob: float | None = None
     between_combat_mean_prob: float | None = None
-    approx_kl: float | None = None
-    lag_kl: float | None = None
-    update_kl: float | None = None
-    clip_fraction: float | None = None
-    tail_barrier_loss: float | None = None
-    raw_max_gap: float | None = None
-    softcap_sat_frac: float | None = None
-    dead_option_frac: float | None = None
-    dead_option_by_character: dict[str, float] = field(default_factory=dict)
+    approx_kl: float | None = _metric_field(None, omit_none=True)
+    lag_kl: float | None = _metric_field(None, omit_none=True)
+    update_kl: float | None = _metric_field(None, omit_none=True)
+    clip_fraction: float | None = _metric_field(None, omit_none=True)
+    tail_barrier_loss: float | None = _metric_field(None, omit_none=True)
+    raw_max_gap: float | None = _metric_field(None, omit_none=True)
+    softcap_sat_frac: float | None = _metric_field(None, omit_none=True)
+    dead_option_frac: float | None = _metric_field(None, omit_none=True)
+    dead_option_by_character: dict[str, float] = _metric_field(default_factory=dict, omit_empty=True)
     optimizer_steps_performed: int = 0
     actor_steps_performed: int = 0
     kl_early_stop: bool = False
-    combat_exit_value_jump: float | None = None
-    curriculum_observations: tuple[CurriculumObservation, ...] = ()
+    combat_exit_value_jump: float | None = _metric_field(None, omit_none=True)
+    curriculum_observations: tuple[CurriculumObservation, ...] = _metric_field((), json_skip=True)
     credit_diagnostics: JSONObject = field(default_factory=dict)
 
     def to_json(self) -> JSONObject:
-        result: JSONObject = {
-            "loss": self.loss,
-            "policy_loss": self.policy_loss,
-            "max_behavior_log_probability_error": self.max_behavior_log_probability_error,
-            "group_count": self.group_count,
-            "tied_groups": self.tied_group_count,
-            "policy_decision_count": self.policy_decision_count,
-            "policy_objective_decision_count": self.policy_objective_decision_count,
-            "policy_active_decision_fraction": (
-                self.policy_objective_decision_count / self.policy_decision_count
-                if self.policy_decision_count else None
-            ),
-            "did_update": self.did_update,
-            "device_batch_count": self.device_batch_count,
-            "multi_episode_batch_count": self.multi_episode_batch_count,
-            "max_episode_batch_width": self.max_episode_batch_width,
-            "estimated_peak_active_bytes": self.estimated_peak_active_bytes,
-            "mean_abs_advantage": self.mean_abs_advantage,
-            "nonzero_advantage_fraction": self.nonzero_advantage_fraction,
-            "critic_value_loss": self.critic_value_loss,
-            "critic_win_loss": self.critic_win_loss,
-            "critic_hp_loss": self.critic_hp_loss,
-            "critic_brier_score": self.critic_brier_score,
-            "critic_explained_variance": self.critic_explained_variance,
-            "critic_decisions": self.critic_decisions,
-            "critic_device_batch_count": self.critic_device_batch_count,
-            "critic_combat_value_loss": self.critic_combat_value_loss,
-            "critic_combat_brier_score": self.critic_combat_brier_score,
-            "critic_combat_explained_variance": self.critic_combat_explained_variance,
-            "critic_combat_decisions": self.critic_combat_decisions,
-            "critic_between_combat_value_loss": self.critic_between_combat_value_loss,
-            "critic_between_combat_brier_score": self.critic_between_combat_brier_score,
-            "critic_between_combat_explained_variance": self.critic_between_combat_explained_variance,
-            "critic_between_combat_decisions": self.critic_between_combat_decisions,
-            "actor_gradient_norm": self.actor_gradient_norm,
-            "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
-            "critic_gradient_norm": self.critic_gradient_norm,
-            "critic_gradient_clip_scale": self.critic_gradient_clip_scale,
-            "combat_entropy": self.combat_entropy,
-            "between_combat_entropy": self.between_combat_entropy,
-            "combat_normalized_entropy": self.combat_normalized_entropy,
-            "between_combat_normalized_entropy": self.between_combat_normalized_entropy,
-            "combat_entropy_alpha": self.combat_entropy_alpha,
-            "between_combat_entropy_alpha": self.between_combat_entropy_alpha,
-            "combat_mean_prob": self.combat_mean_prob,
-            "between_combat_mean_prob": self.between_combat_mean_prob,
-            "credit_diagnostics": self.credit_diagnostics,
-        }
-        for key, value in (
-            ("effective_gamma", self.effective_gamma),
-            ("effective_gae_lambda", self.effective_gae_lambda),
-            ("monte_carlo_mix", self.monte_carlo_mix),
-            ("approx_kl", self.approx_kl),
-            ("lag_kl", self.lag_kl),
-            ("update_kl", self.update_kl),
-            ("clip_fraction", self.clip_fraction),
-            ("tail_barrier_loss", self.tail_barrier_loss),
-            ("raw_max_gap", self.raw_max_gap),
-            ("softcap_sat_frac", self.softcap_sat_frac),
-            ("dead_option_frac", self.dead_option_frac),
-            ("combat_exit_value_jump", self.combat_exit_value_jump),
-        ):
-            if value is not None:
-                result[key] = value
-        if self.dead_option_by_character:
-            result["dead_option_by_character"] = dict(self.dead_option_by_character)
-        result["optimizer_steps_performed"] = self.optimizer_steps_performed
-        result["actor_steps_performed"] = self.actor_steps_performed
-        result["kl_early_stop"] = self.kl_early_stop
+        result: JSONObject = {}
+        for f in dataclass_fields(self):
+            meta = f.metadata
+            if meta.get("json_skip"):
+                continue
+            value = getattr(self, f.name)
+            if meta.get("omit_none") and value is None:
+                continue
+            if meta.get("omit_empty") and not value:
+                continue
+            key = cast(str, meta.get("json_key", f.name))
+            result[key] = dict(value) if meta.get("omit_empty") and isinstance(value, dict) else value
+        result["policy_active_decision_fraction"] = (
+            self.policy_objective_decision_count / self.policy_decision_count
+            if self.policy_decision_count else None
+        )
         return result
 
 
