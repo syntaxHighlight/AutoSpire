@@ -51,18 +51,12 @@ restartFraction: 0.25
 
 # 解耦优化：512 局 ÷ 8 minibatch = 64 局/步，与 256×1 / 4 minibatch 更新频率完全一致。
 criticWarmupRounds: 0
-learningRate: 0.00004
+learningRate: 0.00010
 criticLearningRate: 0.00006
-learningRateSchedule: adaptive_kl
-warmupUpdates: 32
-adaptiveKlTarget: 0.0035
-adaptiveKlMinLearningRate: 0.000015
-adaptiveKlMaxLearningRate: 0.00020
-adaptiveKlFactor: 1.08
-adaptiveKlIncreaseFactor: 1.03
-adaptiveKlEmaDecay: 0.85
-adaptiveKlCooldownRounds: 4
-adaptiveKlIncreasePatience: 2
+learningRateSchedule: cosine_restarts
+warmupUpdates: 0
+decayUpdates: 7300
+minLearningRateRatio: 0.2
 
 ppoEpochs: 1
 updateMinibatches: 8
