@@ -1,5 +1,7 @@
 pub mod campaign;
+pub(crate) mod consequence;
 pub mod engine;
+pub mod map_dp;
 pub mod phase_entities;
 pub mod public_cards;
 pub mod public_items;
@@ -14,6 +16,7 @@ use std::sync::OnceLock;
 
 pub const GAME: &str = "370a9fc5e3067839d4007b17d976cdb27a4f6ae9f9aa6714471c1ca5db77f76d";
 pub const ADAPTER: &str = "acd8967f9c9303beae7c2bc06f4bdc557d5d995b688f8c1807b85ee2c865f205";
+pub(crate) const MAX_HAND_SIZE: usize = 10;
 
 pub struct CardTemplate {
     pub face: Map<String, Value>,

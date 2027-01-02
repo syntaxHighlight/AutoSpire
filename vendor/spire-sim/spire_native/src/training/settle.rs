@@ -19,7 +19,7 @@ pub(crate) struct SettledNative {
     pub(crate) planning: PlanningCounts,
 }
 
-pub(crate) unsafe fn settle_native_step(
+pub(crate) fn settle_native_step(
     before: &Published,
     after: &Published,
     before_layout: &Layout,

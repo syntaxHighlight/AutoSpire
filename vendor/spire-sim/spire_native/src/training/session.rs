@@ -1,14 +1,12 @@
 //! Buffers are immutable after publication. Their lifetime is independent of the simulator.
 use super::{
-    fail,
     frame::Frame,
     pool::{Budget, Charge},
     Vocabulary,
 };
 use crate::sim::campaign::training::StepProgress;
 use crate::sim::engine::{NativeTrainingEngine, TrainingStep};
-use crate::{ClearActiveGuard, SimHandle};
-use std::ffi::{c_char, CStr};
+use crate::{ClearActiveGuard, OwnedSimHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,7 +41,7 @@ impl Published {
         &self,
         value: T,
         heap_bytes: usize,
-    ) -> Option<*const T> {
+    ) -> Option<()> {
         let charge = match &self._charge {
             Some(base) => Some(base.additional(
                 heap_bytes + std::mem::size_of::<T>() + std::mem::size_of::<Charge>(),
@@ -51,15 +49,14 @@ impl Published {
             None => None,
         };
         let value = Box::new((value, charge));
-        let ptr = std::ptr::from_ref(&value.0);
         self.retained.lock().push(value);
-        Some(ptr)
+        Some(())
     }
 
     // Estimated retained allocation, including spare vector capacity and
     // both Arc counters. Excludes allocator overhead, temporary encoding and
-    // caller-owned View.
-    fn retained_bytes(&self) -> usize {
+    // caller-owned FrameView.
+    pub(super) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         fn bytes<T>(values: &Vec<T>) -> usize {
             values.capacity() * size_of::<T>()
@@ -80,41 +77,9 @@ impl Published {
     }
 }
 
-impl View {
-    #[cfg(test)]
-    pub(super) fn empty_for_test() -> Self {
-        Settlement::new(None, None, 0).publish(Frame::default(), &NativeTrainingEngine::new(false))
-    }
-
-    // Only the producing worker can access this freshly returned Arc. Charge
-    // before publishing to the ready queue. A rejected result owns no frame.
-    pub(super) unsafe fn charge(
-        &mut self,
-        budget: &Arc<Budget>,
-        cancel: &AtomicBool,
-        wait: Duration,
-    ) -> bool {
-        let mut owner = Arc::from_raw(self.owner);
-        let bytes = owner.retained_bytes() + owner.frame.new_static_bytes();
-        let Some(mut charge) = budget.reserve(bytes, cancel, wait) else {
-            self.owner = std::ptr::null();
-            fail(format!(
-                "Native frame budget exhausted by retained trajectories (requested {bytes} bytes)"
-            ));
-            return false;
-        };
-        let published = Arc::get_mut(&mut owner).unwrap();
-        published.frame.charge_static(&mut charge);
-        published._charge = Some(charge);
-        self.owner = Arc::into_raw(owner);
-        true
-    }
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct View {
-    pub(crate) owner: *const Published,
+/// Scalar metrics & progress summary paired with a published immutable frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FrameView {
     pub(crate) act: u32,
     pub(crate) floor: u32,
     pub(crate) outcome: u32,
@@ -129,6 +94,40 @@ pub struct View {
     pub(crate) bosses: [u32; 3],
     pub(crate) battles: u32,
     pub(crate) player_hp_fraction: f32,
+}
+
+/// Owned immutable publication returned by a worker step before entering the ready queue.
+pub(crate) struct Publication {
+    pub(crate) published: Arc<Published>,
+    pub(crate) view: FrameView,
+}
+
+impl Publication {
+    #[cfg(test)]
+    pub(super) fn empty_for_test() -> Self {
+        Settlement::new(None, None, 0).publish(Frame::default(), &NativeTrainingEngine::new(false))
+    }
+
+    /// Charge retained bytes against `budget` before exposing this freshly-created `Arc`.
+    /// On budget rejection the caller drops `Publication` immediately, releasing the frame.
+    pub(super) fn charge(
+        &mut self,
+        budget: &Arc<Budget>,
+        cancel: &AtomicBool,
+        wait: Duration,
+    ) -> Result<(), String> {
+        let bytes = self.published.retained_bytes() + self.published.frame.new_static_bytes();
+        let Some(mut charge) = budget.reserve(bytes, cancel, wait) else {
+            return Err(format!(
+                "Native frame budget exhausted by retained trajectories (requested {bytes} bytes)"
+            ));
+        };
+        let published = Arc::get_mut(&mut self.published)
+            .expect("freshly published Arc must have unique ownership before charge");
+        published.frame.charge_static(&mut charge);
+        published._charge = Some(charge);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -223,7 +222,7 @@ impl<'a> Settlement<'a> {
     }
 
     #[cfg(test)]
-    fn publish(self, frame: Frame, engine: &NativeTrainingEngine) -> View {
+    fn publish(self, frame: Frame, engine: &NativeTrainingEngine) -> Publication {
         self.publish_with_policy(frame, engine, Arc::new(super::scene::ScenePolicy::default()))
     }
 
@@ -232,201 +231,141 @@ impl<'a> Settlement<'a> {
         frame: Frame,
         engine: &NativeTrainingEngine,
         scene_policy: Arc<super::scene::ScenePolicy>,
-    ) -> View {
-        let (act, floor, outcome, in_combat, scene_kind, cleared_act3_first_boss, player_hp_fraction) = (
-            frame.act,
-            frame.floor,
-            frame.outcome,
-            u32::from(frame.in_combat),
-            frame.scene_kind,
-            frame.cleared_act3_first_boss,
-            frame.player_hp_fraction,
-        );
-        let forced_steps = self.forced_steps;
-        let owner = Arc::into_raw(Arc::new(Published {
+    ) -> Publication {
+        let view = FrameView {
+            act: frame.act,
+            floor: frame.floor,
+            outcome: frame.outcome,
+            in_combat: u32::from(frame.in_combat),
+            scene_kind: frame.scene_kind,
+            cleared_act3_first_boss: frame.cleared_act3_first_boss,
+            advance_ns: self.advance.as_nanos() as u64,
+            encode_ns: (self.started.elapsed() - self.advance).as_nanos() as u64,
+            native_steps: self.native_steps,
+            forced_steps: self.forced_steps,
+            floors: self.progress.floors,
+            bosses: self.progress.bosses,
+            battles: self.progress.battles,
+            player_hp_fraction: frame.player_hp_fraction,
+        };
+        let published = Arc::new(Published {
             retained: Default::default(),
             _charge: None,
             frame,
             episode: engine.episode_id.clone(),
             version: engine.version,
             scene_policy,
-        }));
-        View {
-            owner,
-            act,
-            floor,
-            outcome,
-            in_combat,
-            scene_kind,
-            cleared_act3_first_boss,
-            advance_ns: self.advance.as_nanos() as u64,
-            encode_ns: (self.started.elapsed() - self.advance).as_nanos() as u64,
-            native_steps: self.native_steps,
-            forced_steps,
-            floors: self.progress.floors,
-            bosses: self.progress.bosses,
-            battles: self.progress.battles,
-            player_hp_fraction,
-        }
+        });
+        Publication { published, view }
     }
 }
 
-fn deliver(result: Result<View, String>, out: *mut View) -> bool {
-    match result {
-        Ok(view) => {
-            unsafe { out.write(view) };
-            true
-        }
-        Err(e) => {
-            fail(e);
-            false
-        }
-    }
-}
-
-pub(super) unsafe fn training_reset(
-    handle: *mut SimHandle,
-    v: *const Vocabulary,
-    character: *const c_char,
-    seed: *const c_char,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn training_reset(
+    handle: &mut OwnedSimHandle,
+    v: &Vocabulary,
+    character: &str,
+    seed: &str,
     ascension: u8,
     privileged: bool,
-    prefix: *const usize,
-    prefix_len: usize,
-    cancel: *const AtomicBool,
+    prefix: &[usize],
+    cancel: &AtomicBool,
     timeout_ms: u64,
-    out: *mut View,
-) -> bool {
+) -> Result<Publication, String> {
     let _guard = ClearActiveGuard;
-    let reset = || -> Result<View, String> {
-        let character = CStr::from_ptr(character)
-            .to_str()
-            .map_err(|e| e.to_string())?;
-        let seed = CStr::from_ptr(seed).to_str().map_err(|e| e.to_string())?;
-        let prefix_slice: &[usize] = if prefix_len == 0 || prefix.is_null() {
-            &[]
-        } else {
-            std::slice::from_raw_parts(prefix, prefix_len)
-        };
-        let engine = &mut (*handle).engine;
-        let mut chain = Settlement::new(None, cancel.as_ref(), timeout_ms);
-        let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
-        let frame = chain
-            .run(&*v, None, |index| match index {
-                None => {
-                    engine.privileged = privileged;
-                    engine.reset_training_with_prefix(
-                        character,
-                        seed,
-                        ascension,
-                        prefix_slice,
-                        cancel.as_ref(),
-                        deadline,
-                    )
-                }
-                Some(i) => engine.step_training(i),
-            })
-            .map_err(|e| format!("Reset after {} native steps: {e}", chain.native_steps))?;
-        Ok(chain.publish_with_policy(frame, engine, (*v).scene_policy()))
-    };
-    deliver(reset(), out)
+    let engine = handle.engine_mut();
+    let mut chain = Settlement::new(None, Some(cancel), timeout_ms);
+    let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
+    let frame = chain
+        .run(v, None, |index| match index {
+            None => {
+                engine.privileged = privileged;
+                engine.reset_training_with_prefix(
+                    character,
+                    seed,
+                    ascension,
+                    prefix,
+                    Some(cancel),
+                    deadline,
+                )
+            }
+            Some(i) => engine.step_training(i),
+        })
+        .map_err(|e| format!("Reset after {} native steps: {e}", chain.native_steps))?;
+    Ok(chain.publish_with_policy(frame, engine, v.scene_policy()))
 }
 
-pub(super) unsafe fn training_advance(
-    handle: *mut SimHandle,
-    v: *const Vocabulary,
-    before: *const View,
+pub(super) fn training_advance(
+    handle: &mut OwnedSimHandle,
+    v: &Vocabulary,
+    before: &Published,
     route: usize,
-    cancel: *const AtomicBool,
+    cancel: &AtomicBool,
     timeout_ms: u64,
-    out: *mut View,
-) -> bool {
+) -> Result<Publication, String> {
     let _guard = ClearActiveGuard;
-    let engine = &mut (*handle).engine;
-    let old = &*(*before).owner;
-    if old.episode != engine.episode_id
-        || old.version != engine.version
-        || route >= old.frame.operations.len()
+    let engine = handle.engine_mut();
+    if before.episode != engine.episode_id
+        || before.version != engine.version
+        || route >= before.frame.operations.len()
     {
-        fail("Stale or foreign revision or illegal native route".into());
-        return false;
+        return Err("Stale or foreign revision or illegal native route".into());
     }
-    let mut chain = Settlement::new(Some(old), cancel.as_ref(), timeout_ms);
-    let result = chain
-        .run(&*v, Some(route), |index| {
-            engine.step_training(index.unwrap())
-        })
+    let mut chain = Settlement::new(Some(before), Some(cancel), timeout_ms);
+    let frame = chain
+        .run(v, Some(route), |index| engine.step_training(index.unwrap()))
         .map_err(|e| {
             format!(
                 "Advance from revision {} after {} native steps: {e}",
-                old.version, chain.native_steps
+                before.version, chain.native_steps
             )
-        })
-        .map(|frame| chain.publish_with_policy(frame, engine, (*v).scene_policy()));
-    deliver(result, out)
+        })?;
+    Ok(chain.publish_with_policy(frame, engine, v.scene_policy()))
 }
 
-pub(super) unsafe fn training_fork_advance(
-    handle: *mut SimHandle,
-    v: *const Vocabulary,
-    character: *const c_char,
-    seed: *const c_char,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn training_fork_advance(
+    handle: &mut OwnedSimHandle,
+    v: &Vocabulary,
+    character: &str,
+    seed: &str,
     ascension: u8,
     privileged: bool,
-    before: *const View,
-    prefix: *const usize,
-    prefix_len: usize,
+    before: &Published,
+    prefix: &[usize],
     route: usize,
-    cancel: *const AtomicBool,
+    cancel: &AtomicBool,
     timeout_ms: u64,
-    out: *mut View,
-) -> bool {
+) -> Result<Publication, String> {
     let _guard = ClearActiveGuard;
-    let fork_run = || -> Result<View, String> {
-        let character = CStr::from_ptr(character)
-            .to_str()
-            .map_err(|e| e.to_string())?;
-        let seed = CStr::from_ptr(seed).to_str().map_err(|e| e.to_string())?;
-        let old = &*(*before).owner;
-        if route >= old.frame.operations.len() {
-            return Err("Illegal native fork route".into());
-        }
-        let prefix_slice: &[usize] = if prefix_len == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(prefix, prefix_len)
-        };
-        let engine = &mut (*handle).engine;
-        let mut chain = Settlement::new(Some(old), cancel.as_ref(), timeout_ms);
-        let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
-        let mut first = true;
-        let frame = chain
-            .run(&*v, Some(route), |index| {
-                if first {
-                    first = false;
-                    engine.privileged = privileged;
-                    engine.replay_prefix_and_step(
-                        character,
-                        seed,
-                        ascension,
-                        prefix_slice,
-                        index.unwrap(),
-                        old.frame.operations.len(),
-                        cancel.as_ref(),
-                        deadline,
-                    )
-                } else {
-                    engine.step_training(index.unwrap())
-                }
-            })
-            .map_err(|e| format!("Fork advance after {} native steps: {e}", chain.native_steps))?;
-        Ok(chain.publish_with_policy(frame, engine, (*v).scene_policy()))
-    };
-    deliver(fork_run(), out)
-}
-
-pub(super) unsafe fn training_drop_frame(view: *mut View) {
-    drop(Arc::from_raw((*view).owner));
+    if route >= before.frame.operations.len() {
+        return Err("Illegal native fork route".into());
+    }
+    let engine = handle.engine_mut();
+    let mut chain = Settlement::new(Some(before), Some(cancel), timeout_ms);
+    let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
+    let mut first = true;
+    let frame = chain
+        .run(v, Some(route), |index| {
+            if first {
+                first = false;
+                engine.privileged = privileged;
+                engine.replay_prefix_and_step(
+                    character,
+                    seed,
+                    ascension,
+                    prefix,
+                    index.unwrap(),
+                    before.frame.operations.len(),
+                    Some(cancel),
+                    deadline,
+                )
+            } else {
+                engine.step_training(index.unwrap())
+            }
+        })
+        .map_err(|e| format!("Fork advance after {} native steps: {e}", chain.native_steps))?;
+    Ok(chain.publish_with_policy(frame, engine, v.scene_policy()))
 }
 
 #[cfg(test)]

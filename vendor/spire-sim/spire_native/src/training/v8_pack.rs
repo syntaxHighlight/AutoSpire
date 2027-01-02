@@ -40,36 +40,19 @@ impl V8RoleMap {
     ) -> Self {
         let max_id = roles.values().copied().max().unwrap_or(0) as usize;
         let mut by_role = vec![-1i8; max_id + 1];
-        const MAPPINGS: &[(&str, i8)] = &[
-            ("source", 0),
-            ("target", 1),
-            ("map_node", 2),
-            ("row", 3),
-            ("col", 4),
-            ("actual_damage_to_target", 5),
-            ("actual_hp_loss_to_target", 6),
-            ("kills_target", 7),
-            ("total_aoe_hp_loss", 8),
-            ("kills_count", 9),
-            ("gained_block", 10),
-            ("net_energy_delta", 11),
-            ("cards_drawn", 12),
-            ("player_hp_delta", 13),
-            ("incoming_total_damage", 14),
-            ("incoming_unblocked_hp_loss", 15),
-            ("hp_after_end_turn", 16),
-            ("lethal_if_end_turn", 17),
-        ];
-        for &(name, slot) in MAPPINGS {
-            if let Some(&rid) = roles.get(name) {
-                let idx = rid as usize;
-                if idx < by_role.len() {
-                    by_role[idx] = slot;
+        for &role in super::schema::Role::ALL {
+            let slot = role.v8_slot();
+            if slot >= 0 {
+                if let Some(&rid) = roles.get(role.as_str()) {
+                    let idx = rid as usize;
+                    if idx < by_role.len() {
+                        by_role[idx] = slot;
+                    }
                 }
             }
         }
         let target_damage_rel = relations
-            .get("target_damage")
+            .get(super::schema::Relation::TargetDamage.as_str())
             .map_or(-1i32, |&id| id as i32);
         Self {
             by_role,

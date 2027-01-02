@@ -1,6 +1,7 @@
 use super::*;
 use crate::sim::engine::{automatic, ForcedStep, TrainingObservation};
 use crate::training::frame::tests::{split, test_candidate, vocab};
+use crate::training::pool::Pool;
 use serde_json::json;
 
 fn decision(branch: bool) -> TrainingObservation {
@@ -53,18 +54,15 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
             Ok(boundary(s))
         })
         .unwrap();
-    let mut view = chain.publish(f, &NativeTrainingEngine::new(false));
-    assert_eq!((view.native_steps, view.forced_steps), (99, 99));
+    let pub_out = chain.publish(f, &NativeTrainingEngine::new(false));
+    assert_eq!((pub_out.view.native_steps, pub_out.view.forced_steps), (99, 99));
     assert_eq!(
-        (view.floors, view.bosses, view.battles),
+        (pub_out.view.floors, pub_out.view.bosses, pub_out.view.battles),
         ([1, 0, 0], [0; 3], 1)
     );
-    unsafe {
-        let frame = &(*view.owner).frame;
-        assert_eq!(frame.operations.len(), 2);
-        assert_eq!(std::mem::size_of_val(frame.operations.as_slice()), 8);
-        training_drop_frame(&mut view);
-    }
+    let frame = &pub_out.published.frame;
+    assert_eq!(frame.operations.len(), 2);
+    assert_eq!(std::mem::size_of_val(frame.operations.as_slice()), 8);
 }
 
 #[test]
@@ -126,15 +124,18 @@ fn both_a10_bosses_count_only_on_their_own_wins() {
                 Ok(boundary(s))
             })
             .unwrap();
-        let mut view = chain.publish(frame, &NativeTrainingEngine::new(false));
-        assert_eq!(view.outcome, if victory { 1 } else { 2 });
-        assert_eq!(view.floors, [0, 0, 1]);
-        assert_eq!(view.bosses, [0, 0, if victory { 2 } else { 1 }]);
+        let pub_out = chain.publish(frame, &NativeTrainingEngine::new(false));
+        assert_eq!(pub_out.view.outcome, if victory { 1 } else { 2 });
+        assert_eq!(pub_out.view.floors, [0, 0, 1]);
+        assert_eq!(pub_out.view.bosses, [0, 0, if victory { 2 } else { 1 }]);
         assert_eq!(
-            (view.battles, view.native_steps, view.forced_steps),
+            (
+                pub_out.view.battles,
+                pub_out.view.native_steps,
+                pub_out.view.forced_steps
+            ),
             (1, 4, 3)
         );
-        unsafe { training_drop_frame(&mut view) }
     }
 }
 
@@ -239,11 +240,11 @@ fn consecutive_selections_publish_their_own_observation_and_probability() {
         &json!({"verb":"SELECT_ONE","source_refs":["b"],"target_refs":[]}),
     ));
     let before = crate::training::frame::encode(&initial, &v).unwrap();
-    let mut start = Settlement::new(None, None, 0).publish(before, &engine);
+    let start = Settlement::new(None, None, 0).publish(before, &engine);
     initial.selection["selected_count"] = json!(1);
     initial.selection["selected_refs"] = json!(["b"]);
     Arc::make_mut(&mut initial.candidates).pop();
-    let mut next = Settlement::new(Some(unsafe { &*start.owner }), None, 0);
+    let mut next = Settlement::new(Some(&start.published), None, 0);
     let mut once = Some(initial);
     let frame = next
         .run(&v, Some(2), |_| Ok(boundary(once.take().unwrap())))
@@ -252,26 +253,23 @@ fn consecutive_selections_publish_their_own_observation_and_probability() {
     assert_eq!(frame.operands, [[1, 1, 0, 1]]);
     assert_eq!(frame.edges, [[3, 2, 3, 0]]);
     let middle = next.publish(frame, &engine);
-    let after = unsafe { &*middle.owner };
-    assert_eq!((middle.native_steps, middle.forced_steps), (1, 0));
-    let mut end = Settlement::new(Some(after), None, 0);
+    assert_eq!((middle.view.native_steps, middle.view.forced_steps), (1, 0));
+    let mut end = Settlement::new(Some(&middle.published), None, 0);
     let frame = end
         .run(&v, Some(0), |_| Ok(boundary(terminal(false))))
         .unwrap();
     let last = end.publish(frame, &engine);
 
     let mut path = Trajectory::default();
-    unsafe {
-        path.push(&start, 2, Arc::from_raw(middle.owner), -0.25);
-        assert!(!path.accepts(&start, 0.));
-        assert!(!path.accepts(&middle, f64::NAN));
-        assert!(path.accepts(&middle, -0.5));
-        path.push(&middle, 0, Arc::from_raw(last.owner), -0.5);
-        training_drop_frame(&mut start);
-        assert_eq!(path.logps(&[2, 0]), Some(vec![-0.25, -0.5]));
-        assert_eq!(path.logps(&[2, 1]), None);
-        assert_eq!(path.logps(&[2]), None);
-    }
+    path.push(&start.published, 2, Arc::clone(&middle.published), -0.25);
+    assert!(!path.accepts(&start.published, 0.));
+    assert!(!path.accepts(&middle.published, f64::NAN));
+    assert!(path.accepts(&middle.published, -0.5));
+    path.push(&middle.published, 0, last.published, -0.5);
+    drop(start);
+    assert_eq!(path.logps(&[2, 0]), Some(vec![-0.25, -0.5]));
+    assert_eq!(path.logps(&[2, 1]), None);
+    assert_eq!(path.logps(&[2]), None);
 }
 
 #[test]
@@ -310,43 +308,38 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
 #[test]
 fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
     let v = vocab();
-    let mut handle = SimHandle {
-        engine: NativeTrainingEngine::new(false),
-    };
+    let mut handle = OwnedSimHandle::new(false);
     handle
-        .engine
+        .engine_mut()
         .reset_training("SILENT", "GRP-97730-3-2", 0)
         .unwrap();
-    let active = handle.engine.episode_id.clone();
-    let revision = handle.engine.version;
+    let active = handle.engine_mut().episode_id.clone();
+    let revision = handle.engine_mut().version;
     let frame = crate::training::frame::encode(&decision(true), &v).unwrap();
-    let mut before = Settlement::new(None, None, 0).publish(frame, &handle.engine);
+    let before = Settlement::new(None, None, 0).publish(frame, handle.engine_mut());
     for (episode, version, route, cancelled) in [
         ("other", revision, 0, false),
         (active.as_str(), revision + 1, 0, false),
         (active.as_str(), revision, 2, false),
         (active.as_str(), revision, 0, true),
     ] {
-        handle.engine.episode_id = episode.into();
-        handle.engine.version = version;
-        let mut out = std::mem::MaybeUninit::uninit();
-        assert!(!unsafe {
-            training_advance(
-                &mut handle,
-                &v,
-                &before,
-                route,
-                &AtomicBool::new(cancelled),
-                0,
-                out.as_mut_ptr(),
-            )
-        });
-        assert_eq!(handle.engine.episode_id, episode);
-        assert_eq!(handle.engine.version, version);
+        handle.engine_mut().episode_id = episode.into();
+        handle.engine_mut().version = version;
+        assert!(training_advance(
+            &mut handle,
+            &v,
+            &before.published,
+            route,
+            &AtomicBool::new(cancelled),
+            0,
+        )
+        .is_err());
+        assert_eq!(handle.engine_mut().episode_id, episode);
+        assert_eq!(handle.engine_mut().version, version);
     }
     // The original action is still executable after all four rejections.
-    let next = handle.engine.step_training(0).unwrap();
-    assert_eq!(handle.engine.version, revision + 1);
+    let next = handle.engine_mut().step_training(0).unwrap();
+    assert_eq!(handle.engine_mut().version, revision + 1);
     match next {
         TrainingStep::Observed(next) => {
             assert!(!next.candidates.is_empty());
@@ -356,18 +349,14 @@ fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
     }
     // An unsuccessful reset must retire the gate even before a new revision.
     assert!(handle
-        .engine
+        .engine_mut()
         .reset_training("SILENT", "invalid", 11)
         .is_err());
-    assert!(handle.engine.step_training(0).is_err());
-    unsafe { training_drop_frame(&mut before) }
+    assert!(handle.engine_mut().step_training(0).is_err());
 }
 
 #[test]
 fn frame_budget_follows_last_published_owner() {
-    use crate::training::pool::{
-        training_pool_close, training_pool_live_bytes, training_pool_new, training_pool_peak_bytes,
-    };
     let engine = NativeTrainingEngine::new(false);
     let publish = || {
         let mut frame = Frame::default();
@@ -375,37 +364,38 @@ fn frame_budget_follows_last_published_owner() {
         let chain = Settlement::new(None, None, 0);
         chain.publish(frame, &engine)
     };
-    let mut view = publish();
-    unsafe {
-        let bytes = (*view.owner).retained_bytes();
-        assert!(bytes >= 2048 * 4);
-        let pool = training_pool_new(1, 1, bytes);
-        assert!(!pool.is_null());
-        assert!(view.charge((*pool).budget(), &AtomicBool::new(false), Duration::ZERO));
-        // A trajectory still holds an Arc after the ABI view is dropped.
-        Arc::increment_strong_count(view.owner);
-        let retained = Arc::from_raw(view.owner);
-        training_drop_frame(&mut view);
-        assert_eq!(training_pool_live_bytes(pool), bytes);
-        let mut rejected = publish();
-        assert!(!rejected.charge((*pool).budget(), &AtomicBool::new(false), Duration::ZERO));
-        assert!(rejected.owner.is_null());
-        assert_eq!(training_pool_peak_bytes(pool), bytes);
-        drop(retained);
-        assert_eq!(training_pool_live_bytes(pool), 0);
-        assert_eq!(training_pool_peak_bytes(pool), bytes);
-        let mut recovered = publish();
-        assert!(recovered.charge((*pool).budget(), &AtomicBool::new(false), Duration::ZERO));
-        training_pool_close(pool);
-        training_drop_frame(&mut recovered);
-    }
+    let mut pub_out = publish();
+    let bytes = pub_out.published.retained_bytes();
+    assert!(bytes >= 2048 * 4);
+    let pool = Pool::create_arc(1, 1, bytes).unwrap();
+    assert!(pub_out
+        .charge(pool.budget(), &AtomicBool::new(false), Duration::ZERO)
+        .is_ok());
+    // A trajectory still holds an Arc after the initial Publication is dropped.
+    let retained = Arc::clone(&pub_out.published);
+    drop(pub_out);
+    assert_eq!(pool.live_bytes(), bytes);
+    let mut rejected = publish();
+    assert!(rejected
+        .charge(pool.budget(), &AtomicBool::new(false), Duration::ZERO)
+        .is_err());
+    drop(rejected);
+    assert_eq!(pool.peak_bytes(), bytes);
+    drop(retained);
+    assert_eq!(pool.live_bytes(), 0);
+    assert_eq!(pool.peak_bytes(), bytes);
+    let mut recovered = publish();
+    assert!(recovered
+        .charge(pool.budget(), &AtomicBool::new(false), Duration::ZERO)
+        .is_ok());
+    drop(recovered);
+    drop(pool);
 }
 
 #[test]
 fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
     use crate::sim::engine::StaticMap;
     use crate::training::frame::{encode, encode_after};
-    use crate::training::pool::{training_pool_close, training_pool_live_bytes, training_pool_new};
 
     let map = |version| {
         let nodes = ["a", "b"].map(|key| {
@@ -436,13 +426,10 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
     let shared_bytes = start.new_static_bytes();
     assert!(shared_bytes > 0);
     let mut before = Settlement::new(None, None, 0).publish(start, &engine);
-    let pool = training_pool_new(1, 1, 1 << 20);
-    assert!(!pool.is_null());
+    let pool = Pool::create_arc(1, 1, 1 << 20).unwrap();
     let cancel = AtomicBool::new(false);
-    unsafe {
-        assert!(before.charge((*pool).budget(), &cancel, Duration::ZERO));
-    }
-    let old = unsafe { &*before.owner };
+    assert!(before.charge(pool.budget(), &cancel, Duration::ZERO).is_ok());
+
     let mut endpoint = split(
         json!([
             {"entity_type":"enemy","ref":"e"},
@@ -457,19 +444,13 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
     endpoint.map = root.map.clone();
     endpoint.map_insert_pos = 2;
     let fresh = encode(&endpoint, &v).unwrap();
-    let cached = encode_after(&endpoint, &v, Some(&old.frame)).unwrap();
+    let cached = encode_after(&endpoint, &v, Some(&before.published.frame)).unwrap();
     assert_eq!(cached.new_static_bytes(), 0);
     assert_eq!(cached.rows.indices, fresh.rows.indices);
     assert_eq!(cached.rows.offsets, fresh.rows.offsets);
     assert_eq!(cached.rows.weights, fresh.rows.weights);
     assert_eq!(cached.sections, fresh.sections);
-    assert_eq!(
-        cached.edges,
-        [
-            [0, 2, 4, -1],
-            [2, 3, 5, -1],
-        ]
-    );
+    assert_eq!(cached.edges, [[0, 2, 4, -1], [2, 3, 5, -1]]);
     assert_eq!(
         cached.operands,
         [
@@ -482,19 +463,18 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
     );
 
     drop(cached);
-    let chain = Settlement::new(Some(old), None, 0);
-    let next = encode_after(&endpoint, &v, Some(&old.frame)).unwrap();
+    let chain = Settlement::new(Some(&before.published), None, 0);
+    let next = encode_after(&endpoint, &v, Some(&before.published.frame)).unwrap();
     let mut published = chain.publish(next, &engine);
-    unsafe {
-        assert!(published.charge((*pool).budget(), &cancel, Duration::ZERO));
-        let owner = &*published.owner;
-        assert_eq!(
-            training_pool_live_bytes(pool),
-            old.retained_bytes() + owner.retained_bytes() + shared_bytes
-        );
-        training_drop_frame(&mut published);
-        training_drop_frame(&mut before);
-        assert_eq!(training_pool_live_bytes(pool), 0);
-        training_pool_close(pool);
-    }
+    assert!(published
+        .charge(pool.budget(), &cancel, Duration::ZERO)
+        .is_ok());
+    assert_eq!(
+        pool.live_bytes(),
+        before.published.retained_bytes() + published.published.retained_bytes() + shared_bytes
+    );
+    drop(published);
+    drop(before);
+    assert_eq!(pool.live_bytes(), 0);
+    drop(pool);
 }

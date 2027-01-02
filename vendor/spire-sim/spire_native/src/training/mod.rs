@@ -17,7 +17,6 @@ use crate::sim::{catalogs, ADAPTER, GAME};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::CString;
 use std::sync::OnceLock;
 
 type SymbolHasher = std::hash::BuildHasherDefault<ahash::AHasher>;
@@ -34,6 +33,8 @@ pub struct Vocabulary {
     projection: OnceLock<rows::Projection>,
     #[serde(skip)]
     pub(crate) compiled_scene_policy: OnceLock<std::sync::Arc<scene::ScenePolicy>>,
+    #[serde(skip)]
+    pub(crate) role_ids: OnceLock<[i32; schema::Role::COUNT]>,
     pub game: String,
     pub adapter: String,
     pub rules: String,
@@ -54,6 +55,33 @@ pub struct Vocabulary {
 }
 
 impl Vocabulary {
+    pub(crate) fn resolve_role_ids(
+        roles: &HashMap<String, u32, SymbolHasher>,
+    ) -> [i32; schema::Role::COUNT] {
+        let mut table = [-1i32; schema::Role::COUNT];
+        for &role in schema::Role::ALL {
+            if let Some(&id) = roles.get(role.as_str()) {
+                table[role as usize] = id as i32;
+            }
+        }
+        table
+    }
+
+    #[inline]
+    pub(crate) fn role_id(&self, role: schema::Role) -> Option<i32> {
+        let table = self
+            .role_ids
+            .get_or_init(|| Self::resolve_role_ids(&self.roles));
+        let id = table[role as usize];
+        (id >= 0).then_some(id)
+    }
+
+    #[inline]
+    pub(crate) fn role_id_required(&self, role: schema::Role) -> Result<i32, String> {
+        self.role_id(role)
+            .ok_or_else(|| format!("Unknown training role {}", role.as_str()))
+    }
+
     pub(crate) fn scene_policy(&self) -> std::sync::Arc<scene::ScenePolicy> {
         std::sync::Arc::clone(self.compiled_scene_policy.get_or_init(|| {
             let mut compiled = scene::ScenePolicy::try_from_json(&self.scene_policy)
@@ -194,20 +222,9 @@ pub(crate) fn install(value: &[u8]) -> Result<Vocabulary, String> {
     let mut compiled = scene::ScenePolicy::try_from_json(&v.scene_policy)?;
     compiled.set_vocab_tables(&v.ids, &v.roles, &v.relations);
     let _ = v.compiled_scene_policy.set(std::sync::Arc::new(compiled));
+    let _ = v.role_ids.set(Vocabulary::resolve_role_ids(&v.roles));
     v.compile_projection()?;
     Ok(v)
-}
-
-thread_local! {
-    static ERROR: std::cell::RefCell<CString> = std::cell::RefCell::default();
-}
-
-fn fail(message: String) {
-    ERROR.with(|e| *e.borrow_mut() = CString::new(message.replace('\0', "?")).unwrap());
-}
-
-pub(crate) fn last_error() -> String {
-    ERROR.with(|e| e.borrow().to_string_lossy().into_owned())
 }
 
 // Diagnostic projection for one public record, using exactly the runtime encoder.

@@ -150,7 +150,7 @@ fn retained_hand_count(combat: &CombatState) -> usize {
     kept
 }
 
-const MAX_HAND_SIZE: usize = 10;
+use crate::sim::MAX_HAND_SIZE;
 
 /// Returns true iff any unmelted relic's `ModifyHandDraw` handler can produce a
 /// different result on next turn (`round + 1`, shifted Pocketwatch counter) than
