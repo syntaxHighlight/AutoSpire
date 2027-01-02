@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from functools import lru_cache
 from typing import Any
 
 import torch
@@ -149,9 +151,23 @@ def _triton_grouped_linear_fwd(
     )
 
 
+@lru_cache(maxsize=4)
+def _parse_grouped_tile_override(raw: str) -> tuple[int, int, int, int, int] | None:
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 5:
+        return None
+    vals = tuple(int(p) for p in parts)
+    return (vals[0], vals[1], vals[2], vals[3], vals[4])
+
+
 def _grouped_linear_config(
     m: int, k: int, n: int, *, sm_major: int = 8, dtype: torch.dtype = torch.bfloat16,
 ) -> tuple[int, int, int, int, int]:
+    override = os.environ.get("AUTOSPIRE_GROUPED_LINEAR_TILE")
+    if override:
+        parsed = _parse_grouped_tile_override(override)
+        if parsed is not None:
+            return parsed
     if dtype == torch.bfloat16 and sm_major >= 9 and k % 64 == 0:
         if n > k:
             return 64, 128, 64, 4, 3

@@ -53,7 +53,6 @@ from .critic import (
     plan_critic_from_native,
 )
 from .frozen_weights import frozen_compute_weights
-from .layers import policy_norm
 from .sampling_policy import SamplingPolicy, bind_v8_batch, v8_slab_columns
 
 __all__ = [
@@ -269,7 +268,9 @@ class RecipePolicy(SamplingPolicy):
         slab = pack_slab(self.device, ints, floats, int32s=i32s)
         uploaded = None if slab is None else slab.transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
-        output = self._forward_v8_backbone(dev, packed.token_starts, packed.character_slices, online=False)
+        output = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, online=False, normalize=True,
+        )
         inv = [0] * len(order)
         for pi, oi in enumerate(order):
             inv[oi] = pi
@@ -277,7 +278,7 @@ class RecipePolicy(SamplingPolicy):
         plan = self._critic_plan(
             steps, critic_inputs, orig_spans, entity_offset=self._entity_offset,
         )
-        return self._bind_critic_inputs(plan, output)
+        return self._bind_critic_inputs(plan, output, pre_normalized=True)
 
     def _bind_critic_inputs(
         self, plan: _CriticPlan, source: torch.Tensor, *,
@@ -440,12 +441,11 @@ class RecipePolicy(SamplingPolicy):
             actor_grad or (batch.critic is not None and not detach_critic_trunk)
         )
         with torch.set_grad_enabled(trunk_grad):
-            packed_output = self._forward_v8_backbone(
-                dev, packed.token_starts, packed.character_slices, attention=batch.attention, online=False,
+            context = self._forward_v8_backbone(
+                dev, packed.token_starts, packed.character_slices, attention=batch.attention, online=False, normalize=True,
             )
 
         choice_counts: torch.Tensor | None = None
-        shared_context: torch.Tensor | None = None
         tail_barrier: torch.Tensor | None = None
         raw_max_gap: torch.Tensor | None = None
         softcap_sat: torch.Tensor | None = None
@@ -464,8 +464,6 @@ class RecipePolicy(SamplingPolicy):
                 and dev.chosen_ordinals is not None
             )
             with torch.set_grad_enabled(actor_grad):
-                ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
-                context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
                 scores = self.action_head.score_dense_bucketed(
                     context,
                     action_ops=dev.action_ops,
@@ -482,8 +480,6 @@ class RecipePolicy(SamplingPolicy):
                     compute_tail_barrier=compute_tail_barrier,
                     tail_uniform_mass=tail_uniform_mass,
                 )
-            if actor_grad or detach_critic_trunk:
-                shared_context = scores.context
             all_log_probs = scores.log_probs.detach()
             selected_lp = scores.log_probs.gather(1, dev.chosen_ordinals[:, None]).squeeze(1)
             if compute_entropy:
@@ -520,10 +516,9 @@ class RecipePolicy(SamplingPolicy):
 
         critic_output: CriticOutput | None = None
         if batch.critic is not None:
-            critic_source = shared_context if shared_context is not None else packed_output
             inputs = self._bind_critic_inputs(
-                batch.critic, critic_source,
-                pre_normalized=shared_context is not None,
+                batch.critic, context,
+                pre_normalized=True,
                 uploaded=uploaded if batch.critic.transfer is None else None,
                 stop_gradient=detach_critic_trunk,
             )

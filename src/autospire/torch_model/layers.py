@@ -571,7 +571,12 @@ class TransformerStack(nn.Module):
                     if pos + 1 < len(body)
                     else (self.blocks[order[-1]] if readout is not None else None)
                 )
-                if block.character_experts is not None and next_block is not None:
+                next_norm: nn.RMSNorm | None = (
+                    next_block.self_norm
+                    if next_block is not None
+                    else (self.final_norm if normalize and readout is None else None)
+                )
+                if block.character_experts is not None and next_norm is not None:
                     tokens, shared_delta, char_delta = block._forward_ffn_branches(
                         tokens, block_attn, normalized,
                         character=character,
@@ -582,8 +587,10 @@ class TransformerStack(nn.Module):
                     )
                     assert char_delta is not None
                     tokens, normalized = fused_residual_norm_add2(
-                        tokens, shared_delta, char_delta, next_block.self_norm,
+                        tokens, shared_delta, char_delta, next_norm,
                     )
+                    if next_block is None:
+                        return normalized
                 else:
                     tokens, base_delta = block.forward_branches(
                         tokens, block_attn, normalized,
@@ -593,8 +600,10 @@ class TransformerStack(nn.Module):
                         char_offs=char_offs,
                         grouped_slice_meta=grouped_slice_meta,
                     )
-                    if next_block is not None:
-                        tokens, normalized = fused_residual_norm(tokens, base_delta, next_block.self_norm)
+                    if next_norm is not None:
+                        tokens, normalized = fused_residual_norm(tokens, base_delta, next_norm)
+                        if next_block is None:
+                            return normalized
                     else:
                         tokens = tokens.float() + base_delta
 
@@ -607,6 +616,17 @@ class TransformerStack(nn.Module):
             r_slices = readout_character_slices if readout_character_slices is not None else character_slices
             r_char = character if character is not None else (r_slices[0][0] if r_slices and len(r_slices) == 1 else None)
             r_char_starts, r_char_offs = self._prepare_char_plan((readout_idx,), r_slices, r_rows, tokens.device)
+            if normalize and readout_block.character_experts is not None:
+                tokens, shared_delta, char_delta = readout_block._forward_ffn_branches(
+                    tokens, readout, normalized,
+                    character=r_char,
+                    character_slices=r_slices,
+                    char_starts=r_char_starts,
+                    char_offs=r_char_offs,
+                )
+                assert char_delta is not None
+                _, final_out = fused_residual_norm_add2(tokens, shared_delta, char_delta, self.final_norm)
+                return final_out
             tokens, base_delta = readout_block.forward_branches(
                 tokens, readout, normalized,
                 character=r_char,
@@ -614,6 +634,9 @@ class TransformerStack(nn.Module):
                 char_starts=r_char_starts,
                 char_offs=r_char_offs,
             )
+            if normalize:
+                _, final_out = fused_residual_norm(tokens, base_delta, self.final_norm)
+                return final_out
             tokens = tokens.float() + base_delta
 
         tokens = tokens.float()

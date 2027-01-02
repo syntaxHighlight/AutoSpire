@@ -253,6 +253,27 @@ def test_use_host_slices_capability_and_env_override(monkeypatch: pytest.MonkeyP
     assert v4_ops._use_host_slices(dev) is True
 
 
+def test_save_pre_relu2_linear_matches_reference_fwd_and_bwd() -> None:
+    torch.manual_seed(404)
+    pre_ref = torch.randn((32, 64), dtype=torch.float32, requires_grad=True)
+    wo_ref = torch.randn((32, 64), dtype=torch.float32, requires_grad=True)
+    pre_act = pre_ref.detach().clone().requires_grad_(True)
+    wo_act = wo_ref.detach().clone().requires_grad_(True)
+
+    y_ref = torch.nn.functional.linear(v4_ops.relu_squared(pre_ref), wo_ref)
+    y_act = v4_ops._SavePreReLU2Linear.apply(pre_act, wo_act)
+    assert isinstance(y_act, torch.Tensor)
+    torch.testing.assert_close(y_act, y_ref, atol=1e-5, rtol=1e-5)
+
+    dy = torch.randn_like(y_ref)
+    y_ref.backward(dy)
+    y_act.backward(dy)
+    assert pre_act.grad is not None and pre_ref.grad is not None
+    assert wo_act.grad is not None and wo_ref.grad is not None
+    torch.testing.assert_close(pre_act.grad, pre_ref.grad, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(wo_act.grad, wo_ref.grad, atol=1e-5, rtol=1e-5)
+
+
 def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
     x = torch.zeros((8, 16), dtype=torch.float32)
     wi = torch.zeros((2, 16, 16), dtype=torch.float32)

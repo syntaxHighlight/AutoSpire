@@ -108,9 +108,52 @@ def relu_squared(projected: torch.Tensor) -> torch.Tensor:
     return (pos * pos).to(projected.dtype)
 
 
+class _SavePreReLU2Linear(torch.autograd.Function):
+    """Fused ReLU² + down-projection saving only `pre` (eliminates saving both `pre` and `act`)."""
+
+    @staticmethod
+    def forward(ctx: Any, pre: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
+        act = relu_squared(pre)
+        ctx.save_for_backward(pre, wo)
+        return F.linear(act, wo)
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        (dy,) = grad_outputs
+        pre, wo = ctx.saved_tensors
+        dy_c = dy.contiguous()
+        d_pre: torch.Tensor | None = None
+        d_wo: torch.Tensor | None = None
+        if ctx.needs_input_grad[0]:
+            d_act = torch.mm(dy_c, wo)
+            if pre.is_cuda and pre.dtype == torch.bfloat16 and use_scene_kernels(pre.device):
+                from ._triton_cuda import _launch_relu_squared
+
+                d_pre = torch.empty_like(pre)
+                _launch_relu_squared(pre.contiguous(), d_act.contiguous(), d_pre)
+            else:
+                pos = F.relu(pre.float())
+                d_pre = (2.0 * pos * d_act.float()).to(pre.dtype)
+        if ctx.needs_input_grad[1]:
+            act = relu_squared(pre)
+            d_wo = torch.mm(dy_c.mT, act)
+        return d_pre, d_wo
+
+
 def shared_relu_squared_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
     """Bias-free 2-matrix ReLU² shared FFN."""
-    return F.linear(relu_squared(F.linear(x, wi)), wo)
+    pre = F.linear(x, wi)
+    if (
+        os.environ.get("AUTOSPIRE_FFN_SAVE_PRE", "0") != "0"
+        and pre.is_cuda
+        and pre.ndim == 2
+        and torch.is_grad_enabled()
+        and (pre.requires_grad or wo.requires_grad)
+    ):
+        out = _SavePreReLU2Linear.apply(pre, wo)
+        assert isinstance(out, torch.Tensor)
+        return out
+    return F.linear(relu_squared(pre), wo)
 
 
 def _use_host_slices(device: torch.device) -> bool:

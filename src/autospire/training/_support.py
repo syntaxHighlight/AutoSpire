@@ -13,7 +13,6 @@ from torch import nn
 
 from autospire.json_types import JSONObject, JSONValue
 from autospire.torch_model.critic import CriticOutput
-from autospire.torch_model.layers import policy_norm
 from autospire.torch_model.sampling_policy import bind_v8_batch
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from kernels.actor import use_scene_kernels
@@ -236,8 +235,8 @@ def forward_packed_batch(
             raise RuntimeError("CUDA training requires a bound ColumnTransfer Pinned Slab")
 
     dev = bind_v8_batch(packed, device, uploaded)
-    packed_output = model._forward_v8_backbone(
-        dev, packed.token_starts, packed.character_slices, attention=batch.attention, online=False,
+    context = model._forward_v8_backbone(
+        dev, packed.token_starts, packed.character_slices, attention=batch.attention, online=False, normalize=True,
     )
     assert (
         dev.action_ops is not None
@@ -247,7 +246,6 @@ def forward_packed_batch(
         and dev.decision_scene_kinds is not None
         and dev.summary_indices is not None
     )
-    context = policy_norm(model.scene.final_norm, packed_output.float())
     scores = model.action_head.score_dense_bucketed(
         context,
         action_ops=dev.action_ops,

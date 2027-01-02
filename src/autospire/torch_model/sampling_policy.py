@@ -50,7 +50,7 @@ from .frozen_weights import (
     publish_compute_weights,
     refresh_training_weights,
 )
-from .layers import TransformerStack, policy_norm
+from .layers import TransformerStack
 from .token_encoder import StructuredTokenEncoder
 
 __all__ = [
@@ -461,8 +461,8 @@ class SamplingPolicy(nn.Module):
             empty = torch.empty(0, dtype=torch.float32, device=device)
             return empty, None
         dev = bind_v8_batch(packed, device, uploaded)
-        packed_output = self._forward_v8_backbone(
-            dev, packed.token_starts, packed.character_slices, attention=attention, online=False,
+        context = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, attention=attention, online=False, normalize=True,
         )
         assert (
             dev.action_ops is not None
@@ -473,8 +473,6 @@ class SamplingPolicy(nn.Module):
             and dev.summary_indices is not None
             and dev.chosen_ordinals is not None
         )
-        ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
-        context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
         scores = self.action_head.score_dense_bucketed(
             context,
             action_ops=dev.action_ops,
@@ -584,6 +582,7 @@ class SamplingPolicy(nn.Module):
         *,
         attention: PackedSceneAttention | None = None,
         online: bool = False,
+        normalize: bool = True,
     ) -> torch.Tensor:
         tokens = self.entities(
             dev.cat_ids,
@@ -610,7 +609,7 @@ class SamplingPolicy(nn.Module):
             tokens,
             layout.bind(),
             compute_dtype=compute_dtype,
-            normalize=False,
+            normalize=normalize,
             layer_order=self._actor_order,
             character=character,
             character_slices=char_slices,
@@ -637,11 +636,9 @@ class SamplingPolicy(nn.Module):
         slab = pack_slab(self.device, ints, floats, int32s=i32s)
         uploaded = None if slab is None else slab.transfer.bind(self.device)
         dev = bind_v8_batch(packed, self.device, uploaded)
-        packed_output = self._forward_v8_backbone(
-            dev, packed.token_starts, packed.character_slices, online=online,
+        context = self._forward_v8_backbone(
+            dev, packed.token_starts, packed.character_slices, online=online, normalize=True,
         )
-        ctx_dtype = self.entities.compute_dtype if packed_output.is_cuda else torch.float32
-        context = policy_norm(self.scene.final_norm, packed_output.float(), out_dtype=ctx_dtype)
         assert (
             dev.action_ops is not None
             and dev.action_groups is not None
