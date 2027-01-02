@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
-import re
 import shutil
 import stat
 import sys
@@ -19,6 +18,17 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NoReturn, Protocol, Self
 
 from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_json, write_json
+from autospire.storage_layout import (
+    CHECKPOINT_FILES,
+    CHECKPOINT_FILES_SET,
+    EMA_WEIGHTS_NAME,
+    MANIFEST_NAME,
+    OPTIMIZER_NAME,
+    READONLY_FILES,
+    READONLY_FILES_SET,
+    ROUND_DIR_RE,
+    WEIGHTS_NAME,
+)
 from autospire.training._checkpoint_errors import (
     CheckpointError,
     CheckpointExistsError,
@@ -53,15 +63,13 @@ __all__ = [
 ]
 
 _FORMAT = "autospire-checkpoint-v10"
-MANIFEST_NAME = _MANIFEST = "checkpoint.json"
-WEIGHTS_NAME = _WEIGHTS = "model.pt"
-EMA_WEIGHTS_NAME = _EMA_WEIGHTS = "ema_model.pt"
-OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
-CHECKPOINT_FILES = _REQUIRED_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
-CHECKPOINT_FILES_SET = frozenset(_REQUIRED_FILES)
-READONLY_FILES = _READONLY_FILES = (_WEIGHTS, _MANIFEST)
-READONLY_FILES_SET = frozenset(_READONLY_FILES)
-ROUND_DIR_RE = _ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
+_MANIFEST = MANIFEST_NAME
+_WEIGHTS = WEIGHTS_NAME
+_EMA_WEIGHTS = EMA_WEIGHTS_NAME
+_OPTIMIZER = OPTIMIZER_NAME
+_REQUIRED_FILES = CHECKPOINT_FILES
+_READONLY_FILES = READONLY_FILES
+_ROUND_NAME = ROUND_DIR_RE
 
 CheckpointStatus = Literal["complete", "incomplete", "corrupt", "read_error"]
 ArchiveStatus = Literal["archived", "unarchived", "unknown"]

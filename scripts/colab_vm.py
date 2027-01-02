@@ -54,7 +54,8 @@ def run_vm(
         storage_env["AUTOSPIRE_DASHBOARD_STORAGE"] = dashboard_storage
     stream([".venv/bin/autospire", *command],
            AUTOSPIRE_DEVICE="cuda", AUTOSPIRE_REVISION=commit, OMP_NUM_THREADS="1",
-           MKL_NUM_THREADS="1", PYTHON_GIL="0", TRITON_DEFAULT_FP_FUSION="1", **storage_env, **s3_env)
+           MKL_NUM_THREADS="1", PYTHON_GIL="0", TRITON_DEFAULT_FP_FUSION="1",
+           PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True", **storage_env, **s3_env)
 
 
 if __name__ == "__main__":

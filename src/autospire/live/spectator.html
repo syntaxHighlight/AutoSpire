@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>AutoSpire Live Spectator</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1117; color: #e6edf3; margin: 24px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  button { background: #238636; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
+  button.sec { background: #30363d; }
+  .bar { background: #21262d; border-radius: 4px; overflow: hidden; height: 18px; margin: 4px 0; }
+  .fill { background: #58a6ff; height: 100%; }
+  .muted { color: #8b949e; font-size: 13px; }
+</style>
+</head>
+<body>
+<h2>AutoSpire Live Spectator</h2>
+<div class="card row">
+  <button onclick="ctrl({paused: !window._paused})" id="btnPause">Pause</button>
+  <button class="sec" onclick="ctrl({step: true})">Single Step</button>
+  <label class="muted">Delay (ms): <input id="delay" type="number" value="600" style="width:72px" onchange="ctrl({step_delay_ms: Number(this.value)})" /></label>
+  <span id="status" class="muted">Waiting for game...</span>
+</div>
+<div class="card" id="summary">No decisions yet.</div>
+<div class="card" id="topk"></div>
+<script>
+window._paused = false;
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function fmtCriticValue(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(3) : '—';
+}
+async function ctrl(body) {
+  await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  refresh();
+}
+async function refresh() {
+  const r = await fetch('/state');
+  const d = await r.json();
+  window._paused = !!d.paused;
+  document.getElementById('btnPause').textContent = d.paused ? 'Resume' : 'Pause';
+  const delayInput = document.getElementById('delay');
+  if (document.activeElement !== delayInput) delayInput.value = d.step_delay_ms;
+  document.getElementById('status').textContent = d.paused
+    ? 'PAUSED'
+    : (d.bridge_paused ? ('GAME PAUSED' + (d.bridge_pause_reason ? ': ' + d.bridge_pause_reason : '')) : 'RUNNING');
+  if (!d.latest) return;
+  const p = d.latest.progress || {};
+  const c = d.latest.critic || {};
+  document.getElementById('summary').innerHTML =
+    `<b>${esc(p.character || '?')}</b> A${esc(p.ascension ?? 0)} · Act ${esc(p.act ?? 1)} Floor ${esc(p.floor ?? 0)} · HP ${esc(p.hp ?? 0)}/${esc(p.max_hp ?? 0)} · Gold ${esc(p.gold ?? 0)}<br>` +
+    `<span class="muted">Chosen: <b>${esc(d.latest.action_label)}</b> | Critic value: ${esc(fmtCriticValue(c.value))}</span>`;
+  document.getElementById('topk').innerHTML = '<b>Top-K Candidates</b>' + (d.latest.top_k || []).map(it => {
+    const pct = Math.max(0, Math.min(100, (Number(it.prob) || 0) * 100)).toFixed(1);
+    return `<div>${esc(it.label)} (${pct}%)<div class="bar"><div class="fill" style="width:${pct}%"></div></div></div>`;
+  }).join('');
+}
+setInterval(refresh, 750);
+refresh();
+</script>
+</body>
+</html>

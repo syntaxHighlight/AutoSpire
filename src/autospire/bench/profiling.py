@@ -28,6 +28,56 @@ from autospire.training.optimizing import MoonlightOptimizer
 from kernels.torch_device import default_device
 
 type ProfileRangeMode = Literal["round", "capture", "update"]
+type UpdateWrapper = Callable[[Callable[..., Any]], Callable[..., Any]]
+
+
+class ProfilerHooks:
+    """Compose opt-in benchmark update wrappers into one hook instead of nested train_rloo patches."""
+
+    def __init__(self) -> None:
+        self._update_wrappers: list[UpdateWrapper] = []
+
+    def add_update_wrapper(self, wrapper: UpdateWrapper) -> None:
+        self._update_wrappers.append(wrapper)
+
+    @property
+    def has_update_hooks(self) -> bool:
+        return bool(self._update_wrappers)
+
+    def wrap_update(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+        wrapped = fn
+        for wrapper in self._update_wrappers:
+            wrapped = wrapper(wrapped)
+        return wrapped
+
+    @contextmanager
+    def patch_train_rloo(self, target_module: Any = online) -> Generator[None]:
+        if not self._update_wrappers:
+            yield
+            return
+        base = target_module.train_rloo
+        wrapped = self.wrap_update(base)
+        with patch.object(target_module, "train_rloo", wrapped):
+            yield
+
+
+def nth_update_wrapper(target: int, capture: Callable[[Callable[..., Any]], Any]) -> UpdateWrapper:
+    """Build an update wrapper that runs `capture` only around the `target`-th update call."""
+
+    def wrap(train: Callable[..., Any]) -> Callable[..., Any]:
+        index = 0
+
+        @wraps(train)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            nonlocal index
+            index += 1
+            if index != target:
+                return train(*args, **kwargs)
+            return capture(lambda: train(*args, **kwargs))
+
+        return wrapped
+
+    return wrap
 
 _NVTX_TARGETS: tuple[tuple[Any, str, str], ...] = (
     (RecipeActor, "drive_native_rollout", "actor/drive_native"),
@@ -162,8 +212,29 @@ class CudaProfileWindow:
         ):
             self._stop()
 
+    def _update_wrapper(self) -> UpdateWrapper:
+        def wrap(train: Callable[..., Any]) -> Callable[..., Any]:
+            index = 0
+
+            @wraps(train)
+            def wrapped(*args: Any, **kwargs: Any) -> Any:
+                nonlocal index
+                index += 1
+                current = self._current_round if self._current_round is not None else index
+                if current == self.target_round:
+                    self._start()
+                try:
+                    return train(*args, **kwargs)
+                finally:
+                    if current == self.end_round:
+                        self._stop()
+
+            return wrapped
+
+        return wrap
+
     @contextmanager
-    def context(self) -> Generator[None]:
+    def context(self, *, hooks: ProfilerHooks | None = None) -> Generator[None]:
         if self.mode != "update":
             try:
                 yield
@@ -171,23 +242,18 @@ class CudaProfileWindow:
                 self._stop()
             return
 
-        train = online.train_rloo
-        index = 0
-
-        @wraps(train)
-        def wrapped(*args: Any, **kwargs: Any) -> Any:
-            nonlocal index
-            index += 1
-            current = self._current_round if self._current_round is not None else index
-            if current == self.target_round:
-                self._start()
+        wrapper = self._update_wrapper()
+        if hooks is not None:
+            hooks.add_update_wrapper(wrapper)
             try:
-                return train(*args, **kwargs)
+                yield
             finally:
-                if current == self.end_round:
-                    self._stop()
+                self._stop()
+            return
 
-        with patch.object(online, "train_rloo", wrapped):
+        standalone = ProfilerHooks()
+        standalone.add_update_wrapper(wrapper)
+        with standalone.patch_train_rloo(online):
             try:
                 yield
             finally:
@@ -292,25 +358,31 @@ def summarize_memory_snapshot(snapshot: dict[str, Any] | Path) -> dict[str, Any]
 
 
 @contextmanager
-def _on_nth_update(target: int, wrapper: Callable[[Callable[..., Any]], Any]) -> Generator[None]:
-    """Patch `online.train_rloo` so only the `target`-th call runs through `wrapper`."""
-    train = online.train_rloo
-    index = 0
-
-    @wraps(train)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        nonlocal index
-        index += 1
-        if index != target:
-            return train(*args, **kwargs)
-        return wrapper(lambda: train(*args, **kwargs))
-
-    with patch.object(online, "train_rloo", wrapped):
+def _on_nth_update(
+    target: int,
+    wrapper: Callable[[Callable[..., Any]], Any],
+    *,
+    hooks: ProfilerHooks | None = None,
+) -> Generator[None]:
+    """Wrap only the `target`-th update call via `hooks` or a standalone `online.train_rloo` patch."""
+    update_wrapper = nth_update_wrapper(target, wrapper)
+    if hooks is not None:
+        hooks.add_update_wrapper(update_wrapper)
+        yield
+        return
+    standalone = ProfilerHooks()
+    standalone.add_update_wrapper(update_wrapper)
+    with standalone.patch_train_rloo(online):
         yield
 
 
 @contextmanager
-def memory_snapshot_update(root: Path, target: int) -> Generator[None]:
+def memory_snapshot_update(
+    root: Path,
+    target: int,
+    *,
+    hooks: ProfilerHooks | None = None,
+) -> Generator[None]:
     """Record CUDA allocator history during the target warmup update and dump a snapshot."""
     if not _cuda_active():
         yield
@@ -330,7 +402,7 @@ def memory_snapshot_update(root: Path, target: int) -> Generator[None]:
         finally:
             torch.cuda.memory._record_memory_history(enabled=None)
 
-    with _on_nth_update(target, capture):
+    with _on_nth_update(target, capture, hooks=hooks):
         yield
 
 

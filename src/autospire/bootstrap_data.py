@@ -22,6 +22,7 @@ from autospire.json_types import JSONObject, JSONValue, json_object, load_json, 
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts.native_steps import RecipeEpisode, materialize_completed_slot
 from autospire.storage import S3Backend
+from autospire.storage_layout import bootstrap_prefix
 
 BOOTSTRAP_FORMAT = "autospire-bootstrap-v2"
 BOOTSTRAP_SIM_VERSION = "v0.115.0"
@@ -283,10 +284,10 @@ def read_bootstrap_manifest(directory: Path, *, expected_sim_version: str | None
 
 
 def bootstrap_s3_prefix(name: str) -> str:
-    cleaned = name.strip().strip("/")
-    if not cleaned or ".." in cleaned.split("/"):
-        raise BootstrapError(f"Invalid bootstrap dataset name: {name!r}")
-    return f"bootstrap/{cleaned}"
+    try:
+        return bootstrap_prefix(name)
+    except ValueError as error:
+        raise BootstrapError(str(error)) from error
 
 
 def download_bootstrap_dataset(

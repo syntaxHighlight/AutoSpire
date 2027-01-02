@@ -57,7 +57,7 @@ def save(path: Path, result: dict[str, Any]) -> None:
         stream.write(payload + "\n")
 
 
-def profile_update(root: Path, target: int):
+def profile_update(root: Path, target: int, *, hooks: Any = None):
     """Instrument only the last excluded warmup update on the learner thread."""
     from autospire.bench.profiling import _on_nth_update
 
@@ -79,7 +79,7 @@ def profile_update(root: Path, target: int):
         raw_trace.unlink(missing_ok=True)
         return result
 
-    return _on_nth_update(target, capture)
+    return _on_nth_update(target, capture, hooks=hooks)
 
 
 def main(
@@ -301,22 +301,26 @@ def run_benchmark(
 
     gpu_summary: dict[str, Any] | None = None
     from autospire.bench.gpu_diagnostics import save_gpu_summary
-    from autospire.bench.profiling import memory_snapshot_update, nvtx_instrument
+    from autospire.bench.profiling import ProfilerHooks, memory_snapshot_update, nvtx_instrument
     from autospire.bench.timeline import timeline
     from autospire.gpu_telemetry import monitor_gpu
 
-    diag_ctx = recorder.diagnostics() if recorder is not None and args.diagnostics else nullcontext()
+    hooks = ProfilerHooks()
+    diag_ctx = recorder.diagnostics(hooks=hooks) if recorder is not None and args.diagnostics else nullcontext()
     with (
         monitor_gpu() if recorder is not None else nullcontext() as gpu_samples,
         diag_ctx,
         nvtx_instrument(enabled=args.nvtx),
-        cuda_window.context() if cuda_window is not None else nullcontext(),
+        cuda_window.context(hooks=hooks) if cuda_window is not None else nullcontext(),
         cpu_sampler.context(root) if cpu_sampler is not None else nullcontext(),
-        profile_update(root, args.warmup) if args.profile_update else nullcontext(),
-        memory_snapshot_update(root, args.warmup) if args.memory_snapshot else nullcontext(),
-        timeline() if args.timeline else nullcontext() as trace,
+        profile_update(root, args.warmup, hooks=hooks) if args.profile_update else nullcontext(),
+        memory_snapshot_update(root, args.warmup, hooks=hooks) if args.memory_snapshot else nullcontext(),
+        timeline(hooks=hooks) if args.timeline else nullcontext() as trace,
     ):
-        asyncio.run(training_online.train_configured_online(model, config, root, emit=progress_emit, restored=restored))
+        train_kwargs: dict[str, Any] = {"emit": progress_emit, "restored": restored}
+        if hooks.has_update_hooks:
+            train_kwargs["profiler_hooks"] = hooks
+        asyncio.run(training_online.train_configured_online(model, config, root, **train_kwargs))
     from autospire.bench.online import _summarize, format_run_summary
     result = _summarize(root, args.warmup, args.drain)
     if trace is not None:

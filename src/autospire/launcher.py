@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import ExitStack
 from itertools import cycle
 from pathlib import Path
@@ -34,6 +35,13 @@ _S3_SETTINGS = (
     "AUTOSPIRE_S3_ENDPOINT", "AUTOSPIRE_S3_REGION",
     "AUTOSPIRE_S3_ACCESS_KEY_ID", "AUTOSPIRE_S3_SECRET_ACCESS_KEY",
 )
+RUNTIME_ENV_DEFAULTS: dict[str, str] = {
+    "PYTHON_GIL": "0",
+    "TRITON_DEFAULT_FP_FUSION": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+}
 
 
 def load_dotenv(path: Path) -> None:
@@ -69,11 +77,25 @@ def parse_gpu_targets(value: str) -> tuple[str, ...]:
     return items
 
 
-def _setup_env() -> dict[str, str]:
-    return {
-        key: value for key, value in os.environ.items()
-        if key not in ("AUTOSPIRE_STORAGE", "AUTOSPIRE_DASHBOARD_STORAGE") and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
+def clean_runtime_env(
+    base_env: Mapping[str, str] | None = None,
+    *,
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a copy of the environment stripped of S3/AWS credentials and storage targets."""
+    source = os.environ if base_env is None else base_env
+    cleaned = {
+        key: value for key, value in source.items()
+        if key not in ("AUTOSPIRE_STORAGE", "AUTOSPIRE_DASHBOARD_STORAGE")
+        and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
     }
+    if extra:
+        cleaned.update(extra)
+    return cleaned
+
+
+def _setup_env() -> dict[str, str]:
+    return clean_runtime_env()
 
 
 def _list_sessions() -> list[tuple[str, str]] | None:

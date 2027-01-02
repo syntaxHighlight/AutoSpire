@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,11 +27,18 @@ from autospire.cli.common import (
     emit,
     environment_integer,
     live_event,
+    nonnegative,
+    positive,
     resolve_storage_backends,
 )
 from autospire.config import preset_paths
 from autospire.json_types import JSONObject, JSONValue
 from autospire.runtime import require_free_threaded_runtime
+from autospire.storage_layout import (
+    experiment_checkpoints_prefix,
+    experiment_eval_prefix,
+    validate_experiment_name,
+)
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 
 if TYPE_CHECKING:
@@ -60,7 +67,7 @@ class _ExperimentRunContext:
 
         # Separate working directories may still refer to the same persistent store.
         if self.remote is not None:
-            lock_key = sha256(self.remote.target(f"experiments/{self.name}/checkpoints").encode("utf-8")).hexdigest()
+            lock_key = sha256(self.remote.target(experiment_checkpoints_prefix(self.name)).encode("utf-8")).hexdigest()
         else:
             assert self.store is not None
             lock_key = sha256(os.fsencode(self.store.resolve())).hexdigest()
@@ -83,8 +90,6 @@ def _resolve_run_context(
     mode: str,
     explicit_mirror: Path | None = None,
 ) -> _ExperimentRunContext:
-    from autospire.storage import validate_experiment_name
-
     name: str = args.experiment
     directory = _run_directory("train", name)
     mirror_dir = explicit_mirror
@@ -234,7 +239,7 @@ def _restore(
         source = str(store)
     else:
         restored = restore_remote_checkpoint(store, name, directory, purpose=purpose)
-        source = store.target(f"experiments/{name}/checkpoints")
+        source = store.target(experiment_checkpoints_prefix(name))
     print(f"Restored round {restored.metadata.completed_rounds} from {source}", file=sys.stderr)
     return restored
 
@@ -269,41 +274,7 @@ def _train(
         ))
 
 
-def _experiment(args: argparse.Namespace) -> None:
-    from autospire.config import read_config
-    from autospire.training.checkpoint_store import (
-        latest_complete_checkpoint,
-        open_readonly_checkpoint,
-    )
-
-    run_ctx = _resolve_run_context(args, mode=args.command, explicit_mirror=args.checkpoint_store)
-
-    if args.command == "eval":
-        from autospire.training.evaluate import evaluate_checkpoint
-
-        # Panel writers use local hard links and directory fsync. Publish ordinary
-        # files to mounted storage only once the evaluation is complete.
-        output = args.output or (run_ctx.directory if run_ctx.storage else run_ctx.directory / "eval" / run_ctx.run_id)
-        remote_output = f"experiments/{run_ctx.name}/eval/{run_ctx.run_id}"
-        with ExitStack() as cleanup:
-            if run_ctx.remote is not None:
-                restored_dir = run_ctx.directory.with_name(f"{run_ctx.directory.name}-ckpt")
-                source = _restore(run_ctx.remote, run_ctx.name, restored_dir, purpose="eval")
-                cleanup.callback(shutil.rmtree, restored_dir)
-                print(f"Evaluation: {run_ctx.remote.target(remote_output)}", file=sys.stderr)
-            else:
-                source = run_ctx.mirror_dir or run_ctx.directory / "checkpoints"
-                print(f"Evaluation: {run_ctx.archive or output}", file=sys.stderr)
-            asyncio.run(evaluate_checkpoint(
-                source, output, characters=args.character, ascension=args.ascension,
-                seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
-            ))
-            if run_ctx.remote is not None:
-                run_ctx.remote.upload_dir(output, remote_output)
-            elif run_ctx.archive:
-                shutil.copytree(output, run_ctx.archive, copy_function=shutil.copyfile)
-        return
-
+def _resolve_upload_intervals(args: argparse.Namespace) -> tuple[int, int | None, int | None]:
     raw_dash = getattr(args, "dashboard_every_rounds", None)
     if raw_dash is None:
         env_dash = environment_integer("AUTOSPIRE_DASHBOARD_EVERY_ROUNDS")
@@ -320,38 +291,130 @@ def _experiment(args: argparse.Namespace) -> None:
     checkpoint_archive_every_rounds: int | None = None if raw_archive is None else int(raw_archive)
     if checkpoint_archive_every_rounds is not None and checkpoint_archive_every_rounds < 0:
         raise ValueError("--checkpoint-archive-every-rounds must be >= 0")
+    return dashboard_every_rounds, checkpoint_every_rounds, checkpoint_archive_every_rounds
 
-    metadata: CheckpointMetadata | None = None
+
+def _adjustment_note(args: argparse.Namespace) -> str | None:
+    raw_note = getattr(args, "note", None)
+    return raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
+
+
+def _write_overridden_training_config(
+    directory: Path,
+    base_path: Path,
+    overrides: Mapping[str, Any],
+    *,
+    min_rounds_exclusive: int | None = None,
+) -> Path:
+    from autospire.config import TrainingConfig, read_config
+    from autospire.json_types import write_json
+
+    training_data = dict(read_config(base_path))
+    for key, value in overrides.items():
+        training_data[key] = value
+    validated = TrainingConfig.from_json(training_data)
+    if min_rounds_exclusive is not None and validated.rounds <= min_rounds_exclusive:
+        raise ValueError(
+            f"Target rounds ({validated.rounds}) must be greater than completed rounds ({min_rounds_exclusive})"
+        )
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "training.json"
+    write_json(target, training_data, durable=True, overwrite=True, sort_keys=True)
+    return target
+
+
+def _run_eval(args: argparse.Namespace) -> int:
+    from autospire.training.evaluate import evaluate_checkpoint
+
+    require_free_threaded_runtime()
+    run_ctx = _resolve_run_context(args, mode="eval", explicit_mirror=args.checkpoint_store)
+    # Panel writers use local hard links and directory fsync. Publish ordinary
+    # files to mounted storage only once the evaluation is complete.
+    output = args.output or (run_ctx.directory if run_ctx.storage else run_ctx.directory / "eval" / run_ctx.run_id)
+    remote_output = experiment_eval_prefix(run_ctx.name, run_ctx.run_id)
+    with ExitStack() as cleanup:
+        if run_ctx.remote is not None:
+            restored_dir = run_ctx.directory.with_name(f"{run_ctx.directory.name}-ckpt")
+            source: RestoredCheckpoint | Path = _restore(run_ctx.remote, run_ctx.name, restored_dir, purpose="eval")
+            cleanup.callback(shutil.rmtree, restored_dir)
+            print(f"Evaluation: {run_ctx.remote.target(remote_output)}", file=sys.stderr)
+        else:
+            source = run_ctx.mirror_dir or run_ctx.directory / "checkpoints"
+            print(f"Evaluation: {run_ctx.archive or output}", file=sys.stderr)
+        asyncio.run(evaluate_checkpoint(
+            source, output, characters=args.character, ascension=args.ascension,
+            seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
+        ))
+        if run_ctx.remote is not None:
+            run_ctx.remote.upload_dir(output, remote_output)
+        elif run_ctx.archive:
+            shutil.copytree(output, run_ctx.archive, copy_function=shutil.copyfile)
+    return 0
+
+
+def _run_train(args: argparse.Namespace) -> int:
+    from autospire.config import read_config
+    from autospire.training.checkpoint_store import open_readonly_checkpoint
+
+    require_free_threaded_runtime()
+    run_ctx = _resolve_run_context(args, mode="train", explicit_mirror=args.checkpoint_store)
+    dashboard_every_rounds, checkpoint_every_rounds, checkpoint_archive_every_rounds = _resolve_upload_intervals(args)
+
     with ExitStack() as stack:
         stack.enter_context(run_ctx.experiment_lock())
+        if run_ctx.already_exists():
+            raise ValueError(f"Experiment already exists. Use resume {run_ctx.name} or choose a new name.")
+        paths = preset_paths(args.config, model=args.model, training=args.training)
+        model, training = paths["model"], paths["training"]
         init_from_metadata: CheckpointMetadata | None = None
         init_from_source: str | None = None
-        if args.command == "train":
-            if run_ctx.already_exists():
-                raise ValueError(f"Experiment already exists. Use resume {run_ctx.name} or choose a new name.")
-            paths = preset_paths(args.config, model=args.model, training=args.training)
-            model, training = paths["model"], paths["training"]
-            raw_init_from = getattr(args, "init_from", None)
-            if raw_init_from is not None:
-                init_from_source = str(raw_init_from)
-                init_from_metadata = stack.enter_context(open_readonly_checkpoint(
-                    init_from_source, remote=run_ctx.remote, local_root=run_ctx.local_root,
-                ))
-            raw_critic_warmup = getattr(args, "critic_warmup_rounds", None)
-            if raw_critic_warmup is not None or (raw_init_from is not None and training.is_file()):
-                from autospire.config import TrainingConfig
-                from autospire.json_types import write_json
+        raw_init_from = getattr(args, "init_from", None)
+        if raw_init_from is not None:
+            init_from_source = str(raw_init_from)
+            init_from_metadata = stack.enter_context(open_readonly_checkpoint(
+                init_from_source, remote=run_ctx.remote, local_root=run_ctx.local_root,
+            ))
+        raw_critic_warmup = getattr(args, "critic_warmup_rounds", None)
+        if raw_critic_warmup is not None or (raw_init_from is not None and training.is_file()):
+            overrides: dict[str, Any] = {}
+            if raw_critic_warmup is not None:
+                overrides["criticWarmupRounds"] = int(raw_critic_warmup)
+            elif "criticWarmupRounds" not in read_config(training):
+                overrides["criticWarmupRounds"] = 8
+            training = _write_overridden_training_config(run_ctx.directory, training, overrides)
 
-                training_data = dict(read_config(training))
-                if raw_critic_warmup is not None:
-                    training_data["criticWarmupRounds"] = int(raw_critic_warmup)
-                elif "criticWarmupRounds" not in training_data:
-                    training_data["criticWarmupRounds"] = 8
-                TrainingConfig.from_json(training_data)
-                run_ctx.directory.mkdir(parents=True, exist_ok=True)
-                training = run_ctx.directory / "training.json"
-                write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
-        elif run_ctx.remote is not None or run_ctx.mirror_dir is not None:
+        with _experiment_session(
+            run_ctx,
+            mode="train",
+            training_fields=lambda: read_config(training),
+            restored=None,
+            sync_training=False,
+            dashboard_every_rounds=dashboard_every_rounds,
+            seed_existing=False,
+            fallback_label="train",
+        ) as (train_mirror, publisher):
+            _train(
+                model, training, run_ctx.directory, train_mirror, args.debug_validation,
+                publisher=publisher, restored=None,
+                init_from=init_from_metadata, init_from_source=init_from_source,
+                checkpoint_every_rounds=checkpoint_every_rounds,
+                checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+                run_id=run_ctx.run_id, mode="train", commit=os.environ.get("AUTOSPIRE_REVISION"),
+                adjustment_note=_adjustment_note(args),
+            )
+    return 0
+
+
+def _run_resume(args: argparse.Namespace) -> int:
+    from autospire.config import read_config
+    from autospire.training.checkpoint_store import latest_complete_checkpoint
+
+    require_free_threaded_runtime()
+    run_ctx = _resolve_run_context(args, mode="resume", explicit_mirror=args.checkpoint_store)
+    dashboard_every_rounds, checkpoint_every_rounds, checkpoint_archive_every_rounds = _resolve_upload_intervals(args)
+
+    with run_ctx.experiment_lock():
+        if run_ctx.remote is not None or run_ctx.mirror_dir is not None:
             if run_ctx.directory.exists():
                 run_ctx.directory = run_ctx.directory.with_name(f"{run_ctx.directory.name}-{run_ctx.run_id}")
             if run_ctx.remote is not None:
@@ -365,55 +428,42 @@ def _experiment(args: argparse.Namespace) -> None:
             metadata = latest_complete_checkpoint(run_ctx.store)
             model, training = run_ctx.store / "model.json", run_ctx.store / "training.json"
 
-        if args.command == "resume" and metadata is not None and metadata.experiment_kind == "bootstrap":
+        if metadata.experiment_kind == "bootstrap":
             raise ValueError(
                 f"Cannot resume bootstrap experiment '{run_ctx.name}'. "
                 "Start RL from this checkpoint with `autospire train <new-experiment> --init-from <source>`."
             )
 
         sync_training = False
-        override_training = getattr(args, "training", None) if args.command == "resume" else None
-        override_rounds = getattr(args, "rounds", None) if args.command == "resume" else None
-        if args.command == "resume" and (override_training is not None or override_rounds is not None):
-            from autospire.config import TrainingConfig
-            from autospire.json_types import write_json
-
-            assert metadata is not None
-            completed = metadata.completed_rounds
-            training_data = dict(read_config(override_training if override_training is not None else training))
-            if override_rounds is not None:
-                training_data["rounds"] = int(override_rounds)
-            validated = TrainingConfig.from_json(training_data)
-            if validated.rounds <= completed:
-                raise ValueError(
-                    f"Target rounds ({validated.rounds}) must be greater than completed rounds ({completed})"
-                )
-            run_ctx.directory.mkdir(parents=True, exist_ok=True)
-            training = run_ctx.directory / "training.json"
-            write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
+        override_training = getattr(args, "training", None)
+        override_rounds = getattr(args, "rounds", None)
+        if override_training is not None or override_rounds is not None:
+            base_training = override_training if override_training is not None else training
+            overrides = {"rounds": int(override_rounds)} if override_rounds is not None else {}
+            training = _write_overridden_training_config(
+                run_ctx.directory, base_training, overrides, min_rounds_exclusive=metadata.completed_rounds,
+            )
             sync_training = True
 
-        raw_note = getattr(args, "note", None)
-        adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
         with _experiment_session(
             run_ctx,
-            mode=args.command,
+            mode="resume",
             training_fields=lambda: read_config(training),
             restored=metadata,
             sync_training=sync_training,
             dashboard_every_rounds=dashboard_every_rounds,
-            seed_existing=(args.command == "resume"),
+            seed_existing=True,
             fallback_label="train",
         ) as (train_mirror, publisher):
             _train(
                 model, training, run_ctx.directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata,
-                init_from=init_from_metadata, init_from_source=init_from_source,
                 checkpoint_every_rounds=checkpoint_every_rounds,
                 checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
-                run_id=run_ctx.run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
-                adjustment_note=adjustment_note,
+                run_id=run_ctx.run_id, mode="resume", commit=os.environ.get("AUTOSPIRE_REVISION"),
+                adjustment_note=_adjustment_note(args),
             )
+    return 0
 
 
 def _run_export_bootstrap(args: argparse.Namespace) -> int:
@@ -486,6 +536,7 @@ def _bootstrap(args: argparse.Namespace) -> None:
     from autospire.training.bootstrap import BootstrapConfig, bootstrap_online
 
     run_ctx = _resolve_run_context(args, mode="bootstrap")
+    model_path = preset_paths(args.config, model=args.model)["model"]
     config = BootstrapConfig(
         epochs=args.epochs,
         learning_rate=args.lr,
@@ -494,8 +545,7 @@ def _bootstrap(args: argparse.Namespace) -> None:
         batch_decisions=args.batch_decisions,
         report_every_shards=args.report_every_shards,
     )
-    raw_note = getattr(args, "note", None)
-    adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
+    adjustment_note = _adjustment_note(args)
 
     with run_ctx.experiment_lock():
         if run_ctx.already_exists():
@@ -515,7 +565,7 @@ def _bootstrap(args: argparse.Namespace) -> None:
         ):
             assert not isinstance(checkpoint_mirror, Path)
             bootstrap_online(
-                args.model,
+                model_path,
                 args.dataset,
                 run_ctx.directory,
                 config=config,
@@ -532,12 +582,6 @@ def _run_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_experiment(args: argparse.Namespace) -> int:
-    require_free_threaded_runtime()
-    _experiment(args)
-    return 0
-
-
 def register(subparsers: Any) -> None:
     train = subparsers.add_parser("train", help="start a new online training experiment", allow_abbrev=False)
     resume = subparsers.add_parser(
@@ -546,12 +590,12 @@ def register(subparsers: Any) -> None:
     evaluate = subparsers.add_parser(
         "eval", help="evaluate the latest complete checkpoint on fixed openings", allow_abbrev=False,
     )
-    for subcommand in (train, resume, evaluate):
+    for subcommand, handler in ((train, _run_train), (resume, _run_resume), (evaluate, _run_eval)):
         subcommand.add_argument("experiment", help="experiment name or local directory")
         subcommand.add_argument("--checkpoint-store", type=Path, help="external checkpoint directory for cross-machine runs")
         add_storage_option(subcommand)
         add_device_options(subcommand)
-        subcommand.set_defaults(handler=_run_experiment)
+        subcommand.set_defaults(handler=handler)
     for subcommand in (train, resume):
         subcommand.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
         subcommand.add_argument("--note", type=str, help="adjustment note recorded in training events and dashboard changelog")
@@ -565,19 +609,19 @@ def register(subparsers: Any) -> None:
         help="initialize model weights from a local or S3 checkpoint (starts fresh RL at round 0)",
     )
     train.add_argument(
-        "--critic-warmup-rounds", type=int, default=None,
+        "--critic-warmup-rounds", type=nonnegative, default=None,
         help="override the number of initial Critic-only calibration rounds with frozen Actor",
     )
     resume.add_argument("--training", type=Path, help="override the saved training configuration when resuming")
     resume.add_argument(
-        "--rounds", type=int,
+        "--rounds", type=positive,
         help="override target total rounds when resuming (must exceed completed rounds)",
     )
     evaluate.add_argument("--output", type=Path, help="new results directory, defaults to a fresh evaluation run")
     evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")
     evaluate.add_argument("--ascension", type=int, choices=range(11), help="override the fixed per-character evaluation difficulty (independent of curriculum progress)")
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
-    evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
+    evaluate.add_argument("--count", type=positive, default=32, help="seeds per character (default: 32)")
     evaluate.add_argument("--greedy", action=argparse.BooleanOptionalAction, default=True, help="choose the highest-probability action at each decision")
 
     export_bs = subparsers.add_parser(
@@ -591,11 +635,11 @@ def register(subparsers: Any) -> None:
     export_bs.add_argument("--character", action="append", help="repeat for specific characters (default: all 6)")
     export_bs.add_argument("--min-ascension", type=int, choices=range(11), default=0)
     export_bs.add_argument("--max-ascension", type=int, choices=range(11), default=9)
-    export_bs.add_argument("--episodes-per-pair", type=int, default=60, help="episodes per (character, ascension) pair (default: 60)")
-    export_bs.add_argument("--shard-size", type=int, default=256, help="episodes per shard (default: 256)")
-    export_bs.add_argument("--concurrency", type=int, default=128, help="concurrent Rust episodes (default: 128)")
-    export_bs.add_argument("--batch-width", type=int, default=64, help="teacher sampling batch width (default: 64)")
-    export_bs.add_argument("--score-batch-size", type=int, default=2048, help="decisions per teacher scoring batch (default: 2048)")
+    export_bs.add_argument("--episodes-per-pair", type=positive, default=60, help="episodes per (character, ascension) pair (default: 60)")
+    export_bs.add_argument("--shard-size", type=positive, default=256, help="episodes per shard (default: 256)")
+    export_bs.add_argument("--concurrency", type=positive, default=128, help="concurrent Rust episodes (default: 128)")
+    export_bs.add_argument("--batch-width", type=positive, default=64, help="teacher sampling batch width (default: 64)")
+    export_bs.add_argument("--score-batch-size", type=positive, default=2048, help="decisions per teacher scoring batch (default: 2048)")
     export_bs.add_argument("--seed-prefix", default="bootstrap-v2", help="deterministic seed prefix (default: bootstrap-v2)")
     export_bs.add_argument("--greedy", action="store_true", help="sample teacher greedily instead of stochastically")
     export_bs.add_argument("--no-verify", action="store_true", help="skip deterministic replay check on shard 0")
@@ -605,7 +649,7 @@ def register(subparsers: Any) -> None:
 
     bootstrap = subparsers.add_parser(
         "bootstrap",
-        help="distill a V6 Actor and pretrain its privileged Critic from autospire-bootstrap-v2 datasets",
+        help="distill an Actor and pretrain its privileged Critic from autospire-bootstrap-v2 datasets",
         allow_abbrev=False,
     )
     bootstrap.add_argument("experiment", help="experiment name or local directory")
@@ -613,26 +657,27 @@ def register(subparsers: Any) -> None:
         "--dataset", action="append", required=True,
         help="bootstrap dataset name (in S3 bootstrap/<name>) or local directory; repeat to merge multiple datasets",
     )
+    add_config_option(bootstrap)
     bootstrap.add_argument(
-        "--model", type=Path, default=Path("configs/models/scene-l8-d256-dense-v8.yaml"),
-        help="model configuration (default: configs/models/scene-l8-d256-dense-v8.yaml)",
+        "--model", type=Path, default=None,
+        help="override the project model configuration (default: from --config)",
     )
-    bootstrap.add_argument("--epochs", type=int, default=2, help="training epochs over the dataset (default: 2)")
+    bootstrap.add_argument("--epochs", type=positive, default=2, help="training epochs over the dataset (default: 2)")
     bootstrap.add_argument("--lr", type=float, default=0.001, help="peak learning rate (default: 0.001)")
     bootstrap.add_argument(
         "--combat-policy-share", type=float, default=0.65,
         help="combat policy loss share in (0, 1) (default: 0.65)",
     )
     bootstrap.add_argument(
-        "--microbatch-decisions", type=int, default=512,
+        "--microbatch-decisions", type=positive, default=512,
         help="decisions per forward/backward microbatch (default: 512)",
     )
     bootstrap.add_argument(
-        "--batch-decisions", type=int, default=4096,
+        "--batch-decisions", type=positive, default=4096,
         help="decisions per optimizer update step (default: 4096)",
     )
     bootstrap.add_argument(
-        "--report-every-shards", type=int, default=5,
+        "--report-every-shards", type=nonnegative, default=5,
         help="emit intermediate dashboard/console progress every N shards (0 = epoch-end only, default: 5)",
     )
     bootstrap.add_argument(

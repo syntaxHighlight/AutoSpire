@@ -17,9 +17,8 @@ from autospire.storage import (
     S3Backend,
     StorageError,
     run_batch,
-    validate_experiment_name,
 )
-from autospire.training.checkpoint import (
+from autospire.storage_layout import (
     CHECKPOINT_FILES,
     CHECKPOINT_FILES_SET,
     EMA_WEIGHTS_NAME,
@@ -28,6 +27,10 @@ from autospire.training.checkpoint import (
     READONLY_FILES_SET,
     ROUND_DIR_RE,
     WEIGHTS_NAME,
+    experiment_checkpoints_prefix,
+    validate_experiment_name,
+)
+from autospire.training.checkpoint import (
     ArchiveStatus,
     CheckpointError,
     CheckpointMetadata,
@@ -47,7 +50,7 @@ _COPY_BLOCK = 1024 * 1024
 
 
 def _remote_checkpoint_prefix(experiment: str) -> str:
-    return f"experiments/{experiment}/checkpoints"
+    return experiment_checkpoints_prefix(experiment)
 
 
 def _remote_round_numbers(backend: S3Backend, prefix: str) -> list[int]:
@@ -546,25 +549,37 @@ def open_readonly_checkpoint(
     remote: S3Backend | None = None,
     local_root: Path | None = None,
     scratch_parent: Path | None = None,
+    purpose: Literal["weights", "play"] = "weights",
 ) -> Generator[CheckpointMetadata]:
     """Resolve a local path, local storage experiment, or S3 experiment to read-only checkpoint metadata.
 
-    Only reads or downloads `checkpoint.json` and `model.pt` (never `optimizer.pt`).
+    Only reads or downloads `checkpoint.json` and `model.pt` (plus `ema_model.pt` when present;
+    never `optimizer.pt`). Supports explicit paths, `<experiment>`, and `<experiment>/round-N`.
     """
     source_str = str(source)
     candidate = Path(source_str)
-    if candidate.is_dir():
-        yield _resolve_local_readonly_checkpoint(candidate)
-        return
-    # Also handle `<exp>/round-N` when checkpoints live under `<exp>/checkpoints/round-N`.
-    if (match := ROUND_DIR_RE.fullmatch(candidate.name)) is not None:
-        nested = candidate.parent / "checkpoints" / candidate.name
-        if nested.is_dir():
-            yield _read_local_weights_round(nested, int(match.group(1)))
-            return
+    explicit_path = (
+        isinstance(source, Path)
+        or candidate.is_absolute()
+        or source_str.startswith(("./", "../"))
+        or source_str in (".", "..")
+    )
 
-    exp_name, round_number = _parse_experiment_source(source_str)
+    def _try_local_candidate() -> CheckpointMetadata | None:
+        if candidate.is_dir():
+            return _resolve_local_readonly_checkpoint(candidate)
+        if (match := ROUND_DIR_RE.fullmatch(candidate.name)) is not None:
+            nested = candidate.parent / "checkpoints" / candidate.name
+            if nested.is_dir():
+                return _read_local_weights_round(nested, int(match.group(1)))
+        return None
+
+    if explicit_path and (resolved := _try_local_candidate()) is not None:
+        yield resolved
+        return
+
     if local_root is not None:
+        exp_name, round_number = _parse_experiment_source(source_str)
         base = local_root / exp_name / "checkpoints"
         if base.is_dir():
             if round_number is not None:
@@ -572,27 +587,38 @@ def open_readonly_checkpoint(
             else:
                 yield _resolve_local_readonly_checkpoint(base)
             return
+        raise CheckpointError(f"Could not find checkpoint source in {local_root}: {source_str}")
+
     if remote is not None:
+        exp_name, round_number = _parse_experiment_source(source_str)
         parent = scratch_parent if scratch_parent is not None else Path(".local/runtime/readonly-checkpoints")
         parent.mkdir(parents=True, exist_ok=True)
         temp_root = Path(tempfile.mkdtemp(prefix=".readonly-ckpt-", dir=parent))
         try:
             restored = restore_remote_checkpoint(
-                remote, exp_name, temp_root / "ckpt", purpose="weights", round_number=round_number,
+                remote, exp_name, temp_root / "ckpt", purpose=purpose, round_number=round_number,
             )
             yield restored.metadata
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
         return
 
-    # Fall back to the local `train` run category.
-    run_dir = Path(".local/runs") / "train" / exp_name
-    checkpoints_dir = run_dir / "checkpoints"
-    if checkpoints_dir.is_dir():
-        if round_number is not None:
-            yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
-        else:
-            yield _resolve_local_readonly_checkpoint(checkpoints_dir)
-        return
+    if not explicit_path:
+        # Bare `<experiment>` / `<experiment>/round-N` prefers `.local/runs/train/<experiment>` before CWD.
+        try:
+            exp_name, round_number = _parse_experiment_source(source_str)
+        except CheckpointError:
+            exp_name, round_number = None, None
+        if exp_name is not None:
+            checkpoints_dir = Path(".local/runs") / "train" / exp_name / "checkpoints"
+            if checkpoints_dir.is_dir():
+                if round_number is not None:
+                    yield _read_local_weights_round(round_directory(checkpoints_dir, round_number), round_number)
+                else:
+                    yield _resolve_local_readonly_checkpoint(checkpoints_dir)
+                return
+        if (resolved := _try_local_candidate()) is not None:
+            yield resolved
+            return
 
     raise CheckpointError(f"Could not find checkpoint source: {source_str}")

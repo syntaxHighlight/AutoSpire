@@ -68,6 +68,8 @@ def test_resume_only_successful_steps_and_protect_results(tmp_path: Path, monkey
         stage = "micro" if is_micro else "torch" if "--profile-update" in cmd else "online"
         calls.append((name, stage))
         assert kwargs["env"]["PYTHON_GIL"] == "0"
+        assert kwargs["env"]["TRITON_DEFAULT_FP_FUSION"] == "1"
+        assert kwargs["env"]["PYTORCH_CUDA_ALLOC_CONF"] == "expandable_segments:True"
         assert "AWS_SECRET_ACCESS_KEY" not in kwargs["env"]
         target.mkdir(parents=True)
         if (name, stage) == ("C", "micro") and calls.count((name, stage)) == 1:
@@ -98,7 +100,7 @@ def test_resume_only_successful_steps_and_protect_results(tmp_path: Path, monkey
 def test_profile_commands_use_original_configs_and_separate_window(tmp_path: Path, tool: str) -> None:
     from autospire.bench import cuda_profile
 
-    args = cli.bench.parse_scale(["trial", "--warmup", "2", "--profiles", tool])[1]
+    args = cli.build_parser().parse_args(["bench", "scale", "trial", "--warmup", "2", "--profiles", tool])
     case = tmp_path / "D"
     command = scale._command(args, tool, case, case / "trace")
     if tool == "torch":
@@ -136,7 +138,81 @@ def test_interrupted_child_stops_the_sweep(tmp_path: Path, monkeypatch: pytest.M
         raise subprocess.CalledProcessError(130, ["bench"])
 
     monkeypatch.setattr(scale, "_step", interrupt)
-    args = cli.bench.parse_scale(["trial"])[1]
+    args = cli.build_parser().parse_args(["bench", "scale", "trial"])
     with pytest.raises(KeyboardInterrupt):
         scale._sweep(args, scale.resolve_storage_backends(None, "none"), tmp_path)
     assert attempted == [("A", "micro")]
+
+
+def test_scale_report_accepts_group_size_one_and_uses_v8_heading(tmp_path: Path) -> None:
+    from autospire.bench.scale_report import _online, write_report
+
+    case_dir = tmp_path / "A"
+    (case_dir / "online").mkdir(parents=True)
+    (case_dir / "micro").mkdir(parents=True)
+
+    model_cfg = {"sceneLayers": "AB", "width": 128, "heads": 2}
+    (case_dir / "online" / "setup.json").write_text(json.dumps({
+        "model": model_cfg,
+        "training": {"rounds": 3, "groupSize": 1},
+        "environment": {"accelerator": "RTX 4090"},
+    }))
+    (case_dir / "online" / "benchmark.json").write_text(json.dumps({
+        "opening_sha256": "deadbeef",
+        "warmup_rounds": 1,
+        "measured_rounds": 1,
+        "drain_rounds": 1,
+        "configuration": {
+            "completed_rounds": 0,
+            "rounds": 3,
+            "groups_per_round": 4,
+            "group_size": 1,
+            "ppo_epochs": 1,
+            "update_minibatches": 1,
+            "parameter_count": 1000,
+            "active_parameter_count": 1000,
+        },
+        "rounds": [
+            {"kl_early_stop": False, "optimizer_steps_performed": 1, "actor_steps_performed": 1, "qualification_seconds": 0.1},
+            {"kl_early_stop": False, "optimizer_steps_performed": 1, "actor_steps_performed": 1, "qualification_seconds": 0.2},
+            {"kl_early_stop": False, "optimizer_steps_performed": 1, "actor_steps_performed": 1, "qualification_seconds": 0.1},
+        ],
+        "committed_policy_decisions_per_second": 500.0,
+        "capture_decisions_per_second": 600.0,
+        "update_decisions_per_second": 700.0,
+        "commit_interval_seconds": 2.0,
+        "capture_seconds": 1.0,
+        "update_seconds": 1.0,
+        "memory": {"round_peak_active_bytes": 1024},
+        "process_peak_rss_bytes": 2048,
+        "actor": {
+            "batches": 4,
+            "graph_replays": 4,
+            "graph_fill_fraction": 0.75,
+            "resident_eager_batches": 0,
+            "mean_batch_width": 8.0,
+        },
+    }))
+    (case_dir / "online" / "gpu-summary.json").write_text(json.dumps({
+        "measurement": {"warmup_rounds": 1, "measured_rounds": 1, "drain_rounds": 1},
+        "window": {"utilization.gpu": 80.0, "memory.used": 1024.0},
+    }))
+    (case_dir / "micro" / "micro.json").write_text(json.dumps({
+        "model": model_cfg,
+        "parameter_count": 1000,
+        "active_parameter_count": 1000,
+        "input_sha256": "cafebabe",
+        "device": "cuda",
+        "seed": 123,
+        "warmup": 2,
+        "repeats": 5,
+        "timer": "cuda",
+        "batches": [{"batch": 16, "actor_ms": 1.0, "critic_ms": 2.0, "learner_ms": 4.0}],
+    }))
+
+    parsed = _online(case_dir / "online")
+    assert parsed["group_size"] == 1
+    write_report(tmp_path, ["A"], micro_only=False)
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "# V8 架构对照" in md
+    assert "V5" not in md

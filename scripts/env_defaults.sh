@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Shared runtime environment defaults and CUDA SM>=8.0 / BF16 preflight helpers.
+# Shared runtime environment defaults, compatibility versions, and CUDA SM>=8.0 / BF16 preflight helpers.
 # Sourced by scripts/prepare_colab.sh and scripts/bootstrap.sh (after repo checkout).
+
+TORCH_CU126_VERSION="${TORCH_CU126_VERSION:-2.14.1}"
 
 autospire_write_runtime_env() {
     local device=$1

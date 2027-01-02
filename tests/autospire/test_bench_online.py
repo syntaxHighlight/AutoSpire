@@ -62,7 +62,7 @@ def test_benchmark_storage_keeps_results_across_fresh_workspaces(
 
     run = AsyncMock(side_effect=collect)
     monkeypatch.setattr(training_online, "train_configured_online", run)
-    monkeypatch.setattr(bench_timeline, "timeline", lambda: nullcontext([{"name": "span"}]))
+    monkeypatch.setattr(bench_timeline, "timeline", lambda **_: nullcontext([{"name": "span"}]))
     args = ["bench", "online"]
     options = ["--storage", str(drive), *(["--timeline"] if mode == "timeline" else [])]
     assert main([*args, str(root), "--rounds", "3", "--warmup", "1", *options]) == 0
@@ -447,6 +447,7 @@ def test_autospire_bench_inherits_project_defaults(
     json_object(fields["evaluation"], "evaluation")["everyRounds"] = 51
     fields["criticWarmupRounds"] = 0
     fields["curriculum"] = None
+    fields["restartFraction"] = 0.0
     preset = TrainingConfig.from_json(fields)
     preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
 

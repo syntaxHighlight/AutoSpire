@@ -613,7 +613,11 @@ def _print_table(results: list[CaseResult]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 2 operator & kernel A/B benchmark")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    parser.add_argument("--only", default="all", help="Comma-separated subset of: a5,a4_ffn,a4_tile,a7,a10,a9")
+    parser.add_argument(
+        "--only",
+        default="all",
+        help=f"Comma-separated subset of: {','.join(_BENCHMARKS)}",
+    )
     parser.add_argument("--quick", action="store_true", help="Use reduced batch sizes for quick smoke runs")
     parser.add_argument("--json-out", default="", help="Optional path to write raw JSON results")
     args = parser.parse_args(argv)

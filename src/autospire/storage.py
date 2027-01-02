@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import json
 import os
-import re
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -14,15 +13,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from autospire.training.checkpoint import (
+from autospire.storage_layout import (
+    BENCH_PREFIX,
+    BOOTSTRAP_PREFIX,
     CHECKPOINT_FILES_SET,
+    CHECKPOINT_SCAN_FILES,
+    DASHBOARD_META_PREFIX,
     EMA_WEIGHTS_NAME,
+    EXPERIMENTS_PREFIX,
     MANIFEST_NAME,
     ROUND_DIR_RE,
+    S3_BUCKET_RE,
+    benchmark_prefix,
+    dashboard_panel_keys,
+    dashboard_run_key,
+    experiment_prefix,
+    experiment_round_file_key,
+    validate_benchmark_name,
+    validate_experiment_name,
+    validate_panel_key,
 )
 
-_S3_BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
-_SAFE_RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 _DEFAULT_BATCH_WORKERS = 4
 
 
@@ -102,7 +113,7 @@ def parse_storage(value: str | Path | None) -> StorageLocation | None:
         remainder = raw.removeprefix("s3://")
         bucket, _, prefix = remainder.partition("/")
         prefix = prefix.strip("/")
-        if not bucket or not _S3_BUCKET_RE.fullmatch(bucket):
+        if not bucket or not S3_BUCKET_RE.fullmatch(bucket):
             raise ValueError(f"Invalid S3 storage URI: {raw!r} (expected s3://<bucket>[/<prefix>])")
         return StorageLocation(kind="s3", raw=raw, bucket=bucket, prefix=prefix)
     return StorageLocation(kind="local", raw=raw, path=Path(raw))
@@ -121,38 +132,6 @@ def resolve_dashboard_storage(explicit: str | None, storage: StorageLocation | N
     if parsed is None or not parsed.is_remote:
         raise ValueError(f"Invalid --dashboard-storage: {explicit!r} (expected s3://<bucket>[/<prefix>] or 'none')")
     return parsed
-
-
-_BENCH_PANEL_PREFIX = "bench--"
-_EXP_PANEL_ESCAPE_PREFIX = "exp--"
-
-
-def _sanitize_panel_segment(raw: str) -> str:
-    sanitized = re.sub(r"[^a-zA-Z0-9._-]", "_", raw)
-    while ".." in sanitized:
-        sanitized = sanitized.replace("..", "_")
-    if not sanitized or not sanitized[0].isalnum():
-        sanitized = f"r{sanitized}"
-    return sanitized
-
-
-def dashboard_run_key(experiment: str, run_id: str = "") -> str:
-    """Flat, URL-safe key under dashboard/meta/ and dashboard/runs/.
-
-    Benchmarks live in the ``bench--`` namespace while non-benchmark keys
-    whose sanitized form starts with ``bench--`` or ``exp--`` are prefixed
-    with ``exp--`` so training experiments and benchmarks never collide.
-    """
-    if experiment == "bench" and run_id:
-        return f"{_BENCH_PANEL_PREFIX}{_sanitize_panel_segment(run_id)}"
-    if experiment and run_id:
-        raw = f"{experiment}--{run_id}"
-    else:
-        raw = experiment or run_id
-    sanitized = _sanitize_panel_segment(raw)
-    if sanitized.startswith((_BENCH_PANEL_PREFIX, _EXP_PANEL_ESCAPE_PREFIX)):
-        return f"{_EXP_PANEL_ESCAPE_PREFIX}{sanitized}"
-    return sanitized
 
 
 class StorageError(RuntimeError):
@@ -262,6 +241,27 @@ class S3Backend:
         except sdk_errors as error:
             raise StorageError(f"S3 list failed for {self.target(relpath)}: {error}") from error
         return sorted(names)
+
+    def list_all_keys(self, relpath: str = "") -> list[str]:
+        """List all object keys recursively under `relpath`, returned relative to `relpath`."""
+        sdk_errors = _s3_sdk_errors()
+
+        base = self.key(relpath)
+        prefix = f"{base}/" if base else ""
+        keys: list[str] = []
+        try:
+            paginator = self.client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                for obj in page.get("Contents", ()):
+                    raw_key = str(obj.get("Key", ""))
+                    if not raw_key or raw_key == prefix:
+                        continue
+                    rel = raw_key.removeprefix(prefix)
+                    if rel:
+                        keys.append(rel)
+        except sdk_errors as error:
+            raise StorageError(f"S3 list failed for {self.target(relpath)}: {error}") from error
+        return keys
 
     def exists(self, relpath: str) -> bool:
         from botocore.exceptions import ClientError
@@ -449,9 +449,6 @@ class S3Backend:
         self._delete_keys(keys, operation="S3 purge", target=self.target(relpath))
 
 
-_CHECKPOINT_SCAN_FILES = CHECKPOINT_FILES_SET | {EMA_WEIGHTS_NAME}
-
-
 def _parse_manifest_bytes(raw: bytes | None) -> dict[str, Any] | None:
     if raw is None:
         return None
@@ -490,18 +487,22 @@ def _latest_complete_checkpoint_round(
 
 
 def list_storage(location: StorageLocation, *, backend: S3Backend | None = None) -> dict[str, Any]:
-    """List experiments, benchmarks, and dashboard panel entries in local or remote storage."""
+    """List experiments, benchmarks, bootstrap datasets, and dashboard panel entries."""
     if not location.is_remote:
         assert location.path is not None
         root = location.path
         experiments: list[dict[str, Any]] = []
         benchmarks: list[str] = []
+        bootstrap: list[str] = []
         if root.is_dir():
             for entry in sorted(root.iterdir()):
                 if not entry.is_dir():
                     continue
-                if entry.name == "bench":
+                if entry.name == BENCH_PREFIX:
                     benchmarks = sorted(p.name for p in entry.iterdir() if p.is_dir())
+                    continue
+                if entry.name == BOOTSTRAP_PREFIX:
+                    bootstrap = sorted(p.name for p in entry.iterdir() if p.is_dir())
                     continue
                 if entry.name in ("colab-cache", "dashboard"):
                     continue
@@ -511,7 +512,7 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                     for sub in ckpts.iterdir():
                         m = ROUND_DIR_RE.fullmatch(sub.name)
                         if m and sub.is_dir():
-                            present = {name for name in _CHECKPOINT_SCAN_FILES if (sub / name).is_file()}
+                            present = {name for name in CHECKPOINT_SCAN_FILES if (sub / name).is_file()}
                             if present:
                                 round_files[int(m.group(1))] = present
 
@@ -528,34 +529,30 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                         round_files, read_manifest=_read_local_manifest,
                     ),
                 })
-        return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": []}
+        return {
+            "storage": location.display(),
+            "experiments": experiments,
+            "benchmarks": benchmarks,
+            "bootstrap": bootstrap,
+            "panel": [],
+        }
 
     s3 = backend or S3Backend(location)
-    sdk_errors = _s3_sdk_errors()
-
-    exp_prefix = s3.key("experiments")
-    scan_prefix = f"{exp_prefix}/" if exp_prefix else ""
     exp_rounds: dict[str, dict[int, set[str]]] = {}
     exp_names: set[str] = set()
-    try:
-        paginator = s3.client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=s3.bucket, Prefix=scan_prefix):
-            for obj in page.get("Contents", ()):
-                rel = str(obj.get("Key", "")).removeprefix(scan_prefix)
-                parts = rel.split("/")
-                if not parts or not parts[0]:
-                    continue
-                exp_name = parts[0]
-                exp_names.add(exp_name)
-                if len(parts) == 4 and parts[1] == "checkpoints" and (m := ROUND_DIR_RE.fullmatch(parts[2])):
-                    exp_rounds.setdefault(exp_name, {}).setdefault(int(m.group(1)), set()).add(parts[3])
-    except sdk_errors as error:
-        raise StorageError(f"S3 list failed for {s3.target('experiments')}: {error}") from error
+    for rel in s3.list_all_keys(EXPERIMENTS_PREFIX):
+        parts = rel.split("/")
+        if not parts or not parts[0]:
+            continue
+        exp_name = parts[0]
+        exp_names.add(exp_name)
+        if len(parts) == 4 and parts[1] == "checkpoints" and (m := ROUND_DIR_RE.fullmatch(parts[2])):
+            exp_rounds.setdefault(exp_name, {}).setdefault(int(m.group(1)), set()).add(parts[3])
 
     def _remote_manifest_reader(exp: str) -> Callable[[int], dict[str, Any] | None]:
         def _read(round_number: int) -> dict[str, Any] | None:
             return _parse_manifest_bytes(
-                s3.read_bytes_optional(f"experiments/{exp}/checkpoints/round-{round_number}/{MANIFEST_NAME}"),
+                s3.read_bytes_optional(experiment_round_file_key(exp, round_number, MANIFEST_NAME)),
             )
 
         return _read
@@ -570,42 +567,28 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
         }
         for exp_name in sorted(exp_names)
     ]
-    benchmarks = s3.list_prefixes("bench")
+    benchmarks = s3.list_prefixes(BENCH_PREFIX)
+    bootstrap = s3.list_prefixes(BOOTSTRAP_PREFIX)
     panel = sorted(
         name.removesuffix(".json")
-        for name in s3.list_files("dashboard/meta")
+        for name in s3.list_files(DASHBOARD_META_PREFIX)
         if name.endswith(".json")
     )
-    return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": panel}
-
-
-def _panel_files(key: str) -> tuple[str, str, str]:
-    return (
-        f"dashboard/meta/{key}.json",
-        f"dashboard/runs/{key}.json.gz",
-        f"dashboard/models/{key}.json",
-    )
+    return {
+        "storage": location.display(),
+        "experiments": experiments,
+        "benchmarks": benchmarks,
+        "bootstrap": bootstrap,
+        "panel": panel,
+    }
 
 
 def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backend | None = None) -> None:
     if not location.is_remote:
         raise ValueError("rm-panel is only applicable to remote storage (e.g. s3://autospire)")
-    cleaned = key.strip()
-    if not _SAFE_RUN_ID_RE.fullmatch(cleaned) or ".." in cleaned:
-        raise ValueError(f"Invalid panel key: {key!r}")
+    cleaned = validate_panel_key(key)
     s3 = backend or S3Backend(location)
-    s3.delete_files(_panel_files(cleaned))
-
-
-def validate_experiment_name(name: str) -> str:
-    cleaned = name.strip()
-    if (
-        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", cleaned)
-        or ".." in cleaned
-        or cleaned in ("bench", "colab-cache", "dashboard")
-    ):
-        raise ValueError(f"Invalid experiment name: {name!r}")
-    return cleaned
+    s3.delete_files(dashboard_panel_keys(cleaned))
 
 
 def remove_experiment(location: StorageLocation, experiment: str, *, backend: S3Backend | None = None) -> list[str]:
@@ -618,23 +601,23 @@ def remove_experiment(location: StorageLocation, experiment: str, *, backend: S3
         return [str(target)]
     s3 = backend or S3Backend(location)
     key = dashboard_run_key(cleaned)
-    s3.purge(f"experiments/{cleaned}")
-    s3.delete_files(_panel_files(key))
-    return [s3.target(f"experiments/{cleaned}"), f"panel:{key}"]
+    prefix = experiment_prefix(cleaned)
+    s3.purge(prefix)
+    s3.delete_files(dashboard_panel_keys(key))
+    return [s3.target(prefix), f"panel:{key}"]
 
 
 def remove_benchmark(location: StorageLocation, name: str, *, backend: S3Backend | None = None) -> list[str]:
-    cleaned = name.strip()
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", cleaned) or ".." in cleaned:
-        raise ValueError(f"Invalid benchmark name: {name!r}")
+    cleaned = validate_benchmark_name(name)
     if not location.is_remote:
         assert location.path is not None
-        target = location.path / "bench" / cleaned
+        target = location.path / BENCH_PREFIX / cleaned
         if target.exists():
             shutil.rmtree(target)
         return [str(target)]
     s3 = backend or S3Backend(location)
-    s3.purge(f"bench/{cleaned}")
-    key = dashboard_run_key("bench", cleaned)
+    prefix = benchmark_prefix(cleaned)
+    s3.purge(prefix)
+    key = dashboard_run_key(BENCH_PREFIX, cleaned)
     remove_panel_entry(location, key, backend=s3)
-    return [s3.target(f"bench/{cleaned}"), f"panel:{key}"]
+    return [s3.target(prefix), f"panel:{key}"]

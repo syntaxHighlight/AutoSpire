@@ -12,7 +12,16 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from autospire.storage import S3Backend, StorageError, dashboard_run_key
+from autospire.storage import S3Backend, StorageError
+from autospire.storage_layout import (
+    BENCH_PREFIX,
+    benchmark_prefix,
+    dashboard_meta_key,
+    dashboard_model_key,
+    dashboard_run_key,
+    dashboard_run_series_key,
+    experiment_run_prefix,
+)
 from autospire.training import DASHBOARD_EVENT_TYPES
 from autospire.training.run_metrics import RunCache
 
@@ -105,17 +114,17 @@ def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -
         source = directory / "benchmark.json"
     if not source.is_file():
         return
-    key = dashboard_run_key("bench", name)
+    key = dashboard_run_key(BENCH_PREFIX, name)
     cache = RunCache(run_id=key, path=source)
     if not cache.refresh():
         return
     now = time.time()
     summary = cache.summary_payload(now)
-    summary["name"] = f"bench/{name}"
-    summary["path"] = backend.target(f"bench/{name}")
+    summary["name"] = benchmark_prefix(name)
+    summary["path"] = backend.target(benchmark_prefix(name))
     series = cache.series_payload(max_points=None)
-    backend.upload_json(series, f"dashboard/runs/{key}.json.gz", gzip_compress=True)
-    backend.upload_json(summary, f"dashboard/meta/{key}.json")
+    backend.upload_json(series, dashboard_run_series_key(key), gzip_compress=True)
+    backend.upload_json(summary, dashboard_meta_key(key))
 
 
 class DashboardPublisher:
@@ -261,10 +270,10 @@ class DashboardPublisher:
             return
         if self._cache is None:
             cache = RunCache(run_id=self.key, path=events_path)
-            run_key = f"dashboard/runs/{self.key}.json.gz"
+            run_key = dashboard_run_series_key(self.key)
             if self.seed_existing and self.experiment and (raw_gz := self.backend.read_bytes_optional(run_key)) is not None:
                 prior_meta: Any = None
-                meta_key = f"dashboard/meta/{self.key}.json"
+                meta_key = dashboard_meta_key(self.key)
                 raw_meta = self.backend.read_bytes_optional(meta_key)
                 try:
                     prior_series = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
@@ -291,12 +300,12 @@ class DashboardPublisher:
         summary = self._cache.summary_payload(now)
         summary["name"] = self.experiment or self.run_id
         summary["experiment"] = self.experiment
-        summary["path"] = self.display_path or self.backend.target(f"experiments/{self.experiment}/runs/{self.run_id}")
+        summary["path"] = self.display_path or self.backend.target(experiment_run_prefix(self.experiment, self.run_id))
         summary["dashboard_every_rounds"] = self.every_rounds
         summary["dashboard_max_interval_s"] = self.max_interval_seconds
         series = self._cache.series_payload(max_points=None)
-        self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
-        self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")
+        self.backend.upload_json(series, dashboard_run_series_key(self.key), gzip_compress=True)
+        self.backend.upload_json(summary, dashboard_meta_key(self.key))
         self._last_publish_monotonic = time.monotonic()
         self._last_published_stamp = stamp
         if not self._model_preview_uploaded:
@@ -314,7 +323,7 @@ class DashboardPublisher:
         if payload is None:
             return
         try:
-            self.backend.upload_bytes(payload, f"dashboard/models/{self.key}.json")
+            self.backend.upload_bytes(payload, dashboard_model_key(self.key))
             self._model_preview_uploaded = True
         except (OSError, StorageError):
             pass

@@ -1,9 +1,8 @@
-"""Run a resumable V5 model sweep on one already available GPU."""
+"""Run a resumable V8 architecture sweep on one already available GPU."""
 
 import argparse
 import fcntl
 import json
-import os
 import shutil
 import signal
 import subprocess
@@ -17,11 +16,13 @@ import torch
 from autospire.bench import environment
 from autospire.bench.scale_report import select_profiles, write_report
 from autospire.cli.common import StorageContext, compute_source_tree_digest, resolve_storage_backends
-from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.config import PROJECT_CONFIG, ModelConfig, TrainingConfig, preset_paths, read_config
 from autospire.engine import load_catalog
 from autospire.json_types import JSONObject, write_json
+from autospire.launcher import RUNTIME_ENV_DEFAULTS, clean_runtime_env
 from autospire.representation.preview_parameters import inspect_preview_model
 from autospire.runtime import require_free_threaded_runtime
+from autospire.storage_layout import scale_benchmark_prefix
 
 ROOT = Path(".local/runs/bench/scale")
 MICRO_SEED = 123
@@ -35,8 +36,9 @@ ARTIFACTS = {
 }
 
 
-def models() -> dict[str, ModelConfig]:
-    base = ModelConfig.from_json(read_config(Path("configs/models/scene-l12-d512-v8.yaml")))
+def models(project_config: Path = PROJECT_CONFIG) -> dict[str, ModelConfig]:
+    base_model_path = preset_paths(project_config, model=None)["model"]
+    base = ModelConfig.from_json(read_config(base_model_path))
 
     def variant(depth: int, width: int) -> ModelConfig:
         character = base.character_experts
@@ -55,13 +57,14 @@ def models() -> dict[str, ModelConfig]:
     }
 
 
-def _plan(args: argparse.Namespace) -> JSONObject:
-    training = read_config(Path("configs/training/ppo-256x1-g4-v8.yaml"))
+def _plan(args: argparse.Namespace, *, project_config: Path = PROJECT_CONFIG) -> JSONObject:
+    training_path = preset_paths(project_config, training=None)["training"]
+    training = read_config(training_path)
     training.update(curriculum=None, evaluation=None, criticWarmupRounds=0, rounds=args.rounds)
-    TrainingConfig.from_json(training)
-    vocab = load_catalog(Path("vendor/spire-sim"))
+    parsed_training = TrainingConfig.from_json(training)
+    vocab = load_catalog(Path(parsed_training.engine.fork))
     configs: JSONObject = {}
-    variants = models()
+    variants = models(project_config)
     for name in args.cases:
         config = variants[name]
         preview = inspect_preview_model(config, training=True, vocabulary_size=vocab.table_size,
@@ -121,11 +124,15 @@ def _step(args: argparse.Namespace, case: Path, stage: str) -> list[Path]:
     parent.mkdir(parents=True, exist_ok=True)
     pending = parent / f".{stage}-{uuid4().hex}"
     print(f"[scale] {case.name} {stage} → {pending}", flush=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "AUTOSPIRE_S3_"))}
     # bench owns the telemetry stream. Suppress the second sampler normally started by training.
-    env.update(PYTHON_GIL="0", AUTOSPIRE_DEVICE="cuda", AUTOSPIRE_GPU_TELEMETRY="0",
-               AUTOSPIRE_STORAGE="", AUTOSPIRE_DASHBOARD_STORAGE="none",
-               OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", AUTOSPIRE_NVTX="0")
+    env = clean_runtime_env(extra={
+        **RUNTIME_ENV_DEFAULTS,
+        "AUTOSPIRE_DEVICE": "cuda",
+        "AUTOSPIRE_GPU_TELEMETRY": "0",
+        "AUTOSPIRE_STORAGE": "",
+        "AUTOSPIRE_DASHBOARD_STORAGE": "none",
+        "AUTOSPIRE_NVTX": "0",
+    })
     _execute(_command(args, stage, case, pending), env=env)
     for file in ARTIFACTS[stage]:
         if not (pending / file).is_file():
@@ -135,7 +142,7 @@ def _step(args: argparse.Namespace, case: Path, stage: str) -> list[Path]:
 
 
 def _archive(ctx: StorageContext, root: Path, files: list[Path]) -> None:
-    prefix = f"bench/scale/{root.name}"
+    prefix = scale_benchmark_prefix(root.name)
     items = [(p, f"{prefix}/{p.relative_to(root)}") for p in files if p.is_file()]
     if ctx.archive_remote:
         ctx.archive_remote.upload_files(items)
@@ -157,7 +164,7 @@ def _prepare(ctx: StorageContext, root: Path, plan: JSONObject) -> None:
         if any(root.iterdir()):
             raise ValueError(f"refusing to reuse {root} without a plan")
         write_json(manifest, {"id": uuid4().hex, "plan": plan})
-    key = f"bench/scale/{root.name}/plan.json"
+    key = f"{scale_benchmark_prefix(root.name)}/plan.json"
     if ctx.archive_remote:
         previous = ctx.archive_remote.read_bytes_optional(key)
         if previous is None and ctx.archive_remote.prefix_exists(key.rsplit("/", 1)[0]):

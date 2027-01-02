@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -1054,6 +1054,10 @@ async def train_online(
     )
 
 
+class _UpdateHook(Protocol):
+    def wrap_update(self, fn: Callable[..., Any]) -> Callable[..., Any]: ...
+
+
 async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
     *, emit: Emit, debug_validation: bool = False, checkpoint_store: Path | CheckpointMirror | None = None,
@@ -1067,6 +1071,7 @@ async def train_configured_online(
     mode: str | None = None,
     commit: str | None = None,
     adjustment_note: str | None = None,
+    profiler_hooks: _UpdateHook | None = None,
 ) -> None:
     from autospire.gpu_telemetry import CpuUtilizationSampler
     from autospire.rollouts.recipe_collection import RecipeCollector as CollectorCls
@@ -1216,11 +1221,20 @@ async def train_configured_online(
                     init_from=resolved_init_from,
                 ))
                 proximal_snapshot = await run_learner(model.make_public_snapshot)
+
+                def _base_train_step(*args: Any, **kwargs: Any) -> Any:
+                    return train_rloo(*args, **kwargs)
+
+                train_step = (
+                    profiler_hooks.wrap_update(_base_train_step)
+                    if profiler_hooks is not None
+                    else _base_train_step
+                )
                 executor = _RoundExecutor(
                     model=model, optimizer=optimizer,
                     debug_validation=debug_validation, memory_budget_bytes=memory_budget_mib * _MIB,
                     calibrator=memory_calibrator, host_executor=host_pool,
-                    train_step=lambda *args, **kwargs: train_rloo(*args, **kwargs),
+                    train_step=train_step,
                     collect_curriculum=configuration.curriculum is not None,
                     ema=ema,
                     training_seed=training_seed,

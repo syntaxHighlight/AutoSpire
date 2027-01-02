@@ -19,13 +19,24 @@ from autospire.cli.play import (
     LivePlayController,
     _run_play,
     make_play_server,
-    resolve_local_play_checkpoint,
     score_public_frame,
 )
 from autospire.config import ModelConfig
 from autospire.engine import critic_move_vocabulary
 from autospire.engine.native import load_native_extension
 from autospire.engine.training_vocabulary import InstalledVocabulary
+from autospire.live import (
+    SPECTATOR_HTML,
+)
+from autospire.live import (
+    LivePlayController as LiveControllerDirect,
+)
+from autospire.live import (
+    make_play_server as make_play_server_direct,
+)
+from autospire.live import (
+    score_public_frame as score_public_frame_direct,
+)
 from autospire.torch_model.recipe_runtime import sampling_policy
 from autospire.torch_model.sampling_policy import SamplingPolicy
 
@@ -191,6 +202,10 @@ def test_play_cli_parser_and_http_spectator_server() -> None:
 
 
 def test_spectator_html_escapes_interpolated_fields() -> None:
+    assert _SPECTATOR_HTML == SPECTATOR_HTML
+    assert LivePlayController is LiveControllerDirect
+    assert make_play_server is make_play_server_direct
+    assert score_public_frame is score_public_frame_direct
     assert "function esc(" in _SPECTATOR_HTML
     assert "${esc(p.character" in _SPECTATOR_HTML
     assert "${esc(d.latest.action_label)}" in _SPECTATOR_HTML
@@ -283,15 +298,15 @@ def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
     with pytest.raises(ValueError):
         _run_play(bad_args)
 
-    captured_dest: list[Path] = []
+    captured_calls: list[tuple[str, Path, str, int | None]] = []
 
-    def fake_restore(_backend: object, experiment: str, destination: Path, *, purpose: str) -> object:
-        assert experiment == "exp1"
-        assert purpose == "play"
-        captured_dest.append(destination)
+    def fake_restore(
+        _backend: object, experiment: str, destination: Path, *, purpose: str, round_number: int | None = None,
+    ) -> object:
+        captured_calls.append((experiment, destination, purpose, round_number))
         raise RuntimeError("stop-after-restore-check")
 
-    good_args = argparse.Namespace(**{**vars(bad_args), "checkpoint": "exp1"})
+    good_args = argparse.Namespace(**{**vars(bad_args), "checkpoint": "exp1/round-7"})
     with (
         patch("autospire.storage.S3Backend"),
         patch("autospire.training.checkpoint_store.restore_remote_checkpoint", side_effect=fake_restore),
@@ -299,9 +314,13 @@ def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
     ):
         _run_play(good_args)
 
-    assert len(captured_dest) == 1
-    assert captured_dest[0].name == "restored"
-    assert not captured_dest[0].exists()
+    assert len(captured_calls) == 1
+    exp_name, dest, purpose, rnd = captured_calls[0]
+    assert exp_name == "exp1"
+    assert purpose == "play"
+    assert rnd == 7
+    assert dest.name == "ckpt"
+    assert not dest.exists()
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -342,7 +361,6 @@ def test_play_loads_only_manifest_and_model(
 def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed_vocab: InstalledVocabulary,
 ) -> None:
-    from autospire.storage import parse_storage
     from autospire.training.checkpoint import save_checkpoint
 
     ext = load_native_extension(FORK)
@@ -366,7 +384,7 @@ def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
     # Populate three distinct roots with the same name "R1":
     # 1) Bare default run dir: .local/runs/train/R1/checkpoints (round 1)
     # 2) Explicit ./R1/checkpoints (round 2)
-    # 3) Local --storage archive/R1/checkpoints (round 3)
+    # 3) Local --storage archive/R1/checkpoints (rounds 3 and 4)
     bare_dir = tmp_path / ".local/runs/train/R1/checkpoints"
     explicit_dir = tmp_path / "R1/checkpoints"
     archive_root = tmp_path / "archive"
@@ -374,48 +392,46 @@ def test_play_resolves_bare_name_explicit_dot_path_and_local_storage(
     _save_at(bare_dir, 1)
     _save_at(explicit_dir, 2)
     _save_at(archive_dir, 3)
+    _save_at(archive_dir, 4)
 
-    assert resolve_local_play_checkpoint("R1", None).resolve() == bare_dir.resolve()
-    assert resolve_local_play_checkpoint("./R1", None).resolve() == explicit_dir.resolve()
-    local_storage = parse_storage(archive_root)
-    assert local_storage is not None
-    assert resolve_local_play_checkpoint("R1", local_storage).resolve() == archive_dir.resolve()
-
-    with pytest.raises(ValueError, match="Invalid experiment name"):
-        resolve_local_play_checkpoint("../escape", local_storage)
-    s3_storage = parse_storage("s3://bucket")
-    assert s3_storage is not None
-    with pytest.raises(ValueError, match="local or unset storage"):
-        resolve_local_play_checkpoint("R1", s3_storage)
-
-    # Verify _run_play end-to-end picks the right round for bare, ./R1, and --storage <local>.
+    # Verify _run_play end-to-end picks the right round for bare, ./R1, --storage <local>, and <exp>/round-N.
     for argv, expected_round in (
         (["play", "R1"], 1),
         (["play", "./R1"], 2),
-        (["play", "R1", "--storage", str(archive_root)], 3),
+        (["play", "R1", "--storage", str(archive_root)], 4),
+        (["play", "R1/round-3", "--storage", str(archive_root)], 3),
     ):
         args = build_parser().parse_args(argv)
         seen_rounds: list[int] = []
-        from autospire.training.checkpoint import select_latest_complete_checkpoint as real_select
+        from autospire.training.evaluate import load_sampling_policy as real_load
 
-        def _capture_select(
-            directory: Path, *, require_optimizer: bool = True, sink: list[int] = seen_rounds,
+        def _capture_load(
+            meta: object,
+            vocab: InstalledVocabulary,
+            *,
+            device: object = None,
+            sink: list[int] = seen_rounds,
         ) -> object:
-            assert not require_optimizer
-            meta = real_select(directory, require_optimizer=require_optimizer)
-            assert meta is not None
-            sink.append(meta.completed_rounds)
-            return meta
+            sink.append(meta.completed_rounds)  # type: ignore[attr-defined]
+            return real_load(meta, vocab, device=device)  # type: ignore[arg-type]
 
         with (
             patch("autospire.engine.native.load_native_extension", return_value=ext),
-            patch("autospire.training.checkpoint.select_latest_complete_checkpoint", side_effect=_capture_select),
+            patch("autospire.training.evaluate.load_sampling_policy", side_effect=_capture_load),
             patch.object(InstalledVocabulary, "load", return_value=installed_vocab),
             patch("autospire.cli.play.make_play_server") as server,
         ):
             assert _run_play(args) == 0
             server.return_value.serve_forever.assert_called_once()
         assert seen_rounds == [expected_round]
+
+    # Invalid experiment name with --storage fails cleanly.
+    bad_local = build_parser().parse_args(["play", "../escape", "--storage", str(archive_root)])
+    with (
+        patch("autospire.engine.native.load_native_extension", return_value=ext),
+        pytest.raises(ValueError),
+    ):
+        _run_play(bad_local)
 
 
 def test_play_unavailable_critic_value_renders_dash_without_privileged_inputs(

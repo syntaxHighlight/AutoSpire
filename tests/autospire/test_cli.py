@@ -354,10 +354,39 @@ def test_bench_help_runs_without_torch_installed() -> None:
     import subprocess
 
     repo = Path(__file__).resolve().parents[2]
+    for argv, expected in (
+        (["bench", "--help"], ("online", "summarize", "summarize-ab", "scale", "profile")),
+        (["bench", "online", "--help"], ("--rounds", "--warmup", "--timeline")),
+        (["bench", "scale", "--help"], ("--cases", "--micro-only", "--profiles")),
+        (["bench", "profile", "--help"], ("nsys", "analyze-nsys", "ncu")),
+    ):
+        code = (
+            "import sys; sys.modules['torch'] = None; "
+            f"from autospire.cli import main; raise SystemExit(main({argv!r}))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo,
+            env={**os.environ, "PYTHONPATH": str(repo / "src")},
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        for token in expected:
+            assert token in result.stdout
+
+
+def test_controller_imports_never_load_torch_numpy_or_checkpoint() -> None:
+    import os
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
     code = (
-        "import sys; sys.modules['torch'] = None; "
-        "from autospire.cli import main; "
-        "raise SystemExit(main(['bench', '--help']))"
+        "import sys; "
+        "import autospire.cli, autospire.storage, autospire.storage_watch, autospire.launcher; "
+        "autospire.cli.build_parser(); "
+        "forbidden = [m for m in ('torch', 'numpy', 'autospire.training.checkpoint') if m in sys.modules]; "
+        "assert not forbidden, f'Forbidden modules loaded: {forbidden}'"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],
@@ -367,8 +396,6 @@ def test_bench_help_runs_without_torch_installed() -> None:
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr
-    for flag in ("--rounds", "--warmup", "--timeline"):
-        assert flag in result.stdout
 
 
 def test_python_module_cli_help() -> None:

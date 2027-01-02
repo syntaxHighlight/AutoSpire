@@ -17,11 +17,18 @@ from autospire.storage import (
     StorageError,
     StorageLocation,
     _latest_complete_checkpoint_round,
-    _s3_sdk_errors,
+)
+from autospire.storage_layout import (
+    MANIFEST_NAME,
+    ROUND_DIR_RE,
+    dashboard_meta_key,
     dashboard_run_key,
+    experiment_checkpoints_prefix,
+    experiment_prefix,
+    experiment_round_file_key,
+    experiment_run_prefix,
     validate_experiment_name,
 )
-from autospire.training.checkpoint import MANIFEST_NAME, ROUND_DIR_RE
 
 _RUN_STATUS_FILE = "status.json"
 _RUN_EVENTS_FILE = "events.jsonl.gz"
@@ -121,7 +128,7 @@ def _summarize_run_events(lines: Iterable[bytes]) -> dict[str, Any]:
 
 def archive_run_to_remote(backend: S3Backend, experiment: str, run_id: str, directory: Path) -> None:
     """Compress full events.jsonl and archive run artifacts + completion status to S3/R2."""
-    archive_prefix = f"experiments/{experiment}/runs/{run_id}"
+    archive_prefix = experiment_run_prefix(experiment, run_id)
     events = directory / "events.jsonl"
     tmp_path: Path | None = None
     uploads: list[tuple[Path, str]] = []
@@ -193,7 +200,7 @@ def _read_run_archive_status(
     *,
     parse_events: bool = True,
 ) -> dict[str, Any]:
-    prefix = f"experiments/{experiment}/runs/{run_id}"
+    prefix = experiment_run_prefix(experiment, run_id)
     if _RUN_STATUS_FILE in files:
         parsed = _read_optional_json_dict(backend, f"{prefix}/{_RUN_STATUS_FILE}")
         if parsed is not None:
@@ -332,7 +339,7 @@ def inspect_remote_experiment(
     """Read live S3 dashboard metadata, complete checkpoints, and archived run completion evidence."""
     cleaned = validate_experiment_name(experiment)
     key = dashboard_run_key(cleaned)
-    raw_meta = backend.read_bytes_optional(f"dashboard/meta/{key}.json")
+    raw_meta = backend.read_bytes_optional(dashboard_meta_key(key))
     meta: dict[str, Any] | None = None
     if raw_meta is not None:
         try:
@@ -343,34 +350,24 @@ def inspect_remote_experiment(
             raise StorageError(f"Expected JSON object in dashboard metadata for {cleaned}")
         meta = parsed
 
-    sdk_errors = _s3_sdk_errors()
-
-    exp_prefix = backend.key(f"experiments/{cleaned}")
-    scan_prefix = f"{exp_prefix}/" if exp_prefix else ""
     round_files: dict[int, set[str]] = {}
     run_files: dict[str, set[str]] = {}
     has_training_json = False
-    try:
-        paginator = backend.client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=backend.bucket, Prefix=scan_prefix):
-            for obj in page.get("Contents", ()):
-                rel = str(obj.get("Key", "")).removeprefix(scan_prefix)
-                parts = rel.split("/")
-                if len(parts) == 2 and parts[0] == "checkpoints" and parts[1] == "training.json":
-                    has_training_json = True
-                elif len(parts) == 3 and parts[0] == "checkpoints" and (m := ROUND_DIR_RE.fullmatch(parts[1])):
-                    round_files.setdefault(int(m.group(1)), set()).add(parts[2])
-                elif len(parts) == 3 and parts[0] == "runs" and parts[1]:
-                    run_files.setdefault(parts[1], set()).add(parts[2])
-    except sdk_errors as error:
-        raise StorageError(f"S3 list failed for {backend.target(f'experiments/{cleaned}')}: {error}") from error
+    for rel in backend.list_all_keys(experiment_prefix(cleaned)):
+        parts = rel.split("/")
+        if len(parts) == 2 and parts[0] == "checkpoints" and parts[1] == "training.json":
+            has_training_json = True
+        elif len(parts) == 3 and parts[0] == "checkpoints" and (m := ROUND_DIR_RE.fullmatch(parts[1])):
+            round_files.setdefault(int(m.group(1)), set()).add(parts[2])
+        elif len(parts) == 3 and parts[0] == "runs" and parts[1]:
+            run_files.setdefault(parts[1], set()).add(parts[2])
 
     manifests: dict[int, dict[str, Any] | None] = {}
 
     def _read_round_manifest(round_number: int) -> dict[str, Any] | None:
         if round_number not in manifests:
             manifests[round_number] = _read_optional_json_dict(
-                backend, f"experiments/{cleaned}/checkpoints/round-{round_number}/{MANIFEST_NAME}",
+                backend, experiment_round_file_key(cleaned, round_number, MANIFEST_NAME),
             )
         return manifests[round_number]
 
@@ -397,7 +394,7 @@ def inspect_remote_experiment(
 
     training_target_rounds: int | None = checkpoint_target_rounds
     if training_target_rounds is None and has_training_json:
-        training_cfg = _read_optional_json_dict(backend, f"experiments/{cleaned}/checkpoints/training.json")
+        training_cfg = _read_optional_json_dict(backend, f"{experiment_checkpoints_prefix(cleaned)}/training.json")
         if training_cfg is not None:
             raw_rounds = training_cfg.get("rounds")
             if type(raw_rounds) is int and raw_rounds > 0:

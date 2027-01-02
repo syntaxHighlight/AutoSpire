@@ -2,7 +2,7 @@
 
 ARG UBUNTU_VERSION=24.04
 ARG TORCH_CUDA=cu132
-# cu132 tracks uv.lock (torch==2.15.0); cu126 is the legacy driver compatibility fallback.
+# cu132 tracks uv.lock (see pyproject.toml); cu126 is the legacy driver compatibility fallback (synced with scripts/env_defaults.sh).
 ARG TORCH_CU126_VERSION=2.14.1
 ARG AUTOSPIRE_REVISION=unknown
 
@@ -117,7 +117,7 @@ COPY --from=builder /opt/native/ /workspace/AutoSpire/vendor/spire-sim/target/ca
 COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/tools /workspace/AutoSpire/vendor/spire-sim/tools
 COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/versions/*.json /workspace/AutoSpire/vendor/spire-sim/versions/
 COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/mod.rs /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/
-COPY data/static/v115-mechanisms.json /workspace/AutoSpire/data/static/
+COPY data/static /workspace/AutoSpire/data/static
 
 WORKDIR /workspace/AutoSpire
 

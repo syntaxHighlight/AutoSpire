@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from functools import wraps
 from threading import get_native_id
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import torch
@@ -16,9 +16,20 @@ from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.training import online
 from kernels.torch_device import default_device
 
+if TYPE_CHECKING:
+    from autospire.bench.profiling import ProfilerHooks
+
+_TIMELINE_TARGETS: tuple[tuple[Any, str, str], ...] = (
+    (NativeRollout, "take_batch", "receive"),
+    (NativeRollout, "submit_batch", "submit"),
+    (ActorGraphs, "launch_native", "graph_launch"),
+    (RecipeActor, "_sample_native_eager", "sample"),
+    (online, "train_rloo", "update"),
+)
+
 
 @contextmanager
-def timeline() -> Generator[list[dict[str, Any]]]:
+def timeline(*, hooks: ProfilerHooks | None = None) -> Generator[list[dict[str, Any]]]:
     """Trace one second of warmed sampling and one at the first update, including its full span.
 
     CUDA timestamps are stream markers, not kernel utilization. Resolve them once
@@ -110,15 +121,22 @@ def timeline() -> Generator[list[dict[str, Any]]]:
 
         return timed
 
+    from autospire.bench.profiling import ProfilerHooks
+
     with ExitStack() as stack:
         for source, method, label in (
             (NativeRollout, "take_batch", "receive"),
             (NativeRollout, "submit_batch", "submit"),
             (ActorGraphs, "launch_native", "graph_launch"),
             (RecipeActor, "_sample_native_eager", "sample"),
-            (online, "train_rloo", "update"),
         ):
             stack.enter_context(patch.object(source, method, wrap(getattr(source, method), label)))
+        if hooks is not None:
+            hooks.add_update_wrapper(lambda fn: wrap(fn, "update"))
+        else:
+            standalone = ProfilerHooks()
+            standalone.add_update_wrapper(lambda fn: wrap(fn, "update"))
+            stack.enter_context(standalone.patch_train_rloo(online))
         yield rows
     if anchor is not None:
         torch.cuda.synchronize(device)

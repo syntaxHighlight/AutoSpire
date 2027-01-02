@@ -128,3 +128,23 @@ def test_cuda_markers_share_the_training_gpu_but_keep_each_owner_stream(
     assert [(row["name"], row["stream_start_ms"], row["stream_ms"]) for row in spans if "stream_ms" in row] == [
         ("sample_finish", 1, 1), ("graph_launch", 3, 1), ("update", 5, 1),
     ]
+
+
+def test_timeline_targets_all_exist_and_hooks_avoid_direct_online_patch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.bench.profiling import ProfilerHooks
+
+    assert bench_timeline._TIMELINE_TARGETS
+    for owner, method_name, label in bench_timeline._TIMELINE_TARGETS:
+        assert isinstance(label, str) and label
+        assert hasattr(owner, method_name), f"Missing timeline target {owner!r}.{method_name}"
+        assert callable(getattr(owner, method_name)), f"Non-callable timeline target {owner!r}.{method_name}"
+
+    monkeypatch.setattr(bench_timeline, "default_device", lambda: SimpleNamespace(type="cpu"))
+    orig_train_rloo = bench_timeline.online.train_rloo
+    hooks = ProfilerHooks()
+    with bench_timeline.timeline(hooks=hooks) as spans:
+        assert bench_timeline.online.train_rloo is orig_train_rloo
+        assert hooks.has_update_hooks
+        wrapped = hooks.wrap_update(lambda: 42)
+        assert wrapped() == 42
+    assert [row["name"] for row in spans] == ["update"]

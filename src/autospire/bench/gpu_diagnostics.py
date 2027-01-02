@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from functools import wraps
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import torch
@@ -17,6 +18,9 @@ from autospire.gpu_telemetry import utilization
 from autospire.torch_model.actor_graph import _CudaGraphCache
 from autospire.training import online
 from kernels.torch_device import pinned_slabs
+
+if TYPE_CHECKING:
+    from autospire.bench.profiling import ProfilerHooks
 
 
 class GpuTelemetryRecorder:
@@ -29,24 +33,36 @@ class GpuTelemetryRecorder:
         self.batches: list[int] = []
         self.memory: list[dict[str, Any]] = []
 
-    def diagnostics(self) -> AbstractContextManager[None]:
-        step = online.train_rloo
+    def diagnostics(self, *, hooks: ProfilerHooks | None = None) -> AbstractContextManager[None]:
+        from autospire.bench.profiling import ProfilerHooks
+
         graph = _CudaGraphCache.get
 
         def observe(cache: Any, key: Any) -> Any:
             self.keys.append((key[0], key[1]))
             return graph(cache, key)
 
-        def update(*args: Any, **kwargs: Any) -> Any:
-            start = perf_counter()
-            result = step(*args, **kwargs)
-            self.updates.append([start, perf_counter()])
-            return result
+        def wrap_update(step: Callable[..., Any]) -> Callable[..., Any]:
+            @wraps(step)
+            def update(*args: Any, **kwargs: Any) -> Any:
+                start = perf_counter()
+                result = step(*args, **kwargs)
+                self.updates.append([start, perf_counter()])
+                return result
+
+            return update
 
         @contextmanager
         def _ctx() -> Any:
+            if hooks is not None:
+                hooks.add_update_wrapper(wrap_update)
+                with patch.object(_CudaGraphCache, "get", observe):
+                    yield
+                return
+            standalone = ProfilerHooks()
+            standalone.add_update_wrapper(wrap_update)
             with (
-                patch.object(online, "train_rloo", update),
+                standalone.patch_train_rloo(online),
                 patch.object(_CudaGraphCache, "get", observe),
             ):
                 yield

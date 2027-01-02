@@ -23,6 +23,20 @@ if TYPE_CHECKING:
     from autospire.storage import S3Backend, StorageLocation
 
 
+def positive(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return n
+
+
+def nonnegative(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("expected a non-negative integer")
+    return n
+
+
 def emit(event: JSONValue) -> None:
     line = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     sys.stdout.buffer.write(line + b"\n")
@@ -173,7 +187,7 @@ _IMAGE_SOURCE_ITEMS = (
     ".python-version",
     "pyproject.toml",
     "uv.lock",
-    "data/static/v115-mechanisms.json",
+    "data/static",
     "vendor/spire-sim/tools",
     "vendor/spire-sim/campaign",
     "vendor/spire-sim/spire_native",

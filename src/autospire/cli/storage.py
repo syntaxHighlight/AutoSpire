@@ -38,6 +38,10 @@ def _run_storage(args: argparse.Namespace) -> int:
         print(f"Benchmarks ({len(benches)}):")
         for name in benches:
             print(f"  - {name}")
+        bootstraps = summary.get("bootstrap") or []
+        print(f"Bootstrap datasets ({len(bootstraps)}):")
+        for name in bootstraps:
+            print(f"  - {name}")
         panel = summary["panel"]
         if location.is_remote:
             print(f"Dashboard panel ({len(panel)}):")

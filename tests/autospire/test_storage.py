@@ -1758,3 +1758,48 @@ def test_watch_remote_experiment_ignores_checkpoint_missing_required_ema_weights
     res_complete = watch_remote_experiment(location, exp, target_rounds=128, once=True, backend=backend)
     assert res_complete["status"] == "completed"
     assert res_complete["exit_code"] == 0
+
+
+def test_list_storage_includes_bootstrap_namespace_and_list_all_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire import storage as storage_mod
+    from autospire.cli import main as cli_main
+    from autospire.storage import list_storage
+
+    # Local storage bootstrap listing
+    local_root = tmp_path / "local-store"
+    (local_root / "bootstrap" / "ds-alpha").mkdir(parents=True)
+    (local_root / "bootstrap" / "ds-beta").mkdir(parents=True)
+    (local_root / "bench" / "b1").mkdir(parents=True)
+    local_loc = parse_storage(local_root)
+    assert local_loc is not None
+    local_listed = list_storage(local_loc)
+    assert local_listed["bootstrap"] == ["ds-alpha", "ds-beta"]
+    assert local_listed["experiments"] == []
+
+    # Remote S3 bootstrap listing + list_all_keys encapsulation
+    fake = FakeS3Client()
+    fake.objects[("autospire", "sub/bootstrap/ds-alpha/manifest.json")] = b"{}"
+    fake.objects[("autospire", "sub/bootstrap/ds-beta/shard-0000.npz")] = b"npz"
+    fake.objects[("autospire", "sub/experiments/R1/checkpoints/round-1/checkpoint.json")] = b"{}"
+    fake.objects[("autospire", "sub/experiments/R1/checkpoints/round-1/model.pt")] = b"m"
+    fake.objects[("autospire", "sub/experiments/R1/checkpoints/round-1/optimizer.pt")] = b"o"
+
+    s3_loc = parse_storage("s3://autospire/sub")
+    assert s3_loc is not None
+    backend = S3Backend(s3_loc, client=fake)
+    assert sorted(backend.list_all_keys("experiments")) == [
+        "R1/checkpoints/round-1/checkpoint.json",
+        "R1/checkpoints/round-1/model.pt",
+        "R1/checkpoints/round-1/optimizer.pt",
+    ]
+    s3_listed = list_storage(s3_loc, backend=backend)
+    assert s3_listed["bootstrap"] == ["ds-alpha", "ds-beta"]
+    assert s3_listed["experiments"] == [{"name": "R1", "latest_round": 1}]
+
+    monkeypatch.setattr(storage_mod, "_make_s3_client", lambda *, timeout=600.0: fake)
+    assert cli_main(["storage", "ls", "--storage", "s3://autospire/sub"]) == 0
+    out = capsys.readouterr().out
+    assert "Bootstrap datasets (2):" in out
+    assert "ds-alpha" in out and "ds-beta" in out

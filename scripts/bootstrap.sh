@@ -7,7 +7,8 @@ set -euo pipefail
 
 REPO_URL="${AUTOSPIRE_REPO_URL:-https://github.com/syntaxHighlight/AutoSpire.git}"
 RELEASE_BASE="${AUTOSPIRE_NATIVE_RELEASE_URL:-https://github.com/syntaxHighlight/AutoSpire/releases/download/native-prebuilt}"
-TORCH_CU126_VERSION="${TORCH_CU126_VERSION:-2.14.1}"
+# Defaulted by scripts/env_defaults.sh after repo checkout unless overridden by caller env.
+TORCH_CU126_VERSION="${TORCH_CU126_VERSION:-}"
 
 TARGET_DIR=""
 REF="main"
@@ -265,9 +266,10 @@ sync_from_tarball() {
             cp -a "$extracted/$item" "$dest/$item"
         fi
     done
-    mkdir -p "$dest/data/static"
-    if [[ -f "$extracted/data/static/v115-mechanisms.json" ]]; then
-        cp -a "$extracted/data/static/v115-mechanisms.json" "$dest/data/static/v115-mechanisms.json"
+    if [[ -d "$extracted/data/static" ]]; then
+        mkdir -p "$dest/data"
+        rm -rf "$dest/data/static"
+        cp -a "$extracted/data/static" "$dest/data/static"
     fi
     for sub in tools campaign spire_native versions; do
         if [[ -e "$extracted/vendor/spire-sim/$sub" ]]; then

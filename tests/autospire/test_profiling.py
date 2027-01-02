@@ -479,3 +479,53 @@ def test_cuda_profile_cli_rejects_option_abbreviations(tmp_path: Path) -> None:
     out_dir = tmp_path / "analyzed"
     assert cli_main(["bench", "profile", "analyze-nsys", str(db), "--out-dir", str(out_dir)]) == 0
     assert (out_dir / "nsys_summary.json").is_file()
+
+
+def test_nvtx_targets_all_exist_and_are_callable() -> None:
+    assert profiling._NVTX_TARGETS
+    for owner, method_name, label in profiling._NVTX_TARGETS:
+        assert isinstance(label, str) and label
+        assert hasattr(owner, method_name), f"Missing NVTX target {owner!r}.{method_name}"
+        assert callable(getattr(owner, method_name)), f"Non-callable NVTX target {owner!r}.{method_name}"
+
+
+def test_profiler_hooks_composes_multiple_update_wrappers_without_nested_patches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.bench.gpu_diagnostics import GpuTelemetryRecorder
+
+    order: list[str] = []
+    monkeypatch.setattr(profiling, "_cuda_sync", lambda: order.append("sync"))
+    monkeypatch.setattr(profiling, "_cuda_profiler_start", lambda: order.append("start"))
+    monkeypatch.setattr(profiling, "_cuda_profiler_stop", lambda: order.append("stop"))
+
+    hooks = profiling.ProfilerHooks()
+    recorder = GpuTelemetryRecorder()
+    window = profiling.CudaProfileWindow("update", target_round=2)
+
+    orig_train_rloo = profiling.online.train_rloo
+    with recorder.diagnostics(hooks=hooks), window.context(hooks=hooks):
+        # Neither helper monkeypatches online.train_rloo directly when `hooks` is provided.
+        assert profiling.online.train_rloo is orig_train_rloo
+        assert hooks.has_update_hooks
+        wrapped = hooks.wrap_update(lambda rnd: order.append(f"train:{rnd}") or rnd)
+        for rnd in (1, 2, 3):
+            window.on_event({"type": "rloo_update_started", "round": rnd})
+            assert wrapped(rnd) == rnd
+
+    assert len(recorder.updates) == 3
+    assert order == ["train:1", "sync", "start", "train:2", "sync", "stop", "train:3"]
+
+
+def test_cuda_profile_report_module_is_pure_stdlib() -> None:
+    import ast
+
+    report_path = Path(__file__).resolve().parents[2] / "src/autospire/bench/cuda_profile_report.py"
+    tree = ast.parse(report_path.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert not (imported & {"torch", "numpy", "autospire", "kernels"})

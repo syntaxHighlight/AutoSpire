@@ -112,11 +112,13 @@ def _export_mini_dataset(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tu
 
 def test_bootstrap_cli_parser_and_dashboard_event_wiring() -> None:
     parser = build_parser()
+    assert "V6" not in parser.format_help()
     args = parser.parse_args(["bootstrap", "v5-bs", "--dataset", "ds1", "--dataset", "ds2", "--epochs", "2"])
     assert args.command == "bootstrap"
     assert args.experiment == "v5-bs"
     assert args.dataset == ["ds1", "ds2"]
-    assert args.model == Path("configs/models/scene-l8-d256-dense-v8.yaml")
+    assert args.config == Path("configs/autospire.yaml")
+    assert args.model is None
     assert args.epochs == 2
     assert args.lr == pytest.approx(0.001)
     assert args.combat_policy_share == pytest.approx(0.65)
@@ -406,14 +408,21 @@ def test_bootstrap_cli_wires_s3_mirror_dashboard_publisher_and_live_events(
     monkeypatch.setattr(publish_mod, "DashboardPublisher", FakePublisher)
     monkeypatch.setattr(bootstrap_mod, "bootstrap_online", fake_bootstrap_online)
 
+    custom_cfg = tmp_path / "project.yaml"
+    custom_model = tmp_path / "custom-model.yaml"
+    custom_model.write_text("width: 16\nheads: 2\nsceneLayers: A\n", encoding="utf-8")
+    custom_cfg.write_text("model: custom-model.yaml\ntraining: unused.yaml\n", encoding="utf-8")
+
     rc = main([
         "bootstrap", "v5-s3-bs",
+        "--config", str(custom_cfg),
         "--dataset", "v2-r8192-a0a9-2400",
         "--dataset", "v2-r8192-a0a9-9600",
         "--epochs", "2",
         "--storage", "s3://autospire",
     ])
     assert rc == 0
+    assert seen_call["model_source"] == custom_model.resolve()
     assert seen_call["datasets"] == ["v2-r8192-a0a9-2400", "v2-r8192-a0a9-9600"]
     assert isinstance(seen_call["s3_store"], FakeS3Backend)
     assert isinstance(seen_call["checkpoint_mirror"], FakeS3CheckpointStore)

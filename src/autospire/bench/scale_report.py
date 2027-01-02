@@ -1,4 +1,4 @@
-"""Compare V5 architecture runs on identical openings and fixed inputs."""
+"""Compare V8 architecture runs on identical openings and fixed inputs."""
 
 from collections.abc import Mapping
 from pathlib import Path
@@ -79,7 +79,7 @@ def _online(root: Path) -> Row:
         "architecture": _architecture(model),
         "opening_sha256": string(bench, "opening_sha256"),
         "window": gpu["measurement"], "completed_rounds": start,
-        "groups_per_round": integer(config, "groups_per_round"), "group_size": integer(config, "group_size", minimum=2),
+        "groups_per_round": integer(config, "groups_per_round"), "group_size": integer(config, "group_size", minimum=1),
         "steps_per_round": steps, "training": setup["training"], "environment": json_object(setup["environment"], "environment"),
         "model": setup["model"], "parameter_count": integer(config, "parameter_count"),
         "active_parameter_count": integer(config, "active_parameter_count"),
@@ -235,7 +235,7 @@ def _markdown(summary: Row) -> str:
     selected = "、".join(summary["profile_cases"])
     recommendation = f"建议剖析 {selected}。" if selected else "暂无可用于选择剖析对象的在线对照。"
     lines = [
-        "# V5 架构对照",
+        "# V8 架构对照",
         "",
         recommendation + "倍率为同项决策吞吐除以 A，越高越快。表中的横线表示缺测或不可比。",
         "",
