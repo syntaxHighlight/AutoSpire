@@ -6,8 +6,6 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from test_online_training import _VICTORY, _install_stub_collector
-from test_storage import FakeS3Client, _make_local_checkpoint
 
 from autospire import storage
 from autospire.cli import main
@@ -19,6 +17,9 @@ from autospire.rollouts.trajectory import NativeMilestones
 from autospire.training.checkpoint import _MANIFEST, _WEIGHTS
 from autospire.training.online import train_configured_online
 from autospire.training.run_metrics import RunStore
+from tests.autospire._builders import InMemoryS3Client as FakeS3Client
+from tests.autospire._builders import make_local_checkpoint as _make_local_checkpoint
+from tests.autospire._online_helpers import _VICTORY, _install_stub_collector
 
 
 def _model_config() -> ModelConfig:

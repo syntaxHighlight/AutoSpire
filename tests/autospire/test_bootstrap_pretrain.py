@@ -42,28 +42,7 @@ from autospire.training.checkpoint import (
 from autospire.training.console import TrainingConsole
 from autospire.training.optimizing import make_optimizer
 from autospire.training.run_metrics import RunCache
-
-
-class _FakeS3Backend:
-    """In-memory S3Backend stub serving local bootstrap dataset directories."""
-
-    def __init__(self, datasets: dict[str, Path]) -> None:
-        self._datasets = datasets
-
-    def _resolve(self, key: str) -> Path:
-        parts = key.strip("/").split("/")
-        assert len(parts) >= 3 and parts[0] == "bootstrap", f"Unexpected S3 key: {key}"
-        name = parts[1]
-        rel = "/".join(parts[2:])
-        return self._datasets[name] / rel
-
-    def read_bytes(self, key: str) -> bytes:
-        return self._resolve(key).read_bytes()
-
-    def download_files(self, items: list[tuple[str, Path]]) -> None:
-        for key, dest in items:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(self.read_bytes(key))
+from tests.autospire._builders import make_model_config, make_policy, make_s3_backend
 
 
 def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tuple[Path, ModelConfig]:
@@ -73,7 +52,7 @@ def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tup
         decision_budget=250,
         timeout_seconds=30.0,
     ))
-    model_cfg = ModelConfig(
+    model_cfg = make_model_config(
         width=32,
         heads=2,
         scene_schedule="A",
@@ -86,13 +65,13 @@ def _export_mini_corpus(tmp_path: Path, *, seed_prefix: str, subdir: str) -> tup
             vocab = recipe_collection.recipe_vocabulary(await collector.load_catalog())
 
         move_id, move_count = critic_move_vocabulary(vocab)
-        torch.manual_seed(42)
-        teacher = recipe_policy(
+        teacher = make_policy(
             vocab.table_size,
             model_cfg,
             critic_move_count=move_count,
             device=torch.device("cpu"),
             numeric_symbol_ids=numeric_symbol_ids(vocab.message),
+            seed=42,
         )
         # Sharpen teacher logits slightly so KL starts clearly above 0 against a random student.
         with torch.no_grad():
@@ -150,7 +129,8 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
     ds_local, model_cfg = _export_mini_corpus(tmp_path, seed_prefix="BS-PRE1", subdir="ds-local")
 
     # Resolve the same tiny corpus by both local path and remote name.
-    fake_s3 = _FakeS3Backend({"mini": ds_local})
+    fake_s3, s3_client = make_s3_backend("s3://autospire")
+    s3_client.put_dir("autospire", "bootstrap/mini", ds_local)
     events: list[JSONObject] = []
 
     class _Terminal(io.StringIO):
@@ -191,7 +171,7 @@ def test_bootstrap_online_reduces_joint_kl_and_preserves_critic(
             exp_dir,
             config=cfg,
             emit=_collect,
-            s3_store=fake_s3,  # ty: ignore[invalid-argument-type]
+            s3_store=fake_s3,
             debug_validation=True,
             device=torch.device("cpu"),
         )

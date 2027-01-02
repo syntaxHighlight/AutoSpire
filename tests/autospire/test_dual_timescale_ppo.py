@@ -1,4 +1,4 @@
-"""Behavioral verification tests for Pure V7 dual-timescale RL, action head softcap/tail barrier, and trunk grad scaling."""
+"""Behavioral verification tests for dual-timescale SMDP GAE, action head softcap/tail barrier, proximal KL, and trunk grad scaling."""
 
 from __future__ import annotations
 

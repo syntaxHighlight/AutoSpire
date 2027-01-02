@@ -327,9 +327,8 @@ def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
 def test_play_loads_only_manifest_and_model(
     tmp_path: Path, installed_vocab: InstalledVocabulary, remote: bool,
 ) -> None:
-    from test_storage import FakeS3Client
-
     from autospire.training.checkpoint import OPTIMIZER_NAME, save_checkpoint
+    from tests.autospire._builders import InMemoryS3Client
 
     model = ModelConfig(16, 2, "A")
     saved = save_checkpoint(
@@ -340,7 +339,7 @@ def test_play_loads_only_manifest_and_model(
     )
     # Presence still matters for round selection, but inference must not deserialize this file.
     (saved.directory / OPTIMIZER_NAME).write_bytes(b"unreadable optimizer")
-    fake = FakeS3Client()
+    fake = InMemoryS3Client()
     if remote:
         for path in saved.directory.iterdir():
             fake.objects["bucket", f"experiments/R1/checkpoints/round-1/{path.name}"] = path.read_bytes()

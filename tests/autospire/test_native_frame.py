@@ -10,13 +10,12 @@ import numpy as np
 import pytest
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
-from autospire.engine import load_catalog
-from autospire.engine.native import default_extension_path, load_native_extension
 from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory
 from autospire.engine.rollout import NativeRollout
 from autospire.engine.training_vocabulary import SECTIONS, FrozenVocabulary, InstalledVocabulary
 from autospire.recipes import DecisionRecipes, RecipeRows, RecipeVocabulary
 from autospire.representation.scene_layout import SceneEncoding, scene_layout, unpack_native_eager_batch
+from tests.autospire._builders import require_native_ext
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor/spire-sim"
@@ -26,13 +25,6 @@ def _vocab(vocab_id: str, table_size: int = 1) -> RecipeVocabulary:
     stub = object.__new__(InstalledVocabulary)
     stub.plan = FrozenVocabulary(vocab_id, b"{}", table_size, (), ())
     return RecipeVocabulary(stub, table_size)
-
-
-@pytest.fixture(scope="module")
-def installed_vocab() -> InstalledVocabulary:
-    if not default_extension_path(FORK).is_file():
-        pytest.skip("compiled _spire_native extension not present")
-    return load_catalog(FORK, ROOT)
 
 
 class _Owner:
@@ -127,7 +119,7 @@ def test_sections_are_read_lazily_and_cached() -> None:
 def test_complete_csr_is_borrowed_only_on_first_use(
     installed_vocab: InstalledVocabulary, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ext = load_native_extension(FORK)
+    ext = require_native_ext(FORK)
     raw = ext.make_test_frame(
         installed_vocab._raw,
         sections=[],
@@ -162,7 +154,7 @@ def test_complete_csr_is_borrowed_only_on_first_use(
 def test_short_strided_critic_column_skips_absent_queues_and_unknown_kinds(
     installed_vocab: InstalledVocabulary,
 ) -> None:
-    ext = load_native_extension(FORK)
+    ext = require_native_ext(FORK)
     raw = ext.make_test_frame(
         installed_vocab._raw,
         sections=[],
@@ -190,7 +182,7 @@ def test_short_strided_critic_column_skips_absent_queues_and_unknown_kinds(
 def test_borrowed_frame_columns_preserve_native_dtypes_and_readonly_views(
     installed_vocab: InstalledVocabulary,
 ) -> None:
-    ext = load_native_extension(FORK)
+    ext = require_native_ext(FORK)
     raw = ext.make_test_frame(
         installed_vocab._raw,
         sections=[],
@@ -248,7 +240,7 @@ def test_scene_kind_and_cleared_act3_first_boss_exposure_and_fallback(
 
     assert SCENE_KINDS == ("combat", "card_select", "map", "meta")
 
-    ext = load_native_extension(FORK)
+    ext = require_native_ext(FORK)
     ops = validate_symbols(OPERATIONS)
     roles = validate_symbols(ROLES)
     for kind in range(4):
@@ -319,9 +311,8 @@ def check_native_scene(decision: DecisionRecipes) -> None:
 
 
 def test_compiled_slice_keeps_closed_rollout_alive() -> None:
-    if not default_extension_path(FORK).is_file():
-        pytest.skip("compiled _spire_native extension not present")
-    installed = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
+    ext = require_native_ext(FORK)
+    installed = InstalledVocabulary.load(ext, ROOT, FORK)
     run = NativeRollout.new_batched(
         installed, [("Silent", "native-scene-lifetime", 0, "r0", 0, 101, True, False)],
         workers=1, capacity=1, max_steps=1, privileged=False, timeout_ms=10_000,

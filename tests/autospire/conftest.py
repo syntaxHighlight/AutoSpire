@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from autospire import launcher
+from tests.autospire._builders import stub_tensor_io  # noqa: F401
 
 if TYPE_CHECKING:
     from autospire.engine.native_frame import BorrowedFrame
