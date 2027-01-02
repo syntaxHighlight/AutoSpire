@@ -41,8 +41,9 @@ __all__ = [
 
 
 class _FilteredCriticBatch:
-    """Wrap a mixed root + fork_child PyActorBatch so only kept slots enter `_values`."""
+    """Wrap a mixed root + fork_child PyActorBatch so fork_child slots are excluded before Critic packing."""
 
+    _is_filtered_critic_batch = True
     __slots__ = ("keep_mask", "kept_count", "raw")
 
     def __init__(self, raw: Any, keep_mask: tuple[bool, ...]) -> None:
@@ -55,7 +56,7 @@ class _FilteredCriticBatch:
 
 
 class _SlotFilteredCriticRecorder(SamplingCriticRecorder):
-    """SamplingCriticRecorder that excludes fork_child slots before updating `_values`."""
+    """SamplingCriticRecorder that excludes fork_child slots before Rust packing & GPU Critic forward."""
 
     def enqueue_filtered(
         self,
@@ -67,113 +68,19 @@ class _SlotFilteredCriticRecorder(SamplingCriticRecorder):
     ) -> None:
         if not self.enabled or ctx is None:
             return
-        if keep_mask is None or all(keep_mask):
+        if keep_mask is None:
+            self.enqueue(batch_obj, ctx, ctx_ready)
+            return
+        if len(keep_mask) != len(batch_obj):
+            raise RuntimeError(
+                f"Critic keep_mask length ({len(keep_mask)}) does not match batch length ({len(batch_obj)})",
+            )
+        if all(keep_mask):
             self.enqueue(batch_obj, ctx, ctx_ready)
             return
         if not any(keep_mask):
             return
         self.enqueue(_FilteredCriticBatch(batch_obj, keep_mask), ctx, ctx_ready)
-
-    def _pack_and_eval(
-        self, items: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]],
-    ) -> tuple[list[int], list[tuple[float, float]], float]:
-        has_filter = any(isinstance(batch_obj, _FilteredCriticBatch) for batch_obj, _, _ in items)
-        if not has_filter:
-            return super()._pack_and_eval(items)
-        model = self._get_model()
-        if not isinstance(model, RecipePolicy):
-            raise RuntimeError(
-                f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(model).__name__}",
-            )
-        batches: list[Any] = []
-        ctx_tensors: list[torch.Tensor] = []
-        ctx_events: list[torch.cuda.Event | None] = []
-        output_spans: list[tuple[int, int]] = []
-        visible_keys: list[int] = []
-        characters: list[str] = []
-        scene_kinds: list[int] = []
-        ascensions: list[int] = []
-        acts: list[int] = []
-        flat_keep: list[bool] = []
-        cursor = 0
-        for batch_obj, ctx, ctx_ready in items:
-            if isinstance(batch_obj, _FilteredCriticBatch):
-                raw = batch_obj.raw
-                mask = batch_obj.keep_mask
-            else:
-                raw = batch_obj
-                mask = None
-            batches.append(raw)
-            ctx_tensors.append(ctx)
-            ctx_events.append(ctx_ready)
-            t_counts = raw.token_counts
-            batch_rows = 0
-            if mask is None:
-                for tc in t_counts:
-                    seg_len = 1 + int(tc)
-                    output_spans.append((cursor, cursor + seg_len))
-                    cursor += seg_len
-                    batch_rows += seg_len
-                flat_keep.extend([True] * len(t_counts))
-                visible_keys.extend(int(k) for k in raw.visible_keys)
-                characters.extend(raw.characters)
-                scene_kinds.extend(raw.scene_kinds)
-                ascensions.extend(raw.ascensions)
-                acts.extend(raw.acts)
-            else:
-                if len(mask) != len(t_counts):
-                    raise RuntimeError(
-                        f"Critic keep_mask length ({len(mask)}) does not match batch length ({len(t_counts)})",
-                    )
-                for keep, tc in zip(mask, t_counts, strict=True):
-                    seg_len = 1 + int(tc)
-                    if keep:
-                        output_spans.append((cursor, cursor + seg_len))
-                    cursor += seg_len
-                    batch_rows += seg_len
-                flat_keep.extend(mask)
-                visible_keys.extend(int(k) for k, keep in zip(raw.visible_keys, mask, strict=True) if keep)
-                characters.extend(c for c, keep in zip(raw.characters, mask, strict=True) if keep)
-                scene_kinds.extend(sk for sk, keep in zip(raw.scene_kinds, mask, strict=True) if keep)
-                ascensions.extend(a for a, keep in zip(raw.ascensions, mask, strict=True) if keep)
-                acts.extend(act for act, keep in zip(raw.acts, mask, strict=True) if keep)
-            if batch_rows != int(ctx.shape[0]):
-                raise RuntimeError(
-                    f"Actor context row count mismatch: expected {batch_rows}, got {int(ctx.shape[0])}",
-                )
-
-        if not visible_keys:
-            return [], [], 0.0
-
-        plan = model.plan_actor_critic_batch(
-            batches,
-            output_spans,
-            characters=characters,
-            ascensions=ascensions,
-            acts=acts,
-            scene_kinds=scene_kinds,
-            keep_mask=flat_keep,
-        )
-        critic_exec = self._executor if self._executor is not None else self._actor_executor
-
-        @torch.no_grad()
-        def _run_on_device() -> tuple[list[tuple[float, float]], float]:
-            started = perf_counter()
-            if model.device.type == "cuda" and self._executor is not None:
-                stream = torch.cuda.current_stream()
-                for ev in ctx_events:
-                    if ev is not None:
-                        stream.wait_event(ev)
-                for ctx_t in ctx_tensors:
-                    ctx_t.record_stream(stream)
-            all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
-            v_micro, v_macro = model.evaluate_actor_critic_batch(plan, all_ctx)
-            stacked = torch.stack((v_micro, v_macro), dim=-1).cpu().tolist()
-            pairs = [(float(a), float(b)) for a, b in stacked]
-            return pairs, perf_counter() - started
-
-        value_pairs, service = critic_exec.submit(_run_on_device).result()
-        return visible_keys, value_pairs, service
 
 
 def sampling_policy(

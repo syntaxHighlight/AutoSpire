@@ -1280,6 +1280,24 @@ class TrainingConfig:
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         if self.curriculum is not None and (self.evaluation is None or not self.evaluation.greedy):
             raise ValueError("curriculum requires a configured greedy evaluation")
+        if (
+            self.forking is not None
+            and self.forking.enabled
+            and self.rloo_options.fork_loss_weight != self.forking.fork_loss_weight
+        ):
+            if self.rloo_options.fork_loss_weight == 1.0:
+                from dataclasses import replace as _replace_dc
+
+                object.__setattr__(
+                    self,
+                    "rloo_options",
+                    _replace_dc(self.rloo_options, fork_loss_weight=self.forking.fork_loss_weight),
+                )
+            else:
+                raise ValueError(
+                    f"Conflicting fork_loss_weight between rloo_options ({self.rloo_options.fork_loss_weight}) "
+                    f"and forking ({self.forking.fork_loss_weight})"
+                )
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:

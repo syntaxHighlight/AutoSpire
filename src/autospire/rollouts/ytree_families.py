@@ -281,6 +281,7 @@ class FamilyBuffer:
         self._root_attempts: dict[str, int] = {}
         self._forked_roots: Counter[tuple[str, int]] = Counter()
         self._fork_child_slots: set[int] = set()
+        self._fork_child_slots_cache: frozenset[int] | None = frozenset()
         self._unrecorded_child_slots: set[int] = set()
         self._active_children_by_run_id: dict[str, _ActiveForkChild] = {}
         self._active_children_by_slot: dict[int, _ActiveForkChild] = {}
@@ -327,7 +328,11 @@ class FamilyBuffer:
 
     @property
     def fork_child_slots(self) -> frozenset[int]:
-        return frozenset(self._fork_child_slots)
+        cached = self._fork_child_slots_cache
+        if cached is None:
+            cached = frozenset(self._fork_child_slots)
+            self._fork_child_slots_cache = cached
+        return cached
 
     def _update_peaks(self) -> None:
         total = self.in_flight_roots + self.in_flight_children
@@ -417,6 +422,7 @@ class FamilyBuffer:
         kway_entropies: Sequence[float],
         kway_eligible_counts: Sequence[int],
         indices: Sequence[int] | None = None,
+        sparse_candidates: bool = False,
     ) -> list[_PlannedFamily]:
         """Run F_{t*}-measurable pre-sampling gating over one leased ActorBatch and reserve fork slots."""
         planned: list[_PlannedFamily] = []
@@ -433,15 +439,16 @@ class FamilyBuffer:
         min_ent = cfg.min_entropy
 
         iter_indices = range(len(slots)) if indices is None else indices
-        for idx in iter_indices:
+        for meta_pos, idx in enumerate(iter_indices):
+            m_idx = meta_pos if sparse_candidates else idx
             slot_id = int(slots[idx])
             if slot_id in child_slots:
                 continue
-            run_id = str(run_ids[idx])
+            run_id = str(run_ids[m_idx])
             if run_id in active_children:
                 continue
 
-            if bool(reset_flags[idx]) and int(positions[idx]) == 0:
+            if bool(reset_flags[idx]) and int(positions[m_idx]) == 0:
                 if run_id in self._seen_roots:
                     self._root_attempts[run_id] = self._root_attempts.get(run_id, 0) + 1
                 else:
@@ -462,9 +469,9 @@ class FamilyBuffer:
             scene_kind = int(scene_kinds[idx])
             if scene_kind not in active_scenes:
                 continue
-            act = int(acts[idx])
-            floor = int(floors[idx])
-            action_count = int(action_counts[idx])
+            act = int(acts[m_idx])
+            floor = int(floors[m_idx])
+            action_count = int(action_counts[m_idx])
             scene_name = _scene_name(scene_kind)
             weight = scene_weights.get(scene_name, 0.0) if scene_name is not None else 0.0
             is_candidate = (
@@ -488,16 +495,16 @@ class FamilyBuffer:
 
             top1 = float(kway_top1_probs[idx])
             ent = float(kway_entropies[idx])
-            if top1 > max_top1 or ent < min_ent:
+            if not (math.isfinite(top1) and math.isfinite(ent) and top1 <= max_top1 and ent >= min_ent):
                 continue
 
-            vkey = int(visible_keys[idx])
-            p_seed = int(policy_seeds[idx])
+            vkey = int(visible_keys[m_idx])
+            p_seed = int(policy_seeds[m_idx])
             rng_draw = fork_gate_draw(self.training_seed, p_seed, vkey)
             if rng_draw >= weight:
                 continue
 
-            char_name = str(characters[idx])
+            char_name = str(characters[m_idx])
             recent_wr = (
                 self._win_rate_provider(char_name)
                 if self._win_rate_provider is not None
@@ -521,15 +528,21 @@ class FamilyBuffer:
             )
             if k < 2:
                 if cfg.require_full_branches:
-                    desired_upper = min(cfg.max_branches, action_count)
-                    desired_k = min(desired_upper, max(2, int(kway_eligible_counts[idx])))
-                    if free_now < desired_k - 1:
-                        self._capacity_skips += 1
-                    elif budget_now < desired_k - 1:
-                        self._budget_skips += 1
+                    wr_ok = (
+                        (cfg.min_win_rate == 0.0 and cfg.max_win_rate == 1.0)
+                        if recent_wr is None
+                        else (math.isfinite(recent_wr) and cfg.min_win_rate <= recent_wr <= cfg.max_win_rate)
+                    )
+                    if wr_ok:
+                        desired_upper = min(cfg.max_branches, action_count)
+                        desired_k = min(desired_upper, max(2, int(kway_eligible_counts[idx])))
+                        if free_now < desired_k - 1:
+                            self._capacity_skips += 1
+                        elif budget_now < desired_k - 1:
+                            self._budget_skips += 1
                 continue
 
-            pos = int(positions[idx])
+            pos = int(positions[m_idx])
 
             raw_ords = kway_ordinals[idx]
             raw_lps = kway_base_logps[idx]
@@ -640,6 +653,7 @@ class FamilyBuffer:
                     dispatched_at=dispatched_at,
                 )
                 self._fork_child_slots.add(slot_id)
+                self._fork_child_slots_cache = None
                 self._unrecorded_child_slots.add(slot_id)
                 self._active_children_by_run_id[req.child_run_id] = child
                 self._active_children_by_slot[slot_id] = child
@@ -658,6 +672,7 @@ class FamilyBuffer:
             return None
         self._active_children_by_slot.pop(child.slot_id, None)
         self._fork_child_slots.discard(child.slot_id)
+        self._fork_child_slots_cache = None
         self._unrecorded_child_slots.discard(child.slot_id)
         self.in_flight_children = max(0, self.in_flight_children - 1)
         return child
@@ -836,6 +851,8 @@ class FamilyBuffer:
         for fid in list(fam_ids):
             family = self._families.get(fid)
             if family is None:
+                with suppress(ValueError):
+                    fam_ids.remove(fid)
                 continue
             if family.failed_reason is not None:
                 self._record_fallback(family, family.failed_reason)
@@ -895,6 +912,7 @@ class FamilyBuffer:
         self._families_by_parent.clear()
         self._pending_parents.clear()
         self._fork_child_slots.clear()
+        self._fork_child_slots_cache = frozenset()
         self._unrecorded_child_slots.clear()
         self._active_children_by_run_id.clear()
         self._active_children_by_slot.clear()

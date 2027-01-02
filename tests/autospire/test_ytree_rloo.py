@@ -1546,5 +1546,65 @@ def test_slot_filtered_critic_prefilters_fork_children_before_rust_pack_and_gpu_
             for vk in (vkeys[0], vkeys[2]):
                 assert vals_flt[vk][0] == pytest.approx(vals_all[vk][0], abs=1e-6)
                 assert vals_flt[vk][1] == pytest.approx(vals_all[vk][1], abs=1e-6)
+
+        # Also verify Pass-2 Rust PyActorBatch fast paths: max_action_count, fork_candidates, cached visible_keys.
+        assert batch.max_action_count == max(batch.action_counts)
+        assert batch.visible_keys == tuple(batch._raw.visible_keys)
+        sparse = batch.fork_candidates([0, 2])
+        assert sparse[0] == [batch.run_ids[0], batch.run_ids[2]]
+        assert sparse[1] == [batch.characters[0], batch.characters[2]]
+        assert sparse[6] == [batch.visible_keys[0], batch.visible_keys[2]]
+        assert sparse[7] == [batch.action_counts[0], batch.action_counts[2]]
+        # Submit with errors=None exercises Rust Option<Vec<Option<String>>> zero-alloc fast path.
+        engine.submit_batch(batch, [0, 0, 0, 0], [-0.5, -0.5, -0.5, -0.5], None)
     finally:
         engine.close()
+
+
+def test_pass2_review_fixes_capacity_skips_and_cached_child_slots() -> None:
+    """Win-rate/NaN rejections must not pollute capacity_skips, and fork_child_slots cache tracks mutations."""
+    from autospire.config import RewardConfig
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.qualification import GroupPlan
+    from autospire.rollouts.ytree_families import FamilyBuffer
+
+    cfg = ForkingConfig(
+        enabled=True,
+        max_branches=3,
+        min_action_prob=0.05,
+        max_top1_prob=0.85,
+        min_entropy=0.20,
+        min_floor=1,
+        max_act=3,
+        min_win_rate=0.20,
+        max_win_rate=0.80,
+        scene_weights={"card_select": 1.0},
+        max_fork_budget_fraction=0.5,
+        require_full_branches=True,
+    )
+    # root_capacity=2, budget=0.5 -> fork_reserve=max(2, 1)=2; reserve 1 slot so free_now=1 (< desired_k-1=2).
+    buf = FamilyBuffer(
+        root_capacity=2, config=cfg, reward_config=RewardConfig(), gamma=1.0, training_seed=5,
+        win_rate_provider=lambda _c: 0.05,  # outside [0.20, 0.80]
+    )
+    buf.in_flight_children = 1  # free_now == 1
+    p0 = GroupPlan.create(EffectiveStart(seed="WR0", character="Ironclad", ascension=10), policy_id="p:0", group_size=1, policy_seed=1)
+    buf.register_roots([p0])
+    r0 = p0.slots[0].run_id
+    lp3 = [math.log(0.45), math.log(0.35), math.log(0.20)]
+
+    # Win-rate rejected & NaN top1 rejected -> MUST NOT increment capacity_skips!
+    planned = buf.plan_batch_forks(
+        slots=[0, 0], run_ids=[r0, r0], characters=["Ironclad", "Ironclad"], scene_kinds=[1, 1],
+        acts=[2, 2], floors=[10, 10], positions=[5, 6], policy_seeds=[1, 1], visible_keys=[10, 11],
+        action_counts=[3, 3], reset_flags=[False, False], main_ordinals=[0, 0],
+        kway_ordinals=[[0, 1, 2], [0, 1, 2]], kway_base_logps=[lp3, lp3],
+        kway_top1_probs=[0.45, float("nan")], kway_entropies=[1.0, 1.0], kway_eligible_counts=[3, 3],
+    )
+    assert planned == []
+    diag = buf.drain_round_diagnostics(episodes=[], sampled_critic_values={})
+    assert diag["fork_fallback_breakdown"]["capacity_skips"] == 0  # type: ignore[index]
+
+    # Cached fork_child_slots returns same object when unchanged and invalidates on commit/pop.
+    s1 = buf.fork_child_slots
+    assert buf.fork_child_slots is s1 and s1 == frozenset()

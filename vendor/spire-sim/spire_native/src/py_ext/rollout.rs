@@ -183,7 +183,7 @@ impl PyRollout {
             .map_err(PyRuntimeError::new_err)
     }
 
-    #[pyo3(signature = (rollout_id, slots, visible_keys, ordinals, logps, errors))]
+    #[pyo3(signature = (rollout_id, slots, visible_keys, ordinals, logps, errors = None))]
     fn submit_batch(
         &self,
         rollout_id: u64,
@@ -191,9 +191,12 @@ impl PyRollout {
         visible_keys: Vec<u64>,
         ordinals: Vec<i32>,
         logps: Option<Vec<f64>>,
-        errors: Vec<Option<String>>,
+        errors: Option<Vec<Option<String>>>,
     ) -> PyResult<()> {
-        let err_refs: Vec<Option<&str>> = errors.iter().map(|e| e.as_deref()).collect();
+        let err_refs: Vec<Option<&str>> = match errors.as_ref() {
+            Some(errs) => errs.iter().map(|e| e.as_deref()).collect(),
+            None => vec![None; slots.len()],
+        };
         self.inner
             .submit_batch(
                 rollout_id,
@@ -438,6 +441,69 @@ impl PyActorBatch {
     #[getter]
     fn action_counts(&self) -> Vec<usize> {
         self.inner.items.iter().map(|it| it.action_count).collect()
+    }
+
+    #[getter]
+    fn max_action_count(&self) -> usize {
+        self.inner
+            .items
+            .iter()
+            .map(|it| it.action_count)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Extract Y-Tree fork candidate metadata only for the requested batch indices in one PyO3 call.
+    #[allow(clippy::type_complexity)]
+    fn fork_candidates(
+        &self,
+        indices: Vec<usize>,
+    ) -> PyResult<(
+        Vec<String>,
+        Vec<String>,
+        Vec<u32>,
+        Vec<u32>,
+        Vec<usize>,
+        Vec<u64>,
+        Vec<u64>,
+        Vec<usize>,
+    )> {
+        let n = indices.len();
+        let items = &self.inner.items;
+        let mut run_ids = Vec::with_capacity(n);
+        let mut characters = Vec::with_capacity(n);
+        let mut acts = Vec::with_capacity(n);
+        let mut floors = Vec::with_capacity(n);
+        let mut positions = Vec::with_capacity(n);
+        let mut policy_seeds = Vec::with_capacity(n);
+        let mut visible_keys = Vec::with_capacity(n);
+        let mut action_counts = Vec::with_capacity(n);
+        for idx in indices {
+            let it = items.get(idx).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "fork_candidates index {idx} out of bounds ({})",
+                    items.len(),
+                ))
+            })?;
+            run_ids.push(it.run_id.clone());
+            characters.push(it.character.clone());
+            acts.push(it.view.act);
+            floors.push(it.view.floor);
+            positions.push(it.position);
+            policy_seeds.push(it.policy_seed);
+            visible_keys.push(it.visible_key);
+            action_counts.push(it.action_count);
+        }
+        Ok((
+            run_ids,
+            characters,
+            acts,
+            floors,
+            positions,
+            policy_seeds,
+            visible_keys,
+            action_counts,
+        ))
     }
 
     #[getter]

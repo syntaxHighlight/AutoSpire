@@ -423,14 +423,29 @@ class StreamingRolloutPool:
                     families.record_skipped_root_steps(skipped_roots)
             return
 
-        run_ids = batch.run_ids
-        characters = batch.characters
-        acts = batch.acts
-        floors = batch.floors
-        positions = batch.positions
-        policy_seeds = batch.policy_seeds
-        visible_keys = batch.visible_keys
-        action_counts = batch.action_counts
+        fork_candidates_fn = getattr(batch, "fork_candidates", None)
+        if callable(fork_candidates_fn):
+            (
+                run_ids,
+                characters,
+                acts,
+                floors,
+                positions,
+                policy_seeds,
+                visible_keys,
+                action_counts,
+            ) = fork_candidates_fn(candidate_indices)
+            sparse_candidates = True
+        else:
+            run_ids = batch.run_ids
+            characters = batch.characters
+            acts = batch.acts
+            floors = batch.floors
+            positions = batch.positions
+            policy_seeds = batch.policy_seeds
+            visible_keys = batch.visible_keys
+            action_counts = batch.action_counts
+            sparse_candidates = False
 
         with self._lock:
             if skipped_roots:
@@ -454,6 +469,7 @@ class StreamingRolloutPool:
                 kway_entropies=kway.entropies,
                 kway_eligible_counts=kway.eligible_counts,
                 indices=candidate_indices,
+                sparse_candidates=sparse_candidates,
             )
             epoch_now = self._current_epoch.epoch
             round_now = self._logical_round_locked()
@@ -540,7 +556,10 @@ class StreamingRolloutPool:
                     )
                     if rel is not None:
                         released_from_children.append(rel)
-                released_from_children.extend(families.scan_timeouts(self._logical_round_locked()))
+                logical_round = self._logical_round_locked()
+                if logical_round != self._last_timeout_scan_round:
+                    self._last_timeout_scan_round = logical_round
+                    released_from_children.extend(families.scan_timeouts(logical_round))
                 loop = self._enqueue_completed_locked(released_from_children)
             self._notify_loop(loop)
 

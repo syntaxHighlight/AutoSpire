@@ -128,35 +128,69 @@ class SamplingCriticRecorder:
         scene_kinds: list[int] = []
         ascensions: list[int] = []
         acts: list[int] = []
+        has_filter = any(getattr(batch_obj, "_is_filtered_critic_batch", False) for batch_obj, _, _ in items)
+        flat_keep: list[bool] | None = [] if has_filter else None
         cursor = 0
         for batch_obj, ctx, ctx_ready in items:
-            batches.append(batch_obj)
+            if getattr(batch_obj, "_is_filtered_critic_batch", False):
+                raw = batch_obj.raw
+                mask: tuple[bool, ...] | None = batch_obj.keep_mask
+            else:
+                raw = batch_obj
+                mask = None
+            batches.append(raw)
             ctx_tensors.append(ctx)
             ctx_events.append(ctx_ready)
-            t_counts = batch_obj.token_counts
+            t_counts = raw.token_counts
             batch_rows = 0
-            for tc in t_counts:
-                seg_len = 1 + int(tc)
-                output_spans.append((cursor, cursor + seg_len))
-                cursor += seg_len
-                batch_rows += seg_len
+            if mask is None:
+                for tc in t_counts:
+                    seg_len = 1 + int(tc)
+                    output_spans.append((cursor, cursor + seg_len))
+                    cursor += seg_len
+                    batch_rows += seg_len
+                if flat_keep is not None:
+                    flat_keep.extend([True] * len(t_counts))
+                visible_keys.extend(int(k) for k in raw.visible_keys)
+                characters.extend(raw.characters)
+                scene_kinds.extend(raw.scene_kinds)
+                ascensions.extend(raw.ascensions)
+                acts.extend(raw.acts)
+            else:
+                if len(mask) != len(t_counts):
+                    raise RuntimeError(
+                        f"Critic keep_mask length ({len(mask)}) does not match batch length ({len(t_counts)})",
+                    )
+                for keep, tc in zip(mask, t_counts, strict=True):
+                    seg_len = 1 + int(tc)
+                    if keep:
+                        output_spans.append((cursor, cursor + seg_len))
+                    cursor += seg_len
+                    batch_rows += seg_len
+                assert flat_keep is not None
+                flat_keep.extend(mask)
+                visible_keys.extend(int(k) for k, keep in zip(raw.visible_keys, mask, strict=True) if keep)
+                characters.extend(c for c, keep in zip(raw.characters, mask, strict=True) if keep)
+                scene_kinds.extend(sk for sk, keep in zip(raw.scene_kinds, mask, strict=True) if keep)
+                ascensions.extend(a for a, keep in zip(raw.ascensions, mask, strict=True) if keep)
+                acts.extend(act for act, keep in zip(raw.acts, mask, strict=True) if keep)
             if batch_rows != int(ctx.shape[0]):
                 raise RuntimeError(
                     f"Actor context row count mismatch: expected {batch_rows}, got {int(ctx.shape[0])}",
                 )
-            visible_keys.extend(int(k) for k in batch_obj.visible_keys)
-            characters.extend(batch_obj.characters)
-            scene_kinds.extend(batch_obj.scene_kinds)
-            ascensions.extend(batch_obj.ascensions)
-            acts.extend(batch_obj.acts)
 
-        plan = model.plan_actor_critic_batch(
-            batches,
-            output_spans,
-            characters=characters,
-            ascensions=ascensions, acts=acts,
-            scene_kinds=scene_kinds,
-        )
+        if not visible_keys:
+            return [], [], 0.0
+
+        plan_kwargs: dict[str, Any] = {
+            "characters": characters,
+            "ascensions": ascensions,
+            "acts": acts,
+            "scene_kinds": scene_kinds,
+        }
+        if flat_keep is not None:
+            plan_kwargs["keep_mask"] = flat_keep
+        plan = model.plan_actor_critic_batch(batches, output_spans, **plan_kwargs)
         critic_exec = self._executor if self._executor is not None else self._actor_executor
 
         @torch.no_grad()

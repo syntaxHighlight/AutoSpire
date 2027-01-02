@@ -697,7 +697,12 @@ class ActorGraphs:
             char_index = _native_char_index_arg(_frozen_char_index(model))
         span = int(batch_obj.scene_span) + n_items
         max_scene_len = int(batch_obj.max_scene_len)
-        max_actions = max((int(c) for c in batch_obj.action_counts), default=0)
+        raw_max_actions = getattr(batch_obj, "max_action_count", None)
+        max_actions = (
+            int(raw_max_actions)
+            if raw_max_actions is not None
+            else max((int(c) for c in batch_obj.action_counts), default=0)
+        )
         if max_scene_len > V8_MAX_STATIC_SEQ_LEN:
             return None
         replay_only = model.scene.graph_replay_only

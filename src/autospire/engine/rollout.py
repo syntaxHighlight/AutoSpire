@@ -57,6 +57,10 @@ class ActorBatch:
     def slots(self) -> LeasedBatchSlots:
         return self._slots
 
+    @property
+    def visible_keys(self) -> tuple[int, ...]:
+        return self._slots._visible_keys
+
     def __len__(self) -> int:
         return len(self._raw)
 
@@ -344,11 +348,13 @@ class NativeRollout:
             raise EngineError("Foreign rollout batch")
         if tuple(bound) != bound._bound_slots:
             raise EngineError("Tampered rollout batch slots")
-        err_list: list[str | None] = (
-            [None] * len(bound._bound_slots)
+        err_list: list[str | None] | None = (
+            None
             if errors is None
             else [(e.replace("\0", "?") if e is not None else None) for e in errors]
         )
+        ord_arg = ordinals if type(ordinals) is list else [int(o) for o in ordinals]
+        lp_arg = None if logps is None else (logps if type(logps) is list else [float(lp) for lp in logps])
         with self._lifetime:
             if self._closed:
                 raise EngineError("Native rollout closed")
@@ -359,8 +365,8 @@ class NativeRollout:
                     bound._rollout_id,
                     list(bound._bound_slots),
                     list(bound._visible_keys),
-                    [int(o) for o in ordinals],
-                    None if logps is None else [float(lp) for lp in logps],
+                    ord_arg,
+                    lp_arg,
                     err_list,
                 )
             except RuntimeError as exc:
