@@ -1,22 +1,10 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type AuthFetchResult, fetchCheckpoints, fetchFullRunSeries } from "../lib/api";
-import { runColor } from "../lib/colors";
-import { getRunEta } from "../lib/eta";
-import { buildRunCsv, downloadTextFile, reportExportFailure } from "../lib/export";
-import {
-  buildConfigKeyToGroupMap,
-  fmtBytes,
-  fmtDuration,
-  fmtVal,
-  formatConfigValue,
-  formatModelScale,
-  groupConfigItems,
-} from "../lib/format";
-import { evaluationKpi, isBenchmarkRun, isBootstrapOnlyRunMeta } from "../lib/series";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { storageGet, storageRemove, storageSet } from "../lib/storage";
-import type { CheckpointsResponse, RunSummary, SeriesPayload } from "../types/api";
+import type { RunSummary, SeriesPayload } from "../types/api";
 import type { NormalizedDashboardConfig } from "../types/config";
-import { AuthGate } from "./AuthGate";
+import { CheckpointPanel } from "./CheckpointPanel";
+import { RunConfigPanel } from "./RunConfigPanel";
+import { RunList } from "./RunList";
 
 interface SidebarProps {
   runs: RunSummary[];
@@ -30,38 +18,41 @@ interface SidebarProps {
   onCloseDrawer: () => void;
 }
 
-const REQUIRED_CKPT_FILES = ["checkpoint.json", "model.pt", "optimizer.pt"];
-
-export function Sidebar({
-  runs,
-  selected,
-  seriesByRun,
-  cfg,
-  sideTab,
-  onSideTabChange,
-  ckptReloadToken,
-  onSelectRun,
-  onCloseDrawer,
-}: SidebarProps) {
+export const Sidebar = forwardRef<HTMLElement, SidebarProps>(function Sidebar(
+  {
+    runs,
+    selected,
+    seriesByRun,
+    cfg,
+    sideTab,
+    onSideTabChange,
+    ckptReloadToken,
+    onSelectRun,
+    onCloseDrawer,
+  },
+  forwardedRef,
+) {
   const [search, setSearch] = useState("");
   const [manualCfgH, setManualCfgH] = useState<boolean>(() => {
     const saved = parseInt(storageGet("autospire.cfgManualH") || "", 10);
     return Number.isFinite(saved) && saved >= 88 && saved <= 720;
   });
-  const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
-  const [ckptState, setCkptState] = useState<
-    | { kind: "idle" }
-    | { kind: "loading" }
-    | { kind: "error" }
-    | { kind: "result"; exp: string; result: AuthFetchResult<CheckpointsResponse> }
-  >({ kind: "idle" });
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
 
-  const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const cfgPanelRef = useRef<HTMLDivElement>(null);
   const cfgGridRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const resizerRef = useRef<HTMLDivElement>(null);
+
+  const setSidebarNode = useCallback(
+    (node: HTMLElement | null) => {
+      sidebarRef.current = node;
+      if (typeof forwardedRef === "function") forwardedRef(node);
+      else if (forwardedRef) forwardedRef.current = node;
+    },
+    [forwardedRef],
+  );
 
   const primary = useMemo(() => runs.find((r) => r.id === selected[0]), [runs, selected]);
 
@@ -108,23 +99,10 @@ export function Sidebar({
   }, [syncCfgAutoHeight]);
 
   useEffect(() => {
-    if (sideTab !== "ckpt") return;
-    if (!primary || isBenchmarkRun(primary)) {
-      setCkptState({ kind: "idle" });
-      return;
+    if (!manualCfgH) {
+      syncCfgAutoHeight();
     }
-    const exp = primary.experiment || primary.id;
-    let cancelled = false;
-    setCkptState({ kind: "loading" });
-    fetchCheckpoints(exp)
-      .then((result) => {
-        if (!cancelled) setCkptState({ kind: "result", exp, result });
-      })
-      .catch(() => {
-        if (!cancelled) setCkptState({ kind: "error" });
-      });
-    return () => { cancelled = true; };
-  }, [sideTab, primary?.id, primary?.experiment, ckptReloadToken, localRefreshTick]);
+  }, [manualCfgH, primary?.id, primary?.config, cfg, sideTab, syncCfgAutoHeight]);
 
   const startCfgResize = (e: React.PointerEvent<HTMLDivElement>) => {
     const sidebar = sidebarRef.current;
@@ -163,92 +141,8 @@ export function Sidebar({
     requestAnimationFrame(syncCfgAutoHeight);
   };
 
-  const configRows = useMemo(() => {
-    const c = primary?.config;
-    if (!c || !Object.keys(c).length) return null;
-    const ms = formatModelScale(c);
-    const rows: Array<{ key: string; group: string; label: string; value: string }> = [];
-    if (ms.detail) rows.push({ key: "_model_detail", group: "model", label: "模型结构", value: ms.detail });
-    if (ms.params) rows.push({ key: "_model_params", group: "model", label: "参数量 (活跃/总)", value: ms.params });
-
-    const keyToGroup = buildConfigKeyToGroupMap(cfg);
-    const consumedKeys = new Set(cfg.configSidebarExclude);
-    for (const item of cfg.configLayout) {
-      if (typeof item === "string") {
-        consumedKeys.add(item);
-        if (c[item] !== undefined && c[item] !== null) {
-          rows.push({
-            key: item,
-            group: keyToGroup.get(item) || "other",
-            label: cfg.configLabels[item] || item,
-            value: formatConfigValue(c[item], cfg),
-          });
-        }
-      } else if ("keys" in item && Array.isArray(item.keys) && item.keys.length >= 2) {
-        for (const k of item.keys) consumedKeys.add(k);
-        const vals = item.keys.map((k) => c[k]);
-        if (vals.some((v) => v !== undefined && v !== null)) {
-          const sep = item.sep || "/";
-          rows.push({
-            key: item.keys.join("+"),
-            group: keyToGroup.get(item.keys[0]) || "other",
-            label: item.label || item.keys.join(` ${sep} `),
-            value: vals.map((v) => (v != null ? formatConfigValue(v, cfg) : "—")).join(` ${sep} `),
-          });
-        }
-      } else if ("key" in item && item.mode === "count") {
-        consumedKeys.add(item.key);
-        const raw = c[item.key];
-        if (raw !== undefined && raw !== null) {
-          rows.push({
-            key: item.key,
-            group: keyToGroup.get(item.key) || "other",
-            label: item.label || cfg.configLabels[item.key] || item.key,
-            value: String(Array.isArray(raw) ? raw.length : 1),
-          });
-        }
-      }
-    }
-    for (const key of Object.keys(c).sort()) {
-      if (consumedKeys.has(key) || cfg.configHidden.has(key)) continue;
-      const val = c[key];
-      if (val === undefined || val === null) continue;
-      rows.push({
-        key,
-        group: keyToGroup.get(key) || "other",
-        label: cfg.configLabels[key] || key,
-        value: formatConfigValue(val, cfg),
-      });
-    }
-    return groupConfigItems(rows, (r) => r.group, cfg, { includeModelGroup: true });
-  }, [primary?.config, cfg]);
-
-  useEffect(() => {
-    if (!manualCfgH) {
-      syncCfgAutoHeight();
-    }
-  }, [manualCfgH, primary?.id, configRows, sideTab, syncCfgAutoHeight]);
-
-  const handleExport = async (kind: "csv" | "json") => {
-    if (!primary) return;
-    const exp = primary.experiment || primary.id;
-    setExporting(kind);
-    try {
-      const s = await fetchFullRunSeries(primary.id);
-      if (kind === "csv") {
-        downloadTextFile(`${exp}-metrics.csv`, buildRunCsv(s), "text/csv;charset=utf-8");
-      } else {
-        downloadTextFile(`${exp}-series.json`, JSON.stringify(s), "application/json;charset=utf-8");
-      }
-    } catch (err) {
-      reportExportFailure(err);
-    } finally {
-      setExporting(null);
-    }
-  };
-
   return (
-    <aside className={`sidebar${manualCfgH ? " manual-cfg-h" : ""}`} id="sidebar" ref={sidebarRef}>
+    <aside className={`sidebar${manualCfgH ? " manual-cfg-h" : ""}`} id="sidebar" ref={setSidebarNode}>
       <div className="brand">
         <h1><span className="dot-logo" />AutoSpire 面板</h1>
         <button
@@ -307,68 +201,12 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className="run-list" id="runList">
-        {!filteredRuns.length ? (
-          <div className="empty" style={{ padding: 20 }}>无匹配实验</div>
-        ) : (
-          filteredRuns.map((r) => {
-            const checked = selected.includes(r.id);
-            const isPrimary = selected[0] === r.id;
-            const pct = r.target_rounds ? Math.min(100, (r.latest_round / r.target_rounds) * 100) : 0;
-            const evaluation = evaluationKpi(r);
-            const ms = formatModelScale(r.config);
-            const eta = getRunEta(r, seriesByRun);
-            const etaLabel = eta ? fmtDuration(eta.seconds) : "";
-            const msTip = [ms.detail, ms.params, eta ? `预计剩余 ~${etaLabel}（${eta.modelLabel}）` : ""].filter(Boolean).join(" · ");
-            const statusCls = r.completed ? "done" : (r.active ? "live" : "idle");
-            const statusLabel = r.completed ? "已完成" : (r.active ? "运行中" : "已停止");
-            const isBootstrap = isBootstrapOnlyRunMeta(r);
-            const rightMeta = r.benchmark?.measured_rounds != null
-              ? `${fmtVal(r.benchmark.committed_policy_decisions_per_second, "num1")} dec/s`
-              : (isBootstrap
-                  ? `策略 KL ${fmtVal(r.kpi?.bootstrap_policy_kl, "num3")}`
-                  : (r.eval_count
-                      ? `${evaluation.label} ${fmtVal(evaluation.rate, "pct")}`
-                      : `训练通关率 ${fmtVal(r.kpi?.win_rate, "pct")}`));
-            const leftProgress = isBootstrap
-              ? `第 ${r.latest_round}${r.target_rounds ? `/${r.target_rounds}` : ""} 轮`
-              : `R${r.latest_round}${r.target_rounds ? `/${r.target_rounds}` : ""}`;
-            const leftMeta = `${leftProgress}${!r.target_rounds && ms.short ? ` · ${ms.short}` : ""}${etaLabel ? ` · 剩余 ~${etaLabel}` : ""}`;
-
-            return (
-              <div
-                key={r.id}
-                className={`run-item${checked ? " selected" : ""}${isPrimary ? " primary" : ""}`}
-                onClick={(e) => {
-                  const multi = (e.target as HTMLElement).tagName === "INPUT" || e.metaKey || e.ctrlKey;
-                  onSelectRun(r.id, { multi });
-                }}
-              >
-                <div className="run-head">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    aria-label={`对比 ${r.name}`}
-                    onChange={() => {}}
-                  />
-                  <span className="run-swatch" style={{ background: runColor(r.id) }} />
-                  <span className="run-name" title={r.name}>{r.name}</span>
-                  <span className={`badge ${statusCls}`}>{statusLabel}</span>
-                </div>
-                <div className="run-meta">
-                  <span title={msTip}>{leftMeta}</span>
-                  <span>{rightMeta}</span>
-                </div>
-                {r.target_rounds ? (
-                  <div className="prog-bar">
-                    <div className="prog-fill" style={{ width: `${pct.toFixed(1)}%` }} />
-                  </div>
-                ) : null}
-              </div>
-            );
-          })
-        )}
-      </div>
+      <RunList
+        runs={filteredRuns}
+        selected={selected}
+        seriesByRun={seriesByRun}
+        onSelectRun={onSelectRun}
+      />
 
       {primary && (
         <>
@@ -411,156 +249,21 @@ export function Sidebar({
               )}
             </div>
 
-            <div className="cfg-grid" id="cfgGrid" ref={cfgGridRef} style={{ display: sideTab === "ckpt" ? "none" : undefined }}>
-              {!configRows ? (
-                <div style={{ fontSize: 11.5, color: "var(--muted)", padding: "4px 0" }}>暂无配置</div>
-              ) : configRows.useHeaders ? (
-                configRows.groups.map((g) => (
-                  <Fragment key={g.label}>
-                    <div className="cfg-group-head">{g.label}</div>
-                    {g.items.map((r) => (
-                      <Fragment key={r.key}>
-                        <div className="cfg-k">{r.label}</div>
-                        <div className="cfg-v" title={r.value}>{r.value}</div>
-                      </Fragment>
-                    ))}
-                  </Fragment>
-                ))
-              ) : (
-                configRows.groups.flatMap((g) => g.items).map((r) => (
-                  <Fragment key={r.key}>
-                    <div className="cfg-k">{r.label}</div>
-                    <div className="cfg-v" title={r.value}>{r.value}</div>
-                  </Fragment>
-                ))
-              )}
-            </div>
+            <RunConfigPanel
+              config={primary.config}
+              cfg={cfg}
+              hidden={sideTab === "ckpt"}
+              gridRef={cfgGridRef}
+            />
 
-            <div className="ckpt-side-wrap" id="ckptSideBody" style={{ display: sideTab === "ckpt" ? undefined : "none" }}>
-              {isBenchmarkRun(primary) ? (
-                <div className="empty" style={{ padding: 16 }}>无可用检查点</div>
-              ) : (
-                <>
-                  <div className="ckpt-round">
-                    <div className="ckpt-group-label">全局指标导出</div>
-                    <div className="ckpt-files">
-                      <button
-                        type="button"
-                        className="ckpt-link primary"
-                        id="exportCsvBtn"
-                        disabled={exporting !== null}
-                        onClick={() => handleExport("csv")}
-                      >
-                        {exporting === "csv" ? "导出中…" : "CSV"}
-                      </button>
-                      <button
-                        type="button"
-                        className="ckpt-link"
-                        id="exportJsonBtn"
-                        disabled={exporting !== null}
-                        onClick={() => handleExport("json")}
-                      >
-                        {exporting === "json" ? "导出中…" : "JSON"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div id="ckptRemoteBox">
-                    {ckptState.kind === "loading" && <div className="empty" style={{ padding: 12 }}>加载中…</div>}
-                    {ckptState.kind === "error" && <div className="empty" style={{ padding: 12 }}>加载失败</div>}
-                    {ckptState.kind === "result" && ckptState.result.status === "auth" && (
-                      <AuthGate
-                        message="登录后可下载检查点"
-                        authUrl={`/api/checkpoint-auth?exp=${encodeURIComponent(ckptState.exp)}`}
-                        variant="compact"
-                      />
-                    )}
-                    {ckptState.kind === "result" && ckptState.result.status === "unavailable" && (
-                      <div className="empty" style={{ padding: 12 }}>当前环境暂不支持下载</div>
-                    )}
-                    {ckptState.kind === "result" && ckptState.result.status === "ok" && (() => {
-                      const data = ckptState.result.data;
-                      const exp = ckptState.exp;
-                      const shared = Array.isArray(data.shared_files) ? data.shared_files : [];
-                      const rounds = Array.isArray(data.rounds) ? data.rounds : [];
-                      const logs = Array.isArray(data.archived_logs) ? data.archived_logs : [];
-                      if (!rounds.length && !shared.length && !logs.length) {
-                        return <div className="empty" style={{ padding: 12 }}>暂无检查点</div>;
-                      }
-                      const sharedInfer = shared.filter((f) => f.role === "inference");
-                      const sharedResume = shared.filter((f) => f.role !== "inference");
-                      const fileHref = (path: string) =>
-                        `/api/checkpoint-file?exp=${encodeURIComponent(exp)}&file=${encodeURIComponent(path)}`;
-                      return (
-                        <>
-                          {rounds.map((r) => {
-                            const roundFiles = Array.isArray(r.files) ? r.files : [];
-                            const roundNames = new Set(roundFiles.map((f) => f.name));
-                            const hasAllThree = REQUIRED_CKPT_FILES.every((name) => roundNames.has(name));
-                            const isComplete = typeof r.complete === "boolean" ? r.complete && hasAllThree : hasAllThree;
-                            const missingFiles = Array.isArray(r.missing_files) && r.missing_files.length
-                              ? r.missing_files
-                              : REQUIRED_CKPT_FILES.filter((name) => !roundNames.has(name));
-                            const inferFiles = roundFiles.filter((f) => f.role === "inference").concat(sharedInfer);
-                            const resumeFiles = roundFiles.filter((f) => f.role !== "inference").concat(sharedResume);
-                            return (
-                              <div className="ckpt-round" key={r.round}>
-                                <strong>R{r.round}</strong>
-                                {!isComplete && <> <span className="status-pill">不完整</span></>}
-                                <div className="ckpt-group-label">推理权重</div>
-                                <div className="ckpt-files">
-                                  {inferFiles.length ? inferFiles.map((f) => (
-                                    <a key={f.path} className="ckpt-link primary" href={fileHref(f.path)} download>
-                                      {f.name} <span>({fmtBytes(f.size)})</span>
-                                    </a>
-                                  )) : <span className="status-pill">—</span>}
-                                </div>
-                                {isComplete ? (
-                                  resumeFiles.length > 0 && (
-                                    <>
-                                      <div className="ckpt-group-label">完整检查点</div>
-                                      <div className="ckpt-files">
-                                        {resumeFiles.map((f) => (
-                                          <a key={f.path} className="ckpt-link" href={fileHref(f.path)} download>
-                                            {f.name} <span>({fmtBytes(f.size)})</span>
-                                          </a>
-                                        ))}
-                                      </div>
-                                    </>
-                                  )
-                                ) : (
-                                  <>
-                                    <div className="ckpt-group-label">不完整检查点</div>
-                                    <div className="ckpt-files">
-                                      <span className="status-pill">缺件：{missingFiles.join("、")}</span>
-                                    </div>
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })}
-                          {logs.length > 0 && (
-                            <div className="ckpt-round">
-                              <div className="ckpt-group-label">训练日志</div>
-                              <div className="ckpt-files">
-                                {logs.map((l) => (
-                                  <a key={l.path} className="ckpt-link" href={fileHref(l.path)} download>
-                                    {l.name} <span>({fmtBytes(l.size)})</span>
-                                  </a>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                </>
-              )}
-            </div>
+            <CheckpointPanel
+              primary={primary}
+              active={sideTab === "ckpt"}
+              reloadToken={ckptReloadToken + localRefreshTick}
+            />
           </div>
         </>
       )}
     </aside>
   );
-}
+});

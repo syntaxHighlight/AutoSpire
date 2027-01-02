@@ -432,3 +432,141 @@ export function buildElkSpec(
     edges: rootEdges,
   };
 }
+
+export interface PositionedBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LaidOutEdge {
+  from: number;
+  to: number;
+  d: string;
+  isSkip: boolean;
+}
+
+export interface LaidOutGraph {
+  canvasW: number;
+  canvasH: number;
+  pos: Map<number, PositionedBox>;
+  groupBoxes: Array<ModelGraphGroup & PositionedBox>;
+  edges: LaidOutEdge[];
+}
+
+export function nodeCategory(kind: string): string {
+  const k = String(kind || "").toLowerCase();
+  if (k.includes("critic")) return "cat-critic";
+  if (k.includes("swiglu") || k.includes("action")) return "cat-action";
+  if (
+    k.includes("embed") || k.includes("encoder") || k.includes("token") || k.includes("film")
+    || k.includes("binding") || k.includes("cross-attention") || k.includes("readout")
+    || k.includes("rmsnorm") || k.includes("linear")
+  ) {
+    return "cat-embed";
+  }
+  return "cat-scene";
+}
+
+export async function computeLaidOutGraph(graph: ModelGraphLayout): Promise<LaidOutGraph> {
+  const nodeW = 196;
+  const nodeH = 68;
+  const subW = 196;
+  const subH = 58;
+  const gapX = 24;
+  const gapY = 40;
+
+  const pos = new Map<number, PositionedBox>();
+  const groupBoxes: Array<ModelGraphGroup & PositionedBox> = [];
+  let canvasW = 480;
+  let canvasH = 140;
+  let edges: LaidOutEdge[] = [];
+
+  const elk = await loadElk();
+  if (elk) {
+    try {
+      const laid = await elk.layout(buildElkSpec(graph, { nodeW, nodeH, subW, subH }));
+      canvasW = Math.max(480, Math.ceil(laid.width || 480));
+      canvasH = Math.max(140, Math.ceil(laid.height || 140));
+      const absOrigin = new Map<string, { x: number; y: number }>([["root", { x: 0, y: 0 }]]);
+      const groupById = new Map(graph.groups.map((grp) => [grp.id, grp]));
+
+      const walk = (item: ElkChildNode, ox: number, oy: number) => {
+        const ax = ox + (item.x || 0);
+        const ay = oy + (item.y || 0);
+        absOrigin.set(item.id, { x: ax, y: ay });
+        if (item.id.startsWith("n:")) {
+          const idx = parseInt(item.id.slice(2), 10);
+          pos.set(idx, { x: ax, y: ay, w: item.width || nodeW, h: item.height || nodeH });
+        } else if (groupById.has(item.id)) {
+          groupBoxes.push({ ...groupById.get(item.id)!, x: ax, y: ay, w: item.width || 200, h: item.height || 90 });
+        }
+        for (const child of item.children || []) walk(child, ax, ay);
+      };
+      for (const child of laid.children || []) walk(child, 0, 0);
+
+      const collectEdges = (item: ElkChildNode, defaultContainer: string): Array<{ edge: ElkEdgeSpec; container: string }> => {
+        const out: Array<{ edge: ElkEdgeSpec; container: string }> = [];
+        for (const e of item.edges || []) out.push({ edge: e, container: e.container || defaultContainer });
+        for (const child of item.children || []) out.push(...collectEdges(child, child.id));
+        return out;
+      };
+
+      const laidEdges = collectEdges(laid, "root");
+      edges = laidEdges.flatMap(({ edge, container }) => {
+        const origIdx = parseInt(edge.id.slice(2), 10);
+        const orig = graph.edges[origIdx];
+        if (!orig) return [];
+        const base = absOrigin.get(container) || { x: 0, y: 0 };
+        const segs: string[] = [];
+        for (const sec of edge.sections || []) {
+          const pts: Array<{ x: number; y: number }> = [];
+          if (sec.startPoint) pts.push({ x: base.x + sec.startPoint.x, y: base.y + sec.startPoint.y });
+          for (const bp of sec.bendPoints || []) pts.push({ x: base.x + bp.x, y: base.y + bp.y });
+          if (sec.endPoint) pts.push({ x: base.x + sec.endPoint.x, y: base.y + sec.endPoint.y });
+          const d = roundedOrthoPath(pts, 8);
+          if (d) segs.push(d);
+        }
+        if (!segs.length) return [];
+        const sameGroup = Boolean(
+          graph.nodes[orig.from]?.groupId && graph.nodes[orig.from]?.groupId === graph.nodes[orig.to]?.groupId,
+        );
+        const isSkip = !sameGroup && (graph.nodes[orig.to]?.depth - graph.nodes[orig.from]?.depth) > 1;
+        return [{ from: orig.from, to: orig.to, d: segs.join(" "), isSkip }];
+      });
+    } catch (err) {
+      console.error("ELK layout failed, using fallback:", err);
+      pos.clear();
+      groupBoxes.length = 0;
+    }
+  }
+
+  if (!pos.size) {
+    const maxCols = Math.max(1, ...graph.layers.map((l) => l.length));
+    canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX + 40);
+    canvasH = Math.max(140, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY + 40);
+    graph.layers.forEach((layer, rowIdx) => {
+      const rowW = layer.length * nodeW + (layer.length - 1) * gapX;
+      const startX = (canvasW - rowW) / 2;
+      const y = 20 + rowIdx * (nodeH + gapY);
+      layer.forEach((node, colIdx) => {
+        pos.set(node.idx, { x: startX + colIdx * (nodeW + gapX), y, w: nodeW, h: nodeH });
+      });
+    });
+    edges = graph.edges.flatMap((e) => {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) return [];
+      const x1 = a.x + a.w / 2;
+      const y1 = a.y + a.h;
+      const x2 = b.x + b.w / 2;
+      const y2 = b.y;
+      const cy = (y1 + y2) / 2;
+      const isSkip = (graph.nodes[e.to]?.depth - graph.nodes[e.from]?.depth) > 1;
+      return [{ from: e.from, to: e.to, d: `M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}`, isSkip }];
+    });
+  }
+
+  return { canvasW, canvasH, pos, groupBoxes, edges };
+}

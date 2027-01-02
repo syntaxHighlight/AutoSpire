@@ -37,13 +37,13 @@ public static class GameActionExecutor
 
         switch (action.Kind)
         {
-            case "PLAY_CARD":
+            case BridgeProtocolConstants.ActionKind.PlayCard:
             {
                 if (combat == null || player.PlayerCombatState == null)
                     return (false, "Not in combat");
                 var pcs = player.PlayerCombatState;
                 var hand = pcs.Hand.Cards;
-                var cardIdx = action.OptionIndex ?? ParseTrailingIndex(action.SourceRef);
+                var cardIdx = action.OptionIndex ?? BridgeProtocolConstants.ParseTrailingIndex(action.SourceRef);
                 if (cardIdx < 0 || cardIdx >= hand.Count)
                     return (false, $"Invalid hand index: {cardIdx}");
                 var card = hand[cardIdx];
@@ -76,7 +76,7 @@ public static class GameActionExecutor
                     }
                     case TargetType.AnyAlly:
                     {
-                        if (string.Equals(action.TargetRef, "player", StringComparison.Ordinal))
+                        if (string.Equals(action.TargetRef, BridgeProtocolConstants.RefPrefix.Player, StringComparison.Ordinal))
                         {
                             target = player.Creature;
                         }
@@ -102,7 +102,7 @@ public static class GameActionExecutor
                 RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new PlayCardAction(card, target));
                 return (true, null);
             }
-            case "END_TURN":
+            case BridgeProtocolConstants.ActionKind.EndTurn:
             {
                 if (combat == null)
                     return (false, "Not in combat");
@@ -110,9 +110,9 @@ public static class GameActionExecutor
                     new EndPlayerTurnAction(player, combat.RoundNumber));
                 return (true, null);
             }
-            case "USE_POTION":
+            case BridgeProtocolConstants.ActionKind.UsePotion:
             {
-                var slot = action.PotionSlot ?? ParseTrailingIndex(action.SourceRef);
+                var slot = action.PotionSlot ?? BridgeProtocolConstants.ParseTrailingIndex(action.SourceRef);
                 if (slot < 0 || slot >= player.PotionSlots.Count)
                     return (false, $"Invalid potion slot: {slot}");
                 var pot = player.PotionSlots[slot];
@@ -139,9 +139,9 @@ public static class GameActionExecutor
                     new UsePotionAction(pot, target, combat != null));
                 return (true, null);
             }
-            case "DISCARD_POTION":
+            case BridgeProtocolConstants.ActionKind.DiscardPotion:
             {
-                var slot = action.PotionSlot ?? ParseTrailingIndex(action.SourceRef);
+                var slot = action.PotionSlot ?? BridgeProtocolConstants.ParseTrailingIndex(action.SourceRef);
                 if (slot < 0 || slot >= player.PotionSlots.Count)
                     return (false, $"Invalid potion slot: {slot}");
                 var pot = player.PotionSlots[slot];
@@ -155,14 +155,14 @@ public static class GameActionExecutor
                     new DiscardPotionGameAction(player, (uint)slot, combat != null));
                 return (true, null);
             }
-            case "CHOOSE_EVENT_OPTION":
+            case BridgeProtocolConstants.ActionKind.ChooseEventOption:
             {
                 if (runState.CurrentRoom is not EventRoom eventRoom)
                     return (false, "Not in an event room");
                 var ev = RunManager.Instance.EventSynchronizer.GetLocalEvent() ?? eventRoom.LocalMutableEvent;
                 if (ev == null || ev.IsFinished)
                     return (false, "Event is not active");
-                var optIdx = action.OptionIndex ?? ParseTrailingIndex(action.SourceRef);
+                var optIdx = action.OptionIndex ?? BridgeProtocolConstants.ParseTrailingIndex(action.SourceRef);
                 if (optIdx < 0 || optIdx >= ev.CurrentOptions.Count)
                     return (false, $"Invalid event option index: {optIdx}");
                 if (ev.CurrentOptions[optIdx].IsLocked)
@@ -172,7 +172,7 @@ public static class GameActionExecutor
                 await RunManager.Instance.EventSynchronizer.AwaitPendingOptionTasks();
                 return (true, null);
             }
-            case "MOVE_TO_NODE":
+            case BridgeProtocolConstants.ActionKind.MoveToNode:
             {
                 if (combat != null)
                     return (false, "Cannot move on map during combat");
@@ -200,10 +200,10 @@ public static class GameActionExecutor
         string? targetRef,
         string? expectedId)
     {
-        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith("enemy:", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith(BridgeProtocolConstants.RefPrefix.Enemy, StringComparison.Ordinal))
             return (null, $"Invalid enemy target ref: {targetRef}");
         var enemies = (combat.HittableEnemies ?? combat.Enemies).Where(e => e.IsAlive).ToList();
-        var tIdx = ParseTrailingIndex(targetRef);
+        var tIdx = BridgeProtocolConstants.ParseTrailingIndex(targetRef);
         if (tIdx < 0 || tIdx >= enemies.Count)
             return (null, $"Invalid enemy target: {targetRef}");
         var enemy = enemies[tIdx];
@@ -218,9 +218,9 @@ public static class GameActionExecutor
         string? targetRef,
         string? expectedId)
     {
-        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith("pet:", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith(BridgeProtocolConstants.RefPrefix.Pet, StringComparison.Ordinal))
             return (null, $"Invalid pet target ref: {targetRef}");
-        var pIdx = ParseTrailingIndex(targetRef);
+        var pIdx = BridgeProtocolConstants.ParseTrailingIndex(targetRef);
         if (pcs.Pets == null || pIdx < 0 || pIdx >= pcs.Pets.Count)
             return (null, $"Invalid pet target: {targetRef}");
         var pet = pcs.Pets[pIdx];
@@ -230,12 +230,5 @@ public static class GameActionExecutor
             !string.Equals(pet.Monster?.Id.ToString(), expectedId, StringComparison.Ordinal))
             return (null, $"Pet mismatch at {targetRef}: expected {expectedId}, found {pet.Monster?.Id}");
         return (pet, null);
-    }
-
-    private static int ParseTrailingIndex(string? r)
-    {
-        if (string.IsNullOrEmpty(r)) return -1;
-        var sep = r.LastIndexOf(':');
-        return sep >= 0 && int.TryParse(r[(sep + 1)..], out var idx) ? idx : -1;
     }
 }

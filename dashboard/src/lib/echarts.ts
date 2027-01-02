@@ -215,148 +215,241 @@ export interface MakeEChartParams {
   onExportPng?: () => void;
 }
 
-export function makeEChartOption(
+interface ChartThemeColors {
+  textCol: string;
+  mutedCol: string;
+  gridCol: string;
+  borderCol: string;
+  tipBg: string;
+  accentCol: string;
+}
+
+interface CommonChromeParams {
+  colors: ChartThemeColors;
+  legendNames: string[];
+  legendSelected: Record<string, boolean> | null;
+  legendItemHeight: number;
+  containerWidth: number;
+  isMobile: boolean;
+  axisPointer: Record<string, unknown>;
+  tooltipFormatter: (params: Array<{ axisValue?: unknown; value?: unknown; marker?: string; seriesName?: string }>) => string;
+  includeBoxZoom: boolean;
+  onExportCsv?: () => void;
+  onExportPng?: () => void;
+}
+
+function resolveChartThemeColors(): ChartThemeColors {
+  const [textCol, mutedCol, gridCol, borderCol, tipBg, accentCol] = [
+    "--text", "--muted", "--grid", "--border", "--tooltip-bg", "--accent",
+  ].map(resolveCssColor);
+  return { textCol, mutedCol, gridCol, borderCol, tipBg, accentCol };
+}
+
+function buildInsideDataZoom(
+  id: string,
+  axisKey: "xAxisIndex" | "yAxisIndex",
+  range: ZoomRange | null,
+): Record<string, unknown> {
+  return {
+    id,
+    type: "inside",
+    [axisKey]: 0,
+    filterMode: "none",
+    zoomOnMouseWheel: false,
+    moveOnMouseMove: false,
+    moveOnMouseWheel: false,
+    start: range ? range.start : 0,
+    end: range ? range.end : 100,
+  };
+}
+
+export function buildCommonChrome({
+  colors,
+  legendNames,
+  legendSelected,
+  legendItemHeight,
+  containerWidth,
+  isMobile,
+  axisPointer,
+  tooltipFormatter,
+  includeBoxZoom,
+  onExportCsv,
+  onExportPng,
+}: CommonChromeParams): Record<string, unknown> {
+  const { textCol, mutedCol, borderCol, tipBg, accentCol } = colors;
+  const showLegend = legendNames.length > 1;
+  const availW = Math.max(120, (containerWidth || (isMobile ? 340 : 480)) - 92);
+  const legendRows = showLegend ? estimateLegendRows(legendNames, availW) : 0;
+
+  return {
+    backgroundColor: "transparent",
+    animation: false,
+    tooltip: {
+      trigger: "axis",
+      axisPointer,
+      backgroundColor: tipBg,
+      borderColor: borderCol,
+      borderWidth: 1,
+      padding: [8, 10],
+      extraCssText: "border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.28);",
+      textStyle: { color: textCol, fontSize: 11.5 },
+      formatter: tooltipFormatter,
+    },
+    legend: showLegend
+      ? {
+          show: true,
+          type: "plain",
+          top: 0,
+          left: 0,
+          width: availW,
+          itemWidth: 10,
+          itemHeight: legendItemHeight,
+          itemGap: 8,
+          textStyle: { color: mutedCol, fontSize: 11 },
+          data: legendNames,
+          ...(legendSelected ? { selected: legendSelected } : {}),
+        }
+      : { show: false },
+    toolbox: {
+      right: 2,
+      top: -4,
+      itemSize: 12,
+      iconStyle: { borderColor: mutedCol, opacity: 0.65 },
+      emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
+      feature: {
+        ...(includeBoxZoom
+          ? { dataZoom: { xAxisIndex: 0, yAxisIndex: 0, title: { zoom: "框选双轴缩放", back: "还原缩放" } } }
+          : {}),
+        myExportData: {
+          show: true,
+          title: "导出指标 CSV",
+          icon: "path://M4 4h16v16H4z M4 10h16 M10 4v16",
+          onclick: () => onExportCsv?.(),
+        },
+        mySaveImage: {
+          show: true,
+          title: "导出图片",
+          icon: "path://M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
+          onclick: () => onExportPng?.(),
+        },
+      },
+    },
+    grid: { left: 56, right: 16, top: showLegend ? legendRows * 20 + 14 : 20, bottom: 24 },
+  };
+}
+
+export function buildStackBarOption(
   spec: ChartSpec,
   series: ChartSeriesItem[],
   display: ChartDisplayOptions,
+  colors: ChartThemeColors,
+  {
+    includeDataZoom = true,
+    legendSelected = null,
+    containerWidth = 0,
+    isMobile = false,
+    onExportCsv,
+    onExportPng,
+  }: MakeEChartParams = {},
+): Record<string, unknown> {
+  const { mutedCol, gridCol, borderCol } = colors;
+  const baseXs = series.length && Array.isArray(series[0].xs) ? series[0].xs : [];
+  const maxBars = isMobile ? 60 : 140;
+  let barIdx: number[];
+  if (baseXs.length <= maxBars) {
+    barIdx = baseXs.map((_, i) => i);
+  } else {
+    barIdx = [];
+    const stride = (baseXs.length - 1) / (maxBars - 1);
+    let prev = -1;
+    for (let k = 0; k < maxBars; k++) {
+      const idx = k === maxBars - 1 ? baseXs.length - 1 : Math.round(k * stride);
+      if (idx !== prev) { barIdx.push(idx); prev = idx; }
+    }
+  }
+
+  const categories = barIdx.map((i) => `R${baseXs[i]}`);
+  const legendNames: string[] = [];
+  const ecSeries: Record<string, unknown>[] = [];
+  for (const s of series) {
+    const color = resolveCssColor(s.color);
+    legendNames.push(s.label);
+    ecSeries.push({
+      name: s.label,
+      type: "bar",
+      stack: s.stack || "outcome",
+      animation: false,
+      barMaxWidth: 26,
+      itemStyle: { color },
+      emphasis: { focus: "series" },
+      data: barIdx.map((i) => {
+        const v = s.ys[i];
+        return v != null && Number.isFinite(v) ? v : null;
+      }),
+    });
+  }
+
+  const chrome = buildCommonChrome({
+    colors,
+    legendNames,
+    legendSelected,
+    legendItemHeight: 8,
+    containerWidth,
+    isMobile,
+    axisPointer: { type: "shadow" },
+    tooltipFormatter: (params) => {
+      if (!Array.isArray(params) || !params.length) return "";
+      const lines = [`<div style="font-weight:700;margin-bottom:4px">${escHtml(params[0].axisValue)}</div>`];
+      for (const p of params) {
+        const v = Array.isArray(p.value) ? p.value[1] : p.value;
+        lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker ?? ""}${escHtml(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt || "pct")}</strong></div>`);
+      }
+      return lines.join("");
+    },
+    includeBoxZoom: false,
+    onExportCsv,
+    onExportPng,
+  });
+
+  return {
+    ...chrome,
+    xAxis: {
+      type: "category",
+      data: categories,
+      axisLine: { lineStyle: { color: borderCol } },
+      axisLabel: { color: mutedCol, fontSize: 10 },
+      splitLine: { show: false },
+    },
+    yAxis: {
+      type: "value",
+      min: 0,
+      max: 1,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: (v: number) => `${Math.round(v * 100)}%` },
+      splitLine: { lineStyle: { color: gridCol } },
+    },
+    ...(includeDataZoom ? { dataZoom: [buildInsideDataZoom("dzX", "xAxisIndex", display.zoomRange)] } : {}),
+    series: ecSeries,
+  };
+}
+
+export function buildLineOption(
+  spec: ChartSpec,
+  series: ChartSeriesItem[],
+  display: ChartDisplayOptions,
+  colors: ChartThemeColors,
   {
     includeDataZoom = true,
     legendSelected = null,
     containerWidth = 0,
     yZoomRange = null,
-    isMobile = typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 900px)").matches),
+    isMobile = false,
     onExportCsv,
     onExportPng,
   }: MakeEChartParams = {},
 ): Record<string, unknown> {
-  const [textCol, mutedCol, gridCol, borderCol, tipBg, accentCol] = [
-    "--text", "--muted", "--grid", "--border", "--tooltip-bg", "--accent",
-  ].map(resolveCssColor);
-
-  if (spec.kind === "eval_stack" || spec.kind === "round_stack") {
-    const baseXs = series.length && Array.isArray(series[0].xs) ? series[0].xs : [];
-    const maxBars = isMobile ? 60 : 140;
-    let barIdx: number[];
-    if (baseXs.length <= maxBars) {
-      barIdx = baseXs.map((_, i) => i);
-    } else {
-      barIdx = [];
-      const stride = (baseXs.length - 1) / (maxBars - 1);
-      let prev = -1;
-      for (let k = 0; k < maxBars; k++) {
-        const idx = k === maxBars - 1 ? baseXs.length - 1 : Math.round(k * stride);
-        if (idx !== prev) { barIdx.push(idx); prev = idx; }
-      }
-    }
-    const categories = barIdx.map((i) => `R${baseXs[i]}`);
-    const legendNames: string[] = [];
-    const ecSeries: Record<string, unknown>[] = [];
-    for (const s of series) {
-      const color = resolveCssColor(s.color);
-      legendNames.push(s.label);
-      ecSeries.push({
-        name: s.label,
-        type: "bar",
-        stack: s.stack || "outcome",
-        animation: false,
-        barMaxWidth: 26,
-        itemStyle: { color },
-        emphasis: { focus: "series" },
-        data: barIdx.map((i) => {
-          const v = s.ys[i];
-          return v != null && Number.isFinite(v) ? v : null;
-        }),
-      });
-    }
-    const showLegend = legendNames.length > 1;
-    const availW = Math.max(120, (containerWidth || (isMobile ? 340 : 480)) - 92);
-    const legendRows = showLegend ? estimateLegendRows(legendNames, availW) : 0;
-    return {
-      backgroundColor: "transparent",
-      animation: false,
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        backgroundColor: tipBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        padding: [8, 10],
-        extraCssText: "border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.28);",
-        textStyle: { color: textCol, fontSize: 11.5 },
-        formatter: (params: Array<{ axisValue?: unknown; value?: unknown; marker?: string; seriesName?: string }>) => {
-          if (!Array.isArray(params) || !params.length) return "";
-          const lines = [`<div style="font-weight:700;margin-bottom:4px">${escHtml(params[0].axisValue)}</div>`];
-          for (const p of params) {
-            const v = Array.isArray(p.value) ? p.value[1] : p.value;
-            lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker ?? ""}${escHtml(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt || "pct")}</strong></div>`);
-          }
-          return lines.join("");
-        },
-      },
-      legend: showLegend
-        ? {
-            show: true, type: "plain", top: 0, left: 0, width: availW, itemWidth: 10, itemHeight: 8, itemGap: 8,
-            textStyle: { color: mutedCol, fontSize: 11 }, data: legendNames,
-            ...(legendSelected ? { selected: legendSelected } : {}),
-          }
-        : { show: false },
-      toolbox: {
-        right: 2, top: -4, itemSize: 12,
-        iconStyle: { borderColor: mutedCol, opacity: 0.65 },
-        emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
-        feature: {
-          myExportData: {
-            show: true,
-            title: "导出指标 CSV",
-            icon: "path://M4 4h16v16H4z M4 10h16 M10 4v16",
-            onclick: () => onExportCsv?.(),
-          },
-          mySaveImage: {
-            show: true,
-            title: "导出图片",
-            icon: "path://M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
-            onclick: () => onExportPng?.(),
-          },
-        },
-      },
-      grid: { left: 56, right: 16, top: showLegend ? legendRows * 20 + 14 : 20, bottom: 24 },
-      xAxis: {
-        type: "category",
-        data: categories,
-        axisLine: { lineStyle: { color: borderCol } },
-        axisLabel: { color: mutedCol, fontSize: 10 },
-        splitLine: { show: false },
-      },
-      yAxis: {
-        type: "value",
-        min: 0,
-        max: 1,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: { color: mutedCol, fontSize: 10, formatter: (v: number) => `${Math.round(v * 100)}%` },
-        splitLine: { lineStyle: { color: gridCol } },
-      },
-      ...(includeDataZoom
-        ? {
-            dataZoom: [
-              {
-                id: "dzX",
-                type: "inside",
-                xAxisIndex: 0,
-                filterMode: "none",
-                zoomOnMouseWheel: false,
-                moveOnMouseMove: false,
-                moveOnMouseWheel: false,
-                start: display.zoomRange ? display.zoomRange.start : 0,
-                end: display.zoomRange ? display.zoomRange.end : 100,
-              },
-            ],
-          }
-        : {}),
-      series: ecSeries,
-    };
-  }
-
+  const { mutedCol, gridCol, borderCol } = colors;
   const targetPoints = isMobile ? 280 : 720;
   const alpha = spec.smoothable === false ? 0 : display.smoothing;
   const showRaw = alpha > 0 && (display.rawTraceMax >= 9 || series.length <= display.rawTraceMax);
@@ -454,71 +547,46 @@ export function makeEChartOption(
     });
   }
 
-  const showLegend = legendNames.length > 1;
-  const availW = Math.max(120, (containerWidth || (isMobile ? 340 : 480)) - 92);
-  const legendRows = showLegend ? estimateLegendRows(legendNames, availW) : 0;
+  const chrome = buildCommonChrome({
+    colors,
+    legendNames,
+    legendSelected,
+    legendItemHeight: 6,
+    containerWidth,
+    isMobile,
+    axisPointer: { type: "cross", lineStyle: { color: mutedCol, type: "dashed" }, crossStyle: { color: mutedCol } },
+    tooltipFormatter: (params) => {
+      if (!Array.isArray(params) || !params.length) return "";
+      const lines = [`<div style="font-weight:700;margin-bottom:4px">R${escHtml(params[0].axisValue)}</div>`];
+      for (const p of params) {
+        if (String(p.seriesName).endsWith(" (原始)")) continue;
+        const v = Array.isArray(p.value) ? p.value[1] : p.value;
+        lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker ?? ""}${escHtml(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt)}</strong></div>`);
+      }
+      return lines.join("");
+    },
+    includeBoxZoom: true,
+    onExportCsv,
+    onExportPng,
+  });
 
   return {
-    backgroundColor: "transparent",
-    animation: false,
-    tooltip: {
-      trigger: "axis",
-      backgroundColor: tipBg,
-      borderColor: borderCol,
-      borderWidth: 1,
-      padding: [8, 10],
-      extraCssText: "border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.28);",
-      textStyle: { color: textCol, fontSize: 11.5 },
-      axisPointer: { type: "cross", lineStyle: { color: mutedCol, type: "dashed" }, crossStyle: { color: mutedCol } },
-      formatter: (params: Array<{ axisValue?: unknown; value?: unknown; marker?: string; seriesName?: string }>) => {
-        if (!Array.isArray(params) || !params.length) return "";
-        const lines = [`<div style="font-weight:700;margin-bottom:4px">R${escHtml(params[0].axisValue)}</div>`];
-        for (const p of params) {
-          if (String(p.seriesName).endsWith(" (原始)")) continue;
-          const v = Array.isArray(p.value) ? p.value[1] : p.value;
-          lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker ?? ""}${escHtml(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt)}</strong></div>`);
-        }
-        return lines.join("");
-      },
-    },
-    legend: showLegend
-      ? {
-          show: true, type: "plain", top: 0, left: 0, width: availW, itemWidth: 10, itemHeight: 6, itemGap: 8,
-          textStyle: { color: mutedCol, fontSize: 11 }, data: legendNames,
-          ...(legendSelected ? { selected: legendSelected } : {}),
-        }
-      : { show: false },
-    toolbox: {
-      right: 2, top: -4, itemSize: 12,
-      iconStyle: { borderColor: mutedCol, opacity: 0.65 },
-      emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
-      feature: {
-        dataZoom: { xAxisIndex: 0, yAxisIndex: 0, title: { zoom: "框选双轴缩放", back: "还原缩放" } },
-        myExportData: {
-          show: true,
-          title: "导出指标 CSV",
-          icon: "path://M4 4h16v16H4z M4 10h16 M10 4v16",
-          onclick: () => onExportCsv?.(),
-        },
-        mySaveImage: {
-          show: true,
-          title: "导出图片",
-          icon: "path://M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
-          onclick: () => onExportPng?.(),
-        },
-      },
-    },
-    grid: { left: 56, right: 16, top: showLegend ? legendRows * 20 + 14 : 20, bottom: 24 },
+    ...chrome,
     xAxis: useXLog
       ? {
-          type: "log", logBase: 10, min: "dataMin", max: "dataMax",
+          type: "log",
+          logBase: 10,
+          min: "dataMin",
+          max: "dataMax",
           axisLine: { lineStyle: { color: borderCol } },
           axisLabel: { color: mutedCol, fontSize: 10, formatter: (v: number) => `R${v >= 1 ? Math.round(v) : Number(v.toPrecision(2))}` },
           axisPointer: { label: { formatter: (p: { value: number }) => `R${Math.round(p.value)}` } },
           splitLine: { lineStyle: { color: gridCol } },
         }
       : {
-          type: "value", min: "dataMin", max: "dataMax",
+          type: "value",
+          min: "dataMin",
+          max: "dataMax",
           axisLine: { lineStyle: { color: borderCol } },
           axisLabel: { color: mutedCol, fontSize: 10, formatter: (v: number) => `R${Math.round(v)}` },
           axisPointer: { label: { formatter: (p: { value: number }) => `R${Math.round(p.value)}` } },
@@ -528,31 +596,28 @@ export function makeEChartOption(
     ...(includeDataZoom
       ? {
           dataZoom: [
-            {
-              id: "dzX",
-              type: "inside",
-              xAxisIndex: 0,
-              filterMode: "none",
-              zoomOnMouseWheel: false,
-              moveOnMouseMove: false,
-              moveOnMouseWheel: false,
-              start: display.zoomRange ? display.zoomRange.start : 0,
-              end: display.zoomRange ? display.zoomRange.end : 100,
-            },
-            {
-              id: `dzY_${spec.id}`,
-              type: "inside",
-              yAxisIndex: 0,
-              filterMode: "none",
-              zoomOnMouseWheel: false,
-              moveOnMouseMove: false,
-              moveOnMouseWheel: false,
-              start: yZoomRange ? yZoomRange.start : 0,
-              end: yZoomRange ? yZoomRange.end : 100,
-            },
+            buildInsideDataZoom("dzX", "xAxisIndex", display.zoomRange),
+            buildInsideDataZoom(`dzY_${spec.id}`, "yAxisIndex", yZoomRange),
           ],
         }
       : {}),
     series: ecSeries,
   };
+}
+
+export function makeEChartOption(
+  spec: ChartSpec,
+  series: ChartSeriesItem[],
+  display: ChartDisplayOptions,
+  params: MakeEChartParams = {},
+): Record<string, unknown> {
+  const colors = resolveChartThemeColors();
+  const resolvedParams: MakeEChartParams = {
+    ...params,
+    isMobile: params.isMobile ?? (typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 900px)").matches)),
+  };
+  if (spec.kind === "eval_stack" || spec.kind === "round_stack") {
+    return buildStackBarOption(spec, series, display, colors, resolvedParams);
+  }
+  return buildLineOption(spec, series, display, colors, resolvedParams);
 }

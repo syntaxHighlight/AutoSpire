@@ -1,15 +1,32 @@
+// @ts-check
 // Query-time series downsampling contract for the dashboard Worker (including full exports via max_points<=0).
+
+/**
+ * @typedef {import("../src/types/api").SeriesPayload} SeriesPayload
+ */
+
+/**
+ * @param {string | null | undefined} raw
+ * @returns {number | null}
+ */
 export function parseMaxPoints(raw) {
   if (!raw || !/^[+-]?\d+$/.test(raw.trim())) return 1500;
   const count = Number(raw);
   return count <= 0 ? null : Math.max(100, Math.min(count, 10_000));
 }
 
+/**
+ * @param {number} length
+ * @param {number} limit
+ * @returns {number[]}
+ */
 function uniformIndices(length, limit) {
   const step = (length - 1) / (limit - 1);
+  /** @type {number[]} */
   const deduped = [];
   let last = -1;
   for (let i = 0; i < limit; i += 1) {
+    /** @type {number} */
     let idx;
     if (i === limit - 1) {
       idx = length - 1;
@@ -26,20 +43,30 @@ function uniformIndices(length, limit) {
   return deduped;
 }
 
-// Largest-Triangle-Three-Buckets (LTTB) downsampling on finite mean-floor values,
-// using the original row positions for the x axis.
+/**
+ * Largest-Triangle-Three-Buckets (LTTB) downsampling on finite mean-floor values,
+ * using the original row positions for the x axis.
+ * @param {number} length
+ * @param {number | null} limit
+ * @param {Array<number | null> | undefined} floors
+ * @returns {number[]}
+ */
 function baseDownsampleIndices(length, limit, floors) {
   if (limit === null || limit < 2 || length <= limit) {
     return Array.from({ length }, (_, i) => i);
   }
+  /** @type {number[]} */
   const finite = [];
   if (floors?.length === length) {
     for (let i = 0; i < length; i += 1) {
-      if (typeof floors[i] === "number" && Number.isFinite(floors[i])) finite.push(i);
+      const val = floors[i];
+      if (typeof val === "number" && Number.isFinite(val)) finite.push(i);
     }
   }
   if (finite.length <= limit) return uniformIndices(length, limit);
-  if (limit === 2) return [finite[0], finite.at(-1)];
+  const floorVals = /** @type {Array<number | null>} */ (floors);
+  const lastFinite = finite[finite.length - 1];
+  if (limit === 2) return [finite[0], lastFinite];
 
   const selected = [finite[0]];
   const width = (finite.length - 2) / (limit - 2);
@@ -53,40 +80,48 @@ function baseDownsampleIndices(length, limit, floors) {
     if (end < nextEnd) {
       for (let j = end; j < nextEnd; j += 1) {
         avgX += finite[j];
-        avgY += floors[finite[j]];
+        avgY += /** @type {number} */ (floorVals[finite[j]]);
       }
       avgX /= nextEnd - end;
       avgY /= nextEnd - end;
     } else {
-      avgX = finite.at(-1);
-      avgY = floors[avgX];
+      avgX = lastFinite;
+      avgY = /** @type {number} */ (floorVals[avgX]);
     }
 
     let best = finite[start];
     let bestArea = -1;
+    const floorA = /** @type {number} */ (floorVals[a]);
     for (let j = start; j < end; j += 1) {
       const i = finite[j];
-      const area = Math.abs((a - avgX) * (floors[i] - floors[a]) - (a - i) * (avgY - floors[a]));
+      const floorI = /** @type {number} */ (floorVals[i]);
+      const area = Math.abs((a - avgX) * (floorI - floorA) - (a - i) * (avgY - floorA));
       if (area > bestArea) {
         best = i;
         bestArea = area;
       }
     }
-    if (best !== selected.at(-1)) selected.push(best);
+    if (best !== selected[selected.length - 1]) selected.push(best);
     a = best;
   }
-  const lastFinite = finite.at(-1);
-  if (selected.at(-1) !== lastFinite) selected.push(lastFinite);
+  if (selected[selected.length - 1] !== lastFinite) selected.push(lastFinite);
   return selected;
 }
 
+/**
+ * @param {number} length
+ * @param {number} limit
+ * @param {Array<number | null> | undefined} floors
+ * @returns {[number, number]}
+ */
 function roundBaseEndpoints(length, limit, floors) {
   if (floors?.length === length) {
     let first = -1;
     let last = -1;
     let count = 0;
     for (let i = 0; i < length; i += 1) {
-      if (typeof floors[i] === "number" && Number.isFinite(floors[i])) {
+      const val = floors[i];
+      if (typeof val === "number" && Number.isFinite(val)) {
         if (first === -1) first = i;
         last = i;
         count += 1;
@@ -97,8 +132,15 @@ function roundBaseEndpoints(length, limit, floors) {
   return [0, length - 1];
 }
 
-// Reserve budget for sparse series' first/last valid points (sparser series prioritized
-// deterministically) before applying LTTB to the remaining round budget.
+/**
+ * Reserve budget for sparse series' first/last valid points (sparser series prioritized
+ * deterministically) before applying LTTB to the remaining round budget.
+ * @param {number} length
+ * @param {number | null} limit
+ * @param {Record<string, Array<number | null>> | undefined} roundMetrics
+ * @param {Record<string, Record<string, Array<number | null>>> | undefined} trainChars
+ * @returns {number[]}
+ */
 function roundIndices(length, limit, roundMetrics, trainChars) {
   if (limit === null || limit < 2 || length <= limit) {
     return Array.from({ length }, (_, i) => i);
@@ -108,7 +150,13 @@ function roundIndices(length, limit, roundMetrics, trainChars) {
   const pinned = new Set([baseFirst, baseLast]);
   const pinBudget = limit - pinned.size;
 
+  /** @type {Array<{ count: number; group: number; name: string; first: number; last: number }>} */
   const columns = [];
+  /**
+   * @param {number} group
+   * @param {string} name
+   * @param {Array<number | null> | undefined} values
+   */
   const scanColumn = (group, name, values) => {
     if (!Array.isArray(values)) return;
     const scanLen = Math.min(values.length, length);
@@ -149,6 +197,7 @@ function roundIndices(length, limit, roundMetrics, trainChars) {
     || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   ));
 
+  /** @type {number[]} */
   const extraPins = [];
   // Tier 1: retain the latest valid point of each series first.
   for (const col of columns) {
@@ -173,33 +222,49 @@ function roundIndices(length, limit, roundMetrics, trainChars) {
   return Array.from(new Set([...base, ...extraPins])).sort((a, b) => a - b);
 }
 
+/**
+ * @template T
+ * @param {T[]} values
+ * @param {number[]} indices
+ * @returns {Array<T | null>}
+ */
 function pick(values, indices) {
   return indices.map((i) => values[i] ?? null);
 }
 
+/**
+ * @param {Record<string, Array<number | null> | undefined> | undefined} columns
+ * @param {number[]} indices
+ */
 function sampleColumns(columns, indices) {
   for (const [key, values] of Object.entries(columns ?? {})) {
-    columns[key] = pick(values, indices);
+    if (Array.isArray(values)) {
+      /** @type {Record<string, Array<number | null> | undefined>} */ (columns)[key] = pick(values, indices);
+    }
   }
 }
 
-// Mutate only the freshly decoded response. Evaluation series have independent axes.
+/**
+ * Mutate only the freshly decoded response. Evaluation series have independent axes.
+ * @param {SeriesPayload} payload
+ * @param {number} limit
+ */
 export function sampleSeries(payload, limit) {
-  if (payload.round_steps?.length > limit) {
+  if (payload.round_steps && payload.round_steps.length > limit) {
     const indices = roundIndices(
       payload.round_steps.length,
       limit,
       payload.round_metrics,
       payload.train_chars,
     );
-    payload.round_steps = pick(payload.round_steps, indices);
+    payload.round_steps = /** @type {number[]} */ (pick(payload.round_steps, indices));
     if (payload.round_elapsed) payload.round_elapsed = pick(payload.round_elapsed, indices);
     sampleColumns(payload.round_metrics, indices);
     for (const field of Object.values(payload.train_chars ?? {})) sampleColumns(field, indices);
   }
-  if (payload.eval_steps?.length > limit) {
+  if (payload.eval_steps && payload.eval_steps.length > limit) {
     const indices = uniformIndices(payload.eval_steps.length, limit);
-    payload.eval_steps = pick(payload.eval_steps, indices);
+    payload.eval_steps = /** @type {number[]} */ (pick(payload.eval_steps, indices));
     sampleColumns(payload.eval_metrics, indices);
   }
   for (const series of Object.values(payload.eval_chars ?? {})) {

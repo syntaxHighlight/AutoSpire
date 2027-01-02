@@ -3,6 +3,62 @@ export interface ZoomRange {
   end: number;
 }
 
+export interface SafariGestureEvent extends UIEvent {
+  readonly scale: number;
+  readonly rotation: number;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
+declare global {
+  interface HTMLElementEventMap {
+    gesturestart: SafariGestureEvent;
+    gesturechange: SafariGestureEvent;
+    gestureend: SafariGestureEvent;
+  }
+}
+
+export interface PinchZoomDelta {
+  ratio: number;
+  clientX: number | null;
+  clientY: number | null;
+}
+
+export function attachPinchZoomListeners(
+  element: HTMLElement,
+  onPinch: (delta: PinchZoomDelta) => void,
+): () => void {
+  let lastGestureScale = 1;
+  const onGestureStart = (e: SafariGestureEvent) => {
+    e.preventDefault();
+    lastGestureScale = Number(e.scale) || 1;
+  };
+  const onGestureChange = (e: SafariGestureEvent) => {
+    e.preventDefault();
+    const scaleNow = Number(e.scale) || 1;
+    const ratio = scaleNow / (lastGestureScale || 1);
+    lastGestureScale = scaleNow;
+    if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) < 1e-4) return;
+    const clientX = typeof e.clientX === "number" && Number.isFinite(e.clientX) ? e.clientX : null;
+    const clientY = typeof e.clientY === "number" && Number.isFinite(e.clientY) ? e.clientY : null;
+    onPinch({ ratio, clientX, clientY });
+  };
+  const onGestureEnd = (e: SafariGestureEvent) => {
+    e.preventDefault();
+    lastGestureScale = 1;
+  };
+
+  element.addEventListener("gesturestart", onGestureStart, { passive: false });
+  element.addEventListener("gesturechange", onGestureChange, { passive: false });
+  element.addEventListener("gestureend", onGestureEnd, { passive: false });
+
+  return () => {
+    element.removeEventListener("gesturestart", onGestureStart);
+    element.removeEventListener("gesturechange", onGestureChange);
+    element.removeEventListener("gestureend", onGestureEnd);
+  };
+}
+
 export interface WheelEventLike {
   ctrlKey?: boolean;
   metaKey?: boolean;

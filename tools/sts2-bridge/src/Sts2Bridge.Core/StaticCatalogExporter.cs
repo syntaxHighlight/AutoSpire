@@ -42,7 +42,7 @@ public static class StaticCatalogExporter
                         ["stars_x"] = card.HasStarCostX,
                         ["keywords"] = card.CanonicalKeywords.Select(k => k.ToString()).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
                         ["tags"] = ReadTags(card),
-                        ["stats"] = ReadDynamicVars(card),
+                        ["stats"] = DynamicVarsReader.ReadCardStats(card),
                     };
                     break;
                 case RelicModel relic:
@@ -99,22 +99,5 @@ public static class StaticCatalogExporter
             return list.ToArray();
         }
         return [];
-    }
-
-    private static Dictionary<string, object?> ReadDynamicVars(CardModel card)
-    {
-        var stats = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (card.DynamicVars == null) return stats;
-        foreach (var kv in card.DynamicVars.OrderBy(k => k.Key, StringComparer.Ordinal))
-        {
-            var val = kv.Value;
-            if (val == null) continue;
-            var baseProp = val.GetType().GetProperty("BaseValue", BindingFlags.Instance | BindingFlags.Public);
-            if (baseProp?.GetValue(val) is decimal d)
-            {
-                stats[kv.Key] = decimal.Truncate(d) == d ? (long)d : (double)d;
-            }
-        }
-        return stats;
     }
 }

@@ -14,6 +14,7 @@ import { buildChartCsv, buildRunCsv } from "../../src/lib/export";
 import { fmtVal, formatConfigValue } from "../../src/lib/format";
 import {
   buildElkSpec,
+  computeLaidOutGraph,
   layoutModelGraph,
   localizeModelValue,
   modelNodeTitle,
@@ -29,6 +30,7 @@ import {
   groupChartsForTab,
 } from "../../src/lib/series";
 import {
+  attachPinchZoomListeners,
   computePanWindow,
   computeWheelZoomFactor,
   computeZoomWindow,
@@ -43,7 +45,17 @@ import { type DashboardConfig, normalizeDashboardConfig } from "../../src/types/
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const RAW_CFG = JSON.parse(readFileSync(resolve(REPO_ROOT, "configs/dashboard.json"), "utf-8")) as DashboardConfig;
 const CFG = normalizeDashboardConfig(RAW_CFG);
-const CSS_TEXT = readFileSync(resolve(REPO_ROOT, "dashboard/src/styles/dashboard.css"), "utf-8");
+const CSS_FILES = [
+  "dashboard.css",
+  "tokens.css",
+  "layout.css",
+  "charts.css",
+  "changelog.css",
+  "model-graph.css",
+];
+const CSS_TEXT = CSS_FILES
+  .map((name) => readFileSync(resolve(REPO_ROOT, "dashboard/src/styles", name), "utf-8"))
+  .join("\n");
 
 const BASE_DISPLAY = {
   smoothing: 0.6,
@@ -68,8 +80,10 @@ beforeEach(() => {
 });
 
 describe("colors & CSS hygiene", () => {
-  it("resolves CSS colors cleanly and contains zero oklch() or shrinkable .run-item", () => {
+  it("resolves CSS colors cleanly, unifies 900px mobile breakpoint, and contains zero oklch() or shrinkable .run-item", () => {
     expect(CSS_TEXT.includes("oklch(")).toBe(false);
+    expect(CSS_TEXT.includes("960px")).toBe(false);
+    expect(CSS_TEXT).toContain("@media (max-width: 900px)");
     const runItemBlock = /\.run-item\s*\{[\s\S]*?\}/.exec(CSS_TEXT);
     expect(runItemBlock).not.toBeNull();
     expect(runItemBlock![0]).toMatch(/flex:\s*0\s+0\s+auto|flex-shrink:\s*0/);
@@ -82,6 +96,9 @@ describe("colors & CSS hygiene", () => {
     const appText = [
       readFileSync(resolve(REPO_ROOT, "dashboard/src/App.tsx"), "utf-8"),
       readFileSync(resolve(REPO_ROOT, "dashboard/src/components/Sidebar.tsx"), "utf-8"),
+      readFileSync(resolve(REPO_ROOT, "dashboard/src/components/RunList.tsx"), "utf-8"),
+      readFileSync(resolve(REPO_ROOT, "dashboard/src/components/RunConfigPanel.tsx"), "utf-8"),
+      readFileSync(resolve(REPO_ROOT, "dashboard/src/components/CheckpointPanel.tsx"), "utf-8"),
       readFileSync(resolve(REPO_ROOT, "dashboard/src/components/ShortcutModal.tsx"), "utf-8"),
       readFileSync(resolve(REPO_ROOT, "dashboard/src/lib/format.ts"), "utf-8"),
     ].join("\n");
@@ -338,6 +355,24 @@ describe("ETA, zoom/pan, commands, and model graph", () => {
     expect(detectIsMacPlatform({ platform: "MacIntel" })).toBe(true);
     expect(getPlatformKeys(true).searchKbd).toBe("⌘K");
     expect(getPlatformKeys(false).searchKbd).toBe("Ctrl+K");
+
+    const el = document.createElement("div");
+    const deltas: Array<{ ratio: number; clientX: number | null; clientY: number | null }> = [];
+    const detach = attachPinchZoomListeners(el, (d) => deltas.push(d));
+    const startEv = Object.assign(new Event("gesturestart", { cancelable: true }), { scale: 1 });
+    el.dispatchEvent(startEv);
+    expect(startEv.defaultPrevented).toBe(true);
+    const changeEv = Object.assign(new Event("gesturechange", { cancelable: true }), {
+      scale: 1.5,
+      clientX: 120,
+      clientY: 80,
+    });
+    el.dispatchEvent(changeEv);
+    expect(deltas).toEqual([{ ratio: 1.5, clientX: 120, clientY: 80 }]);
+    el.dispatchEvent(Object.assign(new Event("gestureend", { cancelable: true }), { scale: 1.5 }));
+    detach();
+    el.dispatchEvent(Object.assign(new Event("gesturechange", { cancelable: true }), { scale: 2.0 }));
+    expect(deltas).toHaveLength(1);
   });
 
   it("searches Command+K catalog and parses/translates model graphs with explicit subnodes", () => {
@@ -457,5 +492,10 @@ describe("ETA, zoom/pan, commands, and model graph", () => {
     // 12 parallel embeddings wrapped into 4 columns must stay compact (< 1000px wide, not 2600px+).
     expect(laid.width || 0).toBeLessThan(1000);
     expect(laid.width || 0).toBeGreaterThan(600);
+
+    const laidOutGraph = await computeLaidOutGraph(expanded);
+    expect(laidOutGraph.canvasW).toBeLessThan(1000);
+    expect(laidOutGraph.groupBoxes).toHaveLength(1);
+    expect(laidOutGraph.pos.size).toBe(expanded.nodes.length);
   });
 });

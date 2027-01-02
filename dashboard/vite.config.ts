@@ -6,6 +6,12 @@ import { defineConfig } from "vitest/config";
 
 const DASHBOARD_CONFIG_SOURCE = resolve(__dirname, "../configs/dashboard.json");
 
+function loadBrowserDashboardConfig(): string {
+  const raw = JSON.parse(readFileSync(DASHBOARD_CONFIG_SOURCE, "utf-8")) as Record<string, unknown>;
+  const { metrics: _pythonMetrics, ...browserConfig } = raw;
+  return JSON.stringify(browserConfig);
+}
+
 function dashboardConfigPlugin(): Plugin {
   return {
     name: "autospire-dashboard-config",
@@ -13,14 +19,14 @@ function dashboardConfigPlugin(): Plugin {
       server.middlewares.use("/dashboard-config.json", (_req, res) => {
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
-        res.end(readFileSync(DASHBOARD_CONFIG_SOURCE, "utf-8"));
+        res.end(loadBrowserDashboardConfig());
       });
     },
     generateBundle() {
       this.emitFile({
         type: "asset",
         fileName: "dashboard-config.json",
-        source: readFileSync(DASHBOARD_CONFIG_SOURCE, "utf-8"),
+        source: loadBrowserDashboardConfig(),
       });
     },
   };

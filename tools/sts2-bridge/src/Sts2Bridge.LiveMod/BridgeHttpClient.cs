@@ -7,12 +7,12 @@ using Sts2Bridge.Core;
 namespace Sts2Bridge.LiveMod;
 
 public sealed record DecideResponse(
-    [property: JsonPropertyName("action_index")] int ActionIndex,
-    [property: JsonPropertyName("action_label")] string ActionLabel,
-    [property: JsonPropertyName("step_delay_ms")] int StepDelayMs,
-    [property: JsonPropertyName("paused")] bool Paused,
-    [property: JsonPropertyName("execute")] bool Execute,
-    [property: JsonPropertyName("step_granted")] bool StepGranted,
+    [property: JsonPropertyName("action_index"), JsonRequired] int ActionIndex,
+    [property: JsonPropertyName("action_label")] string ActionLabel = "",
+    [property: JsonPropertyName("step_delay_ms")] int StepDelayMs = 0,
+    [property: JsonPropertyName("paused")] bool Paused = false,
+    [property: JsonPropertyName("execute")] bool Execute = false,
+    [property: JsonPropertyName("step_granted")] bool StepGranted = false,
     [property: JsonPropertyName("step_id")] string? StepId = null,
     [property: JsonPropertyName("pause_reason")] string? PauseReason = null
 );
@@ -66,49 +66,20 @@ public sealed class BridgeHttpClient : IBridgeDecideClient
         }
         using (resp)
         {
-        if (!resp.IsSuccessStatusCode) return null;
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return null;
-            if (!doc.RootElement.TryGetProperty("action_index", out var idxProp) ||
-                idxProp.ValueKind != JsonValueKind.Number ||
-                !idxProp.TryGetInt32(out var actionIndex))
-                return null;
-
-            var label = doc.RootElement.TryGetProperty("action_label", out var lblProp) &&
-                        lblProp.ValueKind == JsonValueKind.String
-                ? lblProp.GetString() ?? ""
-                : "";
-            var stepDelayMs = doc.RootElement.TryGetProperty("step_delay_ms", out var delayProp) &&
-                              delayProp.ValueKind == JsonValueKind.Number &&
-                              delayProp.TryGetInt32(out var d)
-                ? d
-                : 0;
-            var paused = doc.RootElement.TryGetProperty("paused", out var pausedProp) &&
-                         pausedProp.ValueKind == JsonValueKind.True;
-            var stepGranted = doc.RootElement.TryGetProperty("step_granted", out var sgProp) &&
-                              sgProp.ValueKind == JsonValueKind.True;
-            var execute = doc.RootElement.TryGetProperty("execute", out var execProp) &&
-                          execProp.ValueKind == JsonValueKind.True;
-            var stepId = doc.RootElement.TryGetProperty("step_id", out var sidProp) &&
-                         sidProp.ValueKind == JsonValueKind.String
-                ? sidProp.GetString()
-                : null;
-            var pauseReason = doc.RootElement.TryGetProperty("pause_reason", out var prProp) &&
-                              prProp.ValueKind == JsonValueKind.String
-                ? prProp.GetString()
-                : null;
-
-            return new DecideResponse(actionIndex, label, stepDelayMs, paused, execute, stepGranted, stepId, pauseReason);
+            if (!resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return ParseDecideResponse(body);
         }
-        catch (JsonException)
-        {
+    }
+
+    public static DecideResponse? ParseDecideResponse(string body)
+    {
+        var parsed = JsonSerializer.Deserialize<DecideResponse>(body);
+        if (parsed == null)
             return null;
-        }
-        }
+        return parsed.ActionLabel == null
+            ? parsed with { ActionLabel = "" }
+            : parsed;
     }
 
     public async Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default)
