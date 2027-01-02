@@ -12,7 +12,6 @@ use super::{
     frame::Frame,
     routes::ActionRoutesData,
     scene::{Layout, ScenePolicy},
-    static_pack::{count_rle_groups, write_static_expert_routing},
 };
 use std::collections::HashMap;
 
@@ -84,6 +83,53 @@ impl V8RoleMap {
             return -1;
         }
         self.by_role.get(role_id as usize).copied().unwrap_or(-1)
+    }
+}
+
+/// Count distinct contiguous runs of `expert_ids[orig_idx]` when iterating `order`.
+pub(crate) fn count_rle_groups(order: &[usize], expert_ids: &[i32]) -> usize {
+    let mut runs = 0usize;
+    let mut prev: Option<i32> = None;
+    for &orig_idx in order {
+        let eid = expert_ids[orig_idx];
+        if prev != Some(eid) {
+            runs += 1;
+            prev = Some(eid);
+        }
+    }
+    runs
+}
+
+/// Write dense static expert routing (`group_ids[backbone_cap]`, `expert_ids[num_groups]`)
+/// for ordered scene spans, matching `pack_static_grouped_slices` + `_rle_scene_slices`.
+/// Assumes upfront capacity checks already verified `total_tokens <= out_groups.len()`
+/// and `count_rle_groups(order, expert_ids) <= out_experts.len()`.
+pub(crate) fn write_static_expert_routing(
+    order: &[usize],
+    output_spans: &[(i32, i32)],
+    expert_ids: &[i32],
+    out_groups: &mut [i32],
+    out_experts: &mut [i32],
+) {
+    out_experts.fill(0);
+    let mut tok_cursor = 0usize;
+    let mut group: i32 = -1;
+    let mut prev_eid: Option<i32> = None;
+    for &orig_idx in order {
+        let (st, sp) = output_spans[orig_idx];
+        let len = (sp - st) as usize;
+        let eid = expert_ids[orig_idx];
+        if prev_eid != Some(eid) {
+            group += 1;
+            prev_eid = Some(eid);
+            out_experts[group as usize] = eid;
+        }
+        out_groups[tok_cursor..tok_cursor + len].fill(group);
+        tok_cursor += len;
+    }
+    let last_group = group.max(0);
+    if tok_cursor < out_groups.len() {
+        out_groups[tok_cursor..].fill(last_group);
     }
 }
 
@@ -846,5 +892,20 @@ mod tests {
         assert_eq!(&refs[3..6], &[-1, -1, -1]);
         assert!((scalars[2] - 15.0f32.ln_1p()).abs() < 1e-6);
         assert!((scalars[V8_ACTION_SCALAR_DIM + 1] - 2.0f32.ln_1p()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn write_static_expert_routing_matches_rle_and_tail_padding() {
+        // Order sorted by (char, scene): items [2, 0, 3, 1] with scene experts [1, 1, 3, 0].
+        let order = [2usize, 0, 3, 1];
+        let output_spans = [(3i32, 5), (7, 9), (0, 3), (5, 7)];
+        let scene_experts = [1i32, 0, 1, 3];
+        assert_eq!(count_rle_groups(&order, &scene_experts), 3);
+
+        let mut out_groups = vec![-1i32; 12];
+        let mut out_experts = vec![99i32; 4];
+        write_static_expert_routing(&order, &output_spans, &scene_experts, &mut out_groups, &mut out_experts);
+        assert_eq!(out_groups, vec![0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
+        assert_eq!(out_experts, vec![1, 3, 0, 0]);
     }
 }

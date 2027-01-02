@@ -33,6 +33,7 @@ from autospire.representation.packing import (
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
+from kernels.dispatch import fused_owner_tag_tail_flag
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
@@ -370,15 +371,10 @@ class SamplingPolicy(nn.Module):
             return compiled_eval(context, *args, **kwargs)
 
         self.action_head.score_dense = _dispatch_score_dense  # type: ignore[method-assign]
-        if os.environ.get("AUTOSPIRE_FUSED_OWNER_TAG_TAIL", "1") == "0":
+        if not fused_owner_tag_tail_flag():
             self.entities._owner_tag_tail = torch.compile(self.entities._owner_tag_tail, dynamic=True)  # type: ignore[method-assign]
         self._torch_compiled = True
         return True
-
-    @property
-    def scene_encoder(self) -> StructuredTokenEncoder:
-        """Unified V8 token & owner-tag encoder (exposes owner_tag_perm management)."""
-        return self.entities
 
     @property
     def device(self) -> torch.device:

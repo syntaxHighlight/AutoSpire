@@ -8,7 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .v8_ops import resolve_token_bag_bwd_stripes, token_bag_prefix_break_enabled
+from .token_action_ops import resolve_token_bag_bwd_stripes, token_bag_prefix_break_enabled
 
 
 @triton.jit

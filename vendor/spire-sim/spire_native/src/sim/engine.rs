@@ -2058,7 +2058,7 @@ mod training_tests {
 
     #[test]
     fn winged_boots_expands_reachable_summary_cache_and_hidden_critic_rows() {
-        use crate::training::static_pack::{
+        use crate::training::critic_pack::{
             compute_hidden_map_locals, critic_hidden_map_count, pack_critic_batch_rust,
             CriticBatchEntry,
         };

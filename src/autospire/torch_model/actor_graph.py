@@ -20,13 +20,13 @@ from autospire.representation.scene_schema import (
     V8_NUM_SLOTS,
     V8_TAG_SLOTS,
 )
-from kernels.actor import use_actor_kernels
+from kernels.dispatch import cuda_grouped_mm_enabled, use_actor_kernels
+from kernels.token_action_ops import sample_dense_actions
 from kernels.torch_device import cuda_capture_lock, cuda_graph_capture
 from kernels.torch_scene_attention import varlen_self_attention
-from kernels.v8_ops import sample_dense_actions
 
 from .frozen_weights import iter_compute_bindings
-from .layers import _cuda_grouped_mm_enabled, apply_qk_norm
+from .layers import apply_qk_norm
 from .static_buckets import (
     ACTOR_GRAPH_BUCKETS,
     DENSE_ACTION_BUCKET,
@@ -181,7 +181,7 @@ def _v8_bucket_layout(
         (batch + 1, torch.int32),              # 8: cu_seq
     ]
     if model.has_character_experts:
-        if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
+        if not cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
             return None
         char_index = _frozen_char_index(model)
         cols.extend(((cap, torch.int32), (len(char_index), torch.int32)))  # 9, 10
@@ -420,7 +420,7 @@ class ActorGraphs:
             return None
         char_index: list[int] | dict[str, int] | None = None
         if model.has_character_experts:
-            if not _cuda_grouped_mm_enabled():
+            if not cuda_grouped_mm_enabled():
                 return None
             char_index = _native_char_index_arg(_frozen_char_index(model))
         span = int(batch_obj.scene_span) + n_items

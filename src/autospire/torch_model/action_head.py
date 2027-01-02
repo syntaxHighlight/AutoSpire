@@ -21,8 +21,8 @@ from autospire.representation.scene_schema import (
     V8_ACTION_REF_SLOTS,
     V8_ACTION_SCALAR_DIM,
 )
-from kernels.v4_ops import relu_squared
-from kernels.v8_ops import fused_action_refs, sample_dense_actions
+from kernels.nn_ops import relu_squared
+from kernels.token_action_ops import fused_action_refs, sample_dense_actions
 
 if TYPE_CHECKING:
     from autospire.representation.packing import ActionBucketPlan

@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from kernels.actor import cuda_triton_enabled
+from kernels.dispatch import cuda_triton_enabled
 
 type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 
@@ -30,16 +30,6 @@ class PackedSelfAttention(Protocol):
 def _apply_cpu_rms_norm(x: torch.Tensor, norm: nn.RMSNorm) -> torch.Tensor:
     eps = torch.finfo(torch.float32).eps if norm.eps is None else norm.eps
     return F.rms_norm(x.float(), norm.normalized_shape, norm.weight.float(), eps).to(x.dtype)
-
-
-def can_use_varlen_attention(device: torch.device, dtype: torch.dtype, head_width: int) -> bool:
-    return (
-        device.type == "cuda"
-        and dtype in (torch.bfloat16, torch.float16)
-        and head_width % 8 == 0
-        and head_width <= 256
-        and cuda_triton_enabled()
-    )
 
 
 def _segmented_sdpa(
@@ -64,7 +54,7 @@ def _segmented_sdpa(
     return F.pad(packed, (0, 0, 0, 0, 0, pad)) if pad else packed
 
 
-def varlen_cross_attention(
+def _varlen_cross_attention(
     q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
     cu_q: torch.Tensor, cu_k: torch.Tensor, max_q: int, max_k: int,
 ) -> torch.Tensor:
@@ -74,7 +64,14 @@ def varlen_cross_attention(
         if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad):
             return zeros + (q[:0].sum() + k[:0].sum() + v[:0].sum())
         return zeros
-    if can_use_varlen_attention(q.device, q.dtype, q.shape[-1]):
+    head_width = q.shape[-1]
+    if (
+        q.device.type == "cuda"
+        and q.dtype in (torch.bfloat16, torch.float16)
+        and head_width % 8 == 0
+        and head_width <= 256
+        and cuda_triton_enabled()
+    ):
         from torch.nn.attention.varlen import varlen_attn
 
         q_in = q if q.stride(-1) == 1 else q.contiguous()
@@ -93,7 +90,7 @@ def varlen_self_attention(
 ) -> torch.Tensor:
     """Segmented self-attention over packed [T, 3, H, D] QKV using varlen_attn on CUDA BF16/FP16."""
     q, k, v = qkv.unbind(1)
-    return varlen_cross_attention(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen)
+    return _varlen_cross_attention(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,14 +174,10 @@ class PackedSceneAttention:
         return attend
 
 
-def packed_scene_readout_uses_padding(*, device: torch.device) -> bool:
-    return not (device.type == "cuda" and cuda_triton_enabled())
-
-
 def prepare_readout_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
 ) -> Callable[[], PackedAttention]:
-    if not packed_scene_readout_uses_padding(device=device):
+    if device.type == "cuda" and cuda_triton_enabled():
         from kernels._triton_attention import prepare_tiled_attention
 
         bind_triton = prepare_tiled_attention(query_starts, key_starts, device=device)
@@ -201,10 +194,3 @@ def prepare_readout_attention(
 
         return bind
     return lambda: (lambda q, k, v: _segmented_sdpa(q, k, v, query_starts, key_starts))
-
-
-def packed_scene_readout_attention(
-    key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
-) -> PackedAttention:
-    """Attend from selected packed rows to each scene's full key/value span."""
-    return prepare_readout_attention(key_starts, query_starts, device=device)()

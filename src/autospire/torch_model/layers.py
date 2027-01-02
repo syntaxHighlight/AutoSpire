@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -12,9 +11,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from kernels.actor import use_scene_kernels
-from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
-from kernels.v4_ops import (
+from kernels.dispatch import use_scene_kernels
+from kernels.nn_ops import (
     fused_residual_norm,
     fused_residual_norm_add2,
     grouped_mm_offsets,
@@ -23,6 +21,7 @@ from kernels.v4_ops import (
     relu_squared,
     shared_relu_squared_ffn,
 )
+from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 
 from .frozen_weights import (
     ComputeBinding,
@@ -41,10 +40,6 @@ if TYPE_CHECKING:
 def module_list[M: nn.Module](modules: Iterable[M]) -> Sequence[M]:
     """Register homogeneous submodules without losing their element type to nn.ModuleList."""
     return cast(Sequence[M], nn.ModuleList(modules))
-
-
-def _cuda_grouped_mm_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_CUDA_GROUPED_MM", "1") != "0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,17 +86,6 @@ def apply_qk_norm(
         return qk_rms_norm(qkv, q_norm, k_norm, inplace=in_place)
     q, k, v = qkv.unbind(1)
     return torch.stack((policy_norm(q_norm, q), policy_norm(k_norm, k), v), dim=1)
-
-
-def sinusoidal_positions(
-    length: int, width: int, dtype: torch.dtype, *, device: torch.device,
-) -> torch.Tensor:
-    pairs = (width + 1) // 2
-    positions = torch.arange(length, dtype=torch.float32, device=device)[:, None]
-    frequencies = torch.exp(torch.arange(pairs, dtype=torch.float32, device=device) * (-2 * math.log(10_000) / width))
-    angles = positions * frequencies
-    encoded = torch.stack((torch.sin(angles), torch.cos(angles)), dim=-1).reshape(length, pairs * 2)
-    return encoded[:, :width].to(dtype)
 
 
 def pad_tokens(tokens: torch.Tensor, length: int) -> torch.Tensor:
@@ -353,17 +337,6 @@ class TransformerLayer(nn.Module):
         if qkv.frozen_weight is not None and (qkv.frozen or qkv.training_cached):
             return LayerComputeState(frozen=qkv.frozen, dtype=qkv.frozen_weight.dtype)
         return None
-
-    def _managed_modules(self) -> tuple[FrozenLinear | StaticMoEBranch, ...]:
-        mods: list[FrozenLinear | StaticMoEBranch] = [
-            self.self_attention.qkv_proj,
-            self.self_attention.out_proj,
-            self.feed_forward_in,
-            self.feed_forward_out,
-        ]
-        if self.character_experts is not None:
-            mods.append(self.character_experts)
-        return tuple(mods)
 
     def publish_compute_weights(
         self, dtype: torch.dtype, *, frozen: bool, check_versions: bool = False,

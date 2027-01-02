@@ -17,7 +17,7 @@ from autospire.training.rloo_update import (
     _batch_report,
     _Reports,
 )
-from kernels.v8_ops import fused_action_refs, fused_owner_tag_tail
+from kernels.token_action_ops import fused_action_refs, fused_owner_tag_tail
 
 
 def test_fused_owner_tag_tail_cpu_matches_reference_and_grads() -> None:

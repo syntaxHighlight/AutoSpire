@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 
-from kernels.v8_ops import (
+from kernels.token_action_ops import (
     resolve_token_bag_bwd_stripes,
     sample_dense_actions,
     structured_token_bag,

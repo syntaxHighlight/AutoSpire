@@ -82,11 +82,6 @@ impl Campaign {
         actors_public::public_rows_typed(&self.game, &self.character)
     }
 
-    #[cfg(test)]
-    pub fn training_memory(&self) -> (Vec<Value>, Vec<Value>) {
-        super::memory_public::public_rows(&self.game)
-    }
-
     pub fn training_memory_typed(
         &self,
     ) -> (Vec<crate::sim::typed::TypedEntity>, Vec<(u64, usize, usize)>) {

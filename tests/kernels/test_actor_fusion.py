@@ -9,7 +9,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from kernels.v4_ops import relu_squared
+from kernels.nn_ops import relu_squared
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -112,30 +112,6 @@ def test_grouped_linear_no_bias_contract_contiguity_and_dtype_guard(
         assert args[2].is_contiguous()
         assert args[3].is_contiguous()
     assert launches[1][2]["RELU2"] is True
-
-
-def test_root_pairs_zero_rows_skips_kernel_launch(
-    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    actor = import_triton_module("kernels._triton_actor")
-
-    class _RejectLaunch:
-        def __getitem__(self, _grid: Any) -> Callable[..., None]:
-            def _fail(*_args: Any, **_kwargs: Any) -> None:
-                pytest.fail("_root_pairs must not launch on 0 rows")
-            return _fail
-
-    monkeypatch.setattr(actor, "_root_pairs", _RejectLaunch())
-    width = 32
-    context = torch.zeros((4, width), dtype=torch.float32)
-    keys = torch.zeros((4, width), dtype=torch.float32)
-    table = torch.zeros((2, width), dtype=torch.float32)
-    vec = torch.zeros((width,), dtype=torch.float32)
-    empty_pairs = torch.empty((0,), dtype=torch.int32)
-    empty_args = torch.empty((0,), dtype=torch.int32)
-    out = actor.root_pairs(context, keys, table, table, table, vec, empty_pairs, empty_args)
-    assert out.shape == (0, 2 * width)
-    assert out.dtype == torch.float32
 
 
 @_CUDA

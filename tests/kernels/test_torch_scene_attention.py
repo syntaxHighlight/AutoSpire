@@ -16,8 +16,7 @@ import torch.nn.functional as F
 from kernels import torch_scene_attention
 from kernels.torch_scene_attention import (
     PackedSceneAttention,
-    packed_scene_readout_attention,
-    packed_scene_readout_uses_padding,
+    prepare_readout_attention,
 )
 
 _GPU_MARKS = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
@@ -188,14 +187,6 @@ def test_triton_self_attention_saves_projection_and_writes_packed_vjp(dtype: tor
         _assert_close(actual, target, atol=0.008 if dtype == torch.bfloat16 else 0.002)
 
 
-def test_cuda_readout_padding_depends_on_triton_availability(monkeypatch: pytest.MonkeyPatch) -> None:
-    device = torch.device("cuda")
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    assert not packed_scene_readout_uses_padding(device=device)
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
-    assert packed_scene_readout_uses_padding(device=device)
-
-
 @pytest.mark.parametrize("device", [
     torch.device("cpu"),
     pytest.param(_GPU_DEVICE, marks=_GPU_MARKS),
@@ -225,14 +216,11 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     uses_direct_kernel = device.type == "cuda" and torch.cuda.is_available()
     if uses_direct_kernel:
         monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-        assert not packed_scene_readout_uses_padding(device=device)
         if dtype in (torch.bfloat16, torch.float16) and width % 8 == 0:
             def reject_padded_attention(*args: object, **kwargs: object) -> torch.Tensor:
                 pytest.fail("Direct GPU readout kernel must attend directly to packed K/V without padded SDPA")
 
             monkeypatch.setattr(torch_scene_attention.F, "scaled_dot_product_attention", reject_padded_attention)
-    else:
-        assert packed_scene_readout_uses_padding(device=device)
 
     selected = torch.tensor(
         [start + row for start, rows in zip(key_starts[:-1], selections, strict=True) for row in rows],
@@ -241,7 +229,7 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     shape = (key_starts[-1] + 5, 2, width)
     q, k, v = (_pattern(shape, step, device=device, dtype=dtype) for step in (7, 41, 83))
     seed = _pattern((query_starts[-1], *shape[1:]), 23, device=device, dtype=dtype)
-    attend = packed_scene_readout_attention(key_starts, query_starts, device=device)
+    attend = prepare_readout_attention(key_starts, query_starts, device=device)()
 
     def readout(queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
         return attend(queries[selected], keys, values)
@@ -264,8 +252,8 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     assert all(torch.all(x[key_starts[-1]:] == 0).item() for x in gradients)
 
 
-def test_varlen_self_and_cross_attention_match_reference_with_padding() -> None:
-    from kernels.torch_scene_attention import varlen_cross_attention, varlen_self_attention
+def test_varlen_self_attention_matches_reference_with_padding() -> None:
+    from kernels.torch_scene_attention import varlen_self_attention
 
     starts = (0, 5, 5, 13, 16)
     cu = torch.tensor(starts, dtype=torch.int32)
@@ -274,14 +262,6 @@ def test_varlen_self_and_cross_attention_match_reference_with_padding() -> None:
     expected = _reference_self_attention(*qkv.unbind(1), starts=starts)
     torch.testing.assert_close(out, expected)
     assert torch.all(out[starts[-1]:] == 0).item()
-
-    q_starts = (0, 2, 2, 4, 5)
-    cu_q = torch.tensor(q_starts, dtype=torch.int32)
-    q = _pattern((7, 2, 16), 11, device=torch.device("cpu"), dtype=torch.float32)
-    k, v = qkv[:, 1], qkv[:, 2]
-    cross = varlen_cross_attention(q, k, v, cu_q, cu, 2, 8)
-    assert cross.shape == q.shape
-    assert torch.all(cross[q_starts[-1]:] == 0).item()
     assert varlen_self_attention(qkv[:0], cu[:1], 0).shape == (0, 2, 16)
 
 

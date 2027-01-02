@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRelation, RecipeRoutes, RecipeRows
-from autospire.representation.packing import scene_capacity
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns, work_columns
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_schema import OPERATIONS, ROLES
@@ -329,7 +328,6 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
     assert batch.packed is not None
     assert batch.packed.token_starts == (0, 256, 513)
     assert tuple(item.scene_rows for item in work) == (256, 257)
-    assert scene_capacity(sum(item.scene_rows for item in work)) == 576
 
 
 def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:

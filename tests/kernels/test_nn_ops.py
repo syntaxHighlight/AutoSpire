@@ -1,8 +1,7 @@
-"""Unit tests for V4 modern operator primitives and FP32-weight DualEmbeddingBag."""
+"""Unit tests for neural operator primitives: Liger/Triton norms, ReLU², grouped MoE FFN, and residual norms."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from itertools import accumulate
 from typing import Any
 
@@ -10,8 +9,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from kernels import v4_ops
-from kernels.v4_ops import (
+from kernels import nn_ops
+from kernels.nn_ops import (
     fused_residual_norm,
     fused_residual_norm_add2,
     grouped_moe_ffn,
@@ -30,7 +29,7 @@ def test_shared_ffn_fallback_preserves_projection_and_gradients(rows: int) -> No
         for shape in ((rows, 16), (37, 16), (16, 37))
     )
     expected = F.linear(relu_squared(F.linear(x, wi)), wo)
-    actual = v4_ops.shared_relu_squared_ffn(x, wi, wo)
+    actual = nn_ops.shared_relu_squared_ffn(x, wi, wo)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     dy = torch.randn_like(actual)
     torch.testing.assert_close(
@@ -58,8 +57,8 @@ def test_sm89_expert_ffn_preserves_sliced_rounding_and_vjp(
     )
     with torch.no_grad():
         x[active:] = torch.nan
-    projected = v4_ops._SlicedMM.apply(x[:active], wi.mT, sizes)
-    expected = F.pad(v4_ops._SlicedMM.apply(relu_squared(projected), wo.mT, sizes), (0, 0, 0, 7))
+    projected = nn_ops._SlicedMM.apply(x[:active], wi.mT, sizes)
+    expected = F.pad(nn_ops._SlicedMM.apply(relu_squared(projected), wo.mT, sizes), (0, 0, 0, 7))
     actual = grouped_moe_ffn(x, wi.mT, wo.mT, starts)
     assert torch.equal(actual, expected)
     dy = torch.randn(width, len(x), device="cuda", dtype=x.dtype).mT
@@ -209,7 +208,7 @@ def test_host_sliced_mm_preserves_gradients_with_empty_experts(
     x = torch.randn(7, 8, requires_grad=grad_x)
     weights = torch.randn(5, 12, 8).mT if transpose else torch.randn(5, 8, 12)
     weights.requires_grad_(grad_w)
-    actual = v4_ops._SlicedMM.apply(x, weights, (0, 2, 0, 5, 0))
+    actual = nn_ops._SlicedMM.apply(x, weights, (0, 2, 0, 5, 0))
     expected = torch.cat((x[:2] @ weights[1], x[2:] @ weights[3]))
     torch.testing.assert_close(actual, expected)
     params = [p for p in (x, weights) if p.requires_grad]
@@ -228,7 +227,7 @@ def test_safe_grouped_mm_guards_broadcast_grad_on_meta() -> None:
     with pytest.raises(RuntimeError, match="Invalid strides/sizes"):
         torch.autograd.grad(raw_out, (x, w), broadcast_grad)
 
-    guarded_out = v4_ops._safe_grouped_mm(x, w, offs)
+    guarded_out = nn_ops._safe_grouped_mm(x, w, offs)
     gx, gw = torch.autograd.grad(guarded_out, (x, w), broadcast_grad)
     assert gx.shape == x.shape and gw.shape == w.shape
 
@@ -244,13 +243,13 @@ def test_use_host_slices_capability_and_env_override(monkeypatch: pytest.MonkeyP
         ((12, 0), True),
     ):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d, c=cap: c)
-        assert v4_ops._use_host_slices(dev) is expected
+        assert nn_ops._use_host_slices(dev) is expected
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (12, 0))
     monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "0")
-    assert v4_ops._use_host_slices(dev) is False
+    assert nn_ops._use_host_slices(dev) is False
     monkeypatch.setenv("AUTOSPIRE_GROUPED_MM_HOST_SLICES", "1")
-    assert v4_ops._use_host_slices(dev) is True
+    assert nn_ops._use_host_slices(dev) is True
 
 
 def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
@@ -276,18 +275,18 @@ def test_grouped_moe_ffn_validation_and_layout_contracts() -> None:
     # 16-byte stride alignment checks for F.grouped_mm (alignment=8 for BF16).
     valid_row_major = torch.empty((2, 16, 32), dtype=torch.bfloat16)
     valid_col_major = torch.empty((2, 32, 16), dtype=torch.bfloat16).transpose(-2, -1)
-    v4_ops._validate_grouped_mm_3d_layout("w", valid_row_major, 8)
-    v4_ops._validate_grouped_mm_3d_layout("w", valid_col_major, 8)
+    nn_ops._validate_grouped_mm_3d_layout("w", valid_row_major, 8)
+    nn_ops._validate_grouped_mm_3d_layout("w", valid_col_major, 8)
 
     bad_unaligned = torch.empty((2, 16, 12), dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="16-byte aligned"):
-        v4_ops._validate_grouped_mm_3d_layout("w", bad_unaligned, 8)
+        nn_ops._validate_grouped_mm_3d_layout("w", bad_unaligned, 8)
     bad_strided = torch.empty((2, 16, 64), dtype=torch.bfloat16)[:, :, ::2]
     with pytest.raises(ValueError, match="16-byte aligned"):
-        v4_ops._validate_grouped_mm_3d_layout("w", bad_strided, 8)
+        nn_ops._validate_grouped_mm_3d_layout("w", bad_strided, 8)
     bad_broadcast = torch.empty((1, 16, 32), dtype=torch.bfloat16).expand(2, 16, 32)
     with pytest.raises(ValueError, match="16-byte aligned"):
-        v4_ops._validate_grouped_mm_3d_layout("w", bad_broadcast, 8)
+        nn_ops._validate_grouped_mm_3d_layout("w", bad_broadcast, 8)
 
 
 @_CUDA
@@ -385,9 +384,9 @@ def test_liger_rms_norm_dispatch_and_validation(monkeypatch: pytest.MonkeyPatch)
         triton_calls.append((inp.dtype, out_dtype))
         return F.rms_norm(inp.float(), (inp.shape[-1],), weight.float(), eps).to(out_dtype)
 
-    monkeypatch.setattr(v4_ops, "use_scene_kernels", lambda _dev: True)
-    monkeypatch.setattr(v4_ops, "_load_liger_rms_norm", lambda: _FakeLigerRMSNorm)
-    monkeypatch.setattr(v4_ops, "_triton_rms_norm_weight", _fake_triton)
+    monkeypatch.setattr(nn_ops, "use_scene_kernels", lambda _dev: True)
+    monkeypatch.setattr(nn_ops, "_load_liger_rms_norm", lambda: _FakeLigerRMSNorm)
+    monkeypatch.setattr(nn_ops, "_triton_rms_norm_weight", _fake_triton)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda _self: True))
 
     x_bf16 = torch.randn((3, 16), dtype=torch.bfloat16)
@@ -445,18 +444,12 @@ def test_fused_residual_norm_and_add2_fwd_and_bwd(device: str) -> None:
     gx, gb1, gw = torch.autograd.grad((res, normed), (x, b1, layer.weight), (torch.randn_like(res), torch.randn_like(normed)))
     assert gx.shape == x.shape and gb1.dtype == torch.bfloat16 and gw.shape == layer.weight.shape
 
-    # add2 with partial branch2_inv bijection + -1 sentinel rows.
-    b2 = torch.randn((4, width), device=device, dtype=torch.bfloat16, requires_grad=True)
-    inv = torch.tensor([-1, 2, -1, 0, -1, -1, 3, -1, 1, -1], device=device, dtype=torch.int32)
+    b2 = torch.randn((n_rows, width), device=device, dtype=torch.bfloat16, requires_grad=True)
     x2 = x.detach().clone().requires_grad_()
     b1_2 = b1.detach().clone().requires_grad_()
-    res2, normed2 = fused_residual_norm_add2(x2, b1_2, b2, layer, branch2_inv=inv)
+    res2, normed2 = fused_residual_norm_add2(x2, b1_2, b2, layer)
     assert res2.dtype == torch.float32 and normed2.dtype == torch.bfloat16
-    mapped = torch.zeros_like(b1_2)
-    for row_idx, src_idx in enumerate(inv.tolist()):
-        if src_idx >= 0:
-            mapped[row_idx] = b2[src_idx]
-    exp_res2 = x2 + (b1_2.float() + mapped.float()).to(torch.bfloat16).float()
+    exp_res2 = x2 + (b1_2.float() + b2.float()).to(torch.bfloat16).float()
     exp_norm2 = F.rms_norm(exp_res2, (width,), layer.weight.float(), 1e-5).to(torch.bfloat16)
     torch.testing.assert_close(res2, exp_res2, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(normed2, exp_norm2, atol=2e-2, rtol=2e-2)
@@ -464,116 +457,3 @@ def test_fused_residual_norm_and_add2_fwd_and_bwd(device: str) -> None:
         (res2, normed2), (x2, b1_2, b2), (torch.randn_like(res2), torch.randn_like(normed2)),
     )
     assert gx2.shape == x2.shape and gb1_2.shape == b1_2.shape and gb2_2.shape == b2.shape
-
-
-def test_dual_embedding_bag_fp32_weight_and_out_dtype_contract(
-    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    actor = import_triton_module("kernels._triton_actor")
-    indices = torch.tensor([1, 4, 2, 7], dtype=torch.long)
-    offsets = torch.tensor([0, 2, 4], dtype=torch.long)
-    mask = torch.arange(16) % 2 == 0
-    coeffs = torch.tensor([0.5, 1.5, -1.0, 2.0], dtype=torch.bfloat16)
-
-    fwd_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    bwd_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-
-    class _RecordKernel:
-        def __init__(self, log: list[tuple[tuple[Any, ...], dict[str, Any]]]) -> None:
-            self._log = log
-
-        def __getitem__(self, _grid: tuple[int, ...]) -> Callable[..., None]:
-            def _launch(*args: Any, **kwargs: Any) -> None:
-                self._log.append((args, kwargs))
-            return _launch
-
-    monkeypatch.setattr(actor, "_dual_bag_sum", _RecordKernel(fwd_calls))
-    monkeypatch.setattr(actor, "_dual_bag_bwd", _RecordKernel(bwd_calls))
-
-    # Training contract: FP32 weight + out_dtype=bfloat16 passes FP32 weight directly and
-    # returns the exact FP32 dw buffer without a BF16 round-trip cast.
-    w_fp32 = torch.randn((16, 32), dtype=torch.float32, requires_grad=True)
-    d_out, n_out = actor.dual_embedding_bag(
-        indices, w_fp32, offsets, mask, coeffs, out_dtype=torch.bfloat16,
-    )
-    assert d_out.dtype == torch.bfloat16 and n_out.dtype == torch.bfloat16
-    assert d_out.shape == (2, 32) and n_out.shape == (2, 32)
-    assert len(fwd_calls) == 1
-    assert fwd_calls[0][0][1] is w_fp32
-    assert fwd_calls[0][0][5].dtype == torch.bfloat16
-    assert fwd_calls[0][0][6].dtype == torch.bfloat16
-
-    (dw_fp32,) = torch.autograd.grad(
-        (d_out, n_out), (w_fp32,), (torch.zeros_like(d_out), torch.zeros_like(n_out)),
-    )
-    assert len(bwd_calls) == 1
-    assert bwd_calls[0][1]["WEIGHT_BF16"] is False
-    # Exact tensor identity confirms zero .to(bfloat16) copy/cast on FP32 dw.
-    assert dw_fp32 is bwd_calls[0][0][6]
-    assert dw_fp32.dtype == torch.float32
-
-    # Inference / frozen BF16 weight compatibility: out_dtype defaults to weight.dtype (bfloat16).
-    fwd_calls.clear()
-    bwd_calls.clear()
-    w_bf16 = torch.randn((16, 32), dtype=torch.bfloat16, requires_grad=True)
-    d_bf16, n_bf16 = actor.dual_embedding_bag(indices, w_bf16, offsets, mask, coeffs)
-    assert d_bf16.dtype == torch.bfloat16 and n_bf16.dtype == torch.bfloat16
-    (dw_bf16,) = torch.autograd.grad(
-        (d_bf16, n_bf16), (w_bf16,), (torch.zeros_like(d_bf16), torch.zeros_like(n_bf16)),
-    )
-    assert bwd_calls[0][1]["WEIGHT_BF16"] is True
-    assert dw_bf16.dtype == torch.bfloat16
-
-    # 0-row batch with FP32 weight + out_dtype=bfloat16 skips launches and preserves dtypes.
-    fwd_calls.clear()
-    bwd_calls.clear()
-    d0, n0 = actor.dual_embedding_bag(
-        indices[:0], w_fp32, torch.zeros(1, dtype=torch.long), mask, None, out_dtype=torch.bfloat16,
-    )
-    assert d0.shape == (0, 32) and d0.dtype == torch.bfloat16 and n0.dtype == torch.bfloat16
-    (dw0,) = torch.autograd.grad((d0, n0), (w_fp32,), (torch.empty_like(d0), torch.empty_like(n0)))
-    assert dw0.dtype == torch.float32 and torch.count_nonzero(dw0) == 0
-    assert not fwd_calls and not bwd_calls
-
-
-@_CUDA
-@pytest.mark.parametrize("weighted", [True, False])
-@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
-def test_cuda_dual_embedding_bag_fp32_weight_matches_eager(
-    weighted: bool, out_dtype: torch.dtype,
-) -> None:
-    from kernels._triton_actor import dual_embedding_bag
-
-    torch.manual_seed(20261229)
-    vocab, width, bags = 48, 256, 37
-    w_init = torch.randn((vocab, width), device="cuda", dtype=torch.float32)
-    lens = torch.randint(0, 12, (bags,), device="cuda", dtype=torch.long)
-    lens[0] = 0
-    offsets = torch.cat([torch.zeros(1, device="cuda", dtype=torch.long), lens.cumsum(0)])
-    indices = torch.randint(0, vocab, (int(offsets[-1]),), device="cuda", dtype=torch.long)
-    coeffs = torch.randn(indices.numel(), device="cuda", dtype=torch.bfloat16) if weighted else None
-    mask = (torch.arange(vocab, device="cuda") % 3 == 0).to(torch.uint8)
-
-    w_ref = w_init.clone().requires_grad_()
-    is_num = mask[indices].to(torch.float32)
-    base = torch.ones_like(is_num) if coeffs is None else coeffs.float()
-    d_ref = F.embedding_bag(
-        indices, w_ref, offsets, mode="sum", per_sample_weights=base * (1.0 - is_num), include_last_offset=True,
-    ).to(out_dtype)
-    n_ref = F.embedding_bag(
-        indices, w_ref, offsets, mode="sum", per_sample_weights=base * is_num, include_last_offset=True,
-    ).to(out_dtype)
-
-    w_act = w_init.clone().requires_grad_()
-    d_act, n_act = dual_embedding_bag(indices, w_act, offsets, mask, coeffs, out_dtype=out_dtype)
-    assert d_act.dtype == out_dtype and n_act.dtype == out_dtype
-
-    atol, rtol = (2e-2, 2e-2) if out_dtype == torch.bfloat16 else (1e-5, 1e-5)
-    torch.testing.assert_close(d_act, d_ref, atol=atol, rtol=rtol)
-    torch.testing.assert_close(n_act, n_ref, atol=atol, rtol=rtol)
-
-    gd, gn = torch.randn_like(d_act), torch.randn_like(n_act)
-    (dw_ref,) = torch.autograd.grad((d_ref, n_ref), (w_ref,), (gd, gn))
-    (dw_act,) = torch.autograd.grad((d_act, n_act), (w_act,), (gd, gn))
-    assert dw_act.dtype == torch.float32
-    torch.testing.assert_close(dw_act, dw_ref, atol=1e-4, rtol=1e-4)

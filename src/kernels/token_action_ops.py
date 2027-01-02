@@ -1,24 +1,35 @@
-"""V8 fixed-width rectangular PyTorch/Triton kernels: structured token bag and dense [B, K_max] action sampler."""
+"""Fixed-width rectangular token and dense action PyTorch/Triton kernels."""
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import torch
 import torch.nn.functional as F
 
-from .actor import use_scene_kernels
+from .dispatch import (
+    fused_action_refs_enabled,
+    fused_owner_tag_tail_enabled,
+    token_bag_bwd_stripes_override,
+    token_bag_prefix_break_enabled,
+    use_scene_kernels,
+)
 
-
-def token_bag_prefix_break_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_TOKEN_BAG_PREFIX_BREAK", "1") != "0"
+__all__ = [
+    "fused_action_refs",
+    "fused_owner_tag_tail",
+    "fused_owner_tag_tail_enabled",
+    "resolve_token_bag_bwd_stripes",
+    "sample_dense_actions",
+    "structured_token_bag",
+    "token_bag_prefix_break_enabled",
+]
 
 
 def resolve_token_bag_bwd_stripes(rows: int, vocab_size: int, width: int) -> int:
-    raw = os.environ.get("AUTOSPIRE_TOKEN_BAG_BWD_STRIPES")
-    if raw is not None:
-        return max(1, int(raw))
+    override = token_bag_bwd_stripes_override()
+    if override is not None:
+        return override
     # 12 stripes (~48 MiB at vocab<=4096, D=256) fits inside Blackwell's 96 MiB L2 while reducing hot-ID contention.
     if rows >= 4096 and vocab_size > 0 and vocab_size * width <= 8_388_608:
         return 12
@@ -93,14 +104,6 @@ def sample_dense_actions(
     selected = lp.gather(1, chosen[:, None]).squeeze(1)
     valid_draw = (selected > -float("inf")) & (selected <= 0.0)
     return torch.where(valid_draw, chosen, torch.full_like(chosen, -1)), selected
-
-
-def fused_owner_tag_tail_enabled(device: torch.device) -> bool:
-    return (
-        device.type == "cuda"
-        and use_scene_kernels(device)
-        and os.environ.get("AUTOSPIRE_FUSED_OWNER_TAG_TAIL", "1") != "0"
-    )
 
 
 def fused_owner_tag_tail(
@@ -241,12 +244,7 @@ def fused_action_refs(
     ref_role: torch.Tensor,
 ) -> torch.Tensor:
     """Gather and sum 3 action entity refs + role embeddings, skipping `< 0` slots in both fwd & bwd."""
-    if (
-        action_refs.shape[-1] == 3
-        and context.is_cuda
-        and use_scene_kernels(context.device)
-        and os.environ.get("AUTOSPIRE_FUSED_ACTION_REFS", "1") != "0"
-    ):
+    if action_refs.shape[-1] == 3 and fused_action_refs_enabled(context.device):
         return _action_refs_gather_op(context, action_refs, ref_role)
     bsz, k_max, slots = action_refs.shape
     out = torch.zeros((bsz, k_max, context.shape[1]), dtype=torch.float32, device=context.device)

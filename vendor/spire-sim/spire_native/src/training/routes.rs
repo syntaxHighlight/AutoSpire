@@ -61,32 +61,6 @@ impl ActionRoutesData {
                 .map(OperandColumns::heap_bytes)
                 .sum::<usize>()
     }
-
-    #[cfg(feature = "python")]
-    pub(crate) fn as_kinds(&self) -> ActionKinds<'_> {
-        [
-            (
-                &self.groups[0].owners,
-                &self.groups[0].roles,
-                &self.groups[0].values,
-            ),
-            (
-                &self.groups[1].owners,
-                &self.groups[1].roles,
-                &self.groups[1].values,
-            ),
-            (
-                &self.groups[2].owners,
-                &self.groups[2].roles,
-                &self.groups[2].values,
-            ),
-            (
-                &self.groups[3].owners,
-                &self.groups[3].roles,
-                &self.groups[3].values,
-            ),
-        ]
-    }
 }
 
 /// Dense decision-local IDs in first-occurrence order, with no ordinal permutation.
@@ -197,8 +171,6 @@ pub(crate) fn build_routes(
     let group_ids = if ordinal.is_some() { vec![0] } else { action_groups(frame) };
     Some(ActionRoutesData { operations, group_ids, groups })
 }
-
-pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); ACTION_KINDS];
 
 // All CSR views borrow one publication.
 pub(crate) fn retain_csr(frame: &Published, data: Box<[u32]>) -> Option<(usize, usize)> {

@@ -12,9 +12,9 @@ from torch import nn
 
 from autospire.representation.scene_layout import OWNER_BIND_ORDER
 from autospire.representation.scene_schema import SCENE_KINDS
-from kernels.actor import use_scene_kernels
-from kernels.v4_ops import relu_squared
-from kernels.v8_ops import fused_owner_tag_tail, fused_owner_tag_tail_enabled, structured_token_bag
+from kernels.dispatch import fused_owner_tag_tail_enabled, use_scene_kernels
+from kernels.nn_ops import relu_squared
+from kernels.token_action_ops import fused_owner_tag_tail, structured_token_bag
 
 from .frozen_weights import (
     ComputeBinding,

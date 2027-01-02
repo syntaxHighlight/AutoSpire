@@ -32,6 +32,7 @@ from autospire.representation.packing import (
 )
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.scene_schema import SCENE_KINDS
+from kernels.nn_ops import relu_squared
 from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import (
     PackedAttention,
@@ -39,7 +40,6 @@ from kernels.torch_scene_attention import (
     PackedSelfAttention,
     prepare_readout_attention,
 )
-from kernels.v4_ops import relu_squared
 
 from .frozen_weights import (
     FrozenLinear,
@@ -278,14 +278,6 @@ class CriticHead(nn.Module):
         target_probs = hl_gauss_target_probs(targets, self.bin_edges, self.hl_gauss_sigma)
         log_probs = F.log_softmax(value_logits.float(), dim=-1)
         return -(target_probs * log_probs).sum(dim=-1)
-
-    @property
-    def projections(self) -> tuple[FrozenLinear, ...]:
-        # Transformer blocks manage their own packed projections.
-        return tuple(
-            layer for child in self.children() if child is not self.transformer
-            for layer in child.modules() if isinstance(layer, FrozenLinear)
-        )
 
     def publish_compute_weights(
         self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,

@@ -36,7 +36,7 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
-from kernels.actor import use_scene_kernels
+from kernels.dispatch import use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns
 from kernels.torch_scene_attention import PackedSceneAttention
 

@@ -19,10 +19,10 @@ def test_native_extension_loads_without_enabling_gil() -> None:
 
 def test_native_extension_rust_numpy_kernels() -> None:
     ext = load_native_extension()
-    packed = ext.pack_dynamic_scene([])
-    assert packed is not None
-    assert len(packed) == 7
-    assert packed[0] == [0]
+    packed = ext.pack_v8_batch([])
+    assert packed.total_tokens == 0
+    assert packed.policy_count == 0
+    assert packed.token_starts.tolist() == [0]
 
 
 def test_native_extension_free_threaded_concurrent_calls() -> None:
@@ -30,8 +30,8 @@ def test_native_extension_free_threaded_concurrent_calls() -> None:
 
     def worker(_tid: int) -> bool:
         for _ in range(25):
-            packed = ext.pack_dynamic_scene([])
-            if packed is None or packed[0] != [0]:
+            packed = ext.pack_v8_batch([])
+            if packed.total_tokens != 0 or packed.token_starts.tolist() != [0]:
                 return False
         return True
 

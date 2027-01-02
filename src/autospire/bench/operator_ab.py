@@ -33,9 +33,9 @@ from autospire.torch_model.token_encoder import StructuredTokenEncoder
 from autospire.training.rloo_credit import _critic_value_report
 from autospire.training.rloo_math import RLOOOptions, TrainingBatchLosses
 from autospire.training.rloo_update import PolicyReportHost, ProximalBatch, _batch_report, _Reports
+from kernels.token_action_ops import fused_action_refs, structured_token_bag
 from kernels.torch_device import DeviceColumns
 from kernels.torch_scene_attention import prepare_readout_attention
-from kernels.v8_ops import fused_action_refs, structured_token_bag
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,7 +15,7 @@ from autospire.json_types import JSONObject, JSONValue
 from autospire.torch_model.critic import CriticOutput
 from autospire.torch_model.sampling_policy import bind_v8_batch
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
-from kernels.actor import use_scene_kernels
+from kernels.dispatch import use_scene_kernels
 from kernels.torch_device import cuda_active, default_device
 
 if TYPE_CHECKING:
@@ -117,14 +117,6 @@ def memory_device_total() -> int:
     if device.type != "cuda":
         return 0
     return int(torch.cuda.get_device_properties(device).total_memory)
-
-
-def memory_device_used() -> int:
-    device = default_device()
-    if device.type != "cuda":
-        return 0
-    free, total = torch.cuda.mem_get_info(device)
-    return max(0, int(total) - int(free))
 
 
 def _snapshot_device_group(

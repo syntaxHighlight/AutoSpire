@@ -1,5 +1,5 @@
 //! AutoSpire training ABI. Installation and inspection stay off the rollout path.
-pub(crate) mod batch;
+pub(crate) mod critic_pack;
 pub(crate) mod frame;
 mod pool;
 pub(crate) mod rollout;
@@ -9,7 +9,6 @@ pub(crate) mod scene;
 pub(crate) mod schema;
 pub(crate) mod session;
 pub(crate) mod settle;
-pub(crate) mod static_pack;
 pub(crate) mod slab;
 pub(crate) mod trajectory;
 pub(crate) mod v8_pack;

@@ -1195,7 +1195,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_backward() -> None:
     import torch.nn.functional as F
 
-    from kernels.v4_ops import relu_squared
+    from kernels.nn_ops import relu_squared
 
     torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
@@ -1226,27 +1226,6 @@ def test_static_moe_branch_matches_unfused_two_branch_reference_forward_and_back
     assert set(grad_moe) == set(grad_ref)
     for key, value in grad_moe.items():
         np.testing.assert_allclose(_np(value), _np(grad_ref[key]), rtol=1e-5, atol=1e-5, err_msg=key)
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize("counts", [(1, 1), (3, 3), (1, 2, 3, 129)])
-def test_cuda_root_sampler_matches_strict_cdf_and_roundoff_fallback(counts: tuple[int, ...]) -> None:
-    from kernels._triton_actor import sample_roots
-    from kernels.actor import root_cdf
-
-    starts = torch.tensor([0, *np.cumsum(counts)], device="cuda")
-    segments = [torch.linspace(-2., 1., n, device="cuda").log_softmax(0) for n in counts]
-    if len(segments[-1]) > 1:
-        segments[-1][0] = -float("inf")
-    logp = torch.cat(segments)
-    padded = torch.nn.utils.rnn.pad_sequence(segments, batch_first=True, padding_value=-float("inf"))
-    cdf_f32 = torch.cumsum(torch.exp(padded), dim=-1)
-    for uniforms in (torch.zeros_like(cdf_f32[:, 0]), torch.ones_like(cdf_f32[:, 0]), cdf_f32[:, 0].contiguous()):
-        indices, values = sample_roots(logp, uniforms, starts, max(counts))
-        cdf, thresholds = root_cdf(padded, uniforms)
-        expected = torch.minimum((cdf <= thresholds[:, None]).sum(1), starts.diff() - 1)
-        assert indices.tolist() == expected.tolist()
-        assert values.tolist() == logp[starts[:-1] + expected].tolist()
 
 
 def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:

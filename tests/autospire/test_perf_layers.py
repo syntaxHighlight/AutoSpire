@@ -11,14 +11,14 @@ from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.layers import (
     PackedReadout,
     TransformerStack,
-    _cuda_grouped_mm_enabled,
     apply_qk_norm,
     pad_tokens,
     refresh_training_weights,
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.sampling_policy import SamplingPolicy
-from kernels.v4_ops import fused_residual_norm, relu_squared
+from kernels.dispatch import cuda_grouped_mm_enabled
+from kernels.nn_ops import fused_residual_norm, relu_squared
 
 
 def _attend(
@@ -102,20 +102,20 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
         t.data_ptr()
         for t in (*[w for w in qkv_weights if w is not None], actor_ce.frozen_w_in, actor_ce.frozen_w_out)
     ]
-    perm_ptr = actor.scene_encoder.owner_tag_perm.data_ptr()
+    perm_ptr = actor.entities.owner_tag_perm.data_ptr()
     for p in learner.parameters():
         p.add_(torch.randn_like(p) * 0.03)
     block = learner.scene.blocks[1]
     assert block.character_experts is not None
     block.feed_forward_out.weight.fill_(1.003)
     block.character_experts.w_out[block.character_experts.name_to_index["D"]].fill_(-1)
-    learner.scene_encoder.shuffle_owner_tag_perm(torch.Generator(device="cpu").manual_seed(77))
+    learner.entities.shuffle_owner_tag_perm(torch.Generator(device="cpu").manual_seed(77))
     refresh_training_weights(learner)
     version = actor.scene.blocks[0].self_attention.qkv_proj.weight._version
     install_actor_weights(actor, learner)
     assert actor.scene.blocks[0].self_attention.qkv_proj.weight._version == version
-    assert actor.scene_encoder.owner_tag_perm.data_ptr() == perm_ptr
-    assert torch.equal(actor.scene_encoder.owner_tag_perm, learner.scene_encoder.owner_tag_perm)
+    assert actor.entities.owner_tag_perm.data_ptr() == perm_ptr
+    assert torch.equal(actor.entities.owner_tag_perm, learner.entities.owner_tag_perm)
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
     assert pointers == [
         t.data_ptr()
@@ -165,35 +165,35 @@ def test_install_actor_weights_syncs_owner_tag_perm_on_early_exit_paths(early_ex
     if early_exit == "unpublished_compute_weights":
         assert all(block.compute_weights is None for block in learner.scene.blocks)
 
-    perm_ptr = actor.scene_encoder.owner_tag_perm.data_ptr()
+    perm_ptr = actor.entities.owner_tag_perm.data_ptr()
     gen = torch.Generator(device="cpu").manual_seed(101)
-    shuffled = learner.scene_encoder.shuffle_owner_tag_perm(gen)
-    assert not torch.equal(actor.scene_encoder.owner_tag_perm, shuffled)
+    shuffled = learner.entities.shuffle_owner_tag_perm(gen)
+    assert not torch.equal(actor.entities.owner_tag_perm, shuffled)
 
     install_actor_weights(actor, learner)
-    assert actor.scene_encoder.owner_tag_perm.data_ptr() == perm_ptr
-    assert torch.equal(actor.scene_encoder.owner_tag_perm, learner.scene_encoder.owner_tag_perm)
+    assert actor.entities.owner_tag_perm.data_ptr() == perm_ptr
+    assert torch.equal(actor.entities.owner_tag_perm, learner.entities.owner_tag_perm)
 
     explicit_perm = torch.randperm(
-        actor.scene_encoder.owner_tag_perm.numel(),
+        actor.entities.owner_tag_perm.numel(),
         generator=torch.Generator(device="cpu").manual_seed(202),
         dtype=torch.long,
     )
-    assert not torch.equal(explicit_perm, learner.scene_encoder.owner_tag_perm)
+    assert not torch.equal(explicit_perm, learner.entities.owner_tag_perm)
     install_actor_weights(actor, learner, owner_tag_perm=explicit_perm)
-    assert actor.scene_encoder.owner_tag_perm.data_ptr() == perm_ptr
-    assert torch.equal(actor.scene_encoder.owner_tag_perm, explicit_perm)
+    assert actor.entities.owner_tag_perm.data_ptr() == perm_ptr
+    assert torch.equal(actor.entities.owner_tag_perm, explicit_perm)
 
 
 def test_cuda_grouped_mm_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUTOSPIRE_CUDA_GROUPED_MM", raising=False)
-    assert _cuda_grouped_mm_enabled()
+    assert cuda_grouped_mm_enabled()
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_GROUPED_MM", "0")
-    assert not _cuda_grouped_mm_enabled()
+    assert not cuda_grouped_mm_enabled()
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_GROUPED_MM", "1")
-    assert _cuda_grouped_mm_enabled()
+    assert cuda_grouped_mm_enabled()
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])

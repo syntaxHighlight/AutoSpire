@@ -126,51 +126,79 @@ def test_migration_rebuilds_active_cache_on_destination() -> None:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
+    from contextlib import closing
+    from pathlib import Path
 
+    from autospire.engine.native import default_extension_path, load_native_extension
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids
+    from autospire.representation.scene_layout import unpack_native_eager_batch
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
     from autospire.torch_model.recipe_runtime import RecipeActor
-    from autospire.torch_model.sampling_policy import draw_key
+    from tests.autospire._native_support import native_step
+
+    root = Path(__file__).resolve().parents[2]
+    fork = root / "vendor/spire-sim"
+    if not default_extension_path(fork).is_file():
+        pytest.skip("requires built Rust engine")
 
     monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
-    from autospire.representation.scene_schema import OPERATIONS, ROLES
-
+    vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
     policy = RecipePolicy(
-        32, 64, operations=OPERATIONS, roles=ROLES, schedule="AB",
-        heads=4, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
+        vocab.table_size,
+        64,
+        operations=OPERATIONS,
+        roles=ROLES,
+        schedule="AB",
+        heads=4,
+        compute_dtype=torch.bfloat16,
+        critic=CriticConfig(layers=2),
+        critic_move_count=len(vocab.moves),
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
     ).cuda().eval()
-    step = _step()
+
+    starts = [("Ironclad", "frozen-cuda-graph", 0, "r0", 0, 42, True, False)]
+    run = NativeRollout.new_batched(
+        vocab, starts, workers=1, capacity=1, privileged=False, max_steps=8, timeout_ms=5000, scene_depth=5,
+    )
 
     async def exercise() -> None:
-        async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128, concurrency=1) as actor:
-            assert actor.graphs is not None
-            graphs = actor.graphs
-            prepared = policy.prepare_decision(step.decision)
-            policy.scene_encoder.precompile(prepared.encoding)
-            keys = [draw_key(42)]
-            static_capture = graphs.prepare(policy.prepare_root_batch([prepared], keys, resident=True))
-            assert static_capture is not None
+        with closing(run):
+            batch_obj, _, _ = run.take_batch(1, 1, 65536, 5000)
+            assert batch_obj is not None and len(batch_obj) == 1
+            eager_item, = unpack_native_eager_batch(batch_obj, scene_depth=5)
+            step = native_step(eager_item.decision, eager_item.decision, 0)
 
-            def profile() -> None:
-                with _WeightCasts(policy) as capture:
-                    out = graphs.sample(static_capture, (prepared,))
-                    assert out is not None
-                    ref_ordinal, ref_logp, _ = out[0]
-                assert not capture.casts
-                policy.scene.seal_cuda_graphs()
-                static_replay = graphs.prepare(policy.prepare_root_batch([prepared], keys, resident=True))
-                assert static_replay is not None
-                hits = policy.scene.cuda_graph_stats()["hits"]
-                with torch.no_grad(), torch.profiler.profile() as profiler, _WeightCasts(policy) as replay:
-                    out_replay = graphs.sample(static_replay, (prepared,))
-                    assert out_replay is not None
-                    rep_ordinal, rep_logp, _ = out_replay[0]
-                    _forwards(policy, step)
-                assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
-                assert policy.scene.cuda_graph_stats()["hits"] > hits
-                assert rep_ordinal == ref_ordinal
-                assert rep_logp == pytest.approx(ref_logp, abs=0.005)
-                assert not replay.casts
+            async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128, concurrency=1) as actor:
+                assert actor.graphs is not None
+                graphs = actor.graphs
+                static_capture = graphs.prepare_native_batch(batch_obj)
+                assert static_capture is not None
 
-            await actor.run(profile)
+                def profile() -> None:
+                    with _WeightCasts(policy) as capture:
+                        flight = graphs.launch_native(static_capture, len(batch_obj))
+                        assert flight is not None
+                        ref_ords, ref_logps = graphs.finish_native(flight)
+                        assert ref_logps is not None
+                    assert not capture.casts
+                    policy.scene.seal_cuda_graphs()
+                    static_replay = graphs.prepare_native_batch(batch_obj)
+                    assert static_replay is not None
+                    replays = policy.scene.cuda_graph_stats()["replays"]
+                    with torch.no_grad(), torch.profiler.profile() as profiler, _WeightCasts(policy) as replay:
+                        replay_flight = graphs.launch_native(static_replay, len(batch_obj))
+                        assert replay_flight is not None
+                        rep_ords, rep_logps = graphs.finish_native(replay_flight)
+                        assert rep_logps is not None
+                        _forwards(policy, step)
+                    assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
+                    assert policy.scene.cuda_graph_stats()["replays"] > replays
+                    assert rep_ords == ref_ords
+                    assert rep_logps[0] == pytest.approx(ref_logps[0], abs=0.005)
+                    assert not replay.casts
+
+                await actor.run(profile)
 
     asyncio.run(exercise())
 
@@ -273,14 +301,12 @@ def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_expe
     refresh_training_weights(policy)
 
     def block_ptrs(block: TransformerLayer) -> tuple[int, ...]:
+        from autospire.torch_model.frozen_weights import iter_compute_bindings
+
         ptrs: list[int] = []
-        for mod in block._managed_modules():
-            if hasattr(mod, "frozen_weight"):
-                assert isinstance(mod.frozen_weight, torch.Tensor)
-                ptrs.append(mod.frozen_weight.data_ptr())
-            else:
-                assert mod.frozen_w_in is not None and mod.frozen_w_out is not None
-                ptrs.extend((mod.frozen_w_in.data_ptr(), mod.frozen_w_out.data_ptr()))
+        for binding in iter_compute_bindings(block):
+            assert binding.buffer.tensor is not None
+            ptrs.append(binding.buffer.tensor.data_ptr())
         return tuple(ptrs)
 
     blocks = policy.critic.transformer.blocks

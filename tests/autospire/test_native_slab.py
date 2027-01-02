@@ -8,7 +8,7 @@ import torch
 from autospire.config import CriticConfig
 from autospire.engine import packing as native_slab
 from autospire.engine.native import default_extension_path
-from autospire.recipes import RecipeAction, RecipeError, RecipeOperand, RecipeRows
+from autospire.recipes import RecipeAction, RecipeOperand
 from autospire.representation.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.torch_model.recipe_policy import RecipePolicy
 from kernels import torch_device
@@ -22,13 +22,13 @@ def test_cuda_slab_survives_replay_and_reuses_completed_slots(monkeypatch: pytes
     streams = torch.cuda.Stream(), torch.cuda.Stream()
 
     def replay(i: int) -> list[torch.Tensor]:
-        source = RecipeRows(1, np.array([0, 1], np.uint32), np.array([i], np.uint32), None)
-        slab = native_slab.pack(device, (np.arange(200 + i, dtype=np.int32),), rows=(source,))
-        assert slab is not None and slab.recipes is not None
+        col = np.array([i], dtype=np.int32)
+        slab = native_slab.pack(device, (np.arange(200 + i, dtype=np.int32),), int32s=(col,))
+        assert slab is not None
         out = []
         for stream in streams:
             with torch.cuda.stream(stream):
-                out.append(slab.transfer.bind(device)[slab.recipes.indices])
+                out.append(slab.transfer.bind(device)[col])
         return out
 
     for i in range(8):
@@ -47,41 +47,27 @@ def require_native_ext() -> None:
 
 def test_mixed_slab_preserves_slices_dense_weights_and_storage() -> None:
     device = torch.device("cpu")
-    source = RecipeRows(
-        4, np.array([0, 1, 1, 3, 4], np.uint16), np.array([3, 5, 6, 9], np.uint16),
-        np.array([1.5, 1.0, 0.0, -1.0], np.float32),
-    )
-    tail = RecipeRows(1, np.array([0, 1], np.uint32), np.array([70000], np.uint32), None)
     unaligned = np.frombuffer(b"x" + np.array([-3, 9], np.int32).tobytes(), np.int32, offset=1)
     strided = np.array([3, 8, 5], np.uint8)[::2]
     weights = np.array([[0.5, 1.5]], np.float32)
-    slab = native_slab.pack(device, (unaligned, None, strided), (weights,), rows=(source._slice(1, 3), tail))
-    assert slab is not None and slab.recipes is not None
-    batch = slab.recipes
-    assert batch.row_counts == (2, 1)
-    assert batch.offsets.tolist() == [0, 0, 2, 3]
-    assert batch.indices.tolist() == [5, 6, 70000]
-    assert batch.coefficients is not None and batch.coefficients.tolist() == [1, 0, 1]
+    ids32 = np.array([5, 6, 70000], np.int32)
+    slab = native_slab.pack(device, (unaligned, None, strided), (weights,), int32s=(ids32,))
+    assert slab is not None
     views = slab.transfer.bind(device)
-    for column in (batch.offsets, batch.indices, batch.coefficients):
-        assert not column.flags.writeable
-        assert views[column].data_ptr() == column.ctypes.data
-    for column in (unaligned, strided, weights):
-        assert views[column].untyped_storage().data_ptr() == batch.indices.ctypes.data
+    base_ptr = views[unaligned].untyped_storage().data_ptr()
+    for column in (unaligned, strided, weights, ids32):
+        assert views[column].untyped_storage().data_ptr() == base_ptr
         assert views[column].tolist() == column.ravel().tolist()
+    assert views[unaligned].dtype == torch.int64
+    assert views[weights].dtype == torch.float32
+    assert views[ids32].dtype == torch.int32
     weights.fill(0)
     strided.fill(0)
-    tail.indices.fill(0)
+    ids32.fill(0)
     replay = slab.transfer.bind(device)
     assert replay[weights].tolist() == [0.5, 1.5]
     assert replay[strided].tolist() == [3, 5]
-    assert replay[batch.indices].tolist() == [5, 6, 70000]
-
-
-def test_slab_rejects_bad_span_before_publishing() -> None:
-    invalid = RecipeRows(2, np.array([1, 3, 2], np.uint32), np.array([2], np.uint32), None)
-    with pytest.raises(RecipeError, match="recipe span"):
-        native_slab.pack(torch.device("cpu"), (), rows=(invalid,))
+    assert replay[ids32].tolist() == [5, 6, 70000]
 
 
 def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:

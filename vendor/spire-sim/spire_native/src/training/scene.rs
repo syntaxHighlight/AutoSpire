@@ -648,7 +648,7 @@ impl CompiledLayout {
     pub(crate) fn hidden_map_locals(&self, frame: &Frame, map_nodes_section: u32) -> &[u32] {
         self.hidden_map_locals
             .get_or_init(|| {
-                super::static_pack::compute_hidden_map_locals(frame, &self.layout, map_nodes_section)
+                super::critic_pack::compute_hidden_map_locals(frame, &self.layout, map_nodes_section)
             })
             .as_slice()
     }

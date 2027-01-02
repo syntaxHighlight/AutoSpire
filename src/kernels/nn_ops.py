@@ -1,9 +1,8 @@
-"""V4 operator primitives: Liger/Triton norms, ReLU², grouped MoE FFN, and fused residual norms."""
+"""Neural operator primitives: Liger/Triton norms, ReLU², grouped MoE FFN, and fused residual norms."""
 
 from __future__ import annotations
 
 import importlib
-import os
 from collections.abc import Sequence
 from functools import lru_cache
 from itertools import pairwise
@@ -12,7 +11,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from .actor import use_scene_kernels
+from .dispatch import grouped_mm_host_slices_override, use_scene_kernels
 
 
 @lru_cache(maxsize=1)
@@ -114,9 +113,9 @@ def shared_relu_squared_ffn(x: torch.Tensor, wi: torch.Tensor, wo: torch.Tensor)
 
 
 def _use_host_slices(device: torch.device) -> bool:
-    override = os.environ.get("AUTOSPIRE_GROUPED_MM_HOST_SLICES")
+    override = grouped_mm_host_slices_override()
     if override is not None:
-        return override != "0"
+        return override
     # PyTorch 2.15 native BF16 F.grouped_mm fast paths only accept SM90/SM100
     # (cuBLASLt grouped also requires CUDA >= 13.3 + major 9..11). On SM89, SM120 (G4),
     # etc., F.grouped_mm falls back to offs.value().cpu() D2H sync on every F/dX/dW call.
@@ -305,7 +304,7 @@ def grouped_moe_ffn(
 ) -> torch.Tensor:
     """Unified static-routing MoE ReLU² FFN over contiguous expert slices.
 
-    On SM89, route CUDA BF16 by host-known slices. Other CUDA devices use
+    On SM89/SM120, route CUDA BF16 by host-known slices. SM90/SM100 CUDA devices use
     native grouped_mm with contiguous upstream gradients. CPU uses per-expert
     torch.mm. The Actor's static graph uses its separate Triton implementation.
 
@@ -349,7 +348,7 @@ def grouped_moe_ffn(
         if active == 0:
             return _zero_moe_output(x, w_in_t, w_out_t)
 
-        # Native grouped_mm on SM89 synchronizes to copy the boundaries to the CPU
+        # Native grouped_mm on SM89/SM120 synchronizes to copy the boundaries to the CPU
         # on every forward and backward. The same boundaries are already in starts.
         x_active = x[:active].contiguous()
         if _use_host_slices(x.device):
@@ -412,59 +411,22 @@ def fused_residual_norm_add2(
     branch1: torch.Tensor,
     branch2: torch.Tensor,
     layer: torch.nn.RMSNorm,
-    *,
-    branch2_inv: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Passthrough fused 2-branch residual add (+ optional branch2 scatter map) + RMSNorm."""
+    """Passthrough fused 2-branch residual add + RMSNorm."""
     if x.is_cuda and layer.weight is not None and use_scene_kernels(x.device):
         from ._triton_learner import residual_norm_add2
 
-        return residual_norm_add2(x, branch1, branch2, layer, branch2_inv=branch2_inv)
+        return residual_norm_add2(x, branch1, branch2, layer)
 
     if branch1.dtype != branch2.dtype:
         raise ValueError(
             f"fused_residual_norm_add2 requires matching branch dtypes, got {branch1.dtype} and {branch2.dtype}",
         )
-    if branch2_inv is None:
-        if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
-            raise ValueError(
-                f"fused_residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
-                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
-            )
-        mapped_b2 = branch2
-    else:
-        if (
-            x.ndim != 2
-            or branch1.shape != x.shape
-            or branch2.ndim != 2
-            or branch2.shape[1] != x.shape[1]
-            or branch2.shape[0] > x.shape[0]
-        ):
-            raise ValueError(
-                f"fused_residual_norm_add2 with branch2_inv expects 2D shapes with matching width and "
-                f"branch2.shape[0] <= x.shape[0], got {tuple(x.shape)}, "
-                f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
-            )
-        if branch2_inv.ndim != 1 or branch2_inv.shape[0] != x.shape[0]:
-            raise ValueError(
-                f"fused_residual_norm_add2 expects 1D branch2_inv of length {x.shape[0]}, "
-                f"got {tuple(branch2_inv.shape)}",
-            )
-        if branch2_inv.dtype not in (torch.int32, torch.int64):
-            raise ValueError(
-                f"fused_residual_norm_add2 requires int32 or int64 branch2_inv, got {branch2_inv.dtype}",
-            )
-        if branch2_inv.device != x.device:
-            raise ValueError(
-                f"fused_residual_norm_add2 requires branch2_inv on {x.device}, got {branch2_inv.device}",
-            )
-        if branch2.shape[0] == 0:
-            mapped_b2 = branch1.new_zeros(branch1.shape) + branch2.sum() * 0
-        else:
-            valid = branch2_inv >= 0
-            safe_idx = branch2_inv.clamp_min(0).to(torch.int64)
-            mapped_b2 = torch.where(valid[:, None], branch2.index_select(0, safe_idx), 0.0)
-
-    branch = (branch1.float() + mapped_b2.float()).to(branch1.dtype)
+    if x.ndim != 2 or branch1.shape != x.shape or branch2.shape != x.shape:
+        raise ValueError(
+            f"fused_residual_norm_add2 expects matching 2D shapes, got {tuple(x.shape)}, "
+            f"{tuple(branch1.shape)}, {tuple(branch2.shape)}",
+        )
+    branch = (branch1.float() + branch2.float()).to(branch1.dtype)
     residual = (x.float() + branch.float()).to(x.dtype)
     return residual, _apply_norm_layer(residual, layer, out_dtype=branch1.dtype)
