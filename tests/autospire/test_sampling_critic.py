@@ -440,3 +440,193 @@ def test_checkpoint_snapshot_rejects_nonfinite_model_or_optimizer_state(tmp_path
             model.entities.scene_summary_embed.weight.fill_(float("nan"))
         with pytest.raises(CheckpointError, match="Nonfinite tensor in model weights"):
             publisher._snapshot_state(state)
+
+
+def test_fork_child_slots_skip_sampling_critic_with_zero_value_leak_across_rounds() -> None:
+    """Running multiple rounds with live K-way fork_child slots leaves zero entries in `_critic._values`."""
+    from autospire.torch_model.actor_graph import KWaySampleResult
+
+    vocab = _require_native()
+    torch.manual_seed(20270104)
+    cfg = ModelConfig(
+        width=16,
+        heads=2,
+        scene_schedule="AB",
+        precision="float32",
+        critic=CriticConfig(layers=1),
+    )
+    model = recipe_policy(
+        vocab.plan.table_size, cfg, critic_move_count=len(vocab.moves), device="cpu",
+    ).eval()
+
+    async def exercise() -> None:
+        async with RecipeActor(
+            model,
+            width=4,
+            wait_seconds=0.0,
+            work_limit=65536,
+            critic_flush_batches=2,
+            critic_flush_steps=4,
+        ) as actor:
+            actor.begin_critic_recording()
+            actor.begin_streaming_tracking(initial_epoch=1)
+
+            total_root_steps = 0
+            total_fork_children_completed = 0
+            saw_mixed_batch = False
+            saw_pure_child_batch = False
+
+            def run_one_round(round_idx: int) -> tuple[int, int]:
+                nonlocal saw_mixed_batch, saw_pure_child_batch
+                actor.set_weight_epoch(round_idx + 1)
+                fork_child_slots: set[int] = set()
+                completed_roots: list[object] = []
+                completed_children: list[object] = []
+                forked_this_round = False
+                pure_child_enqueues = 0
+
+                run = NativeRollout.new_batched(
+                    vocab,
+                    [
+                        ("Ironclad", f"fork-critic-r{round_idx}-a", 0, f"root-{round_idx}-0", 0, 100 + round_idx, True, False),
+                        ("Silent", f"fork-critic-r{round_idx}-b", 0, f"root-{round_idx}-1", 1, 200 + round_idx, True, False),
+                    ],
+                    workers=1,
+                    capacity=4,
+                    privileged=True,
+                    max_steps=80,
+                    timeout_ms=5000,
+                    scene_depth=model.noncombat_map_depth,
+                )
+
+                orig_enqueue = actor._enqueue_critic_native
+
+                def guarded_enqueue(batch_obj, ctx, ctx_ready=None, *, keep_mask=None):
+                    nonlocal pure_child_enqueues
+                    if all(int(s) in fork_child_slots for s in batch_obj.slots):
+                        pure_child_enqueues += 1
+                    return orig_enqueue(batch_obj, ctx, ctx_ready, keep_mask=keep_mask)
+
+                def on_sampled(
+                    batch: object,
+                    ordinals: list[int],
+                    logps: list[float] | None,
+                    kway: KWaySampleResult | None,
+                ) -> None:
+                    nonlocal forked_this_round, saw_mixed_batch, saw_pure_child_batch
+                    slots = [int(s) for s in batch.slots]  # type: ignore[attr-defined]
+                    child_flags = [s in fork_child_slots for s in slots]
+                    if any(child_flags) and not all(child_flags):
+                        saw_mixed_batch = True
+                    if child_flags and all(child_flags):
+                        saw_pure_child_batch = True
+                    if forked_this_round or kway is None or logps is None:
+                        return
+                    for i, slot in enumerate(slots):
+                        if slot in fork_child_slots:
+                            continue
+                        alt_ords = [o for o in kway.ordinals[i][1:] if o >= 0]
+                        if len(alt_ords) >= 2:
+                            specs = [
+                                (
+                                    i,
+                                    f"child-r{round_idx}-{m}",
+                                    10 + m,
+                                    500 + round_idx * 10 + m,
+                                    int(alt_ords[m]),
+                                    float(kway.base_logps[i][m + 1]),
+                                    float(np.exp(logps[i])),
+                                    False,
+                                    int(ordinals[i]),
+                                )
+                                for m in range(2)
+                            ]
+                            spawned = run.fork_batch(batch, specs, immediate_only=True)  # type: ignore[arg-type]
+                            fork_child_slots.update(int(s) for s in spawned)
+                            forked_this_round = True
+                            break
+
+                def on_ended(ended: list[object]) -> None:
+                    for item in ended:
+                        slot_id = int(item.slot)  # type: ignore[attr-defined]
+                        if slot_id in fork_child_slots:
+                            fork_child_slots.discard(slot_id)
+                            completed_children.append(item)
+                        else:
+                            completed_roots.append(item)
+
+                try:
+                    with patch.object(actor, "_enqueue_critic_native", side_effect=guarded_enqueue):
+                        actor.drive_native_rollout(
+                            run,
+                            on_ended=on_ended,
+                            max_width=4,
+                            min_batch=1,
+                            work_limit=65536,
+                            wait_ms=20,
+                            scene_depth=model.noncombat_map_depth,
+                            max_branches=3,
+                            min_action_prob=0.01,
+                            is_fork_child_slot=lambda s: s in fork_child_slots,
+                            on_sampled_batch=on_sampled,
+                        )
+
+                    assert forked_this_round
+                    assert pure_child_enqueues == 0
+                    assert len(completed_roots) == 2
+                    assert len(completed_children) == 2
+
+                    # Extract ONLY root episode keys; fork_child keys are never extracted.
+                    root_keys: list[int] = []
+                    for slot_item in completed_roots:
+                        attempt = materialize_completed_slot(
+                            slot_item,
+                            engine=run,
+                            policy_id=f"r-{round_idx}",
+                            privileged=True,
+                            audit=True,
+                            diagnostic=False,
+                            scene_depth=model.noncombat_map_depth,
+                            summary_only=False,
+                        )
+                        ep = attempt.run
+                        assert ep is not None and ep.critic_inputs is not None and len(ep.steps) > 0
+                        ep_keys = [int(s.visible_key) for s in ep.steps]
+                        root_keys.extend(ep_keys)
+
+                        extracted_ep = actor.extract_critic_values(ep_keys)
+                        assert len(extracted_ep) == len(ep_keys)
+                        sampled_pairs = np.asarray([extracted_ep[k] for k in ep_keys], dtype=np.float32)
+                        positions = tuple(range(len(ep.steps)))
+                        choices = tuple(s.has_choice for s in ep.steps)
+                        with torch.no_grad():
+                            off_micro, off_macro = model.training_critic_values(
+                                ((ep.steps, positions, choices),),
+                                critic_inputs=ep.critic_inputs,
+                            )
+                        np.testing.assert_allclose(sampled_pairs[:, 0], off_micro.float().cpu().numpy(), atol=1e-5, rtol=1e-5)
+                        np.testing.assert_allclose(sampled_pairs[:, 1], off_macro.float().cpu().numpy(), atol=1e-5, rtol=1e-5)
+
+                        ep_epochs = actor.extract_step_epochs(ep_keys)
+                        assert len(ep_epochs) == len(ep_keys)
+                        assert set(ep_epochs.values()) == {round_idx + 1}
+
+                    # After draining inflight, ZERO fork_child values or epochs may remain leaked!
+                    actor.drain_critic_inflight()
+                    assert actor._critic._values == {}
+                    assert actor._step_epochs == {}
+                    return len(root_keys), len(completed_children)
+                finally:
+                    run.close()
+
+            for round_idx in range(3):
+                r_steps, c_count = run_one_round(round_idx)
+                total_root_steps += r_steps
+                total_fork_children_completed += c_count
+
+            assert total_fork_children_completed == 6
+            assert saw_mixed_batch or saw_pure_child_batch
+            metrics = actor.metrics()
+            assert metrics["sampling_critic_steps"] == total_root_steps
+
+    asyncio.run(exercise())

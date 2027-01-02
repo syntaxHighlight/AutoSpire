@@ -196,6 +196,146 @@ def _v8_sample_dense_actions(
     tl.store(Selected + row, selected)
 
 
+@triton.jit
+def _v8_sample_dense_actions_kway(
+    LogP,
+    Uniforms,
+    Ordinals,
+    BaseLogPs,
+    Top1Prob,
+    Entropy,
+    EligibleCount,
+    K_MAX,
+    min_action_prob,
+    MAX_BRANCHES: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """FP64 without-replacement K-way sampler over rectangular `[B, K_MAX]` log-probs.
+
+    1 CTA per batch row, zero dynamic allocation, zero host sync, CUDA Graph safe.
+    Returns marginal `BaseLogPs` (never renormalized conditional log-probs), `Top1Prob`,
+    `Entropy`, and `EligibleCount` (count of valid actions with `p_a >= min_action_prob`).
+    """
+    row = tl.program_id(0).to(tl.int64)
+    base_ptr = LogP + row * K_MAX
+    u_base = Uniforms + row * MAX_BRANCHES
+    ord_base = Ordinals + row * MAX_BRANCHES
+    lp_base = BaseLogPs + row * MAX_BRANCHES
+
+    # 1. Full valid distribution summary in FP64.
+    total0 = tl.full((), 0.0, tl.float64)
+    max_mass0 = tl.full((), 0.0, tl.float64)
+    neg_ent = tl.full((), 0.0, tl.float64)
+    for base in range(0, K_MAX, BLOCK):
+        col = base + tl.arange(0, BLOCK)
+        in_bounds = col < K_MAX
+        lp = tl.load(base_ptr + col, in_bounds, -float("inf"))
+        valid = in_bounds & (lp > -float("inf")) & (lp <= 0.0)
+        mass = tl.where(valid, tl.exp(lp).to(tl.float64), 0.0)
+        lp64 = tl.where(valid, lp.to(tl.float64), 0.0)
+        total0 += tl.sum(mass, axis=0)
+        max_mass0 = tl.maximum(max_mass0, tl.max(mass, axis=0))
+        neg_ent += tl.sum(mass * lp64, axis=0)
+
+    has_mass0 = total0 > 0.0
+    top1 = tl.where(has_mass0, max_mass0 / tl.where(has_mass0, total0, 1.0), 0.0)
+    ent = tl.maximum(tl.full((), 0.0, tl.float64), -neg_ent)
+    tl.store(Top1Prob + row, top1.to(tl.float32))
+    tl.store(Entropy + row, ent.to(tl.float32))
+
+    min_prob64 = tl.full((), 0.0, tl.float64) + min_action_prob
+    prob_thresh = min_prob64 * total0
+    allow_zero_mass = min_prob64 <= 0.0
+    eligible = tl.full((), 0, tl.int32)
+    for base in range(0, K_MAX, BLOCK):
+        col = base + tl.arange(0, BLOCK)
+        in_bounds = col < K_MAX
+        lp = tl.load(base_ptr + col, in_bounds, -float("inf"))
+        valid = in_bounds & (lp > -float("inf")) & (lp <= 0.0)
+        mass = tl.where(valid, tl.exp(lp).to(tl.float64), 0.0)
+        is_eligible = valid & (allow_zero_mass | (has_mass0 & (mass >= prob_thresh)))
+        eligible += tl.sum(is_eligible.to(tl.int32), axis=0)
+    tl.store(EligibleCount + row, eligible)
+
+    # 2. Sequential without-replacement sampling across m = 0..MAX_BRANCHES-1.
+    s0 = tl.full((), -1, tl.int32)
+    s1 = tl.full((), -1, tl.int32)
+    s2 = tl.full((), -1, tl.int32)
+    s3 = tl.full((), -1, tl.int32)
+
+    for m in tl.static_range(MAX_BRANCHES):
+        u = tl.load(u_base + m)
+        rem_total = tl.full((), 0.0, tl.float64)
+        last_valid = tl.full((), -1, tl.int32)
+        best_val = tl.full((), -float("inf"), tl.float32)
+        best_idx = tl.full((), -1, tl.int32)
+
+        for base in range(0, K_MAX, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            in_bounds = col < K_MAX
+            lp = tl.load(base_ptr + col, in_bounds, -float("inf"))
+            avail = (
+                in_bounds
+                & (lp > -float("inf"))
+                & (lp <= 0.0)
+                & (col != s0)
+                & (col != s1)
+                & (col != s2)
+                & (col != s3)
+            )
+            mass = tl.where(avail, tl.exp(lp).to(tl.float64), 0.0)
+            rem_total += tl.sum(mass, axis=0)
+            blk_last = tl.max(tl.where(avail, col, -1), axis=0)
+            last_valid = tl.maximum(last_valid, blk_last)
+            masked_lp = tl.where(avail, lp, -float("inf"))
+            blk_max = tl.max(masked_lp, axis=0)
+            if blk_max > best_val:
+                is_max = avail & (lp == blk_max)
+                best_idx = tl.min(tl.where(is_max, col, K_MAX), axis=0)
+                best_val = blk_max
+
+        chosen = tl.full((), -1, tl.int32)
+        chosen_lp = tl.full((), 0.0, tl.float32)
+        if last_valid >= 0:
+            if (u < -0.5) | (rem_total <= 0.0):
+                chosen = best_idx
+            else:
+                u64 = tl.where(u < 0.0, u.to(tl.float64) + 1.0, u.to(tl.float64))
+                threshold = u64 * rem_total
+                running = tl.full((), 0.0, tl.float64)
+                count = tl.full((), 0, tl.int32)
+                for base in range(0, K_MAX, BLOCK):
+                    col = base + tl.arange(0, BLOCK)
+                    in_bounds = col < K_MAX
+                    lp = tl.load(base_ptr + col, in_bounds, -float("inf"))
+                    avail = (
+                        in_bounds
+                        & (lp > -float("inf"))
+                        & (lp <= 0.0)
+                        & (col != s0)
+                        & (col != s1)
+                        & (col != s2)
+                        & (col != s3)
+                    )
+                    mass = tl.where(avail, tl.exp(lp).to(tl.float64), 0.0)
+                    cdf = running + tl.cumsum(mass, axis=0)
+                    count += tl.sum((in_bounds & (col < last_valid) & (cdf <= threshold)).to(tl.int32), axis=0)
+                    running += tl.sum(mass, axis=0)
+                chosen = count
+            chosen_lp = tl.load(base_ptr + chosen.to(tl.int64))
+
+        tl.store(ord_base + m, chosen.to(tl.int64))
+        tl.store(lp_base + m, chosen_lp)
+        if m == 0:
+            s0 = chosen
+        if m == 1:
+            s1 = chosen
+        if m == 2:
+            s2 = chosen
+        if m == 3:
+            s3 = chosen
+
+
 class _StructuredTokenBagFn(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -332,6 +472,45 @@ def triton_sample_dense_actions(
         BLOCK=min(128, max(32, triton.next_power_of_2(k_max))),
     )
     return ordinals, selected
+
+
+def triton_sample_dense_actions_kway(
+    log_probs: torch.Tensor,
+    uniforms: torch.Tensor,
+    *,
+    min_action_prob: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    batch, k_max = log_probs.shape
+    max_branches = uniforms.shape[1]
+    if not 1 <= max_branches <= 4:
+        raise ValueError(f"triton_sample_dense_actions_kway supports 1..4 branches, got {max_branches}")
+    device = log_probs.device
+    ordinals = torch.empty((batch, max_branches), dtype=torch.int64, device=device)
+    base_logps = torch.empty((batch, max_branches), dtype=torch.float32, device=device)
+    top1_prob = torch.empty((batch,), dtype=torch.float32, device=device)
+    entropy = torch.empty((batch,), dtype=torch.float32, device=device)
+    eligible_count = torch.empty((batch,), dtype=torch.int32, device=device)
+    if batch > 0 and k_max > 0:
+        _v8_sample_dense_actions_kway[(batch,)](
+            log_probs.float().contiguous(),
+            uniforms.float().contiguous(),
+            ordinals,
+            base_logps,
+            top1_prob,
+            entropy,
+            eligible_count,
+            k_max,
+            float(min_action_prob),
+            MAX_BRANCHES=max_branches,
+            BLOCK=min(128, max(32, triton.next_power_of_2(k_max))),
+        )
+    elif batch > 0:
+        ordinals.fill_(-1)
+        base_logps.zero_()
+        top1_prob.zero_()
+        entropy.zero_()
+        eligible_count.zero_()
+    return ordinals, base_logps, top1_prob, entropy, eligible_count
 
 
 @triton.jit

@@ -19,9 +19,11 @@ from autospire.engine.native import load_native_extension
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import PreparedRecipeDecision
+from kernels.token_action_ops import sample_dense_actions_kway
 from kernels.torch_device import DeviceExecutor, default_device
 
-from .actor_graph import ActorGraphs, InFlight, StaticRoot
+from .action_head import branch_draw_uniforms
+from .actor_graph import ActorGraphs, InFlight, KWaySampleResult, StaticRoot
 from .recipe_policy import RecipePolicy
 from .sampling_critic import (
     DEFAULT_CRITIC_FLUSH_BATCHES,
@@ -29,6 +31,68 @@ from .sampling_critic import (
     SamplingCriticRecorder,
 )
 from .sampling_policy import SamplingPolicy
+
+__all__ = [
+    "KWaySampleResult",
+    "RecipeActor",
+    "recipe_policy",
+    "sampling_policy",
+]
+
+
+class _FilteredCriticBatch:
+    """Wrap a mixed root + fork_child PyActorBatch so only kept slots enter `_values`."""
+
+    __slots__ = ("keep_mask", "kept_count", "raw")
+
+    def __init__(self, raw: Any, keep_mask: tuple[bool, ...]) -> None:
+        self.raw = raw
+        self.keep_mask = keep_mask
+        self.kept_count = sum(1 for keep in keep_mask if keep)
+
+    def __len__(self) -> int:
+        return self.kept_count
+
+
+class _SlotFilteredCriticRecorder(SamplingCriticRecorder):
+    """SamplingCriticRecorder that excludes fork_child slots before updating `_values`."""
+
+    def enqueue_filtered(
+        self,
+        batch_obj: Any,
+        ctx: torch.Tensor | None,
+        ctx_ready: torch.cuda.Event | None = None,
+        *,
+        keep_mask: tuple[bool, ...] | None = None,
+    ) -> None:
+        if not self.enabled or ctx is None:
+            return
+        if keep_mask is None or all(keep_mask):
+            self.enqueue(batch_obj, ctx, ctx_ready)
+            return
+        if not any(keep_mask):
+            return
+        self.enqueue(_FilteredCriticBatch(batch_obj, keep_mask), ctx, ctx_ready)
+
+    def _pack_and_eval(
+        self, items: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]],
+    ) -> tuple[list[int], list[tuple[float, float]], float]:
+        has_filter = any(isinstance(batch_obj, _FilteredCriticBatch) for batch_obj, _, _ in items)
+        if not has_filter:
+            return super()._pack_and_eval(items)
+        unwrapped: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]] = []
+        flat_keep: list[bool] = []
+        for batch_obj, ctx, ctx_ready in items:
+            if isinstance(batch_obj, _FilteredCriticBatch):
+                unwrapped.append((batch_obj.raw, ctx, ctx_ready))
+                flat_keep.extend(batch_obj.keep_mask)
+            else:
+                unwrapped.append((batch_obj, ctx, ctx_ready))
+                flat_keep.extend([True] * len(batch_obj))
+        visible_keys, value_pairs, service = super()._pack_and_eval(unwrapped)
+        kept_keys = [vk for vk, keep in zip(visible_keys, flat_keep, strict=True) if keep]
+        kept_pairs = [val for val, keep in zip(value_pairs, flat_keep, strict=True) if keep]
+        return kept_keys, kept_pairs, service
 
 
 def sampling_policy(
@@ -95,7 +159,7 @@ class RecipeActor:
         self._executor = DeviceExecutor("autospire-torch", device, priority=-1)
         self._prepare_workers = host_workers().prepare
         self._prepare_executor: ThreadPoolExecutor | None = None
-        self._critic = SamplingCriticRecorder(
+        self._critic = _SlotFilteredCriticRecorder(
             get_model=lambda: self.model,
             actor_executor=self._executor,
             get_prepare_executor=self._ensure_prepare_executor,
@@ -329,9 +393,14 @@ class RecipeActor:
                 self._step_epochs[int(key)] = epoch
 
     def _enqueue_critic_native(
-        self, batch_obj: Any, ctx: torch.Tensor | None, ctx_ready: torch.cuda.Event | None = None,
+        self,
+        batch_obj: Any,
+        ctx: torch.Tensor | None,
+        ctx_ready: torch.cuda.Event | None = None,
+        *,
+        keep_mask: tuple[bool, ...] | None = None,
     ) -> None:
-        self._critic.enqueue(batch_obj, ctx, ctx_ready)
+        self._critic.enqueue_filtered(batch_obj, ctx, ctx_ready, keep_mask=keep_mask)
 
     def flush_critic_values(self) -> dict[int, tuple[float, float]]:
         """Flush any buffered sampling-time Critic batches and return visible_key -> (v_micro, v_macro)."""
@@ -343,11 +412,17 @@ class RecipeActor:
         token_counts: Sequence[int],
         read_logps: bool,
         visible_keys: Sequence[int] | None = None,
+        capture_critic: bool | None = None,
     ) -> InFlight | None:
         assert self.graphs is not None
         if visible_keys is not None:
             self._record_step_epochs_on_actor_thread(visible_keys)
-        capture_rows = sum(1 + int(tc) for tc in token_counts) if self.record_critic_values else 0
+        want_critic = (
+            self.record_critic_values
+            if capture_critic is None
+            else (self.record_critic_values and capture_critic)
+        )
+        capture_rows = sum(1 + int(tc) for tc in token_counts) if want_critic else 0
         flight = self.graphs.launch_native(
             plan, len(token_counts), capture_rows=capture_rows, read_logps=read_logps,
         )
@@ -361,16 +436,26 @@ class RecipeActor:
         return flight
 
     @torch.inference_mode()
-    def _sample_native_eager(
+    def _sample_native_eager_kway(
         self,
         batch_obj: Any,
         scene_depth: int,
         read_logps: bool = True,
-    ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
+        max_branches: int = 1,
+        min_action_prob: float = 0.0,
+        keep_critic_mask: tuple[bool, ...] | None = None,
+    ) -> tuple[list[int], list[float] | None, torch.Tensor | None, KWaySampleResult | None]:
         from autospire.representation.scene_layout import unpack_native_eager_batch
 
         if self._track_step_epochs:
-            self._record_step_epochs_on_actor_thread(batch_obj.visible_keys)
+            if keep_critic_mask is None:
+                self._record_step_epochs_on_actor_thread(batch_obj.visible_keys)
+            elif any(keep_critic_mask):
+                kept_vkeys = [
+                    vk for vk, keep in zip(batch_obj.visible_keys, keep_critic_mask, strict=True) if keep
+                ]
+                self._record_step_epochs_on_actor_thread(kept_vkeys)
+
         started = perf_counter()
         root_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
@@ -385,22 +470,70 @@ class RecipeActor:
             self._native_prepare += prepare
 
         decisions = self.model.decisions(root_items, online=self.graphs is None)
+        want_critic = self.record_critic_values and (
+            keep_critic_mask is None or any(keep_critic_mask)
+        )
         ctx_slice: torch.Tensor | None = None
-        if self.record_critic_values and decisions:
+        if want_critic and decisions:
             ctx_slice = torch.cat(
                 [decisions[0]._packed_context[d._out_start:d._out_stop] for d in decisions],
                 dim=0,
             ).detach()
-        ordinals_arr, root_logps = self.model.sample_roots_arrays(
-            decisions, draw_keys_list, greedy=self._greedy,
-        )
-        if not read_logps:
-            valid = (root_logps > -torch.inf) & (root_logps <= 0)
-            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice
 
-        ordinal_values = ordinals_arr.cpu().tolist()
-        logp_values = root_logps.cpu().tolist()
-        return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice
+        if max_branches == 1:
+            ordinals_arr, root_logps = self.model.sample_roots_arrays(
+                decisions, draw_keys_list, greedy=self._greedy,
+            )
+            if not read_logps:
+                valid = (root_logps > -torch.inf) & (root_logps <= 0)
+                return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None, ctx_slice, None
+
+            ordinal_values = ordinals_arr.cpu().tolist()
+            logp_values = root_logps.cpu().tolist()
+            return [int(o) for o in ordinal_values], [float(lp) for lp in logp_values], ctx_slice, None
+
+        n = len(decisions)
+        if n == 0:
+            empty_kway = KWaySampleResult([], [], [], [], [])
+            return [], ([] if read_logps else None), ctx_slice, empty_kway
+
+        k_max = max(dec._action_count for dec in decisions)
+        device = self.model.device
+        padded = torch.full((n, k_max), -float("inf"), dtype=torch.float32, device=device)
+        for i, dec in enumerate(decisions):
+            k = dec._action_count
+            if k > 0:
+                padded[i, :k] = dec._log_probs[:k]
+        uniforms_np = branch_draw_uniforms(draw_keys_list, max_branches, greedy=self._greedy)
+        uniforms_t = torch.from_numpy(uniforms_np).to(device)
+        kway_t = sample_dense_actions_kway(padded, uniforms_t, min_action_prob=min_action_prob)
+        kway_ordinals = [[int(o) for o in row] for row in kway_t.ordinals.cpu().tolist()]
+        kway_logps = [[float(lp) for lp in row] for row in kway_t.base_logps.cpu().tolist()]
+        top1_probs = [float(x) for x in kway_t.top1_prob.cpu().tolist()]
+        entropies = [float(x) for x in kway_t.entropy.cpu().tolist()]
+        eligible_counts = [int(x) for x in kway_t.eligible_count.cpu().tolist()]
+        kway = KWaySampleResult(
+            ordinals=kway_ordinals,
+            base_logps=kway_logps,
+            top1_probs=top1_probs,
+            entropies=entropies,
+            eligible_counts=eligible_counts,
+        )
+        ordinals = [row[0] for row in kway_ordinals]
+        logps = [row[0] for row in kway_logps] if read_logps else None
+        return ordinals, logps, ctx_slice, kway
+
+    @torch.inference_mode()
+    def _sample_native_eager(
+        self,
+        batch_obj: Any,
+        scene_depth: int,
+        read_logps: bool = True,
+    ) -> tuple[list[int], list[float] | None, torch.Tensor | None]:
+        ordinals, logps, ctx_slice, _ = self._sample_native_eager_kway(
+            batch_obj, scene_depth, read_logps, max_branches=1,
+        )
+        return ordinals, logps, ctx_slice
 
     def drive_native_rollout(
         self,
@@ -414,16 +547,28 @@ class RecipeActor:
         scene_depth: int = 0,
         read_logps: bool = True,
         should_pause: Callable[[], bool] | None = None,
+        max_branches: int = 1,
+        min_action_prob: float = 0.0,
+        is_fork_child_slot: Callable[[int], bool] | None = None,
+        on_sampled_batch: Callable[
+            [Any, list[int], list[float] | None, KWaySampleResult | None],
+            None,
+        ] | None = None,
     ) -> None:
         """Pull Rust PyActorBatches, run GPU/CPU inference with 2-deep CUDA overlap, and submit_batch directly."""
+        if not 1 <= max_branches <= 4:
+            raise ValueError(f"max_branches must be in [1, 4], got {max_branches}")
+        if min_action_prob < 0.0 or min_action_prob > 1.0:
+            raise ValueError(f"min_action_prob must be in [0, 1], got {min_action_prob}")
+
         eff_max_width = self._width if max_width is None else max_width
         eff_min_batch = self._min_batch if min_batch is None else min_batch
         eff_work_limit = self._work_limit if work_limit is None else work_limit
         eff_wait_ms = max(0, int(self._wait_seconds * 1000)) if wait_ms is None else wait_ms
 
-        # 2-deep double-buffered CUDA graph replay: (slots, batch_obj, future)
+        # 2-deep double-buffered CUDA graph replay: (slots, batch_obj, future, keep_critic_mask)
         prev_flight: tuple[
-            list[int], Any, Future[tuple[InFlight | None, float]],
+            list[int], Any, Future[tuple[InFlight | None, float]], tuple[bool, ...] | None,
         ] | None = None
 
         def resolve[T](future: Future[tuple[T, float]]) -> T:
@@ -450,37 +595,84 @@ class RecipeActor:
                 if eager and self.graphs is not None:
                     self._resident_eager_batches += 1
 
-        def run_eager(slots: list[int], batch: Any) -> None:
-            future_plain = self._executor.submit(
-                _timed, self._sample_native_eager, batch, scene_depth, read_logps,
-            )
-            ordinals, logps, ctx = resolve(future_plain)
-            submit_batch(slots, batch, (ordinals, logps), eager=True)
-            if ctx is not None:
-                self._enqueue_critic_native(batch, ctx)
+        def enqueue_critic(
+            batch: Any,
+            ctx: torch.Tensor | None,
+            ctx_ready: torch.cuda.Event | None,
+            keep_mask: tuple[bool, ...] | None,
+        ) -> None:
+            if ctx is None:
+                return
+            if keep_mask is None or all(keep_mask):
+                if ctx_ready is None:
+                    self._enqueue_critic_native(batch, ctx)
+                else:
+                    self._enqueue_critic_native(batch, ctx, ctx_ready)
+            elif any(keep_mask):
+                self._enqueue_critic_native(batch, ctx, ctx_ready, keep_mask=keep_mask)
 
-        def finish(slots: list[int], batch: Any, flight: InFlight, *, submit: bool) -> None:
+        def run_eager(slots: list[int], batch: Any, keep_mask: tuple[bool, ...] | None) -> None:
+            if max_branches == 1 and keep_mask is None:
+                future_plain = self._executor.submit(
+                    _timed, self._sample_native_eager, batch, scene_depth, read_logps,
+                )
+                ordinals, logps, ctx = resolve(future_plain)
+                kway: KWaySampleResult | None = None
+            else:
+                future_kway = self._executor.submit(
+                    _timed,
+                    self._sample_native_eager_kway,
+                    batch,
+                    scene_depth,
+                    read_logps,
+                    max_branches,
+                    min_action_prob,
+                    keep_mask,
+                )
+                ordinals, logps, ctx, kway = resolve(future_kway)
+            if on_sampled_batch is not None:
+                on_sampled_batch(batch, ordinals, logps, kway)
+            submit_batch(slots, batch, (ordinals, logps), eager=True)
+            enqueue_critic(batch, ctx, None, keep_mask)
+
+        def finish(
+            slots: list[int],
+            batch: Any,
+            flight: InFlight,
+            keep_mask: tuple[bool, ...] | None,
+            *,
+            submit: bool,
+        ) -> None:
             assert self.graphs is not None
-            draws, elapsed = _timed(self.graphs.finish_native, flight)
+            if max_branches == 1:
+                (ordinals, logps), elapsed = _timed(self.graphs.finish_native, flight)
+                kway: KWaySampleResult | None = None
+            else:
+                (ordinals, logps, kway), elapsed = _timed(self.graphs.finish_native_kway, flight)
             with self._lock:
                 self._native_wait += elapsed
             if submit:
-                submit_batch(slots, batch, draws, eager=False)
-                ctx = getattr(flight, "context", None)
-                if ctx is not None:
-                    self._enqueue_critic_native(batch, ctx, getattr(flight, "context_ready", None))
+                if on_sampled_batch is not None:
+                    on_sampled_batch(batch, ordinals, logps, kway)
+                submit_batch(slots, batch, (ordinals, logps), eager=False)
+                enqueue_critic(
+                    batch,
+                    getattr(flight, "context", None),
+                    getattr(flight, "context_ready", None),
+                    keep_mask,
+                )
 
         def drain_prev(*, submit: bool) -> None:
             nonlocal prev_flight
             if prev_flight is None:
                 return
-            p_slots, p_batch, p_fut = prev_flight
+            p_slots, p_batch, p_fut, p_keep = prev_flight
             prev_flight = None
             flight = resolve(p_fut)
             if flight is not None:
-                finish(p_slots, p_batch, flight, submit=submit)
+                finish(p_slots, p_batch, flight, p_keep, submit=submit)
             elif submit:
-                run_eager(p_slots, p_batch)
+                run_eager(p_slots, p_batch, p_keep)
 
         try:
             while True:
@@ -502,22 +694,42 @@ class RecipeActor:
                     continue
 
                 batch_slots: list[int] = batch.slots
+                keep_mask: tuple[bool, ...] | None = (
+                    tuple(not is_fork_child_slot(int(slot)) for slot in batch_slots)
+                    if is_fork_child_slot is not None
+                    else None
+                )
                 if self.graphs is not None:
                     started = perf_counter()
-                    static = self.graphs.prepare_native_batch(
-                        batch, greedy=self._greedy,
-                    )
+                    if max_branches == 1:
+                        static = self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    else:
+                        static = self.graphs.prepare_native_batch(
+                            batch,
+                            greedy=self._greedy,
+                            max_branches=max_branches,
+                            min_action_prob=min_action_prob,
+                        )
                     elapsed = perf_counter() - started
                     with self._lock:
                         self._native_prepare += elapsed
                     if static is not None:
                         token_counts: list[int] = batch.token_counts
-                        vkeys: list[int] | None = list(batch.visible_keys) if self._track_step_epochs else None
+                        vkeys: list[int] | None = None
+                        if self._track_step_epochs:
+                            if keep_mask is None:
+                                vkeys = list(batch.visible_keys)
+                            elif any(keep_mask):
+                                vkeys = [
+                                    vk for vk, keep in zip(batch.visible_keys, keep_mask, strict=True) if keep
+                                ]
+                        capture_critic = None if keep_mask is None else any(keep_mask)
 
                         def _submit_static(
                             plan: Any = static,
                             t_counts: list[int] = token_counts,
                             v_keys: list[int] | None = vkeys,
+                            cap_critic: bool | None = capture_critic,
                         ) -> Future[tuple[InFlight | None, float]]:
                             return self._executor.submit(
                                 _timed,
@@ -526,6 +738,7 @@ class RecipeActor:
                                 t_counts,
                                 read_logps,
                                 v_keys,
+                                cap_critic,
                             )
 
                         if prev_flight is None:
@@ -534,10 +747,10 @@ class RecipeActor:
                             except BaseException:
                                 self.graphs.release(static)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
+                            prev_flight = (batch_slots, batch, fut, keep_mask)
                             continue
 
-                        p_slots, p_batch, p_fut = prev_flight
+                        p_slots, p_batch, p_fut, p_keep = prev_flight
                         prev_flight = None
                         try:
                             flight = resolve(p_fut)
@@ -550,24 +763,24 @@ class RecipeActor:
                             except BaseException:
                                 self.graphs.release(static)
                                 with suppress(BaseException):
-                                    finish(p_slots, p_batch, flight, submit=False)
+                                    finish(p_slots, p_batch, flight, p_keep, submit=False)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
-                            finish(p_slots, p_batch, flight, submit=True)
+                            prev_flight = (batch_slots, batch, fut, keep_mask)
+                            finish(p_slots, p_batch, flight, p_keep, submit=True)
                         else:
                             # Run eager fallback for prev_flight before launching the new
                             # static batch so execution order remains deterministic.
                             try:
-                                run_eager(p_slots, p_batch)
+                                run_eager(p_slots, p_batch, p_keep)
                                 fut = _submit_static()
                             except BaseException:
                                 self.graphs.release(static)
                                 raise
-                            prev_flight = (batch_slots, batch, fut)
+                            prev_flight = (batch_slots, batch, fut, keep_mask)
                         continue
 
                 drain_prev(submit=True)
-                run_eager(batch_slots, batch)
+                run_eager(batch_slots, batch, keep_mask)
             if self.record_critic_values:
                 self._critic.submit_pending()
         finally:

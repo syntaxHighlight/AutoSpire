@@ -352,3 +352,118 @@ def test_pack_static_v8_multi_branch_draws_parity_and_independence(greedy: bool,
                 spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy,
                 list(views_k_base[:-1]) + [bad_draws],
             )
+
+
+@pytest.mark.parametrize("max_branches", [1, 2, 3, 4])
+@pytest.mark.parametrize("greedy", [False, True])
+def test_static_root_kway_forward_and_branch_uniforms_match_eager_parity(
+    max_branches: int, greedy: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    from autospire.torch_model.action_head import branch_draw_uniforms
+    from autospire.torch_model.actor_graph import _unpack_packed_draws
+    from autospire.torch_model.recipe_runtime import RecipeActor
+
+    vocab = _require_native()
+    torch.manual_seed(20270102)
+    cfg = ModelConfig(width=32, heads=4, scene_schedule="AB", precision="float32", critic=CriticConfig(layers=1))
+    model = recipe_policy(
+        vocab.table_size,
+        cfg,
+        critic_move_count=len(vocab.moves),
+        device="cpu",
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
+    ).eval()
+    with torch.no_grad():
+        model.action_head.scorer_out_w.normal_(std=0.25)
+        model.action_head.group_scorer_out_w.normal_(std=0.25)
+
+    starts = [
+        ("Ironclad", "kway-parity-0", 0, "r0", 0, 101, True, False),
+        ("Silent", "kway-parity-1", 3, "r1", 1, 202, True, False),
+        ("Defect", "kway-parity-2", 6, "r2", 2, 303, True, False),
+        ("Fool", "kway-parity-3", 9, "r3", 3, 404, True, False),
+    ]
+    min_action_prob = 0.1
+    run = NativeRollout.new_batched(
+        vocab, starts, workers=1, capacity=4, privileged=False, max_steps=12, timeout_ms=5000, scene_depth=5,
+    )
+    with closing(run):
+        batch_obj, _, _ = run.take_batch(4, 4, 65536, 5000)
+        assert batch_obj is not None and len(batch_obj) == 4
+
+        # 1) Python branch_draw_uniforms matches Rust pack_static_v8_into bit-for-bit.
+        spec = StaticActorBucketSpec(batch=8, backbone_cap=512, action_k_cap=32)
+        with model.frozen_weights():
+            layout = _v8_bucket_layout(model, spec, max_branches=max_branches)
+            assert layout is not None
+            assert layout.packed_draw_rows == (2 if max_branches == 1 else 2 * max_branches + 3)
+            buf, views, named = _alloc_views(layout)
+            ok = bool(batch_obj.pack_static_v8_into(
+                spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy, list(views),
+            ))
+            assert ok
+
+            py_uniforms = branch_draw_uniforms(batch_obj.draw_keys, max_branches, greedy=greedy)
+            rust_uniforms = named.draws_u.reshape(spec.batch, max_branches)[:4]
+            assert np.array_equal(py_uniforms.view(np.uint32), rust_uniforms.view(np.uint32))
+
+            static_root = StaticRoot(
+                spec,
+                SimpleNamespace(views=views, named=named),  # type: ignore[arg-type]
+                layout,
+                min_action_prob=min_action_prob,
+            )
+            with torch.inference_mode():
+                packed_draws, _ = static_root.forward(model, buf)
+
+        assert packed_draws.shape == (layout.packed_draw_rows, spec.batch)
+        st_ords, st_lps, st_kway = _unpack_packed_draws(
+            packed_draws[:, :4].tolist(), max_branches, read_logps=True,
+        )
+
+        # 2) Eager RecipeActor._sample_native_eager_kway produces identical draws & stats.
+        async def run_eager() -> tuple[list[int], list[float] | None, object]:
+            async with RecipeActor(model, width=4, wait_seconds=0.0, work_limit=65536, greedy=greedy) as actor:
+                ords, lps, _, kway = await actor.run(
+                    lambda: actor._sample_native_eager_kway(
+                        batch_obj, 5, True, max_branches, min_action_prob, None,
+                    ),
+                )
+                return ords, lps, kway
+
+        eg_ords, eg_lps, eg_kway = asyncio.run(run_eager())
+        assert st_ords == eg_ords
+        assert st_lps is not None and eg_lps is not None
+        np.testing.assert_allclose(st_lps, eg_lps, atol=1e-5, rtol=1e-5)
+
+        if max_branches == 1:
+            assert st_kway is None and eg_kway is None
+        else:
+            assert st_kway is not None and eg_kway is not None
+            assert st_kway.ordinals == eg_kway.ordinals  # type: ignore[attr-defined]
+            np.testing.assert_allclose(st_kway.base_logps, eg_kway.base_logps, atol=1e-5, rtol=1e-5)  # type: ignore[attr-defined]
+            np.testing.assert_allclose(st_kway.top1_probs, eg_kway.top1_probs, atol=1e-5, rtol=1e-5)  # type: ignore[attr-defined]
+            np.testing.assert_allclose(st_kway.entropies, eg_kway.entropies, atol=1e-5, rtol=1e-5)  # type: ignore[attr-defined]
+            assert st_kway.eligible_counts == eg_kway.eligible_counts  # type: ignore[attr-defined]
+            for row_ords in st_kway.ordinals:
+                valid = [o for o in row_ords if o >= 0]
+                assert len(valid) == len(set(valid))
+
+
+def test_actor_graphs_graph_key_isolates_max_branches_and_min_action_prob() -> None:
+    cfg = ModelConfig(width=16, heads=2, scene_schedule="A", precision="bfloat16")
+    model = recipe_policy(16, cfg, critic_move_count=2, device="cpu")
+    graphs = ActorGraphs(model, host_slots=2)
+    spec = default_actor_bucket(4)
+
+    k1_a = graphs._graph_key(spec, max_branches=1, min_action_prob=0.0)
+    k1_b = graphs._graph_key(spec, max_branches=1, min_action_prob=0.25)
+    k2_a = graphs._graph_key(spec, max_branches=2, min_action_prob=0.0)
+    k2_b = graphs._graph_key(spec, max_branches=2, min_action_prob=0.05)
+    k3_b = graphs._graph_key(spec, max_branches=3, min_action_prob=0.05)
+
+    # max_branches=1 ignores min_action_prob (zero overhead single-way graph).
+    assert k1_a == k1_b
+    assert len({k1_a, k2_a, k2_b, k3_b}) == 4

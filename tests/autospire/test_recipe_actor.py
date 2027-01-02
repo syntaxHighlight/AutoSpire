@@ -505,3 +505,236 @@ def test_cuda_host_ring_slot_sizing_respects_prepare_workers_and_minimum(monkeyp
     asyncio.run(run_case(4, 16))
     asyncio.run(run_case(4, None))
     assert recorded_slots == [4, 6]
+
+
+def test_drive_native_rollout_kway_static_callback_order_and_fork_child_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.torch_model.actor_graph import KWaySampleResult
+
+    model = recipe_policy(8, ModelConfig(16, 2, "A"), device="cpu")
+    events: list[tuple[str, list[int]]] = []
+    seen_prepare: list[tuple[int, float]] = []
+    capture_rows_seen: list[tuple[list[int], int]] = []
+    enqueued_critic: list[tuple[list[int], tuple[bool, ...] | None]] = []
+
+    # Batch 0: pure root [0]; Batch 1: mixed [0, 1] (1 is fork_child); Batch 2: pure fork_child [1].
+    pulls = iter([[0], [0, 1], [1], None])
+
+    def take(*_args: object) -> tuple[object | None, list[object], bool]:
+        slots = next(pulls)
+        if slots is None:
+            return None, [], True
+        return SimpleNamespace(
+            slots=slots,
+            visible_keys=[100 + s for s in slots],
+            token_counts=[2] * len(slots),
+        ), [], False
+
+    def prepare(
+        batch: SimpleNamespace,
+        *,
+        greedy: bool,
+        max_branches: int = 1,
+        min_action_prob: float = 0.0,
+    ) -> SimpleNamespace:
+        del greedy
+        seen_prepare.append((max_branches, min_action_prob))
+        return SimpleNamespace(
+            batch=4,
+            backbone_cap=128,
+            bucket_label="4",
+            valid_rows=16,
+            host=SimpleNamespace(),
+            slots=batch.slots,
+        )
+
+    def launch(
+        plan: SimpleNamespace, _count: int, *, capture_rows: int = 0, read_logps: bool = True,
+    ) -> SimpleNamespace:
+        del read_logps
+        capture_rows_seen.append((list(plan.slots), capture_rows))
+        ctx = torch.zeros((capture_rows, 16)) if capture_rows > 0 else None
+        return SimpleNamespace(slots=plan.slots, context=ctx, context_ready=None)
+
+    def finish_kway(flight: SimpleNamespace) -> tuple[list[int], list[float], KWaySampleResult]:
+        n = len(flight.slots)
+        ords = [0] * n
+        lps = [-0.4] * n
+        kway = KWaySampleResult(
+            ordinals=[[0, 1, -1] for _ in range(n)],
+            base_logps=[[-0.4, -0.9, 0.0] for _ in range(n)],
+            top1_probs=[0.67] * n,
+            entropies=[0.63] * n,
+            eligible_counts=[2] * n,
+        )
+        return ords, lps, kway
+
+    def on_sampled(
+        batch: SimpleNamespace,
+        ordinals: list[int],
+        logps: list[float] | None,
+        kway: KWaySampleResult | None,
+    ) -> None:
+        events.append(("sampled", list(batch.slots)))
+        assert kway is not None
+        assert [row[0] for row in kway.ordinals] == ordinals
+        assert logps is not None and [row[0] for row in kway.base_logps] == logps
+
+    def submit(slots: list[int], _ords: list[int], _lps: list[float] | None, _errs: object) -> None:
+        events.append(("submit", list(slots)))
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=4, wait_seconds=0.0, work_limit=128) as actor:
+            actor.record_critic_values = True
+            actor.begin_streaming_tracking(initial_epoch=7)
+            engine = SimpleNamespace(take_batch=take, submit_batch=submit)
+            graphs = SimpleNamespace(
+                prepare_native_batch=prepare,
+                launch_native=launch,
+                finish_native=lambda _f: (_ for _ in ()).throw(AssertionError("must use finish_native_kway")),
+                finish_native_kway=finish_kway,
+                release=lambda _plan: None,
+            )
+            monkeypatch.setattr(actor, "graphs", graphs)
+            monkeypatch.setattr(
+                actor,
+                "_enqueue_critic_native",
+                lambda b, _ctx, _ev=None, *, keep_mask=None: enqueued_critic.append((list(b.slots), keep_mask)),
+            )
+            actor.drive_native_rollout(
+                engine,
+                on_ended=lambda _: None,
+                max_branches=3,
+                min_action_prob=0.05,
+                is_fork_child_slot=lambda slot: slot == 1,
+                on_sampled_batch=on_sampled,
+            )
+            # Every on_sampled_batch fired strictly before its corresponding submit_batch.
+            assert events == [
+                ("sampled", [0]),
+                ("submit", [0]),
+                ("sampled", [0, 1]),
+                ("submit", [0, 1]),
+                ("sampled", [1]),
+                ("submit", [1]),
+            ]
+            assert seen_prepare == [(3, 0.05)] * 3
+            # Pure fork_child batch [1] captured zero context rows and never enqueued critic.
+            assert capture_rows_seen == [([0], 3), ([0, 1], 6), ([1], 0)]
+            assert enqueued_critic == [([0], None), ([0, 1], (True, False))]
+            # Step epochs tracked only root visible_key 100 (never fork_child 101).
+            assert actor.extract_step_epochs([100, 101]) == {100: 7}
+            assert actor._step_epochs == {}
+
+    asyncio.run(exercise())
+
+
+def test_drive_native_rollout_eager_kway_can_fork_leased_parent_before_submit() -> None:
+    from pathlib import Path
+
+    from autospire.engine.native import default_extension_path, load_native_extension
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids
+    from autospire.torch_model.actor_graph import KWaySampleResult
+
+    root = Path(__file__).resolve().parents[2]
+    fork = root / "vendor/spire-sim"
+    if not default_extension_path(fork).is_file():
+        pytest.skip("compiled Rust simulator not present")
+    vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
+    torch.manual_seed(20270103)
+    model = recipe_policy(
+        vocab.table_size,
+        ModelConfig(width=16, heads=2, scene_schedule="A", precision="float32"),
+        critic_move_count=len(vocab.moves),
+        device="cpu",
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
+    ).eval()
+
+    run = NativeRollout.new_batched(
+        vocab,
+        [("Ironclad", "kway-fork-cb-1", 0, "root-0", 0, 101, True, False)],
+        workers=1,
+        capacity=3,
+        privileged=False,
+        max_steps=60,
+        timeout_ms=5000,
+        scene_depth=model.noncombat_map_depth,
+    )
+    forked_child_slots: set[int] = set()
+    completed: list[object] = []
+    forked_once = False
+    callback_order: list[str] = []
+
+    orig_submit = run.submit_batch
+
+    def tracked_submit(*args, **kwargs):
+        callback_order.append("submit")
+        return orig_submit(*args, **kwargs)
+
+    def on_sampled(
+        batch: object,
+        ordinals: list[int],
+        logps: list[float] | None,
+        kway: KWaySampleResult | None,
+    ) -> None:
+        nonlocal forked_once
+        callback_order.append("sampled")
+        assert kway is not None and logps is not None
+        if forked_once:
+            return
+        for i, slot in enumerate(batch.slots):  # type: ignore[attr-defined]
+            if slot in forked_child_slots:
+                continue
+            alt_ords = [o for o in kway.ordinals[i][1:] if o >= 0]
+            if len(alt_ords) >= 2:
+                specs = [
+                    (
+                        i,
+                        f"child-{m}",
+                        m + 1,
+                        500 + m,
+                        int(alt_ords[m]),
+                        float(kway.base_logps[i][m + 1]),
+                        float(np.exp(logps[i])),
+                        False,
+                        int(ordinals[i]),
+                    )
+                    for m in range(2)
+                ]
+                child_slots = run.fork_batch(batch, specs, immediate_only=True)  # type: ignore[arg-type]
+                assert len(child_slots) == 2
+                forked_child_slots.update(child_slots)
+                forked_once = True
+                break
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=3, wait_seconds=0.0, work_limit=65536) as actor:
+            run.submit_batch = tracked_submit  # type: ignore[method-assign]
+            actor.drive_native_rollout(
+                run,
+                on_ended=completed.extend,
+                max_width=3,
+                min_batch=1,
+                work_limit=65536,
+                wait_ms=20,
+                scene_depth=model.noncombat_map_depth,
+                max_branches=3,
+                min_action_prob=0.01,
+                is_fork_child_slot=lambda s: s in forked_child_slots,
+                on_sampled_batch=on_sampled,
+            )
+
+    try:
+        asyncio.run(exercise())
+        assert forked_once and len(forked_child_slots) == 2
+        assert len(completed) == 3
+        # Strict alternating sampled -> submit pairs throughout.
+        assert len(callback_order) >= 2 and len(callback_order) % 2 == 0
+        assert all(
+            callback_order[i] == "sampled" and callback_order[i + 1] == "submit"
+            for i in range(0, len(callback_order), 2)
+        )
+    finally:
+        run.close()

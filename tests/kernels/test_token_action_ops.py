@@ -26,6 +26,7 @@ from autospire.training.rloo_update import (
 from kernels import dispatch as kernel_dispatch
 from kernels import token_action_ops
 from kernels.token_action_ops import (
+    KWayActionSamples,
     _action_refs_bwd_ctx_fake,
     _action_refs_bwd_ctx_op,
     _action_refs_gather_fake,
@@ -35,6 +36,7 @@ from kernels.token_action_ops import (
     fused_owner_tag_tail_enabled,
     resolve_token_bag_bwd_stripes,
     sample_dense_actions,
+    sample_dense_actions_kway,
     structured_token_bag,
     token_bag_prefix_break_enabled,
 )
@@ -950,3 +952,268 @@ def test_critic_value_report_matches_hl_gauss_reference_and_grads() -> None:
     assert torch.allclose(m_logits.grad, m_ref.grad, atol=1e-6)
     assert torch.allclose(w_logit.grad, w_ref.grad, atol=1e-6)
     assert torch.allclose(h_logit.grad, h_ref.grad, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# K-way without-replacement sampling (CPU stub contract + CPU/CUDA parity)
+# ---------------------------------------------------------------------------
+
+
+def _ref_sample_kway_fp64(
+    log_probs: np.ndarray,
+    uniforms: np.ndarray,
+    *,
+    min_action_prob: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    bsz, k_max = log_probs.shape
+    m_branches = uniforms.shape[1]
+    ords = np.full((bsz, m_branches), -1, dtype=np.int64)
+    lps = np.zeros((bsz, m_branches), dtype=np.float32)
+    top1 = np.zeros((bsz,), dtype=np.float32)
+    ent = np.zeros((bsz,), dtype=np.float32)
+    elig = np.zeros((bsz,), dtype=np.int32)
+
+    for b in range(bsz):
+        row = log_probs[b].astype(np.float32)
+        valid = [c for c in range(k_max) if math.isfinite(float(row[c])) and float(row[c]) <= 0.0]
+        masses = [float(np.exp(np.float32(row[c]))) for c in valid]
+        total0 = sum(masses)
+        if total0 > 0.0:
+            top1[b] = np.float32(max(masses) / total0)
+            ent[b] = np.float32(max(0.0, -sum(p * float(row[c]) for c, p in zip(valid, masses, strict=True))))
+        if min_action_prob <= 0.0:
+            elig[b] = len(valid)
+        elif total0 > 0.0:
+            thresh = float(min_action_prob) * total0
+            elig[b] = sum(1 for p in masses if p >= thresh)
+
+        avail = list(valid)
+        for m in range(m_branches):
+            if not avail:
+                break
+            u = float(np.float32(uniforms[b, m]))
+            rem_masses = [float(np.exp(np.float32(row[c]))) for c in avail]
+            rem_total = sum(rem_masses)
+            if u < -0.5 or rem_total <= 0.0:
+                best_c = avail[0]
+                best_v = float(row[best_c])
+                for c in avail[1:]:
+                    v = float(row[c])
+                    if v > best_v:
+                        best_v = v
+                        best_c = c
+                chosen = best_c
+            else:
+                u64 = u + 1.0 if u < 0.0 else u
+                threshold = u64 * rem_total
+                running = 0.0
+                chosen = avail[-1]
+                for c, p in zip(avail, rem_masses, strict=True):
+                    running += p
+                    if running > threshold:
+                        chosen = c
+                        break
+            ords[b, m] = chosen
+            lps[b, m] = row[chosen]
+            avail.remove(chosen)
+    return ords, lps, top1, ent, elig
+
+
+def test_triton_sample_dense_actions_kway_cpu_stub_contracts(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triton_v8 = import_triton_module("kernels._triton_v8")
+    calls: list[dict[str, Any]] = []
+
+    class _RecordKWay:
+        def __getitem__(self, grid: tuple[int, ...]) -> Callable[..., None]:
+            def _launch(
+                logp: torch.Tensor,
+                uniforms: torch.Tensor,
+                ordinals: torch.Tensor,
+                base_logps: torch.Tensor,
+                top1_prob: torch.Tensor,
+                entropy: torch.Tensor,
+                eligible_count: torch.Tensor,
+                k_max: int,
+                min_action_prob: float,
+                *,
+                MAX_BRANCHES: int,
+                BLOCK: int,
+            ) -> None:
+                assert logp.dtype == torch.float32 and logp.is_contiguous()
+                assert uniforms.dtype == torch.float32 and uniforms.is_contiguous()
+                assert ordinals.dtype == torch.int64 and ordinals.shape == uniforms.shape
+                assert base_logps.dtype == torch.float32 and base_logps.shape == uniforms.shape
+                assert top1_prob.dtype == torch.float32 and top1_prob.shape == (logp.shape[0],)
+                assert entropy.dtype == torch.float32 and entropy.shape == (logp.shape[0],)
+                assert eligible_count.dtype == torch.int32 and eligible_count.shape == (logp.shape[0],)
+                calls.append({
+                    "grid": grid,
+                    "k_max": k_max,
+                    "min_action_prob": min_action_prob,
+                    "MAX_BRANCHES": MAX_BRANCHES,
+                    "BLOCK": BLOCK,
+                })
+                ordinals.fill_(0)
+                base_logps.zero_()
+                top1_prob.fill_(1.0)
+                entropy.zero_()
+                eligible_count.fill_(1)
+
+            return _launch
+
+    monkeypatch.setattr(triton_v8, "_v8_sample_dense_actions_kway", _RecordKWay())
+
+    # Zero batch and zero k_max skip kernel launches cleanly.
+    o0, lp0, t0, e0, c0 = triton_v8.triton_sample_dense_actions_kway(
+        torch.empty((0, 8), dtype=torch.float32),
+        torch.empty((0, 3), dtype=torch.float32),
+        min_action_prob=0.05,
+    )
+    assert o0.shape == (0, 3) and lp0.shape == (0, 3) and t0.shape == (0,) and e0.shape == (0,) and c0.shape == (0,)
+    ok0, lpk0, tk0, ek0, ck0 = triton_v8.triton_sample_dense_actions_kway(
+        torch.empty((2, 0), dtype=torch.float32),
+        torch.zeros((2, 2), dtype=torch.float32),
+    )
+    assert ok0.tolist() == [[-1, -1], [-1, -1]]
+    assert lpk0.tolist() == [[0.0, 0.0], [0.0, 0.0]]
+    assert tk0.tolist() == [0.0, 0.0] and ek0.tolist() == [0.0, 0.0] and ck0.tolist() == [0, 0]
+    assert not calls
+
+    # Grid, BLOCK clamping, MAX_BRANCHES constexpr, and non-contiguous BF16 handling.
+    for k_max, expected_block in ((4, 32), (32, 32), (64, 64), (96, 128), (256, 128)):
+        for m_branches in (1, 2, 3, 4):
+            calls.clear()
+            lp = torch.zeros((6, k_max), dtype=torch.bfloat16)[::2]
+            u = torch.zeros((6, m_branches), dtype=torch.bfloat16)[::2]
+            res = triton_v8.triton_sample_dense_actions_kway(lp, u, min_action_prob=0.125)
+            assert len(res) == 5
+            assert calls == [{
+                "grid": (3,),
+                "k_max": k_max,
+                "min_action_prob": 0.125,
+                "MAX_BRANCHES": m_branches,
+                "BLOCK": expected_block,
+            }]
+
+    with pytest.raises(ValueError, match="1..4"):
+        triton_v8.triton_sample_dense_actions_kway(
+            torch.zeros((2, 4), dtype=torch.float32),
+            torch.zeros((2, 5), dtype=torch.float32),
+        )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("max_branches", [1, 2, 3, 4])
+@pytest.mark.parametrize("k_max", [4, 32, 64])
+def test_sample_dense_actions_kway_boundaries_and_parity(
+    device: str, max_branches: int, k_max: int,
+) -> None:
+    log_probs = torch.full((7, k_max), -float("inf"), device=device, dtype=torch.float32)
+    # Row 0: 4 actions with ties -> greedy picks descending log_probs, ties broken by lowest index.
+    log_probs[0, :4] = torch.tensor([-2.0, -0.5, -2.0, -0.5], device=device).log_softmax(-1)
+    # Row 1: 4 distinct actions (A >= M) with stochastic draws.
+    log_probs[1, :4] = torch.tensor([0.2, -0.4, -1.1, -2.5], device=device).log_softmax(-1)
+    # Row 2: single legal action at index 2 (A = 1 < M for M > 1).
+    log_probs[2, 2] = 0.0
+    # Row 3: 2 legal actions (A = 2 < M for M > 2).
+    log_probs[3, :2] = torch.tensor([0.8, -0.3], device=device).log_softmax(-1)
+    # Row 4: all -inf (A = 0).
+    # Row 5: sharp distribution with tiny tail + FP32-underflow valid action (-120.0).
+    log_probs[5, :3] = torch.tensor([0.0, -12.0, -13.0], device=device).log_softmax(-1)
+    log_probs[5, 3] = -120.0
+    # Row 6: non-contiguous indices (valid actions at 0, 2, k_max - 1).
+    r6_vals = torch.tensor([-0.1, -0.7, -1.4], device=device).log_softmax(-1)
+    log_probs[6, 0] = r6_vals[0]
+    log_probs[6, 2] = r6_vals[1]
+    log_probs[6, k_max - 1] = r6_vals[2]
+
+    raw_u = np.array(
+        [
+            [-1.0, -1.0, -1.0, -1.0],
+            [0.15, -0.20, 0.45, -0.05],
+            [0.3, 0.4, 0.2, 0.1],
+            [-0.1, 0.25, 0.5, -0.4],
+            [0.2, 0.3, 0.4, 0.5],
+            [-1e-7, 0.1, 0.4, -0.3],
+            [0.49, -0.49, 0.0, -0.1],
+        ],
+        dtype=np.float32,
+    )[:, :max_branches]
+    uniforms = torch.from_numpy(np.ascontiguousarray(raw_u)).to(device)
+
+    for min_p in (0.0, 0.15):
+        out = sample_dense_actions_kway(log_probs, uniforms, min_action_prob=min_p)
+        assert isinstance(out, KWayActionSamples)
+        ords, base_lps, top1, ent, elig = out
+        assert ords.shape == (7, max_branches) and ords.dtype == torch.int64
+        assert base_lps.shape == (7, max_branches) and base_lps.dtype == torch.float32
+        assert top1.shape == (7,) and ent.shape == (7,) and elig.shape == (7,)
+
+        ref_o, ref_lp, ref_t1, ref_ent, ref_el = _ref_sample_kway_fp64(
+            log_probs.cpu().numpy(), raw_u, min_action_prob=min_p,
+        )
+        assert ords.cpu().tolist() == ref_o.tolist()
+        torch.testing.assert_close(base_lps.cpu(), torch.from_numpy(ref_lp), atol=0.0, rtol=0.0)
+        torch.testing.assert_close(top1.cpu(), torch.from_numpy(ref_t1), atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(ent.cpu(), torch.from_numpy(ref_ent), atol=1e-6, rtol=1e-6)
+        assert elig.cpu().tolist() == ref_el.tolist()
+
+        # Distinctness of drawn actions & exact marginal base_logp check (never conditional!).
+        lp_cpu = log_probs.cpu()
+        for b in range(7):
+            valid_drawn = [o for o in ords[b].cpu().tolist() if o >= 0]
+            assert len(valid_drawn) == len(set(valid_drawn))
+            for m in range(max_branches):
+                o = int(ords[b, m].item())
+                if o == -1:
+                    assert float(base_lps[b, m].item()) == 0.0
+                else:
+                    assert float(base_lps[b, m].item()) == float(lp_cpu[b, o].item())
+
+        # Column 0 must match single-way sample_dense_actions on all valid rows.
+        single_o, single_lp = sample_dense_actions(log_probs, uniforms[:, 0])
+        for b in (0, 1, 2, 3, 5, 6):
+            assert int(ords[b, 0].item()) == int(single_o[b].item())
+            assert float(base_lps[b, 0].item()) == float(single_lp[b].item())
+
+    # Empty batch and zero-column shapes.
+    empty_b = sample_dense_actions_kway(
+        torch.empty((0, k_max), device=device, dtype=torch.float32),
+        torch.empty((0, max_branches), device=device, dtype=torch.float32),
+    )
+    assert empty_b.ordinals.shape == (0, max_branches)
+    assert empty_b.eligible_count.shape == (0,)
+    empty_k = sample_dense_actions_kway(
+        torch.empty((3, 0), device=device, dtype=torch.float32),
+        torch.zeros((3, max_branches), device=device, dtype=torch.float32),
+    )
+    assert empty_k.ordinals.tolist() == [[-1] * max_branches] * 3
+    assert empty_k.base_logps.tolist() == [[0.0] * max_branches] * 3
+    assert empty_k.eligible_count.tolist() == [0, 0, 0]
+
+
+def test_sample_dense_actions_kway_matches_exact_wor_subset_probabilities() -> None:
+    from collections import Counter
+
+    from autospire.training.ytree_rloo import wor_subset_probability
+
+    probs = np.array([0.45, 0.30, 0.15, 0.10], dtype=np.float64)
+    lp_row = torch.tensor(np.log(probs), dtype=torch.float32)
+    n_trials = 40_000
+    rng = np.random.default_rng(20270102)
+
+    for k in (2, 3):
+        u_raw = rng.random((n_trials, k), dtype=np.float64)
+        u_enc = np.where((u_raw > 0.5) & (u_raw < 1.0), u_raw - 1.0, u_raw).astype(np.float32)
+        out = sample_dense_actions_kway(lp_row.unsqueeze(0).expand(n_trials, -1), torch.from_numpy(u_enc))
+        ords = out.ordinals.numpy()
+        counts: Counter[tuple[int, ...]] = Counter()
+        for row in ords:
+            assert len(set(row.tolist())) == k
+            counts[tuple(sorted(int(x) for x in row))] += 1
+        for subset, cnt in counts.items():
+            emp = cnt / n_trials
+            exact = wor_subset_probability([probs[i] for i in subset], 1.0)
+            assert abs(emp - exact) < 0.012, f"subset={subset} emp={emp:.4f} exact={exact:.4f}"

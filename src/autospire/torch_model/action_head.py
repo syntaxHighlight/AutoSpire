@@ -47,6 +47,17 @@ def draw_key(key: int) -> int:
     return _mix64((key + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)
 
 
+def branch_draw_key(key: int, branch: int) -> int:
+    """Derive an independent 64-bit RNG key for K-way branch `branch` (matches Rust `branch_draw_key`)."""
+    if branch < 0:
+        raise ValueError(f"branch must be nonnegative, got {branch}")
+    masked = key & 0xFFFFFFFFFFFFFFFF
+    if branch == 0:
+        return masked
+    salt = (branch * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    return _mix64(masked ^ salt)
+
+
 def uniform_from_key(key: int) -> float:
     """Map an integer RNG key deterministically to a uniform float in [0, 1)."""
     return (_mix64(key & 0xFFFFFFFFFFFFFFFF) >> 11) * (1.0 / (1 << 53))
@@ -58,6 +69,36 @@ def root_uniforms(
     # Store distance from the nearer endpoint in FP32 so upper-tail draws never round to 1.0. Greedy is -1.0.
     draws = (uniform_fn(key) for key in keys)
     return np.fromiter((u - 1.0 if 0.5 < u < 1.0 else u for u in draws), dtype=np.float32, count=len(keys))
+
+
+def branch_draw_uniforms(
+    keys: Sequence[int],
+    max_branches: int,
+    *,
+    greedy: bool = False,
+    uniform_fn: Callable[[int], float] = uniform_from_key,
+) -> NDArray[np.float32]:
+    """Generate C-contiguous `[len(keys), max_branches]` float32 uniforms matching Rust `pack_static_v8_into`."""
+    if max_branches < 1:
+        raise ValueError(f"max_branches must be >= 1, got {max_branches}")
+    n = len(keys)
+    out = np.empty((n, max_branches), dtype=np.float32)
+    if n == 0:
+        return out
+    if greedy:
+        out.fill(-1.0)
+        return out
+    for i, key in enumerate(keys):
+        u0_raw = uniform_fn(branch_draw_key(key, 0))
+        u0 = np.float32(u0_raw - 1.0 if 0.5 < u0_raw < 1.0 else u0_raw)
+        out[i, 0] = u0
+        if u0 < -0.5:
+            out[i, 1:] = -1.0
+        else:
+            for m in range(1, max_branches):
+                um_raw = uniform_fn(branch_draw_key(key, m))
+                out[i, m] = np.float32(um_raw - 1.0 if 0.5 < um_raw < 1.0 else um_raw)
+    return out
 
 
 @dataclass(frozen=True, slots=True, eq=False)

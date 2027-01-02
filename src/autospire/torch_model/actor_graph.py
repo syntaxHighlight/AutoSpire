@@ -22,7 +22,7 @@ from autospire.representation.scene_schema import (
     V8_TAG_SLOTS,
 )
 from kernels.dispatch import cuda_grouped_mm_enabled, use_actor_kernels
-from kernels.token_action_ops import sample_dense_actions
+from kernels.token_action_ops import sample_dense_actions, sample_dense_actions_kway
 from kernels.torch_device import cuda_capture_lock, cuda_graph_capture
 from kernels.torch_scene_attention import varlen_self_attention
 
@@ -37,7 +37,20 @@ from .static_buckets import (
 if TYPE_CHECKING:
     from .sampling_policy import SamplingPolicy
 
-type _GraphKey = tuple[int, int, int, tuple[int, ...]]
+type _GraphKey = tuple[int, int, int, tuple[int, ...], int, float]
+
+_MAX_FORK_BRANCHES = 4
+
+
+@dataclass(frozen=True, slots=True)
+class KWaySampleResult:
+    """Per-batch K-way without-replacement sampling results shared by CUDA Graph and Eager paths."""
+
+    ordinals: list[list[int]]
+    base_logps: list[list[float]]
+    top1_probs: list[float]
+    entropies: list[float]
+    eligible_counts: list[int]
 
 
 def cuda_graph_enabled() -> bool:
@@ -232,9 +245,22 @@ class StaticV8Fields:
     fields: tuple[_FieldSpec, ...]
     split_sizes: tuple[int, ...]
     total_int32_elements: int
+    max_branches: int = 1
+
+    @property
+    def packed_draw_rows(self) -> int:
+        return 2 if self.max_branches == 1 else (2 * self.max_branches + 3)
 
     @classmethod
-    def build(cls, spec: StaticActorBucketSpec, *, num_char_experts: int | None = None) -> StaticV8Fields:
+    def build(
+        cls,
+        spec: StaticActorBucketSpec,
+        *,
+        num_char_experts: int | None = None,
+        max_branches: int = 1,
+    ) -> StaticV8Fields:
+        if not 1 <= max_branches <= _MAX_FORK_BRANCHES:
+            raise ValueError(f"max_branches must be in [1, {_MAX_FORK_BRANCHES}], got {max_branches}")
         cap = spec.backbone_cap
         batch = spec.batch
         k_max = spec.action_k_cap
@@ -254,6 +280,7 @@ class StaticV8Fields:
                 _FieldSpec("char_group_ids", (cap,), torch.int32),
                 _FieldSpec("char_expert_ids", (num_char_experts,), torch.int32),
             ))
+        draws_shape: tuple[int, ...] = (batch,) if max_branches == 1 else (batch, max_branches)
         items.extend((
             _FieldSpec("action_ops", (batch, k_max), torch.int32),
             _FieldSpec("action_groups", (batch, k_max), torch.int32),
@@ -261,11 +288,11 @@ class StaticV8Fields:
             _FieldSpec("action_scalars", (batch, k_max, V8_ACTION_SCALAR_DIM), torch.float32),
             _FieldSpec("decision_scene_kinds", (batch,), torch.int32),
             _FieldSpec("summary_indices", (batch,), torch.int32),
-            _FieldSpec("draws_u", (batch,), torch.float32),
+            _FieldSpec("draws_u", draws_shape, torch.float32),
         ))
         fields = tuple(items)
         split_sizes = tuple(f.numel for f in fields)
-        return cls(spec, num_char_experts, fields, split_sizes, sum(split_sizes))
+        return cls(spec, num_char_experts, fields, split_sizes, sum(split_sizes), max_branches=max_branches)
 
     def bind_host_views(
         self, raw: NDArray[np.int32],
@@ -329,13 +356,18 @@ class StaticV8Fields:
         )
 
 
-def _v8_bucket_layout(model: SamplingPolicy, bucket: StaticActorBucketSpec) -> StaticV8Fields | None:
+def _v8_bucket_layout(
+    model: SamplingPolicy,
+    bucket: StaticActorBucketSpec,
+    *,
+    max_branches: int = 1,
+) -> StaticV8Fields | None:
     num_char_experts: int | None = None
     if model.has_character_experts:
         if not cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
             return None
         num_char_experts = len(_frozen_char_index(model))
-    return StaticV8Fields.build(bucket, num_char_experts=num_char_experts)
+    return StaticV8Fields.build(bucket, num_char_experts=num_char_experts, max_branches=max_branches)
 
 
 def run_backbone(
@@ -388,7 +420,7 @@ class _Host:
     def allocate(cls, layout: StaticV8Fields, batch: int) -> _Host:
         with cuda_capture_lock:
             inputs = torch.empty(layout.total_int32_elements, dtype=torch.int32, device="cpu", pin_memory=True)
-            results = torch.empty((2, batch), dtype=torch.float32, device="cpu", pin_memory=True)
+            results = torch.empty((layout.packed_draw_rows, batch), dtype=torch.float32, device="cpu", pin_memory=True)
             done = torch.cuda.Event()
         views, named = layout.bind_host_views(inputs.numpy())
         return cls(inputs, results, done, views, named)
@@ -400,6 +432,7 @@ class StaticRoot:
     host: _Host
     layout: StaticV8Fields
     slot_index: int = 0
+    min_action_prob: float = 0.0
 
     @property
     def batch(self) -> int:
@@ -439,8 +472,25 @@ class StaticRoot:
             compute_dtype=model.entities.compute_dtype,
             compute_entropy=False,
         )
-        ordinals, selected = sample_dense_actions(scores.log_probs, v.draws_u)
-        packed_draws = torch.stack((ordinals.float(), selected), dim=0)
+        if self.layout.max_branches == 1:
+            ordinals, selected = sample_dense_actions(scores.log_probs, v.draws_u)
+            packed_draws = torch.stack((ordinals.float(), selected), dim=0)
+        else:
+            kway = sample_dense_actions_kway(
+                scores.log_probs,
+                v.draws_u,
+                min_action_prob=self.min_action_prob,
+            )
+            packed_draws = torch.cat(
+                (
+                    kway.ordinals.transpose(0, 1).float(),
+                    kway.base_logps.transpose(0, 1),
+                    kway.top1_prob.unsqueeze(0),
+                    kway.entropy.unsqueeze(0),
+                    kway.eligible_count.float().unsqueeze(0),
+                ),
+                dim=0,
+            )
         return packed_draws, context.index_select(0, v.visible)
 
 
@@ -459,46 +509,127 @@ class InFlight:
     read_logps: bool = True
     context: torch.Tensor | None = None
     context_ready: torch.cuda.Event | None = None
+    max_branches: int = 1
 
 
 _MAX_REGULAR_BATCH = DENSE_ACTION_BUCKET
 
 
+def _unpack_packed_draws(
+    rows: list[list[float]],
+    max_branches: int,
+    *,
+    read_logps: bool,
+) -> tuple[list[int], list[float] | None, KWaySampleResult | None]:
+    if max_branches == 1:
+        ords_f, lps_f = rows[0], rows[1]
+        ordinals = [int(o) for o in ords_f]
+        logps = [float(lp) for lp in lps_f] if read_logps else None
+        return ordinals, logps, None
+    n = len(rows[0])
+    ord_rows = rows[:max_branches]
+    lp_rows = rows[max_branches : 2 * max_branches]
+    top1_probs = [float(x) for x in rows[2 * max_branches]]
+    entropies = [float(x) for x in rows[2 * max_branches + 1]]
+    eligible_counts = [int(x) for x in rows[2 * max_branches + 2]]
+    kway_ordinals = [[int(ord_rows[b][i]) for b in range(max_branches)] for i in range(n)]
+    kway_logps = [[float(lp_rows[b][i]) for b in range(max_branches)] for i in range(n)]
+    ordinals = [int(o) for o in ord_rows[0]]
+    logps = [float(lp) for lp in lp_rows[0]] if read_logps else None
+    return ordinals, logps, KWaySampleResult(
+        ordinals=kway_ordinals,
+        base_logps=kway_logps,
+        top1_probs=top1_probs,
+        entropies=entropies,
+        eligible_counts=eligible_counts,
+    )
+
+
 class ActorGraphs:
-    def __init__(self, model: SamplingPolicy, *, host_slots: int = 4) -> None:
+    def __init__(
+        self,
+        model: SamplingPolicy,
+        *,
+        host_slots: int = 4,
+        max_branches: int = 1,
+        min_action_prob: float = 0.0,
+    ) -> None:
+        if not 1 <= max_branches <= _MAX_FORK_BRANCHES:
+            raise ValueError(f"max_branches must be in [1, {_MAX_FORK_BRANCHES}], got {max_branches}")
+        if min_action_prob < 0.0 or min_action_prob > 1.0:
+            raise ValueError(f"min_action_prob must be in [0, 1], got {min_action_prob}")
         self.model = model
         self._host_slots = max(2, host_slots)
-        self._hosts: dict[StaticActorBucketSpec, tuple[_Host, ...]] = {}
-        self._layouts: dict[StaticActorBucketSpec, StaticV8Fields] = {}
-        self._turn: dict[StaticActorBucketSpec, int] = {}
+        self._max_branches = int(max_branches)
+        self._min_action_prob = float(min_action_prob)
+        self._hosts: dict[tuple[StaticActorBucketSpec, int], tuple[_Host, ...]] = {}
+        self._layouts: dict[tuple[StaticActorBucketSpec, int], StaticV8Fields] = {}
+        self._turn: dict[tuple[StaticActorBucketSpec, int], int] = {}
         self._slot_lock = threading.Lock()
 
-    def _bucket_layout(self, bucket: StaticActorBucketSpec) -> StaticV8Fields | None:
-        cached = self._layouts.get(bucket)
+    @property
+    def max_branches(self) -> int:
+        return self._max_branches
+
+    @property
+    def min_action_prob(self) -> float:
+        return self._min_action_prob
+
+    def _bucket_layout(
+        self,
+        bucket: StaticActorBucketSpec,
+        *,
+        max_branches: int | None = None,
+    ) -> StaticV8Fields | None:
+        branches = self._max_branches if max_branches is None else int(max_branches)
+        cache_key = (bucket, branches)
+        cached = self._layouts.get(cache_key)
         if cached is not None:
             return cached
-        layout = _v8_bucket_layout(self.model, bucket)
+        layout = _v8_bucket_layout(self.model, bucket, max_branches=branches)
         if layout is not None:
-            self._layouts[bucket] = layout
+            self._layouts[cache_key] = layout
         return layout
 
-    def _graph_key(self, bucket: StaticActorBucketSpec) -> _GraphKey:
-        return (-bucket.batch, bucket.backbone_cap, bucket.action_k_cap, tuple(self.model._actor_order))
+    def _graph_key(
+        self,
+        bucket: StaticActorBucketSpec,
+        *,
+        max_branches: int | None = None,
+        min_action_prob: float | None = None,
+    ) -> _GraphKey:
+        branches = self._max_branches if max_branches is None else int(max_branches)
+        min_p = (
+            0.0
+            if branches == 1
+            else float(self._min_action_prob if min_action_prob is None else min_action_prob)
+        )
+        return (
+            -bucket.batch,
+            bucket.backbone_cap,
+            bucket.action_k_cap,
+            tuple(self.model._actor_order),
+            branches,
+            min_p,
+        )
 
     def _claim_host(
         self, bucket: StaticActorBucketSpec, layout: StaticV8Fields,
     ) -> tuple[_Host, int] | None:
+        host_key = (bucket, layout.max_branches)
         with self._slot_lock:
-            if bucket not in self._hosts:
-                self._hosts[bucket] = tuple(_Host.allocate(layout, bucket.batch) for _ in range(self._host_slots))
-                self._turn[bucket] = 0
-            hosts = self._hosts[bucket]
-            start = self._turn[bucket]
+            if host_key not in self._hosts:
+                self._hosts[host_key] = tuple(
+                    _Host.allocate(layout, bucket.batch) for _ in range(self._host_slots)
+                )
+                self._turn[host_key] = 0
+            hosts = self._hosts[host_key]
+            start = self._turn[host_key]
             for offset in range(self._host_slots):
                 idx = (start + offset) % self._host_slots
                 if not hosts[idx].busy:
                     hosts[idx].busy = True
-                    self._turn[bucket] = (idx + 1) % self._host_slots
+                    self._turn[host_key] = (idx + 1) % self._host_slots
                     return hosts[idx], idx
         return None
 
@@ -510,9 +641,21 @@ class ActorGraphs:
         self._release_host(root.host)
 
     def prepare_native_batch(
-        self, batch_obj: Any, *, greedy: bool = False,
+        self,
+        batch_obj: Any,
+        *,
+        greedy: bool = False,
+        max_branches: int | None = None,
+        min_action_prob: float | None = None,
     ) -> StaticRoot | None:
         """Pack a Rust PyActorBatch directly into a free V8 pinned _Host slab."""
+        branches = self._max_branches if max_branches is None else int(max_branches)
+        if not 1 <= branches <= _MAX_FORK_BRANCHES:
+            raise ValueError(f"max_branches must be in [1, {_MAX_FORK_BRANCHES}], got {branches}")
+        min_p = float(self._min_action_prob if min_action_prob is None else min_action_prob)
+        if min_p < 0.0 or min_p > 1.0:
+            raise ValueError(f"min_action_prob must be in [0, 1], got {min_p}")
+
         model = self.model
         n_items = len(batch_obj.slots)
         if (
@@ -540,10 +683,10 @@ class ActorGraphs:
         for bucket in ACTOR_GRAPH_BUCKETS:
             if n_items > bucket.batch or span > bucket.backbone_cap or max_actions > bucket.action_k_cap:
                 continue
-            if replay_only and self._graph_key(bucket) not in cache:
+            if replay_only and self._graph_key(bucket, max_branches=branches, min_action_prob=min_p) not in cache:
                 skipped_uncaptured = True
                 continue
-            layout = self._bucket_layout(bucket)
+            layout = self._bucket_layout(bucket, max_branches=branches)
             if layout is None:
                 return None
             claimed = self._claim_host(bucket, layout)
@@ -566,7 +709,7 @@ class ActorGraphs:
             if not ok:
                 self._release_host(host)
                 continue
-            return StaticRoot(bucket, host, layout, slot_index)
+            return StaticRoot(bucket, host, layout, slot_index, min_action_prob=min_p)
         if skipped_uncaptured:
             cache.fallbacks += 1
         return None
@@ -574,7 +717,11 @@ class ActorGraphs:
     def _capture_or_get(self, root: StaticRoot) -> _Captured | None:
         model = self.model
         cache = model.scene._cuda_graphs
-        key = self._graph_key(root.spec)
+        key = self._graph_key(
+            root.spec,
+            max_branches=root.layout.max_branches,
+            min_action_prob=root.min_action_prob,
+        )
         entry = cache.get(key)
         if entry is not None:
             return entry
@@ -630,16 +777,26 @@ class ActorGraphs:
             raise
         self.model.scene._cuda_graphs.replays += 1
         return InFlight(
-            root.host, entry, count=count, read_logps=read_logps, context=ctx_copy, context_ready=ctx_ready,
+            root.host,
+            entry,
+            count=count,
+            read_logps=read_logps,
+            context=ctx_copy,
+            context_ready=ctx_ready,
+            max_branches=root.layout.max_branches,
         )
 
     def finish_native(self, flight: InFlight) -> tuple[list[int], list[float] | None]:
+        ordinals, logps, _ = self.finish_native_kway(flight)
+        return ordinals, logps
+
+    def finish_native_kway(
+        self, flight: InFlight,
+    ) -> tuple[list[int], list[float] | None, KWaySampleResult | None]:
         try:
             flight.host.done.synchronize()
             n = flight.count
-            ords_f, lps_f = flight.host.results[:, :n].tolist()
-            ordinals = [int(o) for o in ords_f]
-            logps = [float(lp) for lp in lps_f] if flight.read_logps else None
-            return ordinals, logps
+            rows = flight.host.results[:, :n].tolist()
+            return _unpack_packed_draws(rows, flight.max_branches, read_logps=flight.read_logps)
         finally:
             self._release_host(flight.host)
