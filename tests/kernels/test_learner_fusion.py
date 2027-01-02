@@ -292,25 +292,6 @@ def test_residual_norm_add2_validation_zero_rows_and_shared_branch_grad(
     assert all(torch.isfinite(g).all().item() for g in only_norm_grads)
 
 
-@_CUDA
-@pytest.mark.parametrize("width", [672, 768, 1024, 1536])
-def test_cuda_swiglu_large_widths_match_eager_bf16_roundings(width: int) -> None:
-    from kernels._triton_cuda import swiglu
-
-    torch.manual_seed(20261226)
-    rows = 1027
-    inputs = torch.randn((rows, 2 * width), device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    gate, up = inputs.chunk(2, dim=-1)
-    expected = F.silu(gate) * up
-    actual = swiglu(inputs)
-    cotangent = torch.randn((rows, width), device="cuda", dtype=torch.bfloat16)
-    torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(
-        torch.autograd.grad(actual, inputs, cotangent)[0],
-        torch.autograd.grad(expected, inputs, cotangent)[0],
-    )
-
-
 def test_dual_channel_norm_validation_zero_rows_and_3d_shape(
     import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

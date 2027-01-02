@@ -33,10 +33,10 @@ from autospire.training.rloo_math import RLOOOptions
 
 def _tiny_model_config() -> ModelConfig:
     return ModelConfig.from_json({
-        "width": 16,
+        "width": 64 if torch.cuda.is_available() else 16,
         "heads": 2,
         "sceneLayers": "A",
-        "precision": "float32",
+        "precision": "bfloat16" if torch.cuda.is_available() else "float32",
         "critic": {"layers": 1, "valueMax": 9.5},
     })
 
