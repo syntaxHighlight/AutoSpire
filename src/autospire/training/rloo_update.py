@@ -17,7 +17,7 @@ from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, normalize_char
 from autospire.json_types import JSONObject
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.training import rloo_credit
-from autospire.training.optimizing import MoonlightOptimizer, expert_key_for_parameter
+from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import CriticReportHost
 from autospire.training.rloo_math import (
     AdvantageSequence,
@@ -563,10 +563,6 @@ def _publish_update(
         raise
 
 
-def _zero_all_grads(_model: RecipePolicy, optimizer: MoonlightOptimizer) -> None:
-    optimizer.zero_grad(set_to_none=True)
-
-
 def _apply_gradient_clip(grads: list[torch.Tensor], norm: float, limit: float | None) -> float:
     scale = limit / norm if limit is not None and norm > limit else 1.0
     if scale < 1.0:
@@ -655,7 +651,7 @@ def commit_gradient_step(
                 param.grad = None
                 continue
             (critic if is_critic else actor).append(param.grad)
-        elif param.requires_grad and expert_key_for_parameter(name) is None and (not critic_only or is_critic):
+        elif param.requires_grad and not optimizer.is_moe_parameter(name) and (not critic_only or is_critic):
             missing.append(param)
     (actor_norm, actor_scale), (critic_norm, critic_scale) = _clip_gradient_groups(
         ((actor, max_grad_norm), (critic, critic_max_grad_norm)), debug_validation,

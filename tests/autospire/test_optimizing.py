@@ -267,33 +267,49 @@ def test_resume_allows_experts_with_fewer_updates_or_no_slots() -> None:
 
 
 def test_training_resume_requires_all_active_expert_layers_and_skips_frozen_parameters() -> None:
+    from autospire.torch_model.layers import StaticMoEBranch
     from autospire.training._support import _optimizer, _training_optimizer_state
 
     config = _optimizer_settings({})
     model = _Model()
     model.output.requires_grad_(False)
-    model.get_submodule("scene.blocks.0").add_module("character_experts", nn.ModuleDict({
-        character: nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2)) for character in ("A", "B", "C")
-    }))
+    model.get_submodule("scene.blocks.0").add_module(
+        "character_experts", StaticMoEBranch(3, 2, 2, names=("A", "B", "C")),
+    )
     optimizer = make_optimizer(model, config)
-    for character in ("A", "B", "A"):
+    assert optimizer.is_moe_parameter("scene.blocks.0.character_experts.w_in")
+    assert optimizer.is_moe_parameter("scene.blocks.0.character_experts.w_out")
+    assert not optimizer.is_moe_parameter("scene.blocks.0.weight")
+
+    moe = model.get_submodule("scene.blocks.0.character_experts")
+    assert isinstance(moe, StaticMoEBranch)
+    for char_idx in (0, 1, 0):
         optimizer.zero_grad()
         for name, param in model.named_parameters():
-            if param.requires_grad and (".character_experts." not in name or f".character_experts.{character}." in name):
+            if not param.requires_grad:
+                continue
+            if optimizer.is_moe_parameter(name):
+                grad = torch.zeros_like(param)
+                grad[char_idx] = 1.0
+                param.grad = grad
+            else:
                 param.grad = torch.ones_like(param)
         optimizer.step()
     state = _training_optimizer_state(model, optimizer)
-    assert not any(".character_experts.C." in key or ".output." in key for key in state)
+    assert not any(".output." in key for key in state)
+    assert torch.count_nonzero(state["muon.scene.blocks.0.character_experts.w_in.momentum_buffer"][2]) == 0
     restored = _optimizer(model, config, state, expected_updates=3)
     torch.testing.assert_close(restored.state_tensors(), optimizer.state_tensors(), rtol=0, atol=0)
 
-    for removed in (".character_experts.B.", ".character_experts.A.0.", ".character_experts.A.1.bias."):
+    for removed in (
+        "muon.scene.blocks.0.character_experts.w_in.momentum_buffer",
+        "muon.scene.blocks.0.character_experts.w_out.momentum_buffer",
+    ):
         with pytest.raises(OptimizerConfigError, match="character_experts"):
-            _optimizer(model, config, {k: v for k, v in state.items() if removed not in k}, expected_updates=3)
-    for name in ("scene.blocks.0.bias", "scene.blocks.0.character_experts.A.1.bias"):
-        key = f"adamw.{name}.step"
-        with pytest.raises(OptimizerConfigError, match=key):
-            _optimizer(model, config, {**state, key: torch.tensor(1.0)}, expected_updates=3)
+            _optimizer(model, config, {k: v for k, v in state.items() if k != removed}, expected_updates=3)
+    key = "adamw.scene.blocks.0.bias.step"
+    with pytest.raises(OptimizerConfigError, match=key):
+        _optimizer(model, config, {**state, key: torch.tensor(1.0)}, expected_updates=3)
 
     marker = "optimizer.active_experts"
     steps_marker = "optimizer.expert_steps"
@@ -318,108 +334,16 @@ def test_training_resume_requires_all_active_expert_layers_and_skips_frozen_para
     for active in ([True, True, True], [False, True, False]):
         with pytest.raises(OptimizerConfigError, match="character_experts"):
             _optimizer(model, config, {**state, marker: torch.tensor(active)}, expected_updates=3)
-    for bad_steps in ([2, 1, 1], [0, 1, 0], [4, 1, 0], [1, 1, 0]):
+    for bad_steps in ([2, 1, 1], [0, 1, 0], [4, 1, 0]):
         with pytest.raises(OptimizerConfigError, match="character_experts"):
             _optimizer(model, config, {**state, steps_marker: torch.tensor(bad_steps, dtype=torch.int64)}, expected_updates=3)
 
 
-def test_task033_per_branch_and_scene_expert_active_tracking_and_equivalence() -> None:
-    from autospire.training._support import _optimizer, _training_optimizer_state
-
-    class _DualExpertModel(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.scene = nn.Module()
-            self.scene.shared = nn.Linear(2, 2)
-            self.scene.character_experts = nn.ModuleDict({
-                "Ironclad": nn.Linear(2, 2),
-                "Silent": nn.Linear(2, 2),
-                "Defect": nn.Linear(2, 2),
-            })
-            self.critic = nn.Module()
-            self.critic.shared = nn.Linear(2, 2)
-            self.critic.character_experts = nn.ModuleDict({
-                "Ironclad": nn.Linear(2, 2),
-                "Silent": nn.Linear(2, 2),
-                "Defect": nn.Linear(2, 2),
-            })
-
-    config = _optimizer_settings({"learningRate": 0.01})
-    torch.manual_seed(11)
-    model = _DualExpertModel()
-    optimizer = make_optimizer(model, config)
-
-    expected_keys = (
-        ("actor", "character_experts", "Defect"),
-        ("actor", "character_experts", "Ironclad"),
-        ("actor", "character_experts", "Silent"),
-        ("critic", "character_experts", "Defect"),
-        ("critic", "character_experts", "Ironclad"),
-        ("critic", "character_experts", "Silent"),
-    )
-    assert optimizer.expert_keys == expected_keys
-
-    # Round 1: Ironclad gets actor+critic; Silent gets ONLY actor; Defect gets neither.
-    def step_selected(target: nn.Module, opt: MoonlightOptimizer, active_keys: set[tuple[str, str, str]]) -> None:
-        from autospire.training.optimizing import expert_key_for_parameter
-
-        opt.zero_grad()
-        for name, param in target.named_parameters():
-            key = expert_key_for_parameter(name)
-            if key is None or key in active_keys:
-                param.grad = torch.ones_like(param)
-        opt.step()
-
-    round1_keys = {
-        ("actor", "character_experts", "Ironclad"),
-        ("critic", "character_experts", "Ironclad"),
-        ("actor", "character_experts", "Silent"),
-    }
-    step_selected(model, optimizer, round1_keys)
-    state = _training_optimizer_state(model, optimizer)
-    assert state["optimizer.active_experts"].tolist() == [k in round1_keys for k in expected_keys]
-    assert state["optimizer.expert_steps"].tolist() == [1 if k in round1_keys else 0 for k in expected_keys]
-
-    # Restore into a fresh model + optimizer cleanly despite Silent only activating on actor side.
-    restored_model = _DualExpertModel()
-    restored_model.load_state_dict(model.state_dict())
-    restored_opt = _optimizer(restored_model, config, state, expected_updates=1)
-    assert restored_opt.expert_steps == {k: (1 if k in round1_keys else 0) for k in expected_keys}
-    torch.testing.assert_close(_training_optimizer_state(restored_model, restored_opt), state, rtol=0, atol=0)
-
-    # Strict error detection: losing an entire active group or single slot is rejected.
-    with pytest.raises(OptimizerConfigError, match="character_experts"):
-        _optimizer(
-            restored_model, config,
-            {k: v for k, v in state.items() if k != "muon.scene.character_experts.Silent.weight.momentum_buffer"},
-            expected_updates=1,
-        )
-    # Old 2-bool character vector is rejected (no legacy compat branch).
-    with pytest.raises(OptimizerConfigError, match=r"optimizer\.active_experts"):
-        _optimizer(
-            restored_model, config,
-            {**state, "optimizer.active_experts": torch.tensor([True, True], dtype=torch.bool)},
-            expected_updates=1,
-        )
-
-    # Round 2: both Ironclad and Silent (plus all scenes) update on both actor and critic -> exact numerical equivalence.
-    all_keys = set(expected_keys)
-    step_selected(model, optimizer, all_keys)
-    step_selected(restored_model, restored_opt, all_keys)
-    torch.testing.assert_close(restored_model.state_dict(), model.state_dict(), rtol=0, atol=0)
-    torch.testing.assert_close(
-        _training_optimizer_state(restored_model, restored_opt),
-        _training_optimizer_state(model, optimizer),
-        rtol=0, atol=0,
-    )
-    assert restored_opt.expert_steps[("actor", "character_experts", "Silent")] == 2
-    assert restored_opt.expert_steps[("critic", "character_experts", "Silent")] == 1
-
-
 def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_local_steps() -> None:
-    """#21 + test quality: real bias-free pure-Muon FFN experts preserve local step counts across rollback and resume."""
+    """Real bias-free pure-Muon 3D StaticMoE FFN experts preserve local step counts across rollback and resume."""
     from unittest.mock import patch
 
+    from autospire.torch_model.layers import StaticMoEBranch
     from autospire.training._support import _optimizer, _training_optimizer_state
     from autospire.training.rloo_math import RLOOError
     from autospire.training.rloo_update import _publish_update
@@ -429,14 +353,13 @@ def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_l
             super().__init__()
             self.scene = nn.Module()
             self.scene.shared = nn.Linear(4, 4, bias=False)
-            self.scene.character_experts = nn.ModuleDict({
-                "Ironclad": nn.Linear(4, 4, bias=False),
-                "Silent": nn.Linear(4, 4, bias=False),
-                "Defect": nn.Linear(4, 4, bias=False),
-            })
+            self.scene.character_experts = StaticMoEBranch(3, 4, 4, names=("Ironclad", "Silent", "Defect"))
 
-        def forward(self, x: torch.Tensor, character: str) -> torch.Tensor:
-            return self.scene.shared(x) + self.scene.character_experts[character](x)
+        def forward(self, x: torch.Tensor, character_idx: int) -> torch.Tensor:
+            w_in = self.scene.character_experts.w_in[character_idx]
+            w_out = self.scene.character_experts.w_out[character_idx]
+            hidden = torch.relu(x @ w_in.transpose(0, 1)).square()
+            return self.scene.shared(x) + hidden @ w_out.transpose(0, 1)
 
         def clear_compute_weights(self, *_args: object, **_kwargs: object) -> None:
             pass
@@ -455,14 +378,14 @@ def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_l
     x2 = torch.tensor([[-0.25, 0.5, -1.0, 0.5]])
     x3 = torch.tensor([[0.3, 0.7, -0.2, -0.6]])
 
-    # Step 1: Ironclad primary + Silent auxiliary sample -> both activate (local step 1 each), Defect stays 0.
+    # Step 1: Ironclad (0) + Silent (1) activate -> local step 1 each, Defect (2) stays 0.
     opt.zero_grad()
-    (model(x1, "Ironclad").pow(2).sum() + 0.5 * model(x1, "Silent").pow(2).sum()).backward()
+    (model(x1, 0).pow(2).sum() + 0.5 * model(x1, 1).pow(2).sum()).backward()
     opt.step()
 
-    # Step 2: Only Ironclad activates -> global step=2, Ironclad=2, Silent=1, Defect=0.
+    # Step 2: Only Ironclad (0) activates -> global step=2, Ironclad=2, Silent=1, Defect=0.
     opt.zero_grad()
-    model(x2, "Ironclad").pow(2).sum().backward()
+    model(x2, 0).pow(2).sum().backward()
     opt.step()
 
     iron_key = ("actor", "character_experts", "Ironclad")
@@ -482,7 +405,7 @@ def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_l
             model.scene.shared.weight.fill_(float("nan"))
 
     opt.zero_grad()
-    (model(x3, "Ironclad").pow(2).sum() + model(x3, "Silent").pow(2).sum()).backward()
+    (model(x3, 0).pow(2).sum() + model(x3, 1).pow(2).sum()).backward()
     with (
         patch.object(opt, "step", side_effect=corrupt_step),
         pytest.raises(RLOOError, match="Nonfinite RLOO optimizer update"),
@@ -504,7 +427,7 @@ def test_bias_free_sparse_ffn_debug_rollback_and_real_training_resume_preserve_l
 
     for m, o in ((model, opt), (resumed_model, resumed_opt)):
         o.zero_grad()
-        (m(x3, "Ironclad").pow(2).sum() + m(x3, "Silent").pow(2).sum()).backward()
+        (m(x3, 0).pow(2).sum() + m(x3, 1).pow(2).sum()).backward()
         o.step()
 
     assert resumed_opt.expert_steps == opt.expert_steps == {iron_key: 3, silent_key: 2, defect_key: 0}
@@ -730,88 +653,20 @@ def test_static_moe_3d_muon_equivalence_sparse_touch_and_checkpoint_validation()
     with pytest.raises(OptimizerConfigError, match="inactive expert"):
         _optimizer(model, cfg, corrupt, expected_updates=3)
 
-
-def test_3d_critic_moe_sparse_adamw_matches_independent_adamw_and_checkpoint_roundtrip() -> None:
-    from autospire.torch_model.layers import StaticMoEBranch
-    from autospire.training._support import _optimizer, _training_optimizer_state
-
-    class _CriticMoEModel(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.scene = nn.Linear(8, 8)
-            self.critic = nn.Module()
-            self.critic.character_experts = StaticMoEBranch(3, 8, 4, names=("ironclad", "silent", "defect"))
-            self.critic.readout = nn.Linear(8, 4)
-
-    torch.manual_seed(2027)
-    model = _CriticMoEModel()
-    assert "critic.character_experts.w_in" not in muon_parameter_names(model)
-    assert "critic.character_experts.w_out" not in muon_parameter_names(model)
-
-    ref_in = [nn.Parameter(model.critic.character_experts.w_in[i].detach().clone()) for i in range(3)]
-    ref_out = [nn.Parameter(model.critic.character_experts.w_out[i].detach().clone()) for i in range(3)]
-    ref_opts_in = [torch.optim.AdamW([p], lr=0.01, weight_decay=0.05) for p in ref_in]
-    ref_opts_out = [torch.optim.AdamW([p], lr=0.01, weight_decay=0.05) for p in ref_out]
-
-    cfg = _optimizer_settings({"learningRate": 0.01, "weightDecay": 0.05, "learningRateSchedule": "constant"})
-    opt = make_optimizer(model, cfg)
-    absent_in_snap = model.critic.character_experts.w_in[2].detach().clone()
-    absent_out_snap = model.critic.character_experts.w_out[2].detach().clone()
-
-    for active_chars in ((0,), (0, 1), (0,)):
-        model.scene.weight.grad = torch.randn_like(model.scene.weight)
-        model.scene.bias.grad = torch.randn_like(model.scene.bias)
-        model.critic.readout.weight.grad = torch.randn_like(model.critic.readout.weight)
-        model.critic.readout.bias.grad = torch.randn_like(model.critic.readout.bias)
-        in_g = torch.zeros_like(model.critic.character_experts.w_in)
-        out_g = torch.zeros_like(model.critic.character_experts.w_out)
-        for ci in active_chars:
-            gi = torch.randn_like(ref_in[ci])
-            go = torch.randn_like(ref_out[ci])
-            in_g[ci] = gi
-            out_g[ci] = go
-            ref_in[ci].grad = gi.clone()
-            ref_out[ci].grad = go.clone()
-            ref_opts_in[ci].step()
-            ref_opts_out[ci].step()
-        model.critic.character_experts.w_in.grad = in_g
-        model.critic.character_experts.w_out.grad = out_g
-        opt.step()
-
-    for ci in (0, 1):
-        torch.testing.assert_close(model.critic.character_experts.w_in[ci].detach(), ref_in[ci].detach(), atol=1e-6, rtol=1e-5)
-        torch.testing.assert_close(model.critic.character_experts.w_out[ci].detach(), ref_out[ci].detach(), atol=1e-6, rtol=1e-5)
-    assert torch.equal(model.critic.character_experts.w_in[2].detach(), absent_in_snap)
-    assert torch.equal(model.critic.character_experts.w_out[2].detach(), absent_out_snap)
-
-    state = _training_optimizer_state(model, opt)
-    assert state["optimizer.active_experts"].tolist() == [False, True, True]
-    assert state["optimizer.expert_steps"].tolist() == [0, 3, 1]
-    sq_key = "adamw.critic.character_experts.w_in.exp_avg_sq"
-    assert torch.count_nonzero(state[sq_key][2]) == 0
-
-    restored = _optimizer(model, cfg, state, expected_updates=3)
-    torch.testing.assert_close(restored.state_tensors(), opt.state_tensors(), rtol=0, atol=0)
-
-    corrupt = {k: v.clone() for k, v in state.items()}
-    corrupt[sq_key][2].fill_(0.1)
-    with pytest.raises(OptimizerConfigError, match="inactive expert"):
-        _optimizer(model, cfg, corrupt, expected_updates=3)
-
-    # Shape, dtype, negative second moment, and missing slot checks on 3D MoE AdamW slots.
-    bad_shape = {**state, sq_key: torch.zeros((3, 5, 8), dtype=torch.float32)}
-    with pytest.raises(OptimizerConfigError, match=sq_key):
+    # 5) Shape, dtype, nonfinite, and missing slot checks on 3D MoE Muon slots.
+    bad_shape = {**state, buf_key: torch.zeros((3, 5, 8), dtype=torch.float32)}
+    with pytest.raises(OptimizerConfigError, match=buf_key):
         _optimizer(model, cfg, bad_shape, expected_updates=3)
-    bad_dtype = {**state, sq_key: state[sq_key].to(torch.float64)}
-    with pytest.raises(OptimizerConfigError, match=sq_key):
+    bad_dtype = {**state, buf_key: state[buf_key].to(torch.float64)}
+    with pytest.raises(OptimizerConfigError, match=buf_key):
         _optimizer(model, cfg, bad_dtype, expected_updates=3)
-    bad_neg = {k: v.clone() for k, v in state.items()}
-    bad_neg[sq_key][0].fill_(-0.01)
-    with pytest.raises(OptimizerConfigError, match="finite and nonnegative"):
-        _optimizer(model, cfg, bad_neg, expected_updates=3)
-    missing_sq = {k: v for k, v in state.items() if k != sq_key}
-    with pytest.raises(OptimizerConfigError, match=f"Missing optimizer slot {sq_key}"):
-        _optimizer(model, cfg, missing_sq, expected_updates=3)
+    bad_nan = {k: v.clone() for k, v in state.items()}
+    bad_nan[buf_key][0].fill_(float("nan"))
+    with pytest.raises(OptimizerConfigError, match="finite"):
+        _optimizer(model, cfg, bad_nan, expected_updates=3)
+    missing_buf = {k: v for k, v in state.items() if k != buf_key}
+    with pytest.raises(OptimizerConfigError, match=f"Missing optimizer slot {buf_key}"):
+        _optimizer(model, cfg, missing_buf, expected_updates=3)
 
 
 @pytest.mark.parametrize("multiplier", [1.0, 2.5])

@@ -25,7 +25,6 @@ from autospire.training.checkpoint import valid_checkpoint_values
 
 _ACTIVE_EXPERTS = "optimizer.active_experts"
 _EXPERT_STEPS = "optimizer.expert_steps"
-_EXPERT_GROUPS = ("character_experts",)
 _MUON_NS_COEFFICIENTS = (3.4445, -4.775, 2.0315)
 _MUON_EPS = 1e-7
 LEARNING_RATE_SCHEDULE_FIELDS = (
@@ -44,27 +43,6 @@ type _Schedule = Callable[[int], float]
 type ExpertKey = tuple[str, str, str]
 type _SlotTarget = Optimizer | dict[nn.Parameter, dict[str, torch.Tensor]]
 type _SlotGroup = tuple[_SlotTarget, nn.Parameter, dict[str, torch.Tensor]]
-
-
-def expert_key_for_parameter(name: str) -> ExpertKey | None:
-    """Return ``(branch, expert_group, expert_name)`` for an expert parameter, or ``None``.
-
-    For 3D ``StaticMoEBranch`` parameters (e.g. ``scene.blocks.0.character_experts.w_in``),
-    returns a non-``None`` marker so callers such as ``commit_gradient_step`` avoid
-    zero-filling absent expert branches.
-    """
-    branch = "critic" if (name == "critic" or name.startswith("critic.")) else "actor"
-    for group in _EXPERT_GROUPS:
-        marker = f".{group}."
-        if marker in name:
-            expert_name = name.partition(marker)[2].partition(".")[0]
-            if expert_name:
-                return (branch, group, expert_name)
-        elif name.startswith(f"{group}."):
-            expert_name = name.removeprefix(f"{group}.").partition(".")[0]
-            if expert_name:
-                return (branch, group, expert_name)
-    return None
 
 
 class OptimizerConfigError(ValueError):
@@ -252,17 +230,18 @@ def _batched_muon_step(muon_opt: torch.optim.Muon) -> None:
 
 
 def _discover_moe_param_keys(model: nn.Module) -> dict[str, tuple[ExpertKey, ...]]:
-    """Map every 3D StaticMoEBranch parameter name to its ordered per-expert ExpertKeys."""
+    """Map every 3D Actor StaticMoEBranch parameter name to its ordered per-expert ExpertKeys."""
     mapping: dict[str, tuple[ExpertKey, ...]] = {}
     for path, module in model.named_modules():
-        if not isinstance(module, StaticMoEBranch):
+        if not isinstance(module, StaticMoEBranch) or _is_adamw_only_path(path):
             continue
-        branch = "critic" if (path == "critic" or path.startswith("critic.")) else "actor"
         group = path.rsplit(".", 1)[-1] if path else "experts"
-        keys = tuple((branch, group, name) for name in module.names)
+        keys = tuple(("actor", group, name) for name in module.names)
         for attr in ("w_in", "w_out"):
-            param_name = f"{path}.{attr}" if path else attr
-            mapping[param_name] = keys
+            param = getattr(module, attr)
+            if param.ndim == 3 and min(param.shape[1:]) > 1:
+                param_name = f"{path}.{attr}" if path else attr
+                mapping[param_name] = keys
     return mapping
 
 
@@ -275,7 +254,6 @@ def _validate_3d_moe_slot(
     active: set[ExpertKey],
     training_checkpoint: bool,
     check_values: bool,
-    nonnegative: bool = False,
 ) -> torch.Tensor:
     value = remaining.pop(slot_key, None)
     if value is None:
@@ -285,9 +263,8 @@ def _validate_3d_moe_slot(
             f"Checkpoint {slot_key} has {value.dtype} {tuple(value.shape)}, "
             f"expected float32 {tuple(param.shape)}"
         )
-    if check_values and not valid_checkpoint_values(value, nonnegative=nonnegative):
-        required = "finite and nonnegative" if nonnegative else "finite"
-        raise OptimizerConfigError(f"Expected {slot_key} to be {required}")
+    if check_values and not valid_checkpoint_values(value, nonnegative=False):
+        raise OptimizerConfigError(f"Expected {slot_key} to be finite")
     if training_checkpoint:
         for slice_idx, ek in enumerate(branch_keys):
             if ek not in active and torch.count_nonzero(value[slice_idx]) != 0:
@@ -334,24 +311,16 @@ class MoonlightOptimizer:
         self._muon_weight_decay = float(weight_decay)
         self._muon_nesterov = bool(nesterov)
         self._muon_ns_steps = int(ns_steps)
-        self._adamw_betas = (float(betas[0]), float(betas[1]))
-        self._adamw_eps = float(eps)
-        self._adamw_weight_decay = float(weight_decay)
 
         base_muon_params: list[nn.Parameter] = []
-        critic_muon_params: list[nn.Parameter] = []
         base_moe_params: list[nn.Parameter] = []
-        critic_moe_params: list[nn.Parameter] = []
-        base_moe_adamw_params: list[nn.Parameter] = []
-        critic_moe_adamw_params: list[nn.Parameter] = []
         base_adamw_params: list[nn.Parameter] = []
         critic_adamw_params: list[nn.Parameter] = []
         self._param_to_name: dict[int, str] = {}
         self._name_to_param: dict[str, nn.Parameter] = {}
         self._muon_names = muon_names
-        self._moe_param_keys: dict[str, tuple[ExpertKey, ...]] = _discover_moe_param_keys(model)
-        self._expert_by_name: dict[str, ExpertKey] = {}
-        self._params_by_expert: dict[ExpertKey, list[nn.Parameter]] = defaultdict(list)
+        discovered_moe = _discover_moe_param_keys(model)
+        self._moe_param_keys: dict[str, tuple[ExpertKey, ...]] = {}
         all_expert_keys: set[ExpertKey] = set()
 
         for name, param in model.named_parameters():
@@ -360,35 +329,25 @@ class MoonlightOptimizer:
             self._param_to_name[id(param)] = name
             self._name_to_param[name] = param
             is_critic = name == "critic" or name.startswith("critic.")
-            if name in self._moe_param_keys:
-                all_expert_keys.update(self._moe_param_keys[name])
-                if name in muon_names and param.ndim == 3:
-                    (critic_moe_params if is_critic else base_moe_params).append(param)
-                elif param.ndim == 3:
-                    (critic_moe_adamw_params if is_critic else base_moe_adamw_params).append(param)
-                else:
-                    (critic_adamw_params if is_critic else base_adamw_params).append(param)
-                continue
-            if (expert_key := expert_key_for_parameter(name)) is not None:
-                self._expert_by_name[name] = expert_key
-                self._params_by_expert[expert_key].append(param)
-                all_expert_keys.add(expert_key)
-            if name in muon_names:
-                (critic_muon_params if is_critic else base_muon_params).append(param)
+            if not is_critic and name in discovered_moe and name in muon_names and param.ndim == 3:
+                keys = discovered_moe[name]
+                self._moe_param_keys[name] = keys
+                all_expert_keys.update(keys)
+                base_moe_params.append(param)
+            elif not is_critic and name in muon_names:
+                base_muon_params.append(param)
             else:
                 (critic_adamw_params if is_critic else base_adamw_params).append(param)
 
         self._expert_keys: tuple[ExpertKey, ...] = tuple(sorted(all_expert_keys))
         self._expert_steps: dict[ExpertKey, int] = dict.fromkeys(self._expert_keys, 0)
 
-        self._actor_params = (*base_muon_params, *base_adamw_params, *base_moe_params, *base_moe_adamw_params)
-        self._critic_params = (*critic_muon_params, *critic_adamw_params, *critic_moe_params, *critic_moe_adamw_params)
-        self._moe_groups = _optimizer_param_groups(base_moe_params, critic_moe_params)
+        self._actor_params = (*base_muon_params, *base_adamw_params, *base_moe_params)
+        self._critic_params = tuple(critic_adamw_params)
+        self._moe_groups = _optimizer_param_groups(base_moe_params, [])
         self._moe_state: dict[nn.Parameter, dict[str, torch.Tensor]] = {}
-        self._moe_adamw_groups = _optimizer_param_groups(base_moe_adamw_params, critic_moe_adamw_params)
-        self._moe_adamw_state: dict[nn.Parameter, dict[str, torch.Tensor]] = {}
 
-        muon_groups = _optimizer_param_groups(base_muon_params, critic_muon_params)
+        muon_groups = _optimizer_param_groups(base_muon_params, [])
         adamw_groups = _optimizer_param_groups(base_adamw_params, critic_adamw_params)
         self.muon = (
             torch.optim.Muon(
@@ -466,10 +425,14 @@ class MoonlightOptimizer:
         for groups in (
             self.muon.param_groups if self.muon else (),
             self.adamw.param_groups if self.adamw else (),
-            self._moe_groups, self._moe_adamw_groups,
+            self._moe_groups,
         ):
             for group in groups:
                 group["lr"] = self._last_critic_lr if group["branch"] == "critic" else self._last_lr
+
+    def is_moe_parameter(self, name: str) -> bool:
+        """Return whether ``name`` belongs to a 3D StaticMoEBranch managed by sparse expert updates."""
+        return name in self._moe_param_keys
 
     @property
     def expert_keys(self) -> tuple[ExpertKey, ...]:
@@ -491,7 +454,7 @@ class MoonlightOptimizer:
         for sub in (self.muon, self.adamw):
             if sub is not None:
                 sub.zero_grad(set_to_none=set_to_none)
-        for group in (*self._moe_groups, *self._moe_adamw_groups):
+        for group in self._moe_groups:
             for p in group["params"]:
                 if p.grad is not None:
                     if set_to_none:
@@ -580,76 +543,18 @@ class MoonlightOptimizer:
             )
         return active_experts
 
-    @torch.no_grad()
-    def _step_moe_adamw(self) -> set[ExpertKey]:
-        """Run decoupled AdamW only on active non-zero-gradient slices of 3D StaticMoEBranch weights."""
-        grad_entries, active_experts = self._collect_active_moe_experts(self._moe_adamw_groups)
-        if not active_experts:
-            return active_experts
-
-        beta1, beta2 = self._adamw_betas
-        eps = self._adamw_eps
-        wd = self._adamw_weight_decay
-        buckets: dict[
-            tuple[float, int],
-            tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
-        ] = defaultdict(lambda: ([], [], [], []))
-
-        for group, p, grad in grad_entries:
-            name = self._param_to_name[id(p)]
-            keys = self._moe_param_keys[name]
-            active_slices = [(e, ek) for e, ek in enumerate(keys) if ek in active_experts]
-            if not active_slices:
-                continue
-            state = self._moe_adamw_state.get(p)
-            if state is None:
-                exp_avg = torch.zeros_like(grad, memory_format=torch.preserve_format)
-                exp_avg_sq = torch.zeros_like(grad, memory_format=torch.preserve_format)
-                self._moe_adamw_state[p] = {"exp_avg": exp_avg, "exp_avg_sq": exp_avg_sq}
-            else:
-                exp_avg = state["exp_avg"]
-                exp_avg_sq = state["exp_avg_sq"]
-            lr = float(group["lr"])
-            for e, ek in active_slices:
-                step_e = self._expert_steps[ek] + 1
-                ps, gs, ms, vs = buckets[(lr, step_e)]
-                ps.append(p[e])
-                gs.append(grad[e])
-                ms.append(exp_avg[e])
-                vs.append(exp_avg_sq[e])
-
-        for (lr, step_e), (ps, gs, ms, vs) in buckets.items():
-            if wd != 0.0:
-                torch._foreach_mul_(ps, 1.0 - lr * wd)
-            torch._foreach_lerp_(ms, gs, 1.0 - beta1)
-            torch._foreach_mul_(vs, beta2)
-            torch._foreach_addcmul_(vs, gs, gs, value=1.0 - beta2)
-            bc1 = 1.0 - beta1**step_e
-            bc2 = 1.0 - beta2**step_e
-            denom = torch._foreach_sqrt(vs)
-            torch._foreach_div_(denom, sqrt(bc2))
-            torch._foreach_add_(denom, eps)
-            torch._foreach_addcdiv_(ps, ms, denom, value=-(lr / bc1))
-        return active_experts
-
     def step(self) -> None:
         actor_update = any(param.grad is not None for param in self._actor_params)
         critic_update = any(param.grad is not None for param in self._critic_params)
         if not actor_update and not critic_update:
             return
         self._apply_rates(self.actor_step_count + actor_update, self.critic_step_count + critic_update)
-        active_this_step: set[ExpertKey] = {
-            key
-            for key, params in self._params_by_expert.items()
-            if any(param.grad is not None for param in params)
-        }
         if self.muon is not None:
             if self._batched_muon:
                 _batched_muon_step(self.muon)
             else:
                 self.muon.step()
-        active_this_step.update(self._step_moe_muon())
-        active_this_step.update(self._step_moe_adamw())
+        active_this_step = self._step_moe_muon()
         if self.adamw is not None:
             self.adamw.step()
         for key in active_this_step:
@@ -688,11 +593,6 @@ class MoonlightOptimizer:
             for key, value in state.items():
                 if isinstance(value, torch.Tensor):
                     tensors[f"muon.{name}.{key}"] = value.detach()
-        for param, state in self._moe_adamw_state.items():
-            name = self._param_to_name[id(param)]
-            for key, value in state.items():
-                if isinstance(value, torch.Tensor):
-                    tensors[f"adamw.{name}.{key}"] = value.detach()
         if self.adamw is not None:
             for param, state in self.adamw.state.items():
                 name = self._param_to_name[id(param)]
@@ -700,12 +600,9 @@ class MoonlightOptimizer:
                     if isinstance(value, torch.Tensor):
                         tensors[f"adamw.{name}.{key}"] = value.detach()
         if self._expert_keys:
-            active: set[ExpertKey] = {
-                key for name, key in self._expert_by_name.items()
-                if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors
-            }
+            active: set[ExpertKey] = set()
             for name, keys in self._moe_param_keys.items():
-                if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors:
+                if f"muon.{name}.momentum_buffer" in tensors:
                     for key in keys:
                         if self._expert_steps[key] > 0:
                             active.add(key)
@@ -757,49 +654,36 @@ class MoonlightOptimizer:
         for name, param in self._name_to_param.items():
             branch = "critic" if (name == "critic" or name.startswith("critic.")) else "actor"
             step = branch_steps[branch]
-            muon = name in self._muon_names
-            if name in self._moe_param_keys and param.ndim == 3:
+            muon = name in self._muon_names and branch == "actor"
+            if name in self._moe_param_keys:
                 branch_keys = self._moe_param_keys[name]
-                slot_specs = (
-                    (("momentum_buffer", f"muon.{name}.momentum_buffer", False),)
-                    if muon
-                    else (
-                        ("exp_avg", f"adamw.{name}.exp_avg", False),
-                        ("exp_avg_sq", f"adamw.{name}.exp_avg_sq", True),
-                    )
-                )
+                slot_key = f"muon.{name}.momentum_buffer"
                 if not step or (training_checkpoint and not any(k in active for k in branch_keys)):
                     continue
-                if not training_checkpoint and not any(slot_key in remaining for _, slot_key, _ in slot_specs):
+                if not training_checkpoint and slot_key not in remaining:
                     continue
-                values_3d = {
-                    slot: _validate_3d_moe_slot(
-                        remaining,
-                        param,
-                        branch_keys,
-                        slot_key,
-                        active=active,
-                        training_checkpoint=training_checkpoint,
-                        check_values=check_values,
-                        nonnegative=nonnegative,
-                    )
-                    for slot, slot_key, nonnegative in slot_specs
-                }
-                groups.append((self._moe_state if muon else self._moe_adamw_state, param, values_3d))
+                buf = _validate_3d_moe_slot(
+                    remaining,
+                    param,
+                    branch_keys,
+                    slot_key,
+                    active=active,
+                    training_checkpoint=training_checkpoint,
+                    check_values=check_values,
+                )
+                groups.append((self._moe_state, param, {"momentum_buffer": buf}))
                 continue
 
             prefix = f"{'muon' if muon else 'adamw'}.{name}"
             slots = ("momentum_buffer",) if muon else ("exp_avg", "exp_avg_sq", "step")
-            expert_key = self._expert_by_name.get(name)
-            if not step or (training_checkpoint and expert_key is not None and expert_key not in active):
+            if not step:
                 continue
             if not training_checkpoint and not any(f"{prefix}.{slot}" in remaining for slot in slots):
                 continue
             if not muon:
                 local = _read_adamw_step(remaining, f"{prefix}.step")
-                expected = restored_expert_steps[expert_key] if expert_key is not None else step
-                if not 1 <= local <= expected or (training_checkpoint and local != expected):
-                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {expected}")
+                if not 1 <= local <= step or (training_checkpoint and local != step):
+                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {step}")
             values: dict[str, torch.Tensor] = {}
             for slot in slots:
                 key = f"{prefix}.{slot}"
@@ -846,7 +730,6 @@ class MoonlightOptimizer:
         if self.muon is not None:
             self.muon.state.clear()
         self._moe_state.clear()
-        self._moe_adamw_state.clear()
         if self.adamw is not None:
             self.adamw.state.clear()
         self.step_count = step
@@ -904,7 +787,7 @@ class MoonlightOptimizer:
                     for value in state.values():
                         if isinstance(value, torch.Tensor):
                             out.append(value)
-        for state in (*self._moe_state.values(), *self._moe_adamw_state.values()):
+        for state in self._moe_state.values():
             for value in state.values():
                 if isinstance(value, torch.Tensor):
                     out.append(value)

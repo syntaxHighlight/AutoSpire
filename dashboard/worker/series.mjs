@@ -1,4 +1,4 @@
-// Keep the query contract in sync with training/dashboard.py, including full exports.
+// Query-time series downsampling contract for the dashboard Worker (including full exports via max_points<=0).
 export function parseMaxPoints(raw) {
   if (!raw || !/^[+-]?\d+$/.test(raw.trim())) return 1500;
   const count = Number(raw);
@@ -26,8 +26,8 @@ function uniformIndices(length, limit) {
   return deduped;
 }
 
-// Match _downsample_indices in training/run_metrics.py with Largest-Triangle-Three-Buckets on
-// finite mean-floor values, using the original row positions for the x axis.
+// Largest-Triangle-Three-Buckets (LTTB) downsampling on finite mean-floor values,
+// using the original row positions for the x axis.
 function baseDownsampleIndices(length, limit, floors) {
   if (limit === null || limit < 2 || length <= limit) {
     return Array.from({ length }, (_, i) => i);
@@ -97,8 +97,8 @@ function roundBaseEndpoints(length, limit, floors) {
   return [0, length - 1];
 }
 
-// Match _downsample_round_indices in training/run_metrics.py: reserve budget for sparse
-// series' first/last valid points (sparser series prioritized deterministically) before LTTB.
+// Reserve budget for sparse series' first/last valid points (sparser series prioritized
+// deterministically) before applying LTTB to the remaining round budget.
 function roundIndices(length, limit, roundMetrics, trainChars) {
   if (limit === null || limit < 2 || length <= limit) {
     return Array.from({ length }, (_, i) => i);

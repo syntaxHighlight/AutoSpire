@@ -84,7 +84,6 @@ export function formatModelScale(c?: Record<string, unknown> | null): ModelScale
   const detailParts: string[] = [];
   if (spec) detailParts.push(spec);
   if (c.model_moe_layers != null) detailParts.push(`角色 MoE ${c.model_moe_layers} 层`);
-  if (c.model_scene_moe_layers != null) detailParts.push(`场景 MoE ${c.model_scene_moe_layers} 层`);
   if (c.model_critic_layers != null) detailParts.push(`Critic ${c.model_critic_layers} 层`);
   return { spec, active, total, params, short: shortParts.join(" · "), detail: detailParts.join(" · ") };
 }

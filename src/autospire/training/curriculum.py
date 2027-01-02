@@ -30,10 +30,6 @@ _BACKOFF_QUOTAS: tuple[Fraction, Fraction, Fraction, Fraction] = (
 )
 
 
-def _smoothed_rate(window: _Window) -> float:
-    return (1 + sum(wins for wins, _ in window)) / (2 + sum(count for _, count in window))
-
-
 def _window_stats(window: _Window) -> tuple[int, int]:
     return sum(wins for wins, _ in window), sum(count for _, count in window)
 
@@ -168,21 +164,6 @@ class CurriculumState:
 
     def evaluation_targets(self) -> tuple[RunTarget, ...]:
         return tuple(RunTarget(role.character, role.level) for role in self._characters)
-
-    def recent_win_rate(self, character: str, ascension: int) -> tuple[float, int] | None:
-        """Return (Laplace-smoothed win rate, verified run count) for a (character, ascension) pair."""
-        norm = normalize_character_name(character)
-        role = next((r for r in self._characters if normalize_character_name(r.character) == norm), None)
-        if role is None or ascension < 0:
-            return None
-        if ascension < len(role.outcomes):
-            window = role.outcomes[ascension]
-            _, verified = _window_stats(window)
-            return _smoothed_rate(window), verified
-        if ascension == len(role.outcomes):
-            _, verified = _window_stats(role.preview_outcomes)
-            return _smoothed_rate(role.preview_outcomes), verified
-        return None
 
     def targets_slice(self, start_index: int, count: int, round_number: int) -> tuple[RunTarget, ...]:
         """Assign deterministic role-balanced targets for an arbitrary `[start_index, start_index + count)` slice."""

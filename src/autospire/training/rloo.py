@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import os
-from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from typing import Literal, cast
+from typing import cast
 
 import numpy as np
 import torch
@@ -93,99 +92,6 @@ __all__ = [
 _CHARACTER_NAMES = DEFAULT_CHARACTER_EXPERT_CHARACTERS
 
 
-def _proximal_mode() -> Literal["prepass", "jit"]:
-    mode = os.environ.get("AUTOSPIRE_PROXIMAL_MODE", "jit").strip().lower()
-    if mode == "prepass":
-        return "prepass"
-    if mode == "jit":
-        return "jit"
-    raise ValueError(f"AUTOSPIRE_PROXIMAL_MODE must be 'prepass' or 'jit', got {mode!r}")
-
-
-@torch.no_grad()
-def _compute_proximal_logps(
-    model: RecipePolicy,
-    mb_plans: Sequence[tuple[Sequence[_Episode[RecipeStep]], _RecipeMemoryPlan]],
-    *,
-    device: torch.device,
-    host_executor: ThreadPoolExecutor | None = None,
-    start_minibatch: int = 0,
-) -> dict[tuple[int, int], ProximalBatch]:
-    """Snapshot frozen proximal log ν(·|s) once before MB0, staying GPU-resident per microbatch.
-
-    Returns batch-aligned FP32 chosen-action log-probs (for importance ratio w_t = ν/μ) and
-    full-action log-probs (for exact zero-variance D_KL(ν || π) without μ bias), keyed by
-    `(minibatch_index, batch_index)` with zero host roundtrip.
-    """
-    target_plans = mb_plans[start_minibatch:]
-    if not target_plans:
-        return {}
-
-    proximal_batches: dict[tuple[int, int], ProximalBatch] = {}
-    work_items: list[tuple[int, int, _ActorBatch]] = []
-    for rel_mb_idx, (_, plan) in enumerate(target_plans):
-        mb_idx = start_minibatch + rel_mb_idx
-        for batch_idx, batch in enumerate(plan.shared_batches):
-            if any(block.episode.choices[pos] for block in batch.blocks for pos in block.positions):
-                work_items.append((mb_idx, batch_idx, batch))
-
-    if not work_items:
-        return proximal_batches
-
-    pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
-    prefetch_depth = 6
-    next_prefetch = 0
-
-    try:
-        if host_executor is not None:
-            if device.type == "cuda":
-                from autospire.engine.native import load_native_extension
-
-                load_native_extension()
-            upfront = min(prefetch_depth, len(work_items))
-            for idx in range(upfront):
-                pending_futures.append(host_executor.submit(
-                    model.prepare_training_batch,
-                    work_items[idx][2].requests,
-                    critic_inputs=None,
-                ))
-            next_prefetch = upfront
-
-        with model.frozen_weights():
-            for mb_idx, batch_idx, batch in work_items:
-                if host_executor is not None:
-                    prepared = pending_futures.popleft().result()
-                    while next_prefetch < len(work_items) and len(pending_futures) < prefetch_depth:
-                        pending_futures.append(host_executor.submit(
-                            model.prepare_training_batch,
-                            work_items[next_prefetch][2].requests,
-                            critic_inputs=None,
-                        ))
-                        next_prefetch += 1
-                else:
-                    prepared = model.prepare_training_batch(
-                        batch.requests,
-                        critic_inputs=None,
-                    )
-                bound = prepared.bind_device(device)
-                if bound.packed is not None and bound.packed.policy_count > 0:
-                    selected_lp, all_lp = model.proximal_batch_log_probs(
-                        bound.packed,
-                        attention=bound.attention,
-                        uploaded=bound.uploaded,
-                        policy_inv_order=bound.policy_inv_order,
-                    )
-                    proximal_batches[(mb_idx, batch_idx)] = ProximalBatch(
-                        selected_logps=selected_lp,
-                        all_logps=all_lp,
-                    )
-    finally:
-        for fut in pending_futures:
-            fut.cancel()
-
-    return proximal_batches
-
-
 def _prepare_joint_batch(
     model: RecipePolicy,
     batch: _ActorBatch,
@@ -247,7 +153,6 @@ class _CrossMinibatchPrefetcher:
         cache_batch_metadata: bool,
         device: torch.device,
         prefetch_depth: int = 6,
-        pre_submitted: Mapping[tuple[int, int], Future[PreparedTrainingBatch]] | None = None,
     ) -> None:
         self._executor = executor
         self._model = model
@@ -256,16 +161,13 @@ class _CrossMinibatchPrefetcher:
         self._macro_returns = macro_returns_by_episode
         self._mb_scales = mb_scales
         self._prefetch_depth = max(1, prefetch_depth)
-        self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = (
-            dict(pre_submitted) if pre_submitted is not None else {}
-        )
+        self._inflight: dict[tuple[int, int], Future[PreparedTrainingBatch]] = {}
         self._queue: list[tuple[int, int, _ActorBatch, bool]] = []
         for mb_idx, (_, plan) in enumerate(mb_plans):
             lagged = off_policy or mb_idx > 0
             include_behavior = lagged or debug_validation or cache_batch_metadata
             for batch_idx, batch in enumerate(plan.shared_batches):
-                if (mb_idx, batch_idx) not in self._inflight:
-                    self._queue.append((mb_idx, batch_idx, batch, include_behavior))
+                self._queue.append((mb_idx, batch_idx, batch, include_behavior))
         self._next_submit = 0
         if device.type == "cuda" and self._queue:
             from autospire.engine.native import load_native_extension
@@ -317,9 +219,7 @@ def _accumulate_batches(
     device: torch.device,
     calibrator: MemoryCalibrator | None,
     cached_prepared: list[PreparedTrainingBatch | None] | None,
-    host_executor: ThreadPoolExecutor | None,
     critic_trunk_grad: bool = True,
-    proximal_batches: dict[tuple[int, int], ProximalBatch] | None = None,
     proximal_model: SamplingPolicy | None = None,
     epoch_prefetcher: _CrossMinibatchPrefetcher | None = None,
     minibatch_index: int = 0,
@@ -329,10 +229,6 @@ def _accumulate_batches(
         item is not None for item in cached_prepared
     )
     use_epoch_prefetcher = epoch_prefetcher is not None and not reusing_prepared
-    executor = host_executor if (batches and not use_epoch_prefetcher) else None
-    pending_futures: deque[Future[PreparedTrainingBatch]] = deque()
-    next_prefetch = 0
-    prefetch_depth = 3
     track_mem = calibrator is not None and _track_calibrator_memory(device)
     total_vram = memory_device_total() if track_mem else 0
     reports = _Reports()
@@ -344,135 +240,82 @@ def _accumulate_batches(
     backpressure = device.type == "cuda" and _learner_microbatch_backpressure_enabled()
     pending_batch_done: torch.cuda.Event | None = None
 
-    try:
-        if executor is not None and batches and not reusing_prepared:
-            if device.type == "cuda":
-                from autospire.engine.native import load_native_extension
-
-                load_native_extension()
-            upfront = min(prefetch_depth, len(batches))
-            for idx in range(upfront):
-                pending_futures.append(executor.submit(
-                    _prepare_joint_batch,
-                    model, batches[idx],
-                    advantages_by_episode=advantages_by_episode,
-                    lambda_returns_by_episode=lambda_returns_by_episode,
-                    macro_returns_by_episode=macro_returns_by_episode,
-                    policy_scales=policy_scales,
-                    include_behavior=include_behavior,
-                ))
-            next_prefetch = upfront
-
-        for index, batch in enumerate(batches):
-            prepared_batch: PreparedTrainingBatch | None = None
-            if reusing_prepared:
-                assert cached_prepared is not None
-                prepared_batch = cached_prepared[index]
-            elif use_epoch_prefetcher:
-                assert epoch_prefetcher is not None
-                prepared_batch = epoch_prefetcher.pop(minibatch_index, index)
-            elif executor is not None:
-                if next_prefetch <= index:
-                    next_prefetch = index
-                while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
-                    pending_futures.append(executor.submit(
-                        _prepare_joint_batch,
-                        model, batches[next_prefetch],
-                        advantages_by_episode=advantages_by_episode,
-                        lambda_returns_by_episode=lambda_returns_by_episode,
-                        macro_returns_by_episode=macro_returns_by_episode,
-                        policy_scales=policy_scales,
-                        include_behavior=include_behavior,
-                    ))
-                    next_prefetch += 1
-                prepared_batch = pending_futures.popleft().result()
-                while next_prefetch < len(batches) and len(pending_futures) < prefetch_depth:
-                    pending_futures.append(executor.submit(
-                        _prepare_joint_batch,
-                        model, batches[next_prefetch],
-                        advantages_by_episode=advantages_by_episode,
-                        lambda_returns_by_episode=lambda_returns_by_episode,
-                        macro_returns_by_episode=macro_returns_by_episode,
-                        policy_scales=policy_scales,
-                        include_behavior=include_behavior,
-                    ))
-                    next_prefetch += 1
-            else:
-                prepared_batch = _prepare_joint_batch(
-                    model, batch,
-                    advantages_by_episode=advantages_by_episode,
-                    lambda_returns_by_episode=lambda_returns_by_episode,
-                    macro_returns_by_episode=macro_returns_by_episode,
-                    policy_scales=policy_scales,
-                    include_behavior=include_behavior,
-                )
-            assert prepared_batch is not None
-            if not reusing_prepared:
-                prepared_batch = prepared_batch.bind_device(device)
-                if cached_prepared is not None:
-                    cached_prepared[index] = prepared_batch
-            width = len(batch.blocks)
-            multi_episode_batches += width > 1
-            max_width = max(max_width, width)
-            if pending_batch_done is not None:
-                pending_batch_done.synchronize()
-            prox_batch: ProximalBatch | None = None
-            if off_policy and not at_proximal and options.policy_update_enabled:
-                if proximal_batches is not None:
-                    key = (minibatch_index, index)
-                    prox_batch = (
-                        proximal_batches.pop(key, None)
-                        if options.ppo_epochs == 1
-                        else proximal_batches.get(key)
-                    )
-                elif (
-                    proximal_model is not None
-                    and prepared_batch.packed is not None
-                    and prepared_batch.packed.policy_count > 0
-                ):
-                    sel_lp, all_lp = proximal_model.proximal_batch_log_probs(
-                        prepared_batch.packed,
-                        attention=prepared_batch.attention,
-                        uploaded=prepared_batch.uploaded,
-                        policy_inv_order=prepared_batch.policy_inv_order,
-                    )
-                    prox_batch = ProximalBatch(selected_logps=sel_lp, all_logps=all_lp)
-            base = retries = 0
-            sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
-            if sample_mem:
-                base = memory_active()
-                retries = memory_alloc_retries()
-                sample_memory_peak()
-            did_bwd, batch_error = _differentiate_device_batch(
-                batch, options, model,
-                minibatch_critic_step_count=minibatch_critic_step_count, reports=reports,
-                debug_validation=debug_validation, audit_behavior=audit_behavior,
-                off_policy=off_policy, at_proximal=at_proximal, prepared_batch=prepared_batch,
-                critic_trunk_grad=critic_trunk_grad,
-                proximal_batch=prox_batch,
+    for index, batch in enumerate(batches):
+        prepared_batch: PreparedTrainingBatch | None = None
+        if reusing_prepared:
+            assert cached_prepared is not None
+            prepared_batch = cached_prepared[index]
+        elif use_epoch_prefetcher:
+            assert epoch_prefetcher is not None
+            prepared_batch = epoch_prefetcher.pop(minibatch_index, index)
+        else:
+            prepared_batch = _prepare_joint_batch(
+                model, batch,
+                advantages_by_episode=advantages_by_episode,
+                lambda_returns_by_episode=lambda_returns_by_episode,
+                macro_returns_by_episode=macro_returns_by_episode,
+                policy_scales=policy_scales,
+                include_behavior=include_behavior,
             )
-            if backpressure:
-                pending_batch_done = torch.cuda.Event()
-                pending_batch_done.record()
-            if sample_mem and calibrator is not None:
-                policy_report = prepared_batch.policy_report
-                joint_backward = (
-                    did_bwd
-                    and options.policy_update_enabled
-                    and policy_report is not None
-                    and policy_report.has_policy_signal
-                )
-                calibrator.observe(
-                    batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
-                    retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
-                    update_weights=joint_backward,
-                )
-            has_signal_grad |= did_bwd
-            if batch_error is not None:
-                max_error = batch_error if max_error is None else max(max_error, batch_error)
-    finally:
-        for fut in pending_futures:
-            fut.cancel()
+        assert prepared_batch is not None
+        if not reusing_prepared:
+            prepared_batch = prepared_batch.bind_device(device)
+            if cached_prepared is not None:
+                cached_prepared[index] = prepared_batch
+        width = len(batch.blocks)
+        multi_episode_batches += width > 1
+        max_width = max(max_width, width)
+        if pending_batch_done is not None:
+            pending_batch_done.synchronize()
+        prox_batch: ProximalBatch | None = None
+        if (
+            off_policy
+            and not at_proximal
+            and options.policy_update_enabled
+            and proximal_model is not None
+            and prepared_batch.packed is not None
+            and prepared_batch.packed.policy_count > 0
+        ):
+            sel_lp, all_lp = proximal_model.proximal_batch_log_probs(
+                prepared_batch.packed,
+                attention=prepared_batch.attention,
+                uploaded=prepared_batch.uploaded,
+                policy_inv_order=prepared_batch.policy_inv_order,
+            )
+            prox_batch = ProximalBatch(selected_logps=sel_lp, all_logps=all_lp)
+        base = retries = 0
+        sample_mem = track_mem and calibrator is not None and calibrator.should_sample()
+        if sample_mem:
+            base = memory_active()
+            retries = memory_alloc_retries()
+            sample_memory_peak()
+        did_bwd, batch_error = _differentiate_device_batch(
+            batch, options, model,
+            minibatch_critic_step_count=minibatch_critic_step_count, reports=reports,
+            debug_validation=debug_validation, audit_behavior=audit_behavior,
+            off_policy=off_policy, at_proximal=at_proximal, prepared_batch=prepared_batch,
+            critic_trunk_grad=critic_trunk_grad,
+            proximal_batch=prox_batch,
+        )
+        if backpressure:
+            pending_batch_done = torch.cuda.Event()
+            pending_batch_done.record()
+        if sample_mem and calibrator is not None:
+            policy_report = prepared_batch.policy_report
+            joint_backward = (
+                did_bwd
+                and options.policy_update_enabled
+                and policy_report is not None
+                and policy_report.has_policy_signal
+            )
+            calibrator.observe(
+                batch.features, base_bytes=base, peak_bytes=sample_memory_peak(),
+                retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
+                update_weights=joint_backward,
+            )
+        has_signal_grad |= did_bwd
+        if batch_error is not None:
+            max_error = batch_error if max_error is None else max(max_error, batch_error)
 
     policy_row = [0.0] * POLICY_REPORT_WIDTH
     critic_flat = [0.0] * CRITIC_STAT_WIDTH
@@ -680,7 +523,6 @@ def train_rloo(
     if host_executor is None and device.type == "cuda" and full_blocks:
         scoped_pool = ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-host")
     active_executor = host_executor if host_executor is not None else scoped_pool
-    proximal_batches: dict[tuple[int, int], ProximalBatch] | None = None
     active_proximal_model: SamplingPolicy | None = None
     last_metrics: RLOOMetrics | None = None
     first_behavior_error = None
@@ -688,42 +530,16 @@ def train_rloo(
     initial_actor_steps = optimizer.actor_step_count
     stop_kl = stop_clip = None
     actor_stopped = False
-    mb0_pre_submitted: dict[tuple[int, int], Future[PreparedTrainingBatch]] = {}
     epoch_prefetcher: _CrossMinibatchPrefetcher | None = None
     try:
         if off_policy and options.policy_update_enabled and policy_decisions > 0:
             start_mb = 1 if options.ppo_epochs == 1 else 0
             if start_mb < len(mb_plans):
-                if _proximal_mode() == "jit":
-                    if proximal_snapshot is not None:
-                        install_actor_weights(proximal_snapshot, model)
-                        active_proximal_model = proximal_snapshot
-                    else:
-                        active_proximal_model = model.make_public_snapshot()
+                if proximal_snapshot is not None:
+                    install_actor_weights(proximal_snapshot, model)
+                    active_proximal_model = proximal_snapshot
                 else:
-                    # Pre-submit MB0 slab packing before proximal prepass runs on MB1..N (MB0 runs
-                    # at_proximal and never reads proximal_batches), so MB0 is ready immediately.
-                    if active_executor is not None and start_mb == 1 and mb_plans:
-                        if device.type == "cuda":
-                            from autospire.engine.native import load_native_extension
-
-                            load_native_extension()
-                        for b_idx, b_item in enumerate(mb_plans[0][1].shared_batches):
-                            mb0_pre_submitted[(0, b_idx)] = active_executor.submit(
-                                _prepare_joint_batch,
-                                model,
-                                b_item,
-                                advantages_by_episode=advantages,
-                                lambda_returns_by_episode=credit.lambda_returns,
-                                macro_returns_by_episode=credit.macro_returns,
-                                policy_scales=mb_scales[0],
-                                include_behavior=True,
-                            )
-                    proximal_batches = _compute_proximal_logps(
-                        model, mb_plans, device=device,
-                        host_executor=active_executor,
-                        start_minibatch=start_mb,
-                    )
+                    active_proximal_model = model.make_public_snapshot()
         optimizer.zero_grad(set_to_none=True)
         for epoch_idx in range(options.ppo_epochs):
             if active_executor is not None and epoch_idx == 0 and mb_plans:
@@ -739,9 +555,7 @@ def train_rloo(
                     debug_validation=debug_validation,
                     cache_batch_metadata=options.ppo_epochs > 1,
                     device=device,
-                    pre_submitted=mb0_pre_submitted if mb0_pre_submitted else None,
                 )
-                mb0_pre_submitted.clear()
             else:
                 epoch_prefetcher = None
             policy_row = [0.0] * POLICY_REPORT_WIDTH
@@ -771,9 +585,8 @@ def train_rloo(
                         policy_scales=mb_scales[index],
                         minibatch_critic_step_count=mb_step_count,
                         device=device,
-                        calibrator=calibrator, cached_prepared=mb_cached_prepared[index], host_executor=active_executor,
+                        calibrator=calibrator, cached_prepared=mb_cached_prepared[index],
                         critic_trunk_grad=mb_critic_trunk_grad,
-                        proximal_batches=proximal_batches,
                         proximal_model=active_proximal_model,
                         epoch_prefetcher=epoch_prefetcher,
                         minibatch_index=index,
@@ -852,8 +665,6 @@ def train_rloo(
             if actor_stopped or not steps_performed:
                 break
     finally:
-        for fut in mb0_pre_submitted.values():
-            fut.cancel()
         if epoch_prefetcher is not None:
             epoch_prefetcher.cancel_all()
         if scoped_pool is not None:

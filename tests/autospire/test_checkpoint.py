@@ -795,7 +795,7 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_checkpoint_archived_flag_persists_backward_compat_and_cannot_be_revoked(tmp_path: Path) -> None:
+def test_checkpoint_archived_flag_persists_and_cannot_be_revoked(tmp_path: Path) -> None:
     archived = save_checkpoint(
         tmp_path, 512,
         model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=OPTIMIZER,

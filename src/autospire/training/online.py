@@ -81,7 +81,7 @@ from autospire.training.online_runtime import (
     _write_model_graph_preview,
 )
 from autospire.training.publication import CheckpointMirror, CheckpointPublisher, TrainingState
-from autospire.training.rloo import Rollout, _proximal_mode, prepare_round_work, train_rloo
+from autospire.training.rloo import Rollout, prepare_round_work, train_rloo
 from kernels.torch_device import DeviceExecutor, default_device
 
 _GC_INTERVAL = 64
@@ -585,11 +585,7 @@ async def train_configured_online(
                         per_step_owner_tag_perm=raw.per_step_owner_tag_perm,
                     )
 
-                proximal_snapshot = (
-                    await run_learner(model.make_public_snapshot)
-                    if _proximal_mode() == "jit"
-                    else None
-                )
+                proximal_snapshot = await run_learner(model.make_public_snapshot)
                 executor = _RoundExecutor(
                     model=model, optimizer=optimizer,
                     debug_validation=debug_validation, memory_budget_bytes=memory_budget_mib * _MIB,

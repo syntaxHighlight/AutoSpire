@@ -26,9 +26,7 @@ export function KpiStrip({ activeTab, primaryRun, seriesByRun }: KpiStripProps) 
   const evalRound = primaryRun.latest_eval?.round;
   const ms = formatModelScale(primaryRun.config);
   const moeNote = primaryRun.config?.model_moe_layers != null
-    ? (primaryRun.config?.model_scene_moe_layers != null
-      ? ` · 角色/场景 MoE ${primaryRun.config.model_moe_layers}/${primaryRun.config.model_scene_moe_layers} 层`
-      : ` · MoE ${primaryRun.config.model_moe_layers} 层`)
+    ? ` · MoE ${primaryRun.config.model_moe_layers} 层`
     : "";
   const modelSub = ms.active && ms.total
     ? `活跃 ${ms.active} / 总计 ${ms.total}${moeNote}`

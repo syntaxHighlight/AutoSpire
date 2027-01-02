@@ -167,7 +167,7 @@ def test_run_store_resets_when_file_truncated_and_supports_single_experiment_dir
     assert store.get_series(["solo"])["solo"]["round_steps"] == [1]
 
 
-def test_run_store_downsamples_max_points(tmp_path: Path) -> None:
+def test_run_store_returns_full_series(tmp_path: Path) -> None:
     _write_events(tmp_path / "run-1" / "events.jsonl", [_sample_round(i, floors=float(i)) for i in range(1, 251)])
     store = RunStore(tmp_path)
 
@@ -176,19 +176,8 @@ def test_run_store_downsamples_max_points(tmp_path: Path) -> None:
     assert runs[0]["latest_round"] == 250
 
     steps = store.get_series(["run-1"], max_points=100)["run-1"]["round_steps"]
-    assert len(steps) == 100
+    assert len(steps) == 250
     assert steps[0] == 1 and steps[-1] == 250
-
-
-def test_lttb_downsampling_preserves_endpoints_and_spike(tmp_path: Path) -> None:
-    events = [_sample_round(i, floors=(50.0 if i == 120 else 10.0)) for i in range(1, 301)]
-    _write_events(tmp_path / "spike" / "events.jsonl", events)
-    store = RunStore(tmp_path)
-    series = store.get_series(["spike"], max_points=60)["spike"]
-    assert series["round_steps"][0] == 1
-    assert series["round_steps"][-1] == 300
-    assert len(series["round_steps"]) <= 60
-    assert 50.0 in series["round_metrics"]["core/mean_floors"]
 
 
 def test_phase_credit_diagnostics_and_sparse_metrics_follow_checkpoint_sync(tmp_path: Path) -> None:
@@ -543,13 +532,7 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
 
 
 def test_seed_from_snapshot_preserves_elapsed_and_eval_char_entries(tmp_path: Path) -> None:
-    from autospire.training.run_metrics import RunCache, _downsample_indices
-
-    # Leading-None LTTB preserves first finite point
-    vals: list[float | None] = [None, None, 10.0, 12.0, 20.0, 11.0, 15.0]
-    idx = _downsample_indices(len(vals), 4, vals)
-    assert idx[0] == 2
-    assert idx[-1] == 6
+    from autospire.training.run_metrics import RunCache
 
     # Build initial run with rounds and partial-round eval
     events_path = tmp_path / "run_a" / "events.jsonl"
@@ -618,12 +601,9 @@ def test_dashboard_imports_without_ruamel() -> None:
 def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
     from autospire.storage import StorageError
     from autospire.training.dashboard_publish import DashboardPublisher
-    from autospire.training.run_metrics import RunCache, _downsample_indices
+    from autospire.training.run_metrics import RunCache
 
-    # 1. _downsample_indices with max_points == 2 must not ZeroDivisionError
-    assert _downsample_indices(5, 2, [1.0, 2.0, 3.0, 4.0, 5.0]) == [0, 4]
-
-    # 2. _ingest_started sanitizes NaN/Inf and series_payload guards sparse round_metrics
+    # 1. _ingest_started sanitizes NaN/Inf and series_payload guards sparse round_metrics
     events = tmp_path / "run with space" / "events.jsonl"
     _write_events(events, [
         {"type": "rloo_started", "rounds": 10, "bad_nan": float("nan"), "bad_inf": float("inf"), "ok_lr": 1e-4},
@@ -976,80 +956,10 @@ def test_metrics_extraction_and_config_diffs(tmp_path: Path) -> None:
     assert charts["eval/mean_win_rate"]["overview"] is True
     assert not any("critic_q" in key for key in charts)
     for key in (
-        "gamma", "gae_lambda", "ema_decay", "rewards", "rollout_ascensions", "scene_experts", "init_from",
+        "gamma", "gae_lambda", "ema_decay", "rewards", "rollout_ascensions", "init_from",
         "ppo_clip_eps", "forcePromotionWinRate", "cooldownRounds", "train_critic",
     ):
         assert key in cfg["config_labels"]
-
-
-def test_sparse_critic_metrics_keep_first_and_last_valid_points_within_budget(tmp_path: Path) -> None:
-    from autospire.training.run_metrics import RunCache, _downsample_round_indices
-
-    # Shared 4,096-round sparse fixture: flat mean floors (22.0), single late Brier score at R4095,
-    # and two-point sparse ev at R3500 & R4095.
-    total_rounds = 4096
-    round_steps = list(range(1, total_rounds + 1))
-    mean_floors: list[float | None] = [22.0] * total_rounds
-    brier: list[float | None] = [None] * total_rounds
-    brier[4094] = 0.25  # R4095
-    ev: list[float | None] = [None] * total_rounds
-    ev[3499] = 0.15  # R3500
-    ev[4094] = 0.35  # R4095
-
-    events_path = tmp_path / "sparse-critic" / "events.jsonl"
-    events_path.parent.mkdir(parents=True, exist_ok=True)
-    events_path.write_text("", encoding="utf-8")
-    cache = RunCache(run_id="sparse-critic", path=events_path)
-    cache.seed_from_snapshot({
-        "round_steps": round_steps,
-        "round_metrics": {
-            "core/mean_floors": mean_floors,
-            "critic/brier_score": brier,
-            "critic/explained_variance": ev,
-        },
-    })
-
-    for budget in (1200, 480):
-        series = cache.series_payload(max_points=budget)
-        steps = series["round_steps"]
-        assert len(steps) <= budget
-        assert steps == sorted(steps)
-        assert len(set(steps)) == len(steps)
-        assert steps[0] == 1
-        assert steps[-1] == total_rounds
-
-        assert 4095 in steps
-        r4095_pos = steps.index(4095)
-        mc_vals = series["round_metrics"]["critic/brier_score"]
-        assert len(mc_vals) == len(steps)
-        assert mc_vals[r4095_pos] == pytest.approx(0.25)
-        assert all(v is None for i, v in enumerate(mc_vals) if i != r4095_pos)
-
-        assert 3500 in steps
-        r3500_pos = steps.index(3500)
-        ev_vals = series["round_metrics"]["critic/explained_variance"]
-        assert len(ev_vals) == len(steps)
-        assert ev_vals[r3500_pos] == pytest.approx(0.15)
-        assert ev_vals[r4095_pos] == pytest.approx(0.35)
-        assert all(v is None for i, v in enumerate(ev_vals) if i not in (r3500_pos, r4095_pos))
-
-    # Over-budget deterministic priority: budget=6 reserves endpoints (0, 99) + 4 rarest metrics first.
-    metrics: dict[str, list[float | None]] = {
-        "core/mean_floors": [10.0] * 100,
-    }
-    for k in range(8):
-        col: list[float | None] = [None] * 100
-        col[10 + k * 5] = float(k + 1)
-        if k >= 4:
-            # Make metrics 4..7 denser (2 points) than metrics 0..3 (1 point).
-            col[11 + k * 5] = float(k + 10)
-        metrics[f"sparse/m{k}"] = col
-    idx = _downsample_round_indices(100, 6, metrics)
-    assert len(idx) == 6
-    assert idx == sorted(idx)
-    assert idx[0] == 0 and idx[-1] == 99
-    # Single-point metrics m0..m3 must win the 4 interior slots over 2-point metrics m4..m7.
-    assert set(idx[1:-1]) == {10, 15, 20, 25}
 
 
 def test_equal_weight_greedy_win_rate_survives_snapshot_and_rollback(tmp_path: Path) -> None:

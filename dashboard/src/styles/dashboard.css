@@ -1363,14 +1363,6 @@ html, body {
 }
 
 .empty { text-align: center; padding: 44px 20px; color: var(--muted); font-size: 12.5px; }
-.cdn-warn {
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  color: var(--text);
-  border-radius: 9px;
-  padding: 12px 14px;
-  font-size: 12.5px;
-}
 
 @media (max-width: 900px) {
   .app { height: 100dvh; }

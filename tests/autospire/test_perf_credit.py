@@ -158,16 +158,33 @@ def test_joint_batch_prefetch_cancels_pending_futures_on_error() -> None:
         with (
             patch.object(pool, "submit", side_effect=tracking_submit),
             patch.object(rloo, "_differentiate_device_batch", side_effect=RuntimeError("boom in joint batch")),
-            pytest.raises(RuntimeError, match="boom in joint batch"),
         ):
-            rloo._accumulate_batches(
-                model, split_plan.shared_batches, options=options, debug_validation=False,
-                audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
+            prefetcher = rloo._CrossMinibatchPrefetcher(
+                pool,
+                model,
+                [(episodes, split_plan)],
+                advantages_by_episode=credit.advantages,
                 lambda_returns_by_episode=credit.lambda_returns,
                 macro_returns_by_episode=credit.macro_returns,
-                policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_step_count=4.0,
-                device=model.device, calibrator=None, cached_prepared=None, host_executor=pool,
+                mb_scales=[rloo.compute_policy_scales(episodes, options)],
+                off_policy=False,
+                debug_validation=False,
+                cache_batch_metadata=False,
+                device=model.device,
             )
+            try:
+                with pytest.raises(RuntimeError, match="boom in joint batch"):
+                    rloo._accumulate_batches(
+                        model, split_plan.shared_batches, options=options, debug_validation=False,
+                        audit_behavior=False, off_policy=False, advantages_by_episode=credit.advantages,
+                        lambda_returns_by_episode=credit.lambda_returns,
+                        macro_returns_by_episode=credit.macro_returns,
+                        policy_scales=rloo.compute_policy_scales(episodes, options), minibatch_critic_step_count=4.0,
+                        device=model.device, calibrator=None, cached_prepared=None,
+                        epoch_prefetcher=prefetcher, minibatch_index=0,
+                    )
+            finally:
+                prefetcher.cancel_all()
 
     assert cancel_calls >= 1
 

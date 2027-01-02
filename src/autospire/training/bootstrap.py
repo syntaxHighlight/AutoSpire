@@ -67,7 +67,7 @@ from autospire.training.online_runtime import _write_model_graph_preview
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer, optimizer_learning_rates
 from autospire.training.publication import CheckpointMirror
 from autospire.training.rloo_math import explained_variance_from_moments
-from autospire.training.rloo_update import GradientStepStats, _zero_all_grads, commit_gradient_step
+from autospire.training.rloo_update import GradientStepStats, commit_gradient_step
 from kernels.torch_device import default_device, to_device
 
 
@@ -364,7 +364,7 @@ def _train_update_batch(
         ))
         next_mb += 1
 
-    _zero_all_grads(model, optimizer)
+    optimizer.zero_grad(set_to_none=True)
     zero = torch.zeros((), dtype=torch.float32, device=device)
     combat_kl_acc = between_kl_acc = zero
     critic_acc = torch.zeros(5, dtype=torch.float32, device=device)
@@ -428,7 +428,7 @@ def _train_update_batch(
     finally:
         while pending:
             pending.popleft().cancel()
-        _zero_all_grads(model, optimizer)
+        optimizer.zero_grad(set_to_none=True)
 
     packed = torch.cat((torch.stack((combat_kl_acc, between_kl_acc)), critic_acc)).cpu().tolist()
     c_kl, b_kl = float(packed[0]), float(packed[1])

@@ -327,16 +327,12 @@ def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
         ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": schedule})
 
 
-def test_model_config_rejects_removed_scene_experts_and_unknown_fields() -> None:
+def test_model_config_rejects_unknown_fields() -> None:
     base = {**_MODEL_FIELDS, "sceneLayers": "[A-D]"}
-    with pytest.raises(ValueError, match="Unknown model fields: sceneExperts"):
-        ModelConfig.from_json({**base, "sceneExperts": {"layers": "AB", "expertWidth": 16}})
-    with pytest.raises(ValueError, match="Unknown critic fields"):
-        ModelConfig.from_json({**base, "critic": {"layers": 1, "actBossHeads": 4}})
-    with pytest.raises(ValueError, match="Unknown critic fields"):
-        ModelConfig.from_json({**base, "critic": {"layers": 1, "domainReadouts": True}})
-    with pytest.raises(ValueError, match="Unknown model fields"):
-        ModelConfig.from_json({**base, "sceneActionHeads": True})
+    with pytest.raises(ValueError, match="Unknown model fields: unknownModelField"):
+        ModelConfig.from_json({**base, "unknownModelField": True})
+    with pytest.raises(ValueError, match="Unknown critic fields: unknownCriticField"):
+        ModelConfig.from_json({**base, "critic": {"layers": 1, "unknownCriticField": 4}})
 
 
 def test_default_project_config_passes_rl_validation() -> None:
@@ -350,13 +346,8 @@ def test_default_project_config_passes_rl_validation() -> None:
     training = TrainingConfig.from_json(read_config(defaults["training"]))
     validate_rl_training_config(model, training)
 
-    # Removed V5/V6 knobs are rejected as unknown training fields.
-    for removed in (
-        "differenceGradCap", "betweenCausalBeta", "combatLambda", "combatPolicyShare",
-        "forking", "betweenEntropyCeiling",
-    ):
-        with pytest.raises(ValueError, match="Unknown training fields"):
-            TrainingConfig.from_json({**_base_training_fields(), removed: 0.2})
+    with pytest.raises(ValueError, match="Unknown training fields: unknownTrainingKnob"):
+        TrainingConfig.from_json({**_base_training_fields(), "unknownTrainingKnob": 0.2})
 
 
 def test_training_defaults_to_moonlight_muon() -> None:

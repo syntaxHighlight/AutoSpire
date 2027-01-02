@@ -2713,7 +2713,6 @@ def test_online_training_jit_proximal_mode_end_to_end(
 
     exp = tmp_path / "jit-proximal"
     _install_stub_collector(monkeypatch, checkpoints=exp / "checkpoints")
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "jit")
 
     model_cfg = _default_model_config()
     cfg = TrainingConfig.from_json(_base_fields(rounds=3, asyncPipelineLag=1, updateMinibatches=2))

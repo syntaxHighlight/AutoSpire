@@ -7,7 +7,6 @@ import json
 import threading
 import time
 from bisect import bisect_left
-from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from math import isfinite
@@ -133,10 +132,6 @@ def _finite(value: object) -> float | None:
     return None
 
 
-def _is_finite_number(value: object) -> bool:
-    return type(value) is int or (isinstance(value, float) and isfinite(value))
-
-
 def _sanitize_config_scalar(value: object) -> tuple[bool, str | int | float | bool | None]:
     if isinstance(value, (bool, str)) or type(value) is int:
         return True, value
@@ -154,143 +149,6 @@ def _sanitize_config_list(items: list[Any]) -> list[str | int | float | bool] | 
             return None
         sanitized.append(clean)
     return sanitized
-
-
-def _downsample_indices(length: int, max_points: int | None, values: Sequence[float | None] | None = None) -> list[int]:
-    if max_points is None or max_points < 2 or length <= max_points:
-        return list(range(length))
-    if values is not None and len(values) == length:
-        finite_pts: list[tuple[int, float]] = []
-        for i, v in enumerate(values):
-            fv = _finite(v)
-            if fv is not None:
-                finite_pts.append((i, fv))
-        if len(finite_pts) > max_points:
-            if max_points == 2:
-                return [finite_pts[0][0], finite_pts[-1][0]]
-            # Largest-Triangle-Three-Buckets (LTTB) preserves peaks and trend shape.
-            selected: list[int] = [finite_pts[0][0]]
-            bucket_size = (len(finite_pts) - 2) / (max_points - 2)
-            a_idx, a_val = finite_pts[0]
-            for bucket in range(max_points - 2):
-                start = int(bucket * bucket_size) + 1
-                end = min(int((bucket + 1) * bucket_size) + 1, len(finite_pts) - 1)
-                next_start = end
-                next_end = min(int((bucket + 2) * bucket_size) + 1, len(finite_pts))
-                if next_start < next_end:
-                    avg_x = sum(p[0] for p in finite_pts[next_start:next_end]) / (next_end - next_start)
-                    avg_y = sum(p[1] for p in finite_pts[next_start:next_end]) / (next_end - next_start)
-                else:
-                    avg_x, avg_y = finite_pts[-1]
-                best_area = -1.0
-                best_i, best_v = finite_pts[start]
-                for idx, val in finite_pts[start:end]:
-                    area = abs((a_idx - avg_x) * (val - a_val) - (a_idx - idx) * (avg_y - a_val))
-                    if area > best_area:
-                        best_area = area
-                        best_i, best_v = idx, val
-                if best_i != selected[-1]:
-                    selected.append(best_i)
-                a_idx, a_val = best_i, best_v
-            last_finite_idx = finite_pts[-1][0]
-            if selected[-1] != last_finite_idx:
-                selected.append(last_finite_idx)
-            return selected
-    step = (length - 1) / (max_points - 1)
-    indices = [round(i * step) for i in range(max_points - 1)]
-    indices.append(length - 1)
-    # Deduplicate while preserving order
-    deduped: list[int] = []
-    last = -1
-    for idx in indices:
-        if idx != last:
-            deduped.append(idx)
-            last = idx
-    return deduped
-
-
-def _round_base_endpoints(
-    length: int,
-    max_points: int,
-    primary_values: Sequence[float | None] | None,
-) -> tuple[int, int]:
-    if primary_values is not None and len(primary_values) == length:
-        first_idx: int | None = None
-        last_idx = -1
-        finite_count = 0
-        for i, v in enumerate(primary_values):
-            if _is_finite_number(v):
-                if first_idx is None:
-                    first_idx = i
-                last_idx = i
-                finite_count += 1
-        if finite_count > max_points and first_idx is not None:
-            return first_idx, last_idx
-    return 0, length - 1
-
-
-def _downsample_round_indices(
-    length: int,
-    max_points: int | None,
-    round_metrics: Mapping[str, Sequence[float | None]],
-    train_chars: Mapping[str, Mapping[str, Sequence[float | None]]] | None = None,
-) -> list[int]:
-    if max_points is None or max_points < 2 or length <= max_points:
-        return list(range(length))
-    primary = round_metrics.get("core/mean_floors")
-    base_first, base_last = _round_base_endpoints(length, max_points, primary)
-    pinned: set[int] = {base_first, base_last}
-    pin_budget = max_points - len(pinned)
-
-    # Keep first/last valid points of sparse series within the point budget.
-    # Sparser series (fewer finite points) take priority, breaking ties deterministically
-    # by group (round_metrics before train_chars) and column name.
-    columns: list[tuple[int, int, str, int, int]] = []
-
-    def _scan_column(group_order: int, name: str, values: Sequence[float | None]) -> None:
-        limit = min(len(values), length)
-        first_idx: int | None = None
-        last_idx = -1
-        count = 0
-        for i in range(limit):
-            if _is_finite_number(values[i]):
-                if first_idx is None:
-                    first_idx = i
-                last_idx = i
-                count += 1
-        if count > 0 and first_idx is not None:
-            columns.append((count, group_order, name, first_idx, last_idx))
-
-    for key in sorted(round_metrics):
-        _scan_column(0, key, round_metrics[key])
-    if train_chars is not None:
-        for field_name in sorted(train_chars):
-            bag = train_chars[field_name]
-            for char_name in sorted(bag):
-                _scan_column(1, f"{field_name}/{char_name}", bag[char_name])
-
-    columns.sort()
-    extra_pins: list[int] = []
-    # Tier 1: retain the latest valid point for each series so late-stage metrics survive.
-    for _, _, _, _, last_idx in columns:
-        if len(extra_pins) >= pin_budget:
-            break
-        if last_idx not in pinned:
-            pinned.add(last_idx)
-            extra_pins.append(last_idx)
-    # Tier 2: retain the earliest valid point while budget remains.
-    for _, _, _, first_idx, _ in columns:
-        if len(extra_pins) >= pin_budget:
-            break
-        if first_idx not in pinned:
-            pinned.add(first_idx)
-            extra_pins.append(first_idx)
-
-    remaining = max_points - len(extra_pins)
-    base_indices = _downsample_indices(length, remaining, primary)
-    if not extra_pins:
-        return base_indices
-    return sorted(set(base_indices) | set(extra_pins))
 
 
 _CURRICULUM_FIELDS = (
@@ -1065,36 +923,32 @@ class RunCache:
             "adjustment_count": len(self.adjustments),
         }
 
-    def series_payload(self, *, max_points: int | None = 1500) -> dict[str, Any]:
-        r_idx = _downsample_round_indices(len(self.round_steps), max_points, self.round_metrics, self.train_chars)
+    def series_payload(self, *, max_points: int | None = None) -> dict[str, Any]:
+        del max_points
+        n_rounds = len(self.round_steps)
+
+        def _align(vals: list[Any], target_len: int) -> list[Any]:
+            return vals[:target_len] + [None] * max(0, target_len - len(vals))
+
         eval_steps = self.eval_steps
+        n_eval = len(eval_steps)
         eval_metrics = self.eval_metrics
         eval_char_series, latest_eval_by_char = self._build_eval_char_views()
-        e_idx = _downsample_indices(len(eval_steps), max_points)
-        eval_chars: dict[str, dict[str, Any]] = {}
-        for char_name, cs in eval_char_series.items():
-            ci = _downsample_indices(len(cs["steps"]), max_points)
-            eval_chars[char_name] = {k: [vals[i] if i < len(vals) else None for i in ci] for k, vals in cs.items()}
+        eval_chars: dict[str, dict[str, Any]] = {
+            char_name: {k: _align(vals, len(cs["steps"])) for k, vals in cs.items()}
+            for char_name, cs in eval_char_series.items()
+        }
         return {
             "id": self.run_id,
-            "round_steps": [self.round_steps[i] for i in r_idx],
-            "round_elapsed": [self.round_elapsed[i] if i < len(self.round_elapsed) else None for i in r_idx],
-            "round_metrics": {
-                key: [vals[i] if i < len(vals) else None for i in r_idx]
-                for key, vals in self.round_metrics.items()
-            },
+            "round_steps": list(self.round_steps),
+            "round_elapsed": _align(self.round_elapsed, n_rounds),
+            "round_metrics": {key: _align(vals, n_rounds) for key, vals in self.round_metrics.items()},
             "train_chars": {
-                field_name: {
-                    c: [vals[i] if i < len(vals) else None for i in r_idx]
-                    for c, vals in store.items()
-                }
+                field_name: {c: _align(vals, n_rounds) for c, vals in store.items()}
                 for field_name, store in self.train_chars.items()
             },
-            "eval_steps": [eval_steps[i] for i in e_idx],
-            "eval_metrics": {
-                key: [vals[i] if i < len(vals) else None for i in e_idx]
-                for key, vals in eval_metrics.items()
-            },
+            "eval_steps": list(eval_steps),
+            "eval_metrics": {key: _align(vals, n_eval) for key, vals in eval_metrics.items()},
             "eval_chars": eval_chars,
             "eval_curriculum": {str(step): rows for step, rows in self.eval_curriculum.items()},
             "eval_char_entries": {
@@ -1155,7 +1009,7 @@ class RunStore:
         rows.sort(key=lambda r: (r["updated_at"], r["id"]), reverse=True)
         return rows
 
-    def get_series(self, run_ids: list[str], *, max_points: int | None = 1500) -> dict[str, Any]:
+    def get_series(self, run_ids: list[str], *, max_points: int | None = None) -> dict[str, Any]:
         with self._lock:
             discovered = self._discover()
             result: dict[str, Any] = {}

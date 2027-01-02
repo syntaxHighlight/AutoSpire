@@ -226,89 +226,6 @@ def test_v8_static_bucket_spec_and_rejects_removed_fields() -> None:
             TrainingConfig.from_json(_base_training_fields(**{key: val}))
 
 
-def test_proximal_logps_skips_mb0_and_matches_full_prepass(monkeypatch: pytest.MonkeyPatch) -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
-    from test_rloo import _LARGE_BUDGET, _make_group, _tiny_model, _tiny_optimizer
-
-    from autospire.training import rloo
-    from autospire.training.rloo import RLOOOptions, train_rloo
-
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "prepass")
-    base = _tiny_model(seed=41)
-    # Build 4 lagged groups whose behavior_logp differs from current model weights (nu != mu).
-    groups = tuple(
-        _make_group(base, (1.0 if i % 2 == 0 else 0.0,), actions=((0, 1),), bad_logp=-1.5)
-        for i in range(4)
-    )
-    opts = RLOOOptions(ppo_epochs=1, update_minibatches=2, target_kl=None)
-
-    # 1. Optimized path: start_minibatch=1 skips MB0, uses host_executor prefetch + at_proximal on MB0.
-    m_opt = _tiny_model(seed=41)
-    opt_opt = _tiny_optimizer(m_opt, lr=0.01)
-    seen_starts: list[int] = []
-    orig_compute = rloo._compute_proximal_logps
-
-    def spy_compute(*args, **kwargs):
-        seen_starts.append(int(kwargs.get("start_minibatch", 0)))
-        return orig_compute(*args, **kwargs)
-
-    monkeypatch.setattr(rloo, "_compute_proximal_logps", spy_compute)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        metrics_opt = train_rloo(
-            m_opt, opt_opt, groups,
-            options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
-            off_policy=True, host_executor=pool, shuffle_seed=123,
-        )
-    assert seen_starts == [1]
-    assert metrics_opt.lag_kl is not None and metrics_opt.lag_kl > 0.0
-    assert metrics_opt.update_kl is not None and metrics_opt.update_kl > 0.0
-
-    # 2. Reference path: force full prepass (start_minibatch=0) without host_executor.
-    m_ref = _tiny_model(seed=41)
-    opt_ref = _tiny_optimizer(m_ref, lr=0.01)
-
-    def force_full_prepass(*args, **kwargs):
-        kwargs["start_minibatch"] = 0
-        kwargs["host_executor"] = None
-        return orig_compute(*args, **kwargs)
-
-    monkeypatch.setattr(rloo, "_compute_proximal_logps", force_full_prepass)
-    metrics_ref = train_rloo(
-        m_ref, opt_ref, groups,
-        options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
-        off_policy=True, shuffle_seed=123,
-    )
-
-    assert metrics_opt.lag_kl == pytest.approx(metrics_ref.lag_kl, rel=1e-5, abs=1e-6)
-    assert metrics_opt.update_kl == pytest.approx(metrics_ref.update_kl, rel=1e-5, abs=1e-6)
-    assert metrics_opt.policy_loss == pytest.approx(metrics_ref.policy_loss, rel=1e-5, abs=1e-6)
-    for (name, p_opt), (_, p_ref) in zip(m_opt.named_parameters(), m_ref.named_parameters(), strict=True):
-        torch.testing.assert_close(p_opt, p_ref, atol=1e-5, rtol=1e-5, msg=f"Parameter mismatch on {name}")
-
-    # 3. Single minibatch + single epoch skips _compute_proximal_logps completely yet preserves lag_kl
-    # and does not pollute update_kl with forced MB0 zeros.
-    m_single = _tiny_model(seed=41)
-    opt_single = _tiny_optimizer(m_single, lr=0.01)
-    calls = 0
-
-    def fail_if_called(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return orig_compute(*args, **kwargs)
-
-    monkeypatch.setattr(rloo, "_compute_proximal_logps", fail_if_called)
-    metrics_single = train_rloo(
-        m_single, opt_single, groups,
-        options=RLOOOptions(ppo_epochs=1, update_minibatches=1, target_kl=None),
-        training_memory_budget_bytes=_LARGE_BUDGET,
-        off_policy=True, shuffle_seed=123,
-    )
-    assert calls == 0
-    assert metrics_single.lag_kl is not None and metrics_single.lag_kl > 0.0
-    assert metrics_single.update_kl is None
-
-
 def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
     """Verify D_update = KL(nu || pi) under behavior mu != nu on both exact full-action & IS fallback paths."""
     import math
@@ -384,11 +301,10 @@ def test_off_policy_update_kl_matches_true_proximal_kl() -> None:
     assert float(row_zero[0, 8].item() / row_zero[0, 10].item()) == pytest.approx(0.0, abs=1e-7)
 
 
-@pytest.mark.parametrize("mb0_batches", [5, 6, 7])
-def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
-    monkeypatch: pytest.MonkeyPatch, mb0_batches: int,
+def test_cross_minibatch_prefetcher_orders_batches_and_cancels_inflight(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from concurrent.futures import Future, ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
     from autospire.training import rloo
@@ -400,17 +316,12 @@ def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
         return batch
 
     monkeypatch.setattr(rloo, "_prepare_joint_batch", fake_prepare)
-    mb0 = [f"mb0-{i}" for i in range(mb0_batches)]
+    mb0 = [f"mb0-{i}" for i in range(5)]
     mb1 = ["mb1-0", "mb1-1"]
     mb_plans = [
         ((), SimpleNamespace(shared_batches=mb0)),
         ((), SimpleNamespace(shared_batches=mb1)),
     ]
-    pre_submitted: dict[tuple[int, int], Future[object]] = {}
-    for i, b in enumerate(mb0):
-        fut: Future[object] = Future()
-        fut.set_result(b)
-        pre_submitted[(0, i)] = fut
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         prefetcher = rloo._CrossMinibatchPrefetcher(
@@ -425,25 +336,24 @@ def test_cross_minibatch_prefetcher_handles_presubmitted_exceeding_depth(
             debug_validation=False,
             cache_batch_metadata=False,
             device=torch.device("cpu"),
-            prefetch_depth=6,
-            pre_submitted=pre_submitted,  # type: ignore[arg-type]
+            prefetch_depth=3,
         )
-        got_mb0 = [prefetcher.pop(0, i) for i in range(mb0_batches)]
+        got_mb0 = [prefetcher.pop(0, i) for i in range(len(mb0))]
         got_mb1 = [prefetcher.pop(1, i) for i in range(len(mb1))]
+        prefetcher.cancel_all()
     assert got_mb0 == mb0
     assert got_mb1 == mb1
-    assert submitted == mb1
+    assert sorted(submitted) == sorted(mb0 + mb1)
 
 
 @pytest.mark.parametrize("ppo_epochs", [1, 2])
-def test_proximal_jit_matches_prepass_and_skips_after_early_stop(
+def test_proximal_jit_respects_owner_tag_perm_and_skips_after_early_stop(
     monkeypatch: pytest.MonkeyPatch, ppo_epochs: int,
 ) -> None:
-    """AUTOSPIRE_PROXIMAL_MODE=jit must match prepass numerically, respect owner_tag_perm, and skip on early stop."""
+    """JIT proximal snapshot must match fresh snapshots, respect owner_tag_perm, and skip on early stop."""
     import torch
     from test_rloo import _LARGE_BUDGET, _make_group, _tiny_model, _tiny_optimizer
 
-    from autospire.training import rloo
     from autospire.training.rloo import RLOOOptions, train_rloo
 
     base = _tiny_model(seed=53)
@@ -455,46 +365,55 @@ def test_proximal_jit_matches_prepass_and_skips_after_early_stop(
     )
     opts = RLOOOptions(ppo_epochs=ppo_epochs, update_minibatches=4, target_kl=None)
 
-    # 1. Reference prepass run
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "prepass")
-    m_pre = _tiny_model(seed=53)
-    m_pre.entities.set_owner_tag_perm(perm)
-    opt_pre = _tiny_optimizer(m_pre, lr=0.02)
-    metrics_pre = train_rloo(
-        m_pre, opt_pre, groups,
+    # 1. JIT run with auto-created snapshot
+    m_auto = _tiny_model(seed=53)
+    m_auto.entities.set_owner_tag_perm(perm)
+    opt_auto = _tiny_optimizer(m_auto, lr=0.02)
+    metrics_auto = train_rloo(
+        m_auto, opt_auto, groups,
         options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
         off_policy=True, shuffle_seed=77,
     )
 
-    # 2. JIT run with persistent reusable public snapshot (must NOT call _compute_proximal_logps)
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "jit")
+    # 2. JIT run with persistent reusable public snapshot must match bit-for-bit
     m_jit = _tiny_model(seed=53)
     m_jit.entities.set_owner_tag_perm(perm)
     opt_jit = _tiny_optimizer(m_jit, lr=0.02)
     snapshot = m_jit.make_public_snapshot()
-    prepass_calls = 0
-
-    def fail_prepass(*_args, **_kwargs):
-        nonlocal prepass_calls
-        prepass_calls += 1
-        raise AssertionError("_compute_proximal_logps must not run in jit mode")
-
-    monkeypatch.setattr(rloo, "_compute_proximal_logps", fail_prepass)
     metrics_jit = train_rloo(
         m_jit, opt_jit, groups,
         options=opts, training_memory_budget_bytes=_LARGE_BUDGET,
         off_policy=True, shuffle_seed=77, proximal_snapshot=snapshot,
     )
 
-    assert prepass_calls == 0
-    assert metrics_jit.lag_kl == pytest.approx(metrics_pre.lag_kl, rel=1e-5, abs=1e-6)
-    assert metrics_jit.update_kl == pytest.approx(metrics_pre.update_kl, rel=1e-5, abs=1e-6)
-    assert metrics_jit.policy_loss == pytest.approx(metrics_pre.policy_loss, rel=1e-5, abs=1e-6)
-    for (name, p_jit), (_, p_pre) in zip(m_jit.named_parameters(), m_pre.named_parameters(), strict=True):
-        torch.testing.assert_close(p_jit, p_pre, atol=1e-5, rtol=1e-5, msg=f"Parameter mismatch on {name}")
+    assert metrics_jit.lag_kl is not None and metrics_jit.lag_kl > 0.0
+    assert metrics_jit.update_kl is not None and metrics_jit.update_kl > 0.0
+    assert metrics_jit.lag_kl == pytest.approx(metrics_auto.lag_kl, rel=1e-6, abs=1e-7)
+    assert metrics_jit.update_kl == pytest.approx(metrics_auto.update_kl, rel=1e-6, abs=1e-7)
+    assert metrics_jit.policy_loss == pytest.approx(metrics_auto.policy_loss, rel=1e-6, abs=1e-7)
+    for (name, p_jit), (_, p_auto) in zip(m_jit.named_parameters(), m_auto.named_parameters(), strict=True):
+        torch.testing.assert_close(p_jit, p_auto, atol=1e-6, rtol=1e-6, msg=f"Parameter mismatch on {name}")
 
-    # 3. Verify JIT skips remaining proximal forwards once KL early stop triggers.
+    # 3. Single minibatch + single epoch skips proximal forward completely yet preserves lag_kl
+    #    and leaves update_kl as None; KL early stop skips remaining proximal forwards.
     if ppo_epochs == 1:
+        m_single = _tiny_model(seed=53)
+        m_single.entities.set_owner_tag_perm(perm)
+        opt_single = _tiny_optimizer(m_single, lr=0.02)
+        single_snap = m_single.make_public_snapshot()
+        monkeypatch.setattr(
+            single_snap, "proximal_batch_log_probs",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("unexpected proximal forward")),
+        )
+        metrics_single = train_rloo(
+            m_single, opt_single, groups,
+            options=RLOOOptions(ppo_epochs=1, update_minibatches=1, target_kl=None),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+            off_policy=True, shuffle_seed=77, proximal_snapshot=single_snap,
+        )
+        assert metrics_single.lag_kl is not None and metrics_single.lag_kl > 0.0
+        assert metrics_single.update_kl is None
+
         m_stop = _tiny_model(seed=53)
         m_stop.entities.set_owner_tag_perm(perm)
         opt_stop = _tiny_optimizer(m_stop, lr=0.5)
@@ -517,15 +436,3 @@ def test_proximal_jit_matches_prepass_and_skips_after_early_stop(
         assert metrics_stop.kl_early_stop is True
         # MB0 runs at_proximal (0 calls), MB1 triggers early stop (1 call), MB2..3 must be skipped!
         assert jit_calls == 1
-
-
-def test_proximal_mode_env_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.training.rloo import _proximal_mode
-
-    monkeypatch.delenv("AUTOSPIRE_PROXIMAL_MODE", raising=False)
-    assert _proximal_mode() == "jit"
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "PREPASS")
-    assert _proximal_mode() == "prepass"
-    monkeypatch.setenv("AUTOSPIRE_PROXIMAL_MODE", "bogus")
-    with pytest.raises(ValueError, match="AUTOSPIRE_PROXIMAL_MODE"):
-        _proximal_mode()
