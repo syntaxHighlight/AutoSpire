@@ -161,24 +161,43 @@ pub(super) fn pack_critic_batch_native<'py>(
 
 /// Single-pass Rust Critic packer directly over one or more `PyActorBatch`es
 /// (zero `PyFrame`/`PySceneLayout` wrapper allocation for sampling-time batched Critic).
+/// When `keep_mask` is provided, only items with `keep_mask[i] == true` are packed.
 #[pyfunction]
+#[pyo3(signature = (batches, output_spans, entity_offset, enemies_section_id, map_nodes_section_id, keep_mask=None))]
 pub(super) fn pack_actor_critic_batches_native<'py>(
     batches: Vec<PyRef<'py, PyActorBatch>>,
     output_spans: Vec<(i32, i32)>,
     entity_offset: i32,
     enemies_section_id: u32,
     map_nodes_section_id: u32,
+    keep_mask: Option<Vec<bool>>,
 ) -> PyResult<PyPackedCriticBatch> {
     let total: usize = batches.iter().map(|b| b.inner.items.len()).sum();
-    let mut entry_refs: Vec<Option<CriticBatchEntry<'_>>> = Vec::with_capacity(total);
+    if let Some(ref mask) = keep_mask {
+        if mask.len() != total {
+            return Err(PyValueError::new_err(format!(
+                "keep_mask length ({}) must match total actor batch items ({total})",
+                mask.len(),
+            )));
+        }
+    }
+    let cap = keep_mask
+        .as_ref()
+        .map_or(total, |m| m.iter().filter(|&&k| k).count());
+    let mut entry_refs: Vec<Option<CriticBatchEntry<'_>>> = Vec::with_capacity(cap);
+    let mut global_idx = 0usize;
     for batch in &batches {
         for it in &batch.inner.items {
-            let f = &it.frame.frame;
-            entry_refs.push(Some(CriticBatchEntry {
-                frame: f,
-                layout: &it.layout.layout,
-                is_numeric: &it.frame.scene_policy.is_numeric,
-            }));
+            let keep = keep_mask.as_deref().is_none_or(|m| m[global_idx]);
+            global_idx += 1;
+            if keep {
+                let f = &it.frame.frame;
+                entry_refs.push(Some(CriticBatchEntry {
+                    frame: f,
+                    layout: &it.layout.layout,
+                    is_numeric: &it.frame.scene_policy.is_numeric,
+                }));
+            }
         }
     }
     let inner = pack_critic_batch_rust(

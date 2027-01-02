@@ -515,6 +515,29 @@ class InFlight:
 _MAX_REGULAR_BATCH = DENSE_ACTION_BUCKET
 
 
+def _unpack_packed_draws_array(
+    arr: NDArray[np.float32],
+    max_branches: int,
+    *,
+    read_logps: bool,
+) -> tuple[list[int], list[float] | None, KWaySampleResult | None]:
+    if max_branches == 1:
+        ordinals = arr[0].astype(np.int32).tolist()
+        logps = arr[1].tolist() if read_logps else None
+        return ordinals, logps, None
+    ord_mat = arr[:max_branches].astype(np.int32)
+    lp_mat = arr[max_branches : 2 * max_branches]
+    ordinals = ord_mat[0].tolist()
+    logps = lp_mat[0].tolist() if read_logps else None
+    return ordinals, logps, KWaySampleResult(
+        ordinals=ord_mat.T.tolist(),
+        base_logps=lp_mat.T.tolist(),
+        top1_probs=arr[2 * max_branches].tolist(),
+        entropies=arr[2 * max_branches + 1].tolist(),
+        eligible_counts=arr[2 * max_branches + 2].astype(np.int32).tolist(),
+    )
+
+
 def _unpack_packed_draws(
     rows: list[list[float]],
     max_branches: int,
@@ -796,7 +819,7 @@ class ActorGraphs:
         try:
             flight.host.done.synchronize()
             n = flight.count
-            rows = flight.host.results[:, :n].tolist()
-            return _unpack_packed_draws(rows, flight.max_branches, read_logps=flight.read_logps)
+            arr = flight.host.results[:, :n].numpy()
+            return _unpack_packed_draws_array(arr, flight.max_branches, read_logps=flight.read_logps)
         finally:
             self._release_host(flight.host)

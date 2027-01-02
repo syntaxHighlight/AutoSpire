@@ -332,13 +332,19 @@ def pack_actor_critic_batches(
     output_spans: Sequence[tuple[int, int]],
     *,
     entity_offset: int,
+    keep_mask: Sequence[bool] | None = None,
 ) -> tuple[PackedCriticAnchors, PackedCriticBatch]:
     """Single-pass Rust Critic packing directly over PyActorBatches with zero PyFrame wrapping."""
     ext = load_native_extension()
     raw_batches = [getattr(batch, "_raw", batch) for batch in batches]
-    raw = ext.pack_actor_critic_batches_native(
-        raw_batches, list(output_spans), entity_offset, _ENEMIES_SECTION, _MAP_NODES_SECTION,
-    )
+    if keep_mask is None:
+        raw = ext.pack_actor_critic_batches_native(
+            raw_batches, list(output_spans), entity_offset, _ENEMIES_SECTION, _MAP_NODES_SECTION,
+        )
+    else:
+        raw = ext.pack_actor_critic_batches_native(
+            raw_batches, list(output_spans), entity_offset, _ENEMIES_SECTION, _MAP_NODES_SECTION, list(keep_mask),
+        )
     return _anchors_from_native_packed(raw), _batch_from_native_packed(raw)
 
 

@@ -267,9 +267,10 @@ class RecipePolicy(SamplingPolicy):
         *,
         characters: Sequence[str], scene_kinds: Sequence[int],
         ascensions: Sequence[int], acts: Sequence[int],
+        keep_mask: Sequence[bool] | None = None,
     ) -> _CriticPlan:
         anchors, packed = pack_actor_critic_batches(
-            batches, output_spans, entity_offset=self._entity_offset,
+            batches, output_spans, entity_offset=self._entity_offset, keep_mask=keep_mask,
         )
         return plan_critic_from_native(
             self.critic,

@@ -1240,9 +1240,10 @@ def test_streaming_pool_ytree_degradation_on_child_failure_timeout_and_close(
                 max_branches: int = 1,
                 min_action_prob: float = 0.0,
                 is_fork_child_slot: Any = None,
+                get_fork_child_slots: Any = None,
                 on_sampled_batch: Any = None,
             ) -> None:
-                del max_width, scene_depth, read_logps, max_branches, min_action_prob, is_fork_child_slot
+                del max_width, scene_depth, read_logps, max_branches, min_action_prob, is_fork_child_slot, get_fork_child_slots
                 _drive(self, engine, on_ended, should_pause, on_sampled_batch)
 
         fork_cfg = ForkingConfig(

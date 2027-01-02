@@ -174,6 +174,7 @@ class StreamingRolloutPool:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._on_slot_callback: Callable[[int], None] | None = None
         self._round_completed_emitted = 0
+        self._last_timeout_scan_round: int = -1
 
         self._stop_requested = Event()
         self._pause_requested = Event()
@@ -222,14 +223,18 @@ class StreamingRolloutPool:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._wake_waiter_on_loop)
 
-    def _scan_family_timeouts(self) -> None:
+    def _scan_family_timeouts(self, *, force: bool = False) -> None:
         families = self._families
         if families is None:
             return
         with self._lock:
+            logical_round = self._logical_round_locked()
+            if not force and logical_round == self._last_timeout_scan_round:
+                return
+            self._last_timeout_scan_round = logical_round
             if families.pending_family_count == 0:
                 return
-            released = families.scan_timeouts(self._logical_round_locked())
+            released = families.scan_timeouts(logical_round)
             loop = self._enqueue_completed_locked(released)
         self._notify_loop(loop)
 
@@ -239,6 +244,13 @@ class StreamingRolloutPool:
             return False
         with self._lock:
             return families.is_fork_child_slot(slot_id)
+
+    def _fork_child_slots_snapshot(self) -> frozenset[int]:
+        families = self._families
+        if families is None:
+            return frozenset()
+        with self._lock:
+            return families.fork_child_slots
 
     async def __aenter__(self) -> Self:
         await self._collector.load_catalog()
@@ -374,27 +386,55 @@ class StreamingRolloutPool:
         now = perf_counter()
 
         slots = batch.slots
+        timeout_loop = None
         with self._lock:
-            families.note_sampled_child_slots(slots, now)
-            timeout_released = families.scan_timeouts(self._logical_round_locked())
-            timeout_loop = self._enqueue_completed_locked(timeout_released)
+            if families.has_unrecorded_children:
+                families.note_sampled_child_slots(slots, now)
+            logical_round = self._logical_round_locked()
+            if logical_round != self._last_timeout_scan_round:
+                self._last_timeout_scan_round = logical_round
+                if families.pending_family_count > 0:
+                    timeout_released = families.scan_timeouts(logical_round)
+                    timeout_loop = self._enqueue_completed_locked(timeout_released)
+            child_slots_snap = families.fork_child_slots
         self._notify_loop(timeout_loop)
 
         if kway is None or not slots:
             return
 
+        # Fast pre-filter before pulling the remaining 8 PyO3 Python lists:
+        # skip combat (~75%) and fork_child (~35%) rows unless reset_flags is set.
+        scene_kinds = batch.scene_kinds
+        reset_flags = batch.reset_flags
+        active_scenes = families.active_scene_ids
+        candidate_indices: list[int] = []
+        skipped_roots = 0
+        for i, (slot_id, sc, is_reset) in enumerate(zip(slots, scene_kinds, reset_flags, strict=True)):
+            if slot_id in child_slots_snap:
+                continue
+            if is_reset or sc in active_scenes:
+                candidate_indices.append(i)
+            else:
+                skipped_roots += 1
+
+        if not candidate_indices:
+            if skipped_roots:
+                with self._lock:
+                    families.record_skipped_root_steps(skipped_roots)
+            return
+
         run_ids = batch.run_ids
         characters = batch.characters
-        scene_kinds = batch.scene_kinds
         acts = batch.acts
         floors = batch.floors
         positions = batch.positions
         policy_seeds = batch.policy_seeds
         visible_keys = batch.visible_keys
         action_counts = batch.action_counts
-        reset_flags = batch.reset_flags
 
         with self._lock:
+            if skipped_roots:
+                families.record_skipped_root_steps(skipped_roots)
             planned = families.plan_batch_forks(
                 slots=slots,
                 run_ids=run_ids,
@@ -413,6 +453,7 @@ class StreamingRolloutPool:
                 kway_top1_probs=kway.top1_probs,
                 kway_entropies=kway.entropies,
                 kway_eligible_counts=kway.eligible_counts,
+                indices=candidate_indices,
             )
             epoch_now = self._current_epoch.epoch
             round_now = self._logical_round_locked()
@@ -554,7 +595,7 @@ class StreamingRolloutPool:
                         should_pause=_should_pause,
                         max_branches=fork_cfg.max_branches,
                         min_action_prob=fork_cfg.min_action_prob,
-                        is_fork_child_slot=self._is_fork_child_slot,
+                        get_fork_child_slots=self._fork_child_slots_snapshot,
                         on_sampled_batch=self._on_sampled_batch,
                     )
                 else:

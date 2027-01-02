@@ -80,19 +80,100 @@ class _SlotFilteredCriticRecorder(SamplingCriticRecorder):
         has_filter = any(isinstance(batch_obj, _FilteredCriticBatch) for batch_obj, _, _ in items)
         if not has_filter:
             return super()._pack_and_eval(items)
-        unwrapped: list[tuple[Any, torch.Tensor, torch.cuda.Event | None]] = []
+        model = self._get_model()
+        if not isinstance(model, RecipePolicy):
+            raise RuntimeError(
+                f"Sampling-time Critic valuation requires a RecipePolicy actor, got {type(model).__name__}",
+            )
+        batches: list[Any] = []
+        ctx_tensors: list[torch.Tensor] = []
+        ctx_events: list[torch.cuda.Event | None] = []
+        output_spans: list[tuple[int, int]] = []
+        visible_keys: list[int] = []
+        characters: list[str] = []
+        scene_kinds: list[int] = []
+        ascensions: list[int] = []
+        acts: list[int] = []
         flat_keep: list[bool] = []
+        cursor = 0
         for batch_obj, ctx, ctx_ready in items:
             if isinstance(batch_obj, _FilteredCriticBatch):
-                unwrapped.append((batch_obj.raw, ctx, ctx_ready))
-                flat_keep.extend(batch_obj.keep_mask)
+                raw = batch_obj.raw
+                mask = batch_obj.keep_mask
             else:
-                unwrapped.append((batch_obj, ctx, ctx_ready))
-                flat_keep.extend([True] * len(batch_obj))
-        visible_keys, value_pairs, service = super()._pack_and_eval(unwrapped)
-        kept_keys = [vk for vk, keep in zip(visible_keys, flat_keep, strict=True) if keep]
-        kept_pairs = [val for val, keep in zip(value_pairs, flat_keep, strict=True) if keep]
-        return kept_keys, kept_pairs, service
+                raw = batch_obj
+                mask = None
+            batches.append(raw)
+            ctx_tensors.append(ctx)
+            ctx_events.append(ctx_ready)
+            t_counts = raw.token_counts
+            batch_rows = 0
+            if mask is None:
+                for tc in t_counts:
+                    seg_len = 1 + int(tc)
+                    output_spans.append((cursor, cursor + seg_len))
+                    cursor += seg_len
+                    batch_rows += seg_len
+                flat_keep.extend([True] * len(t_counts))
+                visible_keys.extend(int(k) for k in raw.visible_keys)
+                characters.extend(raw.characters)
+                scene_kinds.extend(raw.scene_kinds)
+                ascensions.extend(raw.ascensions)
+                acts.extend(raw.acts)
+            else:
+                if len(mask) != len(t_counts):
+                    raise RuntimeError(
+                        f"Critic keep_mask length ({len(mask)}) does not match batch length ({len(t_counts)})",
+                    )
+                for keep, tc in zip(mask, t_counts, strict=True):
+                    seg_len = 1 + int(tc)
+                    if keep:
+                        output_spans.append((cursor, cursor + seg_len))
+                    cursor += seg_len
+                    batch_rows += seg_len
+                flat_keep.extend(mask)
+                visible_keys.extend(int(k) for k, keep in zip(raw.visible_keys, mask, strict=True) if keep)
+                characters.extend(c for c, keep in zip(raw.characters, mask, strict=True) if keep)
+                scene_kinds.extend(sk for sk, keep in zip(raw.scene_kinds, mask, strict=True) if keep)
+                ascensions.extend(a for a, keep in zip(raw.ascensions, mask, strict=True) if keep)
+                acts.extend(act for act, keep in zip(raw.acts, mask, strict=True) if keep)
+            if batch_rows != int(ctx.shape[0]):
+                raise RuntimeError(
+                    f"Actor context row count mismatch: expected {batch_rows}, got {int(ctx.shape[0])}",
+                )
+
+        if not visible_keys:
+            return [], [], 0.0
+
+        plan = model.plan_actor_critic_batch(
+            batches,
+            output_spans,
+            characters=characters,
+            ascensions=ascensions,
+            acts=acts,
+            scene_kinds=scene_kinds,
+            keep_mask=flat_keep,
+        )
+        critic_exec = self._executor if self._executor is not None else self._actor_executor
+
+        @torch.no_grad()
+        def _run_on_device() -> tuple[list[tuple[float, float]], float]:
+            started = perf_counter()
+            if model.device.type == "cuda" and self._executor is not None:
+                stream = torch.cuda.current_stream()
+                for ev in ctx_events:
+                    if ev is not None:
+                        stream.wait_event(ev)
+                for ctx_t in ctx_tensors:
+                    ctx_t.record_stream(stream)
+            all_ctx = ctx_tensors[0] if len(ctx_tensors) == 1 else torch.cat(ctx_tensors, dim=0)
+            v_micro, v_macro = model.evaluate_actor_critic_batch(plan, all_ctx)
+            stacked = torch.stack((v_micro, v_macro), dim=-1).cpu().tolist()
+            pairs = [(float(a), float(b)) for a, b in stacked]
+            return pairs, perf_counter() - started
+
+        value_pairs, service = critic_exec.submit(_run_on_device).result()
+        return visible_keys, value_pairs, service
 
 
 def sampling_policy(
@@ -550,6 +631,7 @@ class RecipeActor:
         max_branches: int = 1,
         min_action_prob: float = 0.0,
         is_fork_child_slot: Callable[[int], bool] | None = None,
+        get_fork_child_slots: Callable[[], frozenset[int]] | None = None,
         on_sampled_batch: Callable[
             [Any, list[int], list[float] | None, KWaySampleResult | None],
             None,
@@ -694,11 +776,14 @@ class RecipeActor:
                     continue
 
                 batch_slots: list[int] = batch.slots
-                keep_mask: tuple[bool, ...] | None = (
-                    tuple(not is_fork_child_slot(int(slot)) for slot in batch_slots)
-                    if is_fork_child_slot is not None
-                    else None
-                )
+                keep_mask: tuple[bool, ...] | None
+                if get_fork_child_slots is not None:
+                    child_slots = get_fork_child_slots()
+                    keep_mask = tuple(slot not in child_slots for slot in batch_slots) if child_slots else None
+                elif is_fork_child_slot is not None:
+                    keep_mask = tuple(not is_fork_child_slot(int(slot)) for slot in batch_slots)
+                else:
+                    keep_mask = None
                 if self.graphs is not None:
                     started = perf_counter()
                     if max_branches == 1:

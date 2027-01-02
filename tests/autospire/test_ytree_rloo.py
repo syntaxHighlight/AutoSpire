@@ -1441,3 +1441,110 @@ def test_b2_fork_loss_weight_scales_only_fork_gradient() -> None:
         torch.testing.assert_close(grads[12.0][0], grads[1.0][0], atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(grads[12.0][1], grads[1.0][1] * 12.0, atol=1e-6, rtol=1e-6)
         assert grads[1.0][2] == 1.0 and grads[12.0][2] == 1.0
+
+
+def test_actor_hotpath_unpack_array_matches_list_unpack() -> None:
+    """NumPy _unpack_packed_draws_array must match _unpack_packed_draws identically for K=1..4."""
+    from autospire.torch_model.actor_graph import _unpack_packed_draws, _unpack_packed_draws_array
+
+    rng = np.random.default_rng(123)
+    for k in (1, 2, 3, 4):
+        n = 17
+        rows = 2 if k == 1 else (2 * k + 3)
+        arr = np.zeros((rows, n), dtype=np.float32)
+        if k == 1:
+            arr[0] = rng.integers(0, 8, size=n).astype(np.float32)
+            arr[1] = -rng.uniform(0.1, 3.0, size=n).astype(np.float32)
+        else:
+            arr[:k] = rng.integers(0, 8, size=(k, n)).astype(np.float32)
+            arr[k : 2 * k] = -rng.uniform(0.1, 3.0, size=(k, n)).astype(np.float32)
+            arr[2 * k] = rng.uniform(0.2, 0.9, size=n).astype(np.float32)
+            arr[2 * k + 1] = rng.uniform(0.1, 1.5, size=n).astype(np.float32)
+            arr[2 * k + 2] = rng.integers(1, 5, size=n).astype(np.float32)
+        for read_logps in (False, True):
+            ref = _unpack_packed_draws(arr.tolist(), k, read_logps=read_logps)
+            fast = _unpack_packed_draws_array(arr, k, read_logps=read_logps)
+            assert fast == ref
+
+
+def test_slot_filtered_critic_prefilters_fork_children_before_rust_pack_and_gpu_forward() -> None:
+    """_SlotFilteredCriticRecorder must exclude fork_child items BEFORE pack_actor_critic_batches_native & GPU forward."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from typing import Any
+
+    from autospire.config import CriticConfig, ModelConfig
+    from autospire.engine.native import load_native_extension
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids
+    from autospire.torch_model.recipe_runtime import _SlotFilteredCriticRecorder, recipe_policy
+    from kernels.torch_device import DeviceExecutor
+
+    repo = Path(__file__).resolve().parents[2]
+    ext = load_native_extension()
+    vocab = InstalledVocabulary.load(ext, repo, repo / "vendor/spire-sim")
+    model = recipe_policy(
+        vocab.table_size,
+        ModelConfig(32, 2, "AB", critic=CriticConfig(layers=1)),
+        critic_move_count=len(vocab.moves),
+        device="cpu",
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
+    )
+    model.eval()
+
+    starts = [
+        ("ironclad", f"CRITFLT{i}", 0, f"run-{i}", i, 10 + i, True, False)
+        for i in range(4)
+    ]
+    engine = NativeRollout.new_batched(
+        vocab, starts, workers=2, privileged=True, timeout_ms=5000, max_steps=10,
+        capacity=4, scene_depth=model.noncombat_map_depth,
+    )
+    try:
+        batch, _ended, _done = engine.take_batch(4, 4, 4096, 200)
+        assert batch is not None and len(batch) == 4
+        t_counts = list(batch.token_counts)
+        total_rows = sum(1 + int(tc) for tc in t_counts)
+        ctx = torch.randn((total_rows, 32), dtype=torch.float32)
+
+        # Keep only items 0 and 2 (pretending 1 and 3 are fork_child slots).
+        keep_mask = (True, False, True, False)
+        vkeys = [int(k) for k in batch.visible_keys]
+
+        with (
+            DeviceExecutor("test-actor", torch.device("cpu")) as dev_exec,
+            ThreadPoolExecutor(max_workers=1) as prep_exec,
+        ):
+            rec_all = _SlotFilteredCriticRecorder(
+                get_model=lambda: model, actor_executor=dev_exec, get_prepare_executor=lambda: prep_exec, enabled=True,
+            )
+            rec_all.enqueue_filtered(batch, ctx, None, keep_mask=None)
+            vals_all = rec_all.flush()
+            assert len(vals_all) == 4
+
+            eval_batch_sizes: list[int] = []
+            orig_eval = model.evaluate_actor_critic_batch
+
+            def _spy_eval(plan: Any, context: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                out = orig_eval(plan, context)
+                eval_batch_sizes.append(int(out[0].shape[0]))
+                return out
+
+            model.evaluate_actor_critic_batch = _spy_eval  # type: ignore[method-assign]
+            try:
+                rec_flt = _SlotFilteredCriticRecorder(
+                    get_model=lambda: model, actor_executor=dev_exec, get_prepare_executor=lambda: prep_exec, enabled=True,
+                )
+                rec_flt.enqueue_filtered(batch, ctx, None, keep_mask=keep_mask)
+                vals_flt = rec_flt.flush()
+            finally:
+                model.evaluate_actor_critic_batch = orig_eval  # type: ignore[method-assign]
+
+            # Critic GPU forward MUST only evaluate the 2 kept root items, NOT all 4!
+            assert eval_batch_sizes == [2]
+            assert set(vals_flt.keys()) == {vkeys[0], vkeys[2]}
+            for vk in (vkeys[0], vkeys[2]):
+                assert vals_flt[vk][0] == pytest.approx(vals_all[vk][0], abs=1e-6)
+                assert vals_flt[vk][1] == pytest.approx(vals_all[vk][1], abs=1e-6)
+    finally:
+        engine.close()
