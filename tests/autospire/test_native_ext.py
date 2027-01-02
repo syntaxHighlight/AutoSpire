@@ -88,7 +88,6 @@ def test_make_test_frame_smoke() -> None:
         return (
             enc.folds == ()
             and enc.owner_tags == ()
-            and enc._compiled_edges is not None
         )
 
     with ThreadPoolExecutor(max_workers=8) as pool:

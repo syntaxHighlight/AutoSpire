@@ -2,7 +2,6 @@
 
 import gc
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
 from weakref import ref
@@ -299,15 +298,12 @@ def test_scene_kind_and_cleared_act3_first_boss_exposure_and_fallback(
 
 
 def _check_encoding(actual: SceneEncoding) -> None:
-    compiled = actual._compiled_edges
-    assert compiled is not None
-    for field in fields(compiled):
-        value = getattr(compiled, field.name)
-        if field.name == "fold" and value is not None:
-            for column in value:
-                assert not column.flags.writeable and column.flags.c_contiguous
-        elif isinstance(value, np.ndarray):
-            assert not value.flags.writeable and value.flags.c_contiguous
+    if isinstance(actual.input_rows, np.ndarray):
+        assert not actual.input_rows.flags.writeable and actual.input_rows.flags.c_contiguous
+    if isinstance(actual.output_rows, np.ndarray):
+        assert not actual.output_rows.flags.writeable and actual.output_rows.flags.c_contiguous
+    _ = actual.folds
+    _ = actual.owner_tags
 
 
 def check_native_scene(decision: DecisionRecipes) -> None:
@@ -338,18 +334,20 @@ def test_compiled_slice_keeps_closed_rollout_alive() -> None:
         scene = scene_layout(boundary.decision)
         assert run.stats()["live_frame_bytes"] > used
         actor = scene.actor_encoding()
-        compiled = actor._compiled_edges
-        assert compiled is not None
+        assert actor._native is not None
+        fold_cols = actor._native.fold_columns()
+        tag_cols = actor._native.tag_columns()
         column = next(
             array for array in (
-                compiled.fold[0] if compiled.fold is not None else None, compiled.tag_rows,
+                fold_cols[0] if fold_cols is not None else None,
+                tag_cols[0] if tag_cols is not None else None,
             )
             if array is not None
         )[:1]
         expected = column.copy()
     finally:
         run.close()
-    del batch, boundary, run, scene, actor, compiled
+    del batch, boundary, run, scene, actor, fold_cols, tag_cols
     gc.collect()
     np.testing.assert_array_equal(column, expected, strict=True)
     assert not column.flags.writeable

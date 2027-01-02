@@ -80,11 +80,11 @@ def _inputs(vocab: InstalledVocabulary, seed: int, depth: int, size: int) -> tup
     digest = hashlib.sha256(f"{vocab.vocabulary_id}:{depth}".encode())
     for step in steps:
         scene = step.scene._native
-        assert scene is not None and scene.actions is not None
+        assert scene is not None and scene._raw.routes is not None
         frame = scene.frame
         digest.update(f"{step.character}:{frame.ascension}:{frame.act}:{step.scene_kind}:{step.command_ordinal};".encode())
         # PyFrame columns 0..6 contain public recipes, edges and actions, 7 contains private state.
-        for column in (*map(frame.column, range(8)), np.asarray(scene.actions.group_ids, dtype=np.int32)):
+        for column in (*map(frame.column, range(8)), np.asarray(scene._raw.routes.group_ids, dtype=np.int32)):
             digest.update(len(column).to_bytes(8, "little"))
             digest.update(memoryview(column))
     return steps, digest.hexdigest()
@@ -141,7 +141,7 @@ def _measure(model: RecipePolicy, steps: list[RecipeStep], repeats: int) -> dict
         assert frame is not None
         private.append(frame.critic(step.decision.revision))
         items.append(model.prepare_decision(
-            step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+            step.decision, layout=step.scene, character=step.character,
         ))
     requests = [(steps, tuple(range(n)), (True,) * n)]
     private_records = sum(sum(row.record_counts) for row in private)

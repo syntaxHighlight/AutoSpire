@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -40,9 +40,37 @@ class CreditStepArrays:
     def __len__(self) -> int:
         return int(self.in_combat.shape[0])
 
+    def __getitem__(self, index: int) -> CriticCreditStep:
+        return CriticCreditStep(
+            in_combat=bool(self.in_combat[index]),
+            battle=int(self.battle[index]),
+            floor_delta=int(self.floor_delta[index]),
+            act1_boss_delta=int(self.act1_boss_delta[index]),
+            act2_boss_delta=int(self.act2_boss_delta[index]),
+            act3_first_boss_delta=int(self.act3_first_boss_delta[index]),
+            floors_so_far=int(self.floors_so_far[index]),
+            hp_fraction=float(self.hp_fraction[index]),
+        )
 
-def extract_credit_step_arrays(steps: Sequence[CriticCreditStep]) -> CreditStepArrays:
+    def __iter__(self) -> Iterator[CriticCreditStep]:
+        for i in range(len(self)):
+            yield self[i]
+
+
+type CreditStepInput = CreditStepArrays | Sequence[CriticCreditStep]
+
+
+def ensure_credit_step_arrays(steps: CreditStepInput) -> CreditStepArrays:
+    """Return an existing columnar CreditStepArrays or materialize one from step records."""
+    if isinstance(steps, CreditStepArrays):
+        return steps
+    return extract_credit_step_arrays(steps)
+
+
+def extract_credit_step_arrays(steps: CreditStepInput) -> CreditStepArrays:
     """Materialize columnar arrays once per prepared episode."""
+    if isinstance(steps, CreditStepArrays):
+        return steps
     n = len(steps)
     in_combat = np.empty(n, dtype=np.bool_)
     battle = np.empty(n, dtype=np.int32)

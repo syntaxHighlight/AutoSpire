@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -19,6 +20,8 @@ public sealed record DecideResponse(
 public interface IBridgeDecideClient : IDisposable
 {
     Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default);
+    Task<DecideResponse?> DecideAsync(PublicStatePayload state, ReadOnlyMemory<byte> serializedJson, CancellationToken ct = default)
+        => DecideAsync(state, ct);
     Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default);
 }
 
@@ -34,10 +37,24 @@ public sealed class BridgeHttpClient : IBridgeDecideClient
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
     }
 
-    public async Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default)
+    public Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default)
     {
-        var json = JsonSerializer.Serialize(state);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        return DecideAsync(state, ReadOnlyMemory<byte>.Empty, ct);
+    }
+
+    public async Task<DecideResponse?> DecideAsync(
+        PublicStatePayload state,
+        ReadOnlyMemory<byte> serializedJson,
+        CancellationToken ct = default)
+    {
+        var utf8Bytes = serializedJson.IsEmpty
+            ? JsonSerializer.SerializeToUtf8Bytes(state)
+            : serializedJson;
+        using var content = new ReadOnlyMemoryContent(utf8Bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json")
+        {
+            CharSet = "utf-8",
+        };
         HttpResponseMessage resp;
         try
         {

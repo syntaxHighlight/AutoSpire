@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,15 +14,10 @@ from numpy.typing import NDArray
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.engine import packing as native_batch
 from autospire.engine.native import load_native_extension
-from autospire.engine.native_frame import select_rows as native_select_rows
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.recipes import (
-    BorrowedRecipeRows,
     DecisionRecipes,
     RecipeError,
-    RecipeRowGroup,
-    RecipeRows,
-    RecipeUnsignedColumn,
 )
 from autospire.representation.scene_schema import (
     V8_ACTION_MAX_GROUPS,
@@ -38,33 +33,12 @@ from .recipe_steps import (
     PreparedRecipeDecision,
     RecipeStep,
 )
-from .recipe_steps import (
-    action_routes as native_action_routes,
-)
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout
 
 if TYPE_CHECKING:
     import torch
 
     from kernels.torch_device import ColumnTransfer
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class PreparedRecipeBatch:
-    row_counts: tuple[int, ...]
-    indices: RecipeUnsignedColumn | NDArray[np.int64]
-    offsets: RecipeUnsignedColumn | NDArray[np.int64]
-    coefficients: NDArray[np.float32] | None
-
-    @property
-    def row_count(self) -> int:
-        return self.offsets.size - 1
-
-    def as_rows(self) -> RecipeRows:
-        # A completed transfer has already widened its wire columns to i64.
-        offsets = self.offsets.astype(np.uint32) if self.offsets.dtype == np.int64 else self.offsets
-        indices = self.indices.astype(np.uint32) if self.indices.dtype == np.int64 else self.indices
-        return RecipeRows(self.row_count, cast(RecipeUnsignedColumn, offsets), cast(RecipeUnsignedColumn, indices), self.coefficients)
 
 
 type SlabInteger = NDArray[np.integer] | Sequence[int] | None
@@ -92,41 +66,22 @@ def pack_slab(
 def prepare_decision(
     decision: DecisionRecipes,
     *,
-    operation_ids: Mapping[str, int],
-    role_ids: Mapping[str, int],
+    operation_ids: Mapping[str, int] | None = None,
+    role_ids: Mapping[str, int] | None = None,
     layout: SceneLayout | None = None,
     encoding: SceneEncoding | None = None,
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
     character: str | None = None,
 ) -> PreparedRecipeDecision:
-    """Build the pure-NumPy prepared representation for a single decision."""
+    """Build the slim prepared descriptor for a single native decision."""
+    del operation_ids, role_ids, encoding
     routes = decision.routes
     if routes is None or not routes.actions:
         raise RecipeError("Decision recipes do not contain legal action routes")
+    if decision.native_frame is None:
+        raise RecipeError("prepare_decision requires native Rust frames")
     scene = layout or scene_layout(decision, noncombat_map_depth=noncombat_map_depth)
-    encoding = encoding or scene.actor_encoding()
-    actions = native_action_routes(decision, operation_ids, role_ids, scene, encoding)
-    if actions is None:
-        raise RecipeError("prepare_decision requires native Rust action routes")
-    rows: RecipeRowGroup | None = decision.entities if encoding.input_rows is None else None
-    if isinstance(rows, BorrowedRecipeRows):
-        rows, = rows.parts
-    if encoding._input_arr is not None:
-        native = scene._native
-        if (
-            native is not None
-            and native.frame is decision.native_frame
-            and encoding is native.actor
-            and native.rows is not None
-        ):
-            rows = native.rows
-        else:
-            rows = native_select_rows(decision, encoding._input_arr)
-    if not isinstance(rows, RecipeRows):
-        raise RecipeError("prepare_decision requires native Rust entity rows")
-    entities = PreparedRecipeBatch((rows.row_count,), rows.indices, rows.offsets, rows.coefficients)
-    symbols = operation_ids, role_ids
-    return PreparedRecipeDecision(decision, entities, actions, scene, encoding, symbols, character)
+    return PreparedRecipeDecision(decision, scene, character)
 
 
 class CriticTokenKind(IntEnum):

@@ -2058,10 +2058,7 @@ mod training_tests {
 
     #[test]
     fn winged_boots_expands_reachable_summary_cache_and_hidden_critic_rows() {
-        use crate::training::critic_pack::{
-            compute_hidden_map_locals, critic_hidden_map_count, pack_critic_batch_rust,
-            CriticBatchEntry,
-        };
+        use crate::training::critic_pack::{pack_critic_batch_rust, CriticBatchEntry};
         use crate::training::frame::Frame;
         use crate::training::scene::Layout;
         use sts2_core::{
@@ -2169,15 +2166,12 @@ mod training_tests {
                 graph: Default::default(),
                 fold_ids: Vec::new(),
             };
-            let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
-            let hidden_count = critic_hidden_map_count(&frame, &layout, 3);
             let packed = pack_critic_batch_rust(
                 &[(0, 1)],
                 1,
                 &[Some(CriticBatchEntry {
                     frame: &frame,
                     layout: &layout,
-                    hidden_map_locals: &hidden_locals,
                     is_numeric: &[],
                 })],
                 2,
@@ -2194,8 +2188,8 @@ mod training_tests {
                         .to_owned()
                 })
                 .collect();
-            assert_eq!(hidden_count, hidden_refs.len());
-            assert_eq!(packed.hidden_map_counts, vec![hidden_count as i32]);
+            assert!(hidden_refs.is_empty());
+            assert_eq!(packed.hidden_map_counts, vec![0]);
             (
                 sm.unique_id,
                 travel_sources,

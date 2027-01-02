@@ -468,8 +468,6 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
         [
             [0, 2, 4, -1],
             [2, 3, 5, -1],
-            [4, 5, 1, -1],
-            [5, 1, 2, -1]
         ]
     );
     assert_eq!(
@@ -477,7 +475,6 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
         [
             [0, 1, 0, 4],
             [0, 2, 0, 1],
-            [0, 3, 0, 5],
             [1, 4, 0, 3],
             [1, 5, 1, 1],
             [1, 6, 1, 2]

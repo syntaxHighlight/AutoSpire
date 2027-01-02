@@ -764,9 +764,7 @@ impl PySceneLayout {
 
     #[getter]
     fn critic_hidden_map_count(&self) -> usize {
-        self.inner
-            .hidden_map_locals(&self.frame.frame, self.frame.scene_policy.map_nodes_section)
-            .len()
+        0
     }
 
     #[getter]
@@ -800,7 +798,7 @@ impl PySceneLayout {
     #[getter]
     fn actor(&self) -> PySceneEncoding {
         PySceneEncoding {
-            inner: Arc::clone(&self.inner.actor),
+            inner: Arc::clone(self.inner.actor()),
             _frame: Arc::clone(&self.frame),
         }
     }
@@ -818,11 +816,15 @@ impl PySceneLayout {
         py: Python<'py>,
     ) -> PyResult<Option<(Bound<'py, PyAny>, usize)>> {
         let this = slf.borrow();
-        match &this.inner.csr {
-            Some(v) => Ok(Some((
-                borrow_1d_typed::<u32>(py, slf.as_any(), v.as_ptr() as usize, v.len())?,
-                this.inner.actor.row_count,
-            ))),
+        match this.inner.csr(&this.frame.frame) {
+            Some(v) => {
+                let l = &this.inner.layout;
+                let row_count = l.actor_inputs.as_ref().map_or(l.positions.len(), Vec::len);
+                Ok(Some((
+                    borrow_1d_typed::<u32>(py, slf.as_any(), v.as_ptr() as usize, v.len())?,
+                    row_count,
+                )))
+            }
             None => Ok(None),
         }
     }
@@ -1359,8 +1361,8 @@ impl PyActorBatch {
             .items
             .iter()
             .map(|it| {
-                let actor = &it.layout.actor;
-                1 + actor.outputs.as_ref().map_or(actor.row_count, Vec::len)
+                let l = &it.layout.layout;
+                1 + l.retained.as_ref().map_or(l.positions.len(), Vec::len)
             })
             .max()
             .unwrap_or(0)
@@ -2377,11 +2379,9 @@ fn pack_critic_batch_native<'py>(
         .map(|entry| {
             entry.as_ref().map(|(frame, scene)| {
                 let f = &frame.inner.frame;
-                let hm_locals = scene.inner.hidden_map_locals(f, map_nodes_section_id);
                 CriticBatchEntry {
                     frame: f,
                     layout: scene.layout_ref(),
-                    hidden_map_locals: hm_locals,
                     is_numeric: &frame.inner.scene_policy.is_numeric,
                 }
             })
@@ -2413,11 +2413,9 @@ fn pack_actor_critic_batches_native<'py>(
     for batch in &batches {
         for it in &batch.inner.items {
             let f = &it.frame.frame;
-            let hm_locals = it.layout.hidden_map_locals(f, map_nodes_section_id);
             entry_refs.push(Some(CriticBatchEntry {
                 frame: f,
                 layout: &it.layout.layout,
-                hidden_map_locals: hm_locals,
                 is_numeric: &it.frame.scene_policy.is_numeric,
             }));
         }

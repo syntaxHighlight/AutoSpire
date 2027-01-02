@@ -21,9 +21,9 @@ from autospire.json_types import JSONObject
 from autospire.representation.critic_inputs import CriticInputs
 from autospire.training.critic_credit import (
     CreditStepArrays,
-    CriticCreditStep,
+    CreditStepInput,
     combat_exit_hp_targets_numpy,
-    extract_credit_step_arrays,
+    ensure_credit_step_arrays,
 )
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ class Rollout[Step: RLOOStep]:
     reward: float
     behavior_log_probabilities: Sequence[float]
     critic_inputs: Sequence[CriticInputs | None] | None = None
-    critic_credit: Sequence[CriticCreditStep] | None = None
+    critic_credit: CreditStepInput | None = None
     step_rewards: NDArray[np.float64] | Sequence[float] | None = None
     macro_step_rewards: NDArray[np.float64] | Sequence[float] | None = None
     final_floors: int | None = None
@@ -263,15 +263,15 @@ class RLOOMetrics:
 @dataclass(frozen=True, slots=True)
 class CriticEpisodeData:
     inputs: tuple[CriticInputs, ...]
-    credit: InitVar[Sequence[CriticCreditStep]]
+    credit: InitVar[CreditStepInput]
     terminal_y: float
     step_rewards: NDArray[np.float64]
     combat_exit_hp: NDArray[np.float32]
     macro_step_rewards: NDArray[np.float64] | None = None
     step_arrays: CreditStepArrays = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self, credit: Sequence[CriticCreditStep]) -> None:
-        object.__setattr__(self, "step_arrays", extract_credit_step_arrays(credit))
+    def __post_init__(self, credit: CreditStepInput) -> None:
+        object.__setattr__(self, "step_arrays", ensure_credit_step_arrays(credit))
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,11 +346,11 @@ def prepare_episodes[Step: RLOOStep](
                     macro_rewards_arr = np.asarray(run.macro_step_rewards, dtype=np.float64)
                     if macro_rewards_arr.shape != (len(run.steps),) or not bool(np.isfinite(macro_rewards_arr).all()):
                         raise RLOOError("Rollout macro_step_rewards must have one finite reward per step")
-                arrays = extract_credit_step_arrays(run.critic_credit)
+                arrays = ensure_credit_step_arrays(run.critic_credit)
                 exit_hp = combat_exit_hp_targets_numpy(arrays, victory=bool(terminal_y >= 0.5))
                 critic = CriticEpisodeData(
                     inputs=inputs,
-                    credit=run.critic_credit,
+                    credit=arrays,
                     terminal_y=terminal_y,
                     step_rewards=rewards_arr,
                     combat_exit_hp=exit_hp,

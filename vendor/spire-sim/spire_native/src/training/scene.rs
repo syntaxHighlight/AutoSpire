@@ -601,61 +601,60 @@ impl CompiledEncoding {
 
 pub(crate) struct CompiledLayout {
     pub(crate) layout: Layout,
-    pub(crate) actor: Arc<CompiledEncoding>,
+    actor: OnceLock<Arc<CompiledEncoding>>,
     pub(crate) routes: Option<Arc<ActionRoutesData>>,
-    pub(crate) csr: Option<Box<[u32]>>,
-    hidden_map_locals: OnceLock<Vec<u32>>,
+    csr: OnceLock<Option<Box<[u32]>>>,
 }
 
 impl CompiledLayout {
-    /// Opening and successor decisions publish one layout, compiled actor
-    /// graph, legal routes and optional row selection under the same charge.
+    /// Opening and successor decisions publish one layout and legal routes under
+    /// the same charge; legacy compiled actor graph and selected CSR rows are
+    /// materialized lazily only when explicitly requested.
     pub(crate) fn root(frame: &Frame, policy: &ScenePolicy, depth: usize) -> Result<Self, String> {
         let layout = Layout::new(frame, policy, depth);
-        let actor_enc = layout.actor();
-        let actor = Arc::new(CompiledEncoding::from_encoding(
-            &actor_enc,
-            &layout.fold_ids,
-            layout.positions.len(),
-        ));
 
         let mut routes = None;
-        let mut csr = None;
         if !frame.operations.is_empty() {
             let route_data = build_routes(frame, Some(&layout), &policy.routes, None)
                 .ok_or("Invalid native root action routes")?;
-            let has_routes = !route_data.is_empty();
-            if has_routes {
+            if !route_data.is_empty() {
                 routes = Some(Arc::new(route_data));
-            }
-            if let Some(inputs) = &actor_enc.inputs {
-                let selected = select_indices(&frame.rows, inputs)
-                    .ok_or("Invalid native root recipe rows")?;
-                if has_routes {
-                    csr = Some(selected);
-                }
             }
         }
         Ok(Self {
             layout,
-            actor,
+            actor: OnceLock::new(),
             routes,
-            csr,
-            hidden_map_locals: OnceLock::new(),
+            csr: OnceLock::new(),
         })
     }
 
-    pub(crate) fn hidden_map_locals(&self, frame: &Frame, map_nodes_section: u32) -> &[u32] {
-        self.hidden_map_locals
+    pub(crate) fn actor(&self) -> &Arc<CompiledEncoding> {
+        self.actor.get_or_init(|| {
+            let actor_enc = self.layout.actor();
+            Arc::new(CompiledEncoding::from_encoding(
+                &actor_enc,
+                &self.layout.fold_ids,
+                self.layout.positions.len(),
+            ))
+        })
+    }
+
+    pub(crate) fn csr(&self, frame: &Frame) -> Option<&[u32]> {
+        self.csr
             .get_or_init(|| {
-                super::critic_pack::compute_hidden_map_locals(frame, &self.layout, map_nodes_section)
+                if self.routes.is_none() {
+                    return None;
+                }
+                let inputs = self.layout.actor_inputs.as_deref()?;
+                select_indices(&frame.rows, inputs)
             })
-            .as_slice()
+            .as_deref()
     }
 
     pub(crate) fn encode(&self, targets: Option<&[i64]>) -> Result<Arc<CompiledEncoding>, String> {
         match targets {
-            None => Ok(Arc::clone(&self.actor)),
+            None => Ok(Arc::clone(self.actor())),
             Some(rows) => {
                 if rows
                     .iter()
@@ -681,12 +680,15 @@ impl CompiledLayout {
             + self.layout.retained.as_ref().map_or(0, vec_bytes)
             + vec_bytes(&graph.folds)
             + vec_bytes(&graph.tags)
-            + std::mem::size_of::<CompiledEncoding>()
-            + self.actor.heap_bytes()
+            + self
+                .actor
+                .get()
+                .map_or(0, |a| std::mem::size_of::<CompiledEncoding>() + a.heap_bytes())
             + self.routes.as_ref().map_or(0, |r| r.heap_bytes())
             + self
                 .csr
-                .as_ref()
+                .get()
+                .and_then(|c| c.as_ref())
                 .map_or(0, |c| c.len() * std::mem::size_of::<u32>())
     }
 

@@ -1,4 +1,4 @@
-"""Zero-copy native frame views, trajectory boundaries, and CSR row selection."""
+"""Zero-copy native frame views and trajectory boundaries."""
 
 from __future__ import annotations
 
@@ -14,11 +14,9 @@ from autospire.recipes import (
     BorrowedRecipeRows,
     DecisionRecipes,
     RecipeAction,
-    RecipeError,
     RecipeOperand,
     RecipeRelation,
     RecipeRoutes,
-    RecipeRows,
 )
 from autospire.representation.critic_inputs import (
     CriticDrawOrder,
@@ -26,13 +24,10 @@ from autospire.representation.critic_inputs import (
     CriticInputs,
     CriticUnknownRooms,
 )
-from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES, validate_symbols
+from autospire.representation.scene_schema import OPERATIONS, RELATIONS, ROLES
 
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import RecipeStep
-
-_OPERATIONS = validate_symbols(OPERATIONS)
-_ROLES = validate_symbols(ROLES)
 
 
 # ============================================================================
@@ -242,22 +237,3 @@ class BorrowedTrajectory:
             return tuple(self._raw.logps(path))
         except ValueError as exc:
             raise EngineError(str(exc)) from exc
-
-
-def selected_row_columns(csr: NDArray[np.uint32], count: int) -> RecipeRows:
-    end = count + 1
-    split = end + (csr.size - end) // 2
-    return RecipeRows(count, csr[:end], csr[end:split], csr[split:].view(np.float32))
-
-
-def select_rows(decision: DecisionRecipes, rows: NDArray[np.int32]) -> RecipeRows | None:
-    """Select an int32 row array from a native frame into one contiguous CSR buffer in Rust."""
-    frame = decision.native_frame
-    if frame is None:
-        return None
-    count = int(rows.size)
-    try:
-        csr = frame._raw.select_rows(rows)
-    except ValueError as exc:
-        raise RecipeError(str(exc)) from exc
-    return selected_row_columns(csr, count)

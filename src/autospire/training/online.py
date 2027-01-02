@@ -556,6 +556,7 @@ async def train_configured_online(
                             raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append,
                             rewards=configuration.rewards, gamma=options.gamma,
+                            emit_groups=debug_validation,
                         )
                         precomputed: object | None = None
                         if groups:

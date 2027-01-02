@@ -16,7 +16,6 @@ from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import DecisionRecipes
 from autospire.representation.packing import prepare_decision
 from autospire.representation.recipe_steps import (
-    ActionRoutes,
     PreparedRecipeDecision,
     RecipeStep,
 )
@@ -65,13 +64,12 @@ def _prepared(decision: DecisionRecipes) -> PreparedRecipeDecision:
     return prepare_decision(decision, operation_ids=validate_symbols(OPERATIONS), role_ids=validate_symbols(ROLES))
 
 
-def _check_routes(actual: ActionRoutes) -> None:
-    assert isinstance(actual.operations, np.ndarray) and not actual.operations.flags.writeable
-
-
 def _check_step(decision: DecisionRecipes, after: DecisionRecipes) -> RecipeStep:
     prepared = _prepared(decision)
-    _check_routes(prepared.actions)
+    assert prepared.scene._native is not None
+    raw_routes = prepared.scene._native._raw.routes
+    assert raw_routes is not None
+    assert isinstance(raw_routes.operations, np.ndarray) and not raw_routes.operations.flags.writeable
     return RecipeStep(decision, 0, prepared, after=after)
 
 

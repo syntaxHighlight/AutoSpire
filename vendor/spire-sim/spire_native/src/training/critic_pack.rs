@@ -27,23 +27,9 @@ fn map_span(frame: &Frame, section: u32) -> (i32, u32) {
     )
 }
 
-/// V8 lean Critic omits unpreviewed hidden map nodes (38-44 redundant tokens/step)
-/// because Actor's public trunk already exposes `map_summary` + visible 5-hop map,
-/// while Critic retains all high-signal privileged tokens (`draw_order`, `enemy_moves`,
-/// upcoming `normal`/`elite` encounters, and `unknown_rooms` previews).
-pub(crate) fn compute_hidden_map_locals(_frame: &Frame, _layout: &Layout, _section: u32) -> Vec<u32> {
-    Vec::new()
-}
-
-#[cfg(test)]
-pub(crate) fn critic_hidden_map_count(frame: &Frame, layout: &Layout, section: u32) -> usize {
-    compute_hidden_map_locals(frame, layout, section).len()
-}
-
 pub(crate) struct CriticBatchEntry<'a> {
     pub(crate) frame: &'a Frame,
     pub(crate) layout: &'a Layout,
-    pub(crate) hidden_map_locals: &'a [u32],
     pub(crate) is_numeric: &'a [u8],
 }
 
@@ -120,12 +106,12 @@ pub(crate) fn pack_critic_batch_rust(
     let mut enemy_indices = Vec::new();
     let mut raw_room_sources = Vec::new();
     let mut hidden_rooms = Vec::new();
-    let mut hidden_nodes = Vec::new();
+    let hidden_nodes = Vec::new();
     let mut unique_rows = 0i32;
     let mut sources: HashMap<u64, Vec<i32>> = HashMap::new();
 
     let mut hidden_map_counts = Vec::with_capacity(n);
-    let mut hidden_map_local_rows = Vec::new();
+    let hidden_map_local_rows = Vec::new();
     let mut hm_cat_ids = Vec::<i32>::new();
     let mut hm_num_ids = Vec::<i32>::new();
     let mut hm_num_vals = Vec::<f32>::new();
@@ -274,11 +260,7 @@ pub(crate) fn pack_critic_batch_rust(
                 room_event_ids.push(event_def);
                 has_room_event_ids |= event_def != 0;
             }
-            for &local_u32 in entry.hidden_map_locals {
-                hidden_map_local_rows.push(local_u32);
-                hidden_nodes.push(source(local_u32)?);
-            }
-            hm_count = entry.hidden_map_locals.len() as i32;
+            hm_count = 0;
         } else {
             for &[_, local, kind, event_def] in rooms {
                 raw_room_sources.push(base + map_off + local as i32);
@@ -466,15 +448,12 @@ mod tests {
             graph: Default::default(),
             fold_ids: Vec::new(),
         };
-        let hidden_locals = compute_hidden_map_locals(&frame, &layout, 3);
-        assert_eq!(critic_hidden_map_count(&frame, &layout, 3), 0);
         let out = pack_critic_batch_rust(
             &[(0, 4)],
             1,
             &[Some(CriticBatchEntry {
                 frame: &frame,
                 layout: &layout,
-                hidden_map_locals: &hidden_locals,
                 is_numeric: &[],
             })],
             2,
@@ -523,8 +502,6 @@ mod tests {
             graph: Default::default(),
             fold_ids: Vec::new(),
         };
-        let hm0 = compute_hidden_map_locals(&f0, &l0, 3);
-        assert!(hm0.is_empty());
 
         // Frame 1: EmptyDraw marker + same map_version 77 sharing hidden map node 2
         let mut f1 = Frame::default();
@@ -549,8 +526,6 @@ mod tests {
             graph: Default::default(),
             fold_ids: Vec::new(),
         };
-        let hm1 = compute_hidden_map_locals(&f1, &l1, 3);
-        assert!(hm1.is_empty());
 
         let mut is_numeric = vec![0u8; 32];
         is_numeric[31] = 1;
@@ -562,13 +537,11 @@ mod tests {
                 Some(CriticBatchEntry {
                     frame: &f0,
                     layout: &l0,
-                    hidden_map_locals: &hm0,
                     is_numeric: &is_numeric,
                 }),
                 Some(CriticBatchEntry {
                     frame: &f1,
                     layout: &l1,
-                    hidden_map_locals: &hm1,
                     is_numeric: &is_numeric,
                 }),
                 None,

@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory
 from autospire.engine.rollout import NativeRollout
 from autospire.json_types import JSONObject
@@ -17,7 +19,7 @@ from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,
 )
-from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.critic_credit import CreditStepArrays, CreditStepInput
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +40,7 @@ class RecipeEpisode:
     ascension: int
     policy_id: str
     critic_inputs: tuple[CriticInputs | None, ...] | None = None
-    critic_credit: tuple[CriticCreditStep, ...] | None = None
+    critic_credit: CreditStepInput | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
     terminal_hp_fraction: float | None = None
 
@@ -60,7 +62,7 @@ class _MaterializedSteps:
     boundaries: list[DecisionRecipes]
     recorded_logps: list[float]
     critic_inputs: list[CriticInputs | None] | None
-    critic_credit: list[CriticCreditStep] | None
+    critic_credit: CreditStepArrays | None
 
 
 def _decode_recipe_step(
@@ -121,11 +123,31 @@ def _materialize_raw_steps(
     privileged: bool,
     scene_depth: int,
 ) -> _MaterializedSteps:
+    n = len(raw_steps)
     steps: list[RecipeStep] = []
     boundaries: list[DecisionRecipes] = []
     recorded_logps: list[float] = []
     critic_inputs_list: list[CriticInputs | None] | None = [] if privileged else None
-    critic_credit_list: list[CriticCreditStep] | None = [] if privileged else None
+    critic_credit_arrays: CreditStepArrays | None = None
+    if privileged:
+        in_combat_arr = np.empty(n, dtype=np.bool_)
+        battle_arr = np.empty(n, dtype=np.int32)
+        floor_delta_arr = np.empty(n, dtype=np.int32)
+        act1_boss_delta_arr = np.empty(n, dtype=np.int32)
+        act2_boss_delta_arr = np.empty(n, dtype=np.int32)
+        act3_first_boss_delta_arr = np.empty(n, dtype=np.int32)
+        floors_so_far_arr = np.empty(n, dtype=np.int32)
+        hp_fraction_arr = np.empty(n, dtype=np.float32)
+        critic_credit_arrays = CreditStepArrays(
+            in_combat=in_combat_arr,
+            battle=battle_arr,
+            floor_delta=floor_delta_arr,
+            act1_boss_delta=act1_boss_delta_arr,
+            act2_boss_delta=act2_boss_delta_arr,
+            act3_first_boss_delta=act3_first_boss_delta_arr,
+            floors_so_far=floors_so_far_arr,
+            hp_fraction=hp_fraction_arr,
+        )
 
     prev_after_frame: BorrowedFrame | None = None
     prev_after_dec: DecisionRecipes | None = None
@@ -166,7 +188,7 @@ def _materialize_raw_steps(
         recorded_logps.append(float(logp))
         if critic_inputs_list is not None:
             critic_inputs_list.append(before_frame.critic(before_rev))
-        if critic_credit_list is not None:
+        if critic_credit_arrays is not None:
             in_combat, battle = credit_meta
             b_raw, a_raw = before_frame._raw, after_frame._raw
             # Rust Settlement clears Progress each step, so PyFrame.floors/bosses are per-step deltas.
@@ -178,23 +200,23 @@ def _materialize_raw_steps(
             if raw_hp < 0.0:
                 raw_hp = float(b_raw.player_hp_fraction)
             hp_frac = max(0.0, min(1.0, raw_hp)) if raw_hp >= 0.0 else 0.0
-            critic_credit_list.append(CriticCreditStep(
-                in_combat=bool(in_combat),
-                battle=int(battle),
-                floor_delta=floor_delta,
-                act1_boss_delta=act1_boss_delta,
-                act2_boss_delta=act2_boss_delta,
-                act3_first_boss_delta=int(bool(a_raw.cleared_act3_first_boss) and not bool(b_raw.cleared_act3_first_boss)),
-                floors_so_far=cum_floors,
-                hp_fraction=hp_frac,
-            ))
+            in_combat_arr[idx] = bool(in_combat)
+            battle_arr[idx] = int(battle)
+            floor_delta_arr[idx] = floor_delta
+            act1_boss_delta_arr[idx] = act1_boss_delta
+            act2_boss_delta_arr[idx] = act2_boss_delta
+            act3_first_boss_delta_arr[idx] = int(
+                bool(a_raw.cleared_act3_first_boss) and not bool(b_raw.cleared_act3_first_boss),
+            )
+            floors_so_far_arr[idx] = cum_floors
+            hp_fraction_arr[idx] = hp_frac
             cum_floors += floor_delta
     return _MaterializedSteps(
         steps=steps,
         boundaries=boundaries,
         recorded_logps=recorded_logps,
         critic_inputs=critic_inputs_list,
-        critic_credit=critic_credit_list,
+        critic_credit=critic_credit_arrays,
     )
 
 
@@ -310,7 +332,7 @@ def materialize_completed_slot(
         ascension,
         policy_id,
         None if materialized.critic_inputs is None else tuple(materialized.critic_inputs),
-        None if materialized.critic_credit is None else tuple(materialized.critic_credit),
+        materialized.critic_credit,
         trajectory,
         terminal_hp_fraction=None if terminal_hp is None else float(terminal_hp),
     )

@@ -13,7 +13,8 @@ namespace Sts2Bridge.LiveMod;
 public sealed record LiveStateSnapshot(
     string RunIdentity,
     string FrameFingerprint,
-    PublicStatePayload Payload
+    PublicStatePayload Payload,
+    ReadOnlyMemory<byte> SerializedJson = default
 );
 
 public interface ILiveGameDriver : IDisposable
@@ -559,8 +560,8 @@ public sealed class Sts2LiveGameDriver : ILiveGameDriver
         }
 
         var runId = _runIds.GetValue(runState, _ => Guid.NewGuid().ToString("N"));
-        var fingerprint = LiveModController.ComputeFrameFingerprint(payload);
-        snapshot = new LiveStateSnapshot(runId, fingerprint, payload);
+        var (fingerprint, utf8Json) = LiveModController.SerializeAndFingerprint(payload);
+        snapshot = new LiveStateSnapshot(runId, fingerprint, payload, utf8Json);
         return true;
     }
 
@@ -797,7 +798,7 @@ public sealed class LiveModController : IDisposable
             {
                 try
                 {
-                    await _client.DecideAsync(initial.Payload, token);
+                    await _client.DecideAsync(initial.Payload, initial.SerializedJson, token);
                 }
                 catch (HttpRequestException)
                 {
@@ -825,7 +826,7 @@ public sealed class LiveModController : IDisposable
 
             try
             {
-                decision = await _client.DecideAsync(initial.Payload, token);
+                decision = await _client.DecideAsync(initial.Payload, initial.SerializedJson, token);
             }
             catch (HttpRequestException)
             {
@@ -1000,11 +1001,16 @@ public sealed class LiveModController : IDisposable
         }
     }
 
+    public static (string Fingerprint, ReadOnlyMemory<byte> Utf8Json) SerializeAndFingerprint(PublicStatePayload payload)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        var hash = SHA256.HashData(bytes);
+        return (Convert.ToHexString(hash), bytes);
+    }
+
     public static string ComputeFrameFingerprint(PublicStatePayload payload)
     {
-        var json = JsonSerializer.Serialize(payload);
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json));
-        return Convert.ToHexString(hash);
+        return SerializeAndFingerprint(payload).Fingerprint;
     }
 
     public static bool CandidateMatches(CandidateAction a, CandidateAction b)

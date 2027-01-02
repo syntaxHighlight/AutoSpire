@@ -11,9 +11,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
-from autospire.engine.native_frame import BorrowedFrame, _Edges, selected_row_columns
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeRelation, RecipeRows
-from autospire.representation.routes import ActionRoutes, route_columns
+from autospire.engine.native_frame import BorrowedFrame, _Edges
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeRelation
 from autospire.representation.scene_schema import default_scene_schema
 
 _SCENE_SCHEMA = default_scene_schema()
@@ -22,49 +21,30 @@ OWNER_BIND_ORDER = _SCENE_SCHEMA.owner_bind_kinds
 OWNER_BIND_KINDS = frozenset(OWNER_BIND_ORDER)
 
 
-@dataclass(frozen=True, slots=True)
-class _CompiledSceneEdges:
-    """Contiguous scene columns for 1-level folds and typed/directed owner bindings."""
-
-    fold: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None
-    tag_rows: NDArray[np.int32] | None
-    tag_vals: NDArray[np.int32] | None
-    tag_slots: NDArray[np.int32] | None
-    tag_pos: NDArray[np.float32] | None
-    max_tag: int
-
-
-def materialize_encoding(
+def _materialize_encoding_graph(
     raw_enc: Any,
 ) -> tuple[
     Sequence[RecipeRelation],
     tuple[tuple[int, int, int, int], ...],
-    _CompiledSceneEdges,
 ]:
-    """Build diagnostic and compiled edge views on demand from a PySceneEncoding."""
+    """Build diagnostic encoding graph views on demand from a PySceneEncoding."""
     fold_cols = raw_enc.fold_columns()
     if fold_cols is not None:
-        f_src, f_dst, f_kind, f_pos, f_type, f_mod = fold_cols
+        f_src, f_dst, f_kind, f_pos, _f_type, _f_mod = fold_cols
         folds: Sequence[RecipeRelation] = _Edges(f_src, f_dst, f_kind, f_pos)
-        fold = (f_src, f_dst, f_type, f_mod)
     else:
         folds = ()
-        fold = None
 
     tag_cols = raw_enc.tag_columns()
     if tag_cols is not None:
-        t_rows, t_vals, t_slots, t_pos, t_mod = tag_cols
+        t_rows, t_vals, t_slots, t_pos, _t_mod = tag_cols
         tags: tuple[tuple[int, int, int, int], ...] = tuple(
             zip(t_rows.tolist(), t_vals.tolist(), t_slots.tolist(), t_pos.tolist(), strict=True)
         )
     else:
-        t_rows = t_vals = t_slots = t_mod = None
         tags = ()
 
-    compiled_edges = _CompiledSceneEdges(
-        fold, t_rows, t_vals, t_slots, t_mod, raw_enc.max_tag,
-    )
-    return folds, tags, compiled_edges
+    return folds, tags
 
 
 def materialize_layout_graph(
@@ -88,23 +68,27 @@ def materialize_layout_graph(
 
 
 class NativeScene:
-    __slots__ = ("_raw", "actions", "actor", "count", "frame", "rows")
+    __slots__ = ("_actor", "_raw", "count", "frame")
 
     def __init__(
         self,
         frame: BorrowedFrame,
         raw_scene: Any,
         count: int,
-        actor: SceneEncoding,
-        actions: ActionRoutes | None,
-        rows: RecipeRows | None,
     ) -> None:
         self.frame = frame
         self._raw = raw_scene
         self.count = count
-        self.actor = actor
-        self.actions = actions
-        self.rows = rows
+        self._actor: SceneEncoding | None = None
+
+    @property
+    def actor(self) -> SceneEncoding:
+        enc = self._actor
+        if enc is None:
+            # Atomic single-store publication: safe under free-threaded Python 3.14t.
+            enc = scene_encoding_from_native(self._raw.actor)
+            self._actor = enc
+        return enc
 
     def encode(self, rows: tuple[int, ...] | None) -> SceneEncoding:
         try:
@@ -121,13 +105,11 @@ class SceneEncoding:
     output_rows: NDArray[np.int32] | Sequence[int] | None
     _folds: Sequence[RecipeRelation] | None = ()
     _owner_tags: Sequence[tuple[int, int, int, int]] | None = ()
-    _compiled_edges_cache: _CompiledSceneEdges | None = field(default=None, repr=False)
     _input_arr: NDArray[np.int32] | None = field(default=None, repr=False)
     _native: Any = field(default=None, repr=False)
     _materialized: tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        _CompiledSceneEdges | None,
     ] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -138,7 +120,6 @@ class SceneEncoding:
                 (
                     () if self._folds is None else self._folds,
                     () if self._owner_tags is None else self._owner_tags,
-                    self._compiled_edges_cache,
                 ),
             )
 
@@ -147,14 +128,13 @@ class SceneEncoding:
     ) -> tuple[
         Sequence[RecipeRelation],
         Sequence[tuple[int, int, int, int]],
-        _CompiledSceneEdges | None,
     ]:
         mat = self._materialized
         if mat is not None:
             return mat
         assert self._native is not None
         # Atomic single-store publication: safe under free-threaded Python 3.14t.
-        mat = materialize_encoding(self._native)
+        mat = _materialize_encoding_graph(self._native)
         object.__setattr__(self, "_materialized", mat)
         return mat
 
@@ -166,36 +146,12 @@ class SceneEncoding:
     def owner_tags(self) -> Sequence[tuple[int, int, int, int]]:
         return self._materialize_native()[1]
 
-    @property
-    def _compiled_edges(self) -> _CompiledSceneEdges | None:
-        if self._compiled_edges_cache is not None:
-            return self._compiled_edges_cache
-        if self._native is not None:
-            return self._materialize_native()[2]
-        return None
-
-    @_compiled_edges.setter
-    def _compiled_edges(self, value: _CompiledSceneEdges | None) -> None:
-        object.__setattr__(self, "_compiled_edges_cache", value)
-
     def input_position(self, row: int) -> int:
         if self.input_rows is None:
             return row
         if isinstance(self.input_rows, np.ndarray):
             return int(np.searchsorted(self.input_rows, row))
         return bisect_left(self.input_rows, row)
-
-    @property
-    def message_count(self) -> int:
-        if self._native is not None:
-            return int(self._native.fold_count)
-        return len(self.folds)
-
-    @property
-    def owner_tag_count(self) -> int:
-        if self._native is not None:
-            return int(self._native.tag_count)
-        return len(self.owner_tags)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -273,7 +229,6 @@ def scene_encoding_from_native(raw_enc: Any) -> SceneEncoding:
         raw_enc.outputs,
         _folds=None,
         _owner_tags=None,
-        _compiled_edges_cache=None,
         _input_arr=inputs_arr,
         _native=raw_enc,
     )
@@ -283,11 +238,6 @@ def scene_layout_from_native(
     frame: BorrowedFrame, raw_layout: Any, depth: int,
 ) -> SceneLayout:
     count = raw_layout.row_count
-    actor_encoding = scene_encoding_from_native(raw_layout.actor)
-    routes_arr = raw_layout.routes
-    routes = route_columns(routes_arr) if routes_arr is not None else None
-    csr_pair = raw_layout.csr
-    rows = selected_row_columns(csr_pair[0], csr_pair[1]) if csr_pair is not None else None
     return SceneLayout(
         count,
         raw_layout.retained,
@@ -296,7 +246,7 @@ def scene_layout_from_native(
         _owner_tags=None,
         action_rows=raw_layout.actions,
         noncombat_map_depth=depth,
-        _native=NativeScene(frame, raw_layout, count, actor_encoding, routes, rows),
+        _native=NativeScene(frame, raw_layout, count),
     )
 
 

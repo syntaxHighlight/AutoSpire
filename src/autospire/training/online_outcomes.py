@@ -15,7 +15,7 @@ from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.rollouts.trajectory import native_progress_score
 from autospire.training._support import Emit, FloorStats, PolicyVersion
-from autospire.training.critic_credit import extract_credit_step_arrays, step_milestone_rewards_numpy
+from autospire.training.critic_credit import ensure_credit_step_arrays, step_milestone_rewards_numpy
 from autospire.training.publication import TrainingState
 from autospire.training.rloo import RLOOMetrics, RLOOOptions, Rollout
 
@@ -84,6 +84,7 @@ def _round_objectives(
     round_index: int, emit: Emit,
     rewards: RewardConfig = _DEFAULT_REWARDS,
     gamma: float = 1.0,
+    emit_groups: bool = False,
 ) -> tuple[list[list[Rollout[RecipeStep]]], list[str], JSONObject]:
     groups: list[list[Rollout[RecipeStep]]] = []
     sources: list[str] = []
@@ -97,6 +98,7 @@ def _round_objectives(
             groups.append(group)
     summary = _round_summary(
         outcomes, evidence=evidence, round_index=round_index, emit=emit,
+        emit_groups=emit_groups,
     )
     summary.update({
         "progress_scale": rewards.progress_scale,
@@ -142,15 +144,16 @@ def _group_objectives(
         victory = episode.outcome.victory_score
         step_rewards = None
         macro_step_rewards = None
+        credit_arrays = None
         if episode.critic_credit is not None:
-            arrays = extract_credit_step_arrays(episode.critic_credit)
+            credit_arrays = ensure_credit_step_arrays(episode.critic_credit)
             step_rewards = step_milestone_rewards_numpy(
-                arrays, victory=bool(victory), ascension=ascension,
+                credit_arrays, victory=bool(victory), ascension=ascension,
                 config=rewards, gamma=gamma,
             )
             if rewards.macro_progress_scale is not None and rewards.macro_progress_scale != rewards.progress_scale:
                 macro_step_rewards = step_milestone_rewards_numpy(
-                    arrays, victory=bool(victory), ascension=ascension,
+                    credit_arrays, victory=bool(victory), ascension=ascension,
                     config=rewards, gamma=gamma,
                     progress_scale_override=rewards.macro_progress_scale,
                 )
@@ -168,7 +171,7 @@ def _group_objectives(
         if eligible:
             group.append(Rollout(
                 episode.steps, float(victory), episode.behavior_logps,
-                critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
+                critic_inputs=episode.critic_inputs, critic_credit=credit_arrays,
                 step_rewards=step_rewards,
                 macro_step_rewards=macro_step_rewards,
                 final_floors=final_floors,
@@ -188,6 +191,7 @@ def _group_objectives(
 
 def _round_summary(
     outcomes: Sequence[_GroupOutcome], *, evidence: Path, round_index: int, emit: Emit,
+    emit_groups: bool = False,
 ) -> JSONObject:
     eligible_sizes: list[int] = []
     all_scores: list[float] = []
@@ -222,19 +226,20 @@ def _round_summary(
             opening.floors.merge(group_floors)
             all_scores.extend(scores)
             all_native_progress.extend(native_scores)
-        group_mean_return = sum(scores) / len(scores) if scores else None
-        group_mean_native_progress = sum(native_scores) / len(native_scores) if native_scores else None
-        emit({
-            "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
-            "is_restart": result.is_restart,
-            "path": str(evidence), "game_seed": start.seed,
-            "character": start.character, "ascension": start.ascension,
-            "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
-            "act1_boss_wins": group_act1_boss_wins, "act2_boss_wins": group_act2_boss_wins,
-            "mean_native_progress": group_mean_native_progress,
-            "mean_return": group_mean_return,
-            "score_sd": group_sd, **group_floors.to_json(),
-        })
+        if emit_groups:
+            group_mean_return = sum(scores) / len(scores) if scores else None
+            group_mean_native_progress = sum(native_scores) / len(native_scores) if native_scores else None
+            emit({
+                "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
+                "is_restart": result.is_restart,
+                "path": str(evidence), "game_seed": start.seed,
+                "character": start.character, "ascension": start.ascension,
+                "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
+                "act1_boss_wins": group_act1_boss_wins, "act2_boss_wins": group_act2_boss_wins,
+                "mean_native_progress": group_mean_native_progress,
+                "mean_return": group_mean_return,
+                "score_sd": group_sd, **group_floors.to_json(),
+            })
         if eligible:
             eligible_sizes.append(len(scores))
             if group_sd is not None:

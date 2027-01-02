@@ -650,15 +650,23 @@ impl Slot {
             let terms = frame.frame.rows.indices.len();
             return (rows + terms, rows, terms, action_count, rows + 1);
         };
-        let rows = layout.actor.row_count;
-        let terms = if let Some(csr) = &layout.csr {
-            csr.get(rows).copied().unwrap_or(0) as usize
-        } else {
-            frame.frame.rows.indices.len()
+        let l = &layout.layout;
+        let rows = l.actor_inputs.as_ref().map_or(l.positions.len(), Vec::len);
+        let terms = match (&layout.routes, &l.actor_inputs) {
+            (Some(_), Some(inputs)) => {
+                let offsets = &frame.frame.rows.offsets;
+                inputs
+                    .iter()
+                    .map(|&idx| {
+                        let i = idx as usize;
+                        (offsets[i + 1] - offsets[i]) as usize
+                    })
+                    .sum()
+            }
+            _ => frame.frame.rows.indices.len(),
         };
-        let g = &layout.actor.graph;
-        let work = rows + terms + g.fold_src.len() + g.tag_rows.len();
-        let token_count = layout.actor.outputs.as_ref().map_or(rows, Vec::len);
+        let work = rows + terms + l.graph.folds.len() + l.graph.tags.len();
+        let token_count = l.retained.as_ref().map_or(l.positions.len(), Vec::len);
         (work, rows, terms, action_count, token_count)
     }
 

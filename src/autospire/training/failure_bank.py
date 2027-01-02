@@ -8,12 +8,14 @@ from dataclasses import dataclass
 from random import Random
 from typing import Literal
 
+import numpy as np
+
 from autospire.config import normalize_character_name
 from autospire.engine import RunTarget
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult
-from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.critic_credit import CreditStepInput, ensure_credit_step_arrays
 
 type BookmarkKind = Literal["combat", "act"]
 
@@ -50,7 +52,7 @@ def extract_failure_bookmarks(
     seed: str,
     ascension: int,
     steps: Sequence[RecipeStep],
-    critic_credit: Sequence[CriticCreditStep],
+    critic_credit: CreditStepInput,
 ) -> tuple[FailureBookmark, ...]:
     """Extract up to two Act-3 restart bookmarks (losing Act-3 combat start + Act-3 entry) from a losing run."""
     n = len(steps)
@@ -62,17 +64,21 @@ def extract_failure_bookmarks(
     if final_act < 3:
         return ()
 
+    arrays = ensure_credit_step_arrays(critic_credit)
+    in_combat = arrays.in_combat
+    battle = arrays.battle
+
     bookmarks: list[FailureBookmark] = []
     k_combat: int | None = None
 
     # 1. Start of the losing Act-3 combat (first decision of the final battle).
-    losing_battle = critic_credit[last].battle
-    if losing_battle > 0 and critic_credit[last].in_combat:
-        for idx in range(n):
-            if critic_credit[idx].battle == losing_battle and critic_credit[idx].in_combat:
-                if idx > 0 and _step_act(steps[idx]) >= 3:
-                    k_combat = idx
-                break
+    losing_battle = int(battle[last])
+    if losing_battle > 0 and bool(in_combat[last]):
+        matches = np.flatnonzero((battle == losing_battle) & in_combat)
+        if matches.size:
+            idx = int(matches[0])
+            if idx > 0 and _step_act(steps[idx]) >= 3:
+                k_combat = idx
         if k_combat is not None:
             bookmarks.append(FailureBookmark(
                 character=character,

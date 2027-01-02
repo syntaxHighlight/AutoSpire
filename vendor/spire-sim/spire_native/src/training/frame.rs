@@ -631,33 +631,7 @@ impl Frame {
         refs: &Refs,
         records: &[Record],
         scratch: &Rows,
-    ) -> Result<HashMap<(u32, u32), u32>, String> {
-        let mut previews = HashMap::new();
-        let start = self.count();
-        for (src, rec) in records.iter().enumerate() {
-            let Some(items) = rec.public_previews() else {
-                continue;
-            };
-            for item in items {
-                let row = self.count();
-                let mut preview = item.as_object().ok_or("Invalid public preview")?.clone();
-                preview.insert("entity_type".into(), Value::from("preview"));
-                self.rows.entity(v, &preview)?;
-                let src = refs.row(src);
-                self.edge(v, src, row, "target_damage", -1)?;
-                for name in item["target_refs"]
-                    .as_array()
-                    .ok_or("Missing preview targets")?
-                {
-                    let dst = resolve(&refs, name.as_str().ok_or("Invalid preview target")?)?;
-                    if previews.insert((src, dst), row).is_some() {
-                        return Err("Ambiguous source-target preview".into());
-                    }
-                    self.edge(v, row, dst, "preview_target", -1)?;
-                }
-            }
-        }
-        self.section(v, "previews", start)?;
+    ) -> Result<(), String> {
         let start = self.count();
         for (src, rec) in records.iter().enumerate() {
             let first = self.count();
@@ -680,7 +654,7 @@ impl Frame {
             }
         }
         self.section(v, "effects", start)?;
-        Ok(previews)
+        Ok(())
     }
 
     fn candidate(
@@ -688,7 +662,6 @@ impl Frame {
         v: &Vocabulary,
         refs: &Refs,
         entities: &[Record],
-        previews: &HashMap<(u32, u32), u32>,
         c: &Candidate,
     ) -> Result<(), String> {
         let verb = c.verb.as_str();
@@ -707,7 +680,7 @@ impl Frame {
         if sources.len() != usize::from(!control) {
             return Err(format!("Invalid source count for {verb}"));
         }
-        let source = if let Some(s) = sources.first() {
+        if let Some(s) = sources.first() {
             let row = resolve(refs, s)?;
             if verb == "PLAY_CARD"
                 && refs.target_type(entities, row as usize) == Some("AnyEnemy")
@@ -745,33 +718,10 @@ impl Frame {
                 }
                 self.operand(v, "source", false, row as i32)?;
             }
-            Some(row)
-        } else {
-            None
-        };
+        }
         for t in targets {
             let target = resolve(refs, t)?;
             self.operand(v, "target", false, target as i32)?;
-        }
-        // Candidate previews are a subset of the card's public previews.
-        // RandomEnemy moves hits to the candidate; the original row retains it.
-        if let Some(items) = &c.previews {
-            let src = source.ok_or("Missing preview source")?;
-            for p in items {
-                for t in p["target_refs"]
-                    .as_array()
-                    .ok_or("Missing preview targets")?
-                {
-                    if c.target.as_ref().is_some_and(|target| t != target) {
-                        return Err("Mismatched preview target".into());
-                    }
-                    let dst = resolve(refs, t.as_str().ok_or("Invalid preview target")?)?;
-                    let row = previews
-                        .get(&(src, dst))
-                        .ok_or("Missing source-target preview")?;
-                    self.operand(v, "target_preview", false, *row as i32)?;
-                }
-            }
         }
         match c.consequence {
             CandidateConsequence::None => {}
@@ -1639,9 +1589,9 @@ pub(super) fn encode_after(
     if let Some(context) = split.selection.as_object() {
         out.selection(v, &refs, context)?;
     }
-    let previews = out.attachments(v, &refs, &records, &scratch)?;
+    out.attachments(v, &refs, &records, &scratch)?;
     for (i, c) in candidates.iter().enumerate() {
-        out.candidate(v, &refs, &records, &previews, c)
+        out.candidate(v, &refs, &records, c)
             .map_err(|err| format!("Candidate {i}: {err}"))?;
     }
     out.scene_kind = split.scene_kind;
@@ -2516,9 +2466,9 @@ pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<F
         out.selection(v, &refs, context)?;
     }
 
-    let previews = out.attachments(v, &refs, &records, &scratch)?;
+    out.attachments(v, &refs, &records, &scratch)?;
     for (i, (cand, coord)) in candidates.iter().enumerate() {
-        out.candidate(v, &refs, &records, &previews, cand)
+        out.candidate(v, &refs, &records, cand)
             .map_err(|err| format!("Candidate {i}: {err}"))?;
         validate_public_candidate(i, cand, *coord, &refs, &records)?;
     }
@@ -2655,7 +2605,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn target_preview_follows_operands_not_candidate_order() {
+    fn combat_card_skips_legacy_target_preview_entities_and_operands() {
         let v = vocab();
         let a = json!({"target_refs":["a"],"damage":6});
         let b = json!({"target_refs":["b"],"damage":9});
@@ -2670,19 +2620,17 @@ pub(super) mod tests {
             ]),
         );
         let out = encode(&s, &v).unwrap();
+        assert_eq!(out.rows.offsets.len() - 1, 4);
+        assert!(out.edges.is_empty());
         assert_eq!(
             out.operands,
             [
                 [0, 1, 0, 3],
                 [0, 2, 0, 2],
-                [0, 3, 0, 5],
                 [1, 1, 0, 3],
                 [1, 2, 0, 1],
-                [1, 3, 0, 4]
             ]
         );
-        assert_eq!(out.rows.weights[out.rows.offsets[6] as usize - 1], 9.);
-        assert_eq!(out.rows.weights[out.rows.offsets[5] as usize - 1], 6.);
         Arc::make_mut(&mut s.candidates)[0].target = None;
         assert!(encode(&s, &v).is_err());
         Arc::make_mut(&mut s.candidates)[0].verb = "UNKNOWN".into();

@@ -210,9 +210,10 @@ def test_export_bootstrap_and_deterministic_replay_end_to_end(tmp_path: Path) ->
 
             for i, step in enumerate(ep.steps, int(start)):
                 decision = policy.prepare_decision(
-                    step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+                    step.decision, layout=step.scene, character=step.character,
                 )
-                groups = np.asarray(decision.actions.group_ids)
+                assert decision.scene._native is not None and decision.scene._native._raw.routes is not None
+                groups = np.asarray(decision.scene._native._raw.routes.group_ids)
                 sizes = np.bincount(groups)
                 has_unequal_groups |= bool(sizes.min() != sizes.max())
                 expected_probs = 1.0 / (len(sizes) * sizes[groups])

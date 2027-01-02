@@ -398,9 +398,7 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert batching["native_pool_cumulative"] == {"jobs": 4}
     assert 0 <= data["summary"]["qualification_seconds"] <= data["captureAndQualificationWallSeconds"]
     groups = _events_of_type(journal, "rloo_group")
-    assert len(groups) == 2 and all("batching" not in group for group in groups)
-    assert [group["group"] for group in groups] == [1, 2]
-    assert all(group["path"] == str(report.parent / "groups.json") for group in groups)
+    assert groups == []
     row = json_object(data["summary"], "RLOO update")
     assert row["did_update"] is True
     assert row["policy_objective_decision_count"] == 2
@@ -673,12 +671,12 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
             scans.append((len(released), captured))
         return gc.collect()
 
-    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", expected_debug_validation=True)
     monkeypatch.setattr(online, "_round_objectives", observe_objectives)
     monkeypatch.setattr(online, "train_rloo", observe_train)
     monkeypatch.setattr(online, "gc", Mock(wraps=gc, collect=collect))
     monkeypatch.setattr(online_runtime._OnlineBatch, "release", observe_release)
-    asyncio.run(online.train_online(model, training, experiment, emit=observe_event))
+    asyncio.run(online.train_online(model, training, experiment, emit=observe_event, debug_validation=True))
     assert len(released) == 3 and len(learned) == 3
     assert all(t.name.startswith("autospire-housekeeper") for t in released)
     assert len(assembled) == 3 and all(t is not event_thread for t in assembled)
@@ -1596,7 +1594,7 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     events: list[JSONValue] = []
     _, _, summary = _round_objectives(
         [collection for _, collection in inputs], [plan for plan, _ in inputs], evidence=tmp_path / "groups.json",
-        round_index=1, emit=events.append,
+        round_index=1, emit=events.append, emit_groups=True,
     )
     assert [event["mean_floors_reached"] for event in events if isinstance(event, dict)] == [23.0, 0.0, 7.0, None]
     assert summary["mean_floors_reached"] == 13.25
