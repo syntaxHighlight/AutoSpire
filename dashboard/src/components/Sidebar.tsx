@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AuthFetchResult, fetchCheckpoints, fetchFullRunSeries } from "../lib/api";
 import { runColor } from "../lib/colors";
 import { getRunEta } from "../lib/eta";
@@ -77,11 +77,14 @@ export function Sidebar({
     }
   }, []);
 
-  const syncCfgAutoHeight = () => {
+  const manualCfgHRef = useRef(manualCfgH);
+  manualCfgHRef.current = manualCfgH;
+
+  const syncCfgAutoHeight = useCallback(() => {
     const sidebar = sidebarRef.current;
     const panel = cfgPanelRef.current;
     const grid = cfgGridRef.current;
-    if (!sidebar || !panel || !grid || manualCfgH) return;
+    if (!sidebar || !panel || !grid || manualCfgHRef.current) return;
     const sideH = sidebar.getBoundingClientRect().height || 0;
     if (sideH <= 0) return;
     const headEl = panel.querySelector(".cfg-head");
@@ -94,16 +97,15 @@ export function Sidebar({
     const maxH = Math.max(140, Math.floor(sideH * 0.7));
     const targetH = Math.max(140, Math.min(maxH, Math.ceil(headH + gridH + 18)));
     document.documentElement.style.setProperty("--cfg-auto-h", `${targetH}px`);
-  };
+  }, []);
 
   useEffect(() => {
-    syncCfgAutoHeight();
     const sidebar = sidebarRef.current;
     if (!sidebar || typeof ResizeObserver === "undefined") return;
     const obs = new ResizeObserver(() => syncCfgAutoHeight());
     obs.observe(sidebar);
     return () => obs.disconnect();
-  });
+  }, [syncCfgAutoHeight]);
 
   useEffect(() => {
     if (sideTab !== "ckpt") return;
@@ -129,6 +131,7 @@ export function Sidebar({
     const resizer = resizerRef.current;
     if (!sidebar || !resizer) return;
     e.preventDefault();
+    manualCfgHRef.current = true;
     setManualCfgH(true);
     resizer.classList.add("dragging");
     document.body.style.cursor = "row-resize";
@@ -153,6 +156,7 @@ export function Sidebar({
   };
 
   const resetCfgResize = () => {
+    manualCfgHRef.current = false;
     setManualCfgH(false);
     document.documentElement.style.removeProperty("--cfg-h");
     storageRemove("autospire.cfgManualH");
@@ -218,6 +222,12 @@ export function Sidebar({
     }
     return groupConfigItems(rows, (r) => r.group, cfg, { includeModelGroup: true });
   }, [primary?.config, cfg]);
+
+  useEffect(() => {
+    if (!manualCfgH) {
+      syncCfgAutoHeight();
+    }
+  }, [manualCfgH, primary?.id, configRows, sideTab, syncCfgAutoHeight]);
 
   const handleExport = async (kind: "csv" | "json") => {
     if (!primary) return;

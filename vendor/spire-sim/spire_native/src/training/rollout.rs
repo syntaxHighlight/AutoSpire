@@ -430,6 +430,34 @@ impl Slot {
         self.fork_prefix_actions.clear();
     }
 
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    fn clear_for_reuse(&mut self) {
+        self.reset_episode();
+        self.flight.cancel.store(false, Ordering::Release);
+        self.flight.before = None;
+        self.flight.route = 0;
+        self.flight.logp = 0.0;
+        self.flight.before_layout = ptr::null();
+        self.flight.opening = None;
+        self.flight.settled = None;
+        self.attempt = 0;
+        self.position = 0;
+        self.leased = false;
+        self.failure = None;
+        self.retry_reason = None;
+        self.run_id.clear();
+        self.group_slot = 0;
+        self.policy_seed = 0;
+        self.record_steps = false;
+        self.start_prefix.clear();
+        self.fork_parent_slot = None;
+        self.fork_parent_attempt = 0;
+        self.stale_fork = false;
+        self.fork_parent_run_id = None;
+        self.fork_step = None;
+        self.fork_p0 = None;
+    }
+
     fn job(&mut self, vocab: *const Vocabulary, cfg: &Config) -> Job {
         let f = &mut self.flight;
         if f.before.is_none() || self.is_fork_start {
@@ -672,8 +700,6 @@ struct RolloutState {
     pending_forks: VecDeque<usize>,
     pending_starts: VecDeque<usize>,
     free_slots: Vec<usize>,
-    initial_slots: usize,
-    next: usize,
     running: usize,
     leased: usize,
     finished: usize,
@@ -683,6 +709,23 @@ struct RolloutState {
 impl RolloutState {
     fn live_slots(&self) -> usize {
         self.running + self.leased + self.ready.len()
+    }
+
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    fn alloc_slot(&mut self, slot: Box<Slot>, path: Arc<Trajectory>) -> usize {
+        let handle_key = slot.handle as usize;
+        let id = if let Some(id) = self.free_slots.pop() {
+            self.slots[id] = slot;
+            self.arena.paths[id] = path;
+            id
+        } else {
+            let id = self.slots.len();
+            self.slots.push(slot);
+            self.arena.paths.push(path);
+            id
+        };
+        self.ids.insert(handle_key, id);
+        id
     }
 
     fn ensure_running(&self) -> Result<(), String> {
@@ -718,10 +761,6 @@ impl RolloutState {
             } else if let Some(slot_id) = self.pending_starts.pop_front() {
                 jobs.push(self.slots[slot_id].job(vocab, &self.config));
                 live += 1;
-            } else if self.next < self.initial_slots {
-                jobs.push(self.slots[self.next].job(vocab, &self.config));
-                self.next += 1;
-                live += 1;
             } else {
                 break;
             }
@@ -742,6 +781,7 @@ impl RolloutState {
         slot.retry_reason = Some(reason);
         slot.attempt += 1;
         let new_attempt = slot.attempt;
+        let parent_run_id = slot.run_id.clone();
         slot.position = 0;
         slot.flight.before = None;
         slot.reset_episode();
@@ -758,7 +798,10 @@ impl RolloutState {
         let mut kept_pending = VecDeque::with_capacity(self.pending_forks.len());
         while let Some(cid) = self.pending_forks.pop_front() {
             let child = &mut self.slots[cid];
-            if child.fork_parent_slot == Some(id) && child.fork_parent_attempt < new_attempt {
+            if child.fork_parent_slot == Some(id)
+                && child.fork_parent_attempt < new_attempt
+                && child.fork_parent_run_id.as_deref() == Some(parent_run_id.as_str())
+            {
                 child.stale_fork = true;
                 child.failure = Some(CString::new("stale_parent_retry").unwrap());
                 self.ready.push_back(cid);
@@ -771,6 +814,7 @@ impl RolloutState {
             if cid != id
                 && child.fork_parent_slot == Some(id)
                 && child.fork_parent_attempt < new_attempt
+                && child.fork_parent_run_id.as_deref() == Some(parent_run_id.as_str())
                 && !child.stale_fork
             {
                 child.stale_fork = true;
@@ -1042,17 +1086,14 @@ impl Rollout {
             budget,
             ready: VecDeque::new(),
             pending_forks: VecDeque::new(),
-            pending_starts: VecDeque::new(),
+            pending_starts: VecDeque::with_capacity(starts.len()),
             free_slots: Vec::new(),
-            initial_slots: starts.len(),
-            next: 0,
             running: 0,
             leased: 0,
             finished: 0,
             stats: Stats::default(),
         };
         for start in starts {
-            let id = run.slots.len();
             let handle = sim_create(1);
             let slot = match Self::make_slot(start, handle) {
                 Ok(slot) => slot,
@@ -1061,9 +1102,8 @@ impl Rollout {
                     return Err(err);
                 }
             };
-            run.ids.insert(handle as usize, id);
-            run.arena.paths.push(Arc::default());
-            run.slots.push(slot);
+            let id = run.alloc_slot(slot, Arc::default());
+            run.pending_starts.push_back(id);
         }
         let mut jobs = Vec::new();
         run.refill(&mut jobs);
@@ -1094,21 +1134,16 @@ impl Rollout {
         let mut assigned = Vec::with_capacity(starts.len());
         for start in starts {
             let handle = sim_create(1);
-            let new_slot = Self::make_slot(start, handle)?;
-            if let Some(id) = state.free_slots.pop() {
-                state.slots[id] = new_slot;
-                state.arena.paths[id] = Arc::default();
-                state.ids.insert(handle as usize, id);
-                state.pending_starts.push_back(id);
-                assigned.push(id);
-            } else {
-                let id = state.slots.len();
-                state.ids.insert(handle as usize, id);
-                state.arena.paths.push(Arc::default());
-                state.slots.push(new_slot);
-                state.pending_starts.push_back(id);
-                assigned.push(id);
-            }
+            let new_slot = match Self::make_slot(start, handle) {
+                Ok(slot) => slot,
+                Err(err) => {
+                    sim_destroy(handle);
+                    return Err(err);
+                }
+            };
+            let id = state.alloc_slot(new_slot, Arc::default());
+            state.pending_starts.push_back(id);
+            assigned.push(id);
         }
         let mut jobs = Vec::new();
         state.refill(&mut jobs);
@@ -1260,16 +1295,7 @@ impl Rollout {
                         fork_metadata,
                     });
                     if s.streaming {
-                        slot.flight.before = None;
-                        slot.flight.before_layout = ptr::null();
-                        slot.flight.opening = None;
-                        slot.flight.settled = None;
-                        slot.current_layout = None;
-                        slot.current_frame = None;
-                        slot.last_settled = None;
-                        slot.failure = None;
-                        slot.retry_reason = None;
-                        slot.start_prefix.clear();
+                        slot.clear_for_reuse();
                         s.free_slots.push(id);
                     }
                 }
@@ -1294,7 +1320,6 @@ impl Rollout {
                 active_len == 0
                     && state.running == 0
                     && state.leased == 0
-                    && state.next >= state.initial_slots
                     && state.pending_starts.is_empty()
                     && state.pending_forks.is_empty()
             };
@@ -1514,7 +1539,6 @@ impl Rollout {
         }
         let mut child_ids = Vec::with_capacity(specs.len());
         for spec in specs {
-            let child_id = state.slots.len();
             let (
                 character,
                 character_slot,
@@ -1560,13 +1584,11 @@ impl Rollout {
                 )
             };
             let handle = sim_create(1);
-            state.ids.insert(handle as usize, child_id);
             let mut traj = Trajectory::default();
             if let Some((frame_arc, _)) = current_frame.as_ref() {
                 traj.boundary = Some(Arc::clone(frame_arc));
             }
-            state.arena.paths.push(Arc::new(traj));
-            state.slots.push(Box::new(Slot {
+            let child_slot = Box::new(Slot {
                 handle,
                 character,
                 character_slot,
@@ -1620,7 +1642,8 @@ impl Rollout {
                 fork_parent_run_id: Some(parent_run_id),
                 fork_step: Some(position),
                 fork_p0: Some(spec.fork_p0),
-            }));
+            });
+            let child_id = state.alloc_slot(child_slot, Arc::new(traj));
             state.pending_forks.push_back(child_id);
             child_ids.push(child_id);
         }
@@ -1846,7 +1869,7 @@ mod tests {
         assert!(out.ended.is_empty());
         assert!(out.done);
         let state = run.state.lock();
-        assert_eq!(state.next, 1);
+        assert_eq!(state.pending_starts.len(), 1);
         assert_eq!(state.stats.submissions, 1);
     }
 
@@ -2576,5 +2599,166 @@ mod tests {
         assert!(after_stop.done);
         run.close();
         assert_eq!(completed_ids.len(), target_completed);
+    }
+
+    #[test]
+    fn streaming_fork_batch_recycles_slots_and_clears_fork_metadata() {
+        let vocab = default_test_vocab();
+        let cfg = Config {
+            workers: 2,
+            capacity: 2,
+            budget: 64 * 1024 * 1024,
+            timeout_ms: 15_000,
+            max_steps: 20,
+            retries: 0,
+            privileged: true,
+            scene_depth: 5,
+        };
+        let make_parent = |wave: usize| BatchedStart {
+            character: "CHARACTER.IRONCLAD".to_string(),
+            seed: "FORK-UNIT-01".to_string(),
+            ascension: 0,
+            run_id: format!("parent-{wave}"),
+            group_slot: 0,
+            policy_seed: 2000 + wave as u64,
+            record_steps: true,
+            prefix: Vec::new(),
+        };
+        let run = Rollout::new_batched_with_mode(vocab, &[make_parent(0)], cfg, true).unwrap();
+
+        let total_waves = 6usize;
+        let mut wave = 0usize;
+        let mut wave_forked = false;
+        let mut wave_parent_done = false;
+        let mut wave_child_done = false;
+        let mut parent_completions = 0usize;
+        let mut child_completions = 0usize;
+        let mut fork_child_slots = Vec::new();
+
+        while wave < total_waves {
+            let out = run.take_batch(2, 1, 1 << 20, 50).unwrap();
+            assert!(!out.done, "streaming pool must not auto-complete before stop()");
+            for item in out.ended {
+                let expected_parent = format!("parent-{wave}");
+                let expected_child = format!("child-{wave}");
+                if item.run_id == expected_parent {
+                    assert!(
+                        item.fork_metadata.is_none(),
+                        "reused parent slot must not inherit stale fork metadata: {:?}",
+                        item.fork_metadata
+                    );
+                    wave_parent_done = true;
+                    parent_completions += 1;
+                } else if item.run_id == expected_child {
+                    let (parent_id, _step, p0) = item
+                        .fork_metadata
+                        .as_ref()
+                        .expect("fork child must preserve fork metadata");
+                    assert_eq!(parent_id, &expected_parent);
+                    assert!((*p0 - 0.6).abs() < 1e-9);
+                    wave_child_done = true;
+                    child_completions += 1;
+                } else {
+                    panic!("unexpected completed run_id: {}", item.run_id);
+                }
+            }
+
+            if wave_parent_done && wave_child_done {
+                {
+                    let st = run.state.lock();
+                    assert_eq!(
+                        st.slots.len(),
+                        2,
+                        "repeated streaming forks must reuse slots instead of growing slots vec"
+                    );
+                    assert_eq!(
+                        st.arena.paths.len(),
+                        2,
+                        "repeated streaming forks must bound arena.paths to slot capacity"
+                    );
+                    assert_eq!(st.free_slots.len(), 2);
+                    assert!(st.ids.is_empty());
+                    for &free_id in &st.free_slots {
+                        let slot = &st.slots[free_id];
+                        assert!(slot.fork_parent_slot.is_none());
+                        assert_eq!(slot.fork_parent_attempt, 0);
+                        assert!(!slot.stale_fork);
+                        assert!(slot.fork_parent_run_id.is_none());
+                        assert!(slot.fork_step.is_none());
+                        assert!(slot.fork_p0.is_none());
+                        assert!(!slot.is_fork_start);
+                        assert!(slot.fork_prefix_actions.is_empty());
+                    }
+                }
+                wave += 1;
+                if wave < total_waves {
+                    wave_forked = false;
+                    wave_parent_done = false;
+                    wave_child_done = false;
+                    let assigned = run.enqueue_starts(&[make_parent(wave)]).unwrap();
+                    assert_eq!(assigned.len(), 1);
+                    assert!(
+                        assigned[0] < 2,
+                        "expected recycled slot ID < 2 for parent-{wave}, got {}",
+                        assigned[0]
+                    );
+                }
+                continue;
+            }
+
+            if let Some(batch) = out.batch {
+                let mut slots = Vec::with_capacity(batch.items.len());
+                let mut keys = Vec::with_capacity(batch.items.len());
+                let mut ords = Vec::with_capacity(batch.items.len());
+                let mut logps = Vec::with_capacity(batch.items.len());
+                let mut errs = Vec::with_capacity(batch.items.len());
+                let mut forks = Vec::new();
+                let expected_parent = format!("parent-{wave}");
+                for it in &batch.items {
+                    if !wave_forked
+                        && it.run_id == expected_parent
+                        && it.position >= 1
+                        && it.action_count >= 2
+                    {
+                        wave_forked = true;
+                        forks.push(ForkSpec {
+                            parent_slot: it.slot,
+                            parent_visible_key: it.visible_key,
+                            child_run_id: format!("child-{wave}"),
+                            child_group_slot: 1,
+                            child_policy_seed: 3000 + wave as u64,
+                            alt_ordinal: 1,
+                            alt_logp: -0.7,
+                            fork_p0: 0.6,
+                        });
+                    }
+                    slots.push(it.slot);
+                    keys.push(it.visible_key);
+                    ords.push(0);
+                    logps.push(-0.5);
+                    errs.push(None);
+                }
+                if !forks.is_empty() {
+                    let child_ids = run.fork_batch(batch.rollout_id, &forks).unwrap();
+                    assert_eq!(child_ids.len(), 1);
+                    assert!(
+                        child_ids[0] < 2,
+                        "expected fork_batch to reuse slot ID < 2 on wave {wave}, got {}",
+                        child_ids[0]
+                    );
+                    fork_child_slots.push(child_ids[0]);
+                }
+                run.submit_batch(batch.rollout_id, &slots, &keys, &ords, Some(&logps), &errs)
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(parent_completions, total_waves);
+        assert_eq!(child_completions, total_waves);
+        assert_eq!(fork_child_slots.len(), total_waves);
+        run.stop();
+        let after_stop = run.take_batch(2, 1, 1 << 20, 10).unwrap();
+        assert!(after_stop.done);
+        run.close();
     }
 }

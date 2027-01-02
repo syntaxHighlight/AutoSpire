@@ -365,7 +365,18 @@ def inspect_remote_experiment(
     except sdk_errors as error:
         raise StorageError(f"S3 list failed for {backend.target(f'experiments/{cleaned}')}: {error}") from error
 
-    latest_checkpoint_round = _latest_complete_checkpoint_round(round_files)
+    manifests: dict[int, dict[str, Any] | None] = {}
+
+    def _read_round_manifest(round_number: int) -> dict[str, Any] | None:
+        if round_number not in manifests:
+            manifests[round_number] = _read_optional_json_dict(
+                backend, f"experiments/{cleaned}/checkpoints/round-{round_number}/{MANIFEST_NAME}",
+            )
+        return manifests[round_number]
+
+    latest_checkpoint_round = _latest_complete_checkpoint_round(
+        round_files, read_manifest=_read_round_manifest,
+    )
     archived_run_ids = sorted(
         rid for rid, files in run_files.items() if _RUN_STATUS_FILE in files or _RUN_EVENTS_FILE in files
     )
@@ -373,9 +384,7 @@ def inspect_remote_experiment(
     checkpoint_policy_id: str | None = None
     checkpoint_target_rounds: int | None = None
     if latest_checkpoint_round is not None:
-        manifest = _read_optional_json_dict(
-            backend, f"experiments/{cleaned}/checkpoints/round-{latest_checkpoint_round}/{MANIFEST_NAME}",
-        )
+        manifest = _read_round_manifest(latest_checkpoint_round)
         if manifest is not None:
             raw_pid = manifest.get("online_policy_id")
             if isinstance(raw_pid, str) and raw_pid:

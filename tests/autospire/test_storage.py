@@ -418,7 +418,9 @@ def test_storage_cli_lists_and_removes_remote_entries(
     monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://autospire")
 
     for fname in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
-        fake.objects[("autospire", f"experiments/R1/checkpoints/round-2/{fname}")] = b"x"
+        fake.objects[("autospire", f"experiments/R1/checkpoints/round-2/{fname}")] = (
+            b"{}" if fname == _MANIFEST else b"x"
+        )
     fake.objects[("autospire", "bench/b1/benchmark.json")] = b"{}"
     for key in ("R1", "bench--b1", "solo--01"):
         fake.objects[("autospire", f"dashboard/meta/{key}.json")] = b'{"experiment":"R1"}' if key == "R1" else b"{}"
@@ -1167,8 +1169,9 @@ def test_list_storage_local_and_s3_agree_on_complete_checkpoint_rounds(tmp_path:
                 rdir = ckpts_dir / f"round-{round_num}"
                 rdir.mkdir()
                 for fname in files:
-                    (rdir / fname).write_bytes(b"x")
-                    fake.objects[("autospire", f"experiments/{exp_name}/checkpoints/round-{round_num}/{fname}")] = b"x"
+                    payload = b"{}" if fname == _MANIFEST else b"x"
+                    (rdir / fname).write_bytes(payload)
+                    fake.objects[("autospire", f"experiments/{exp_name}/checkpoints/round-{round_num}/{fname}")] = payload
 
     local_loc = parse_storage(local_root)
     assert local_loc is not None
@@ -1583,3 +1586,175 @@ def test_s3_backend_wraps_boto3_and_s3transfer_errors_as_storage_error(tmp_path:
     with pytest.raises(StorageError, match="S3 download failed") as down_exc:
         backend.download_file("k/payload.bin", tmp_path / "out.bin")
     assert isinstance(down_exc.value.__cause__, s3transfer.exceptions.RetriesExceededError)
+
+
+def test_list_storage_requires_ema_weights_when_manifest_marks_ema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.storage import list_storage
+    from autospire.training.checkpoint import EMA_WEIGHTS_NAME
+
+    def write_arrays(path: Path, arrays: Mapping[str, object]) -> None:
+        assert not arrays
+        path.write_bytes(path.name.encode())
+
+    monkeypatch.setattr(checkpoint_mod, "_write_arrays", write_arrays)
+
+    local_root = tmp_path / "local-storage"
+    fake = FakeS3Client()
+    s3_loc = parse_storage("s3://autospire")
+    assert s3_loc is not None
+    backend = S3Backend(s3_loc, client=fake)
+
+    def _mirror_round(exp_name: str, round_dir: Path, *, drop_ema: bool = False) -> None:
+        dst_dir = local_root / exp_name / "checkpoints" / round_dir.name
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for src in round_dir.iterdir():
+            if drop_ema and src.name == EMA_WEIGHTS_NAME:
+                continue
+            data = src.read_bytes()
+            (dst_dir / src.name).write_bytes(data)
+            fake.objects[("autospire", f"experiments/{exp_name}/checkpoints/{round_dir.name}/{src.name}")] = data
+
+    # exp-ema-fallback: round-1 complete (no EMA), round-2 has production EMA manifest but misses ema_model.pt.
+    staging = tmp_path / "stage"
+    r1 = _make_local_checkpoint(staging, 1)
+    r2_ema = save_checkpoint(
+        staging,
+        2,
+        model_configuration={"width": 256, "layers": 12},
+        vocabulary={"recipeVocabularyID": "vocab-1", "tableSize": 100},
+        optimizer_configuration={"learningRate": 0.0003},
+        weights={},
+        optimizer_state={},
+        ema_weights={},
+        ema_step=2,
+        optimizer_updates=2,
+        online_policy_id="sess:2",
+    )
+    _mirror_round("exp-ema-fallback", r1.directory)
+    _mirror_round("exp-ema-fallback", r2_ema.directory, drop_ema=True)
+
+    # exp-ema-complete: round-2 has production EMA manifest AND ema_model.pt.
+    _mirror_round("exp-ema-complete", r2_ema.directory, drop_ema=False)
+
+    # exp-has-ema-flag: manifest marks explicit `"has_ema": true` without ema_model.pt -> None.
+    flag_dir = local_root / "exp-has-ema-flag" / "checkpoints" / "round-3"
+    flag_dir.mkdir(parents=True, exist_ok=True)
+    for fname, payload in (
+        (_WEIGHTS, b"w"),
+        (_OPTIMIZER, b"o"),
+        (_MANIFEST, json.dumps({"has_ema": True}).encode("utf-8")),
+    ):
+        (flag_dir / fname).write_bytes(payload)
+        fake.objects[("autospire", f"experiments/exp-has-ema-flag/checkpoints/round-3/{fname}")] = payload
+
+    # exp-corrupt-manifest: unparseable manifest without ema_model.pt -> None.
+    corrupt_dir = local_root / "exp-corrupt-manifest" / "checkpoints" / "round-4"
+    corrupt_dir.mkdir(parents=True, exist_ok=True)
+    for fname, payload in ((_WEIGHTS, b"w"), (_OPTIMIZER, b"o"), (_MANIFEST, b"{corrupt")):
+        (corrupt_dir / fname).write_bytes(payload)
+        fake.objects[("autospire", f"experiments/exp-corrupt-manifest/checkpoints/round-4/{fname}")] = payload
+
+    local_loc = parse_storage(local_root)
+    assert local_loc is not None
+    expected = [
+        {"name": "exp-corrupt-manifest", "latest_round": None},
+        {"name": "exp-ema-complete", "latest_round": 2},
+        {"name": "exp-ema-fallback", "latest_round": 1},
+        {"name": "exp-has-ema-flag", "latest_round": None},
+    ]
+    assert list_storage(local_loc)["experiments"] == expected
+    assert list_storage(s3_loc, backend=backend)["experiments"] == expected
+
+    # Once ema_model.pt arrives for exp-ema-fallback round-2 and exp-has-ema-flag round-3, both become complete.
+    (local_root / "exp-ema-fallback/checkpoints/round-2" / EMA_WEIGHTS_NAME).write_bytes(b"ema")
+    fake.objects[("autospire", f"experiments/exp-ema-fallback/checkpoints/round-2/{EMA_WEIGHTS_NAME}")] = b"ema"
+    (flag_dir / EMA_WEIGHTS_NAME).write_bytes(b"ema")
+    fake.objects[("autospire", f"experiments/exp-has-ema-flag/checkpoints/round-3/{EMA_WEIGHTS_NAME}")] = b"ema"
+
+    expected_after = [
+        {"name": "exp-corrupt-manifest", "latest_round": None},
+        {"name": "exp-ema-complete", "latest_round": 2},
+        {"name": "exp-ema-fallback", "latest_round": 2},
+        {"name": "exp-has-ema-flag", "latest_round": 3},
+    ]
+    assert list_storage(local_loc)["experiments"] == expected_after
+    assert list_storage(s3_loc, backend=backend)["experiments"] == expected_after
+
+
+@pytest.mark.parametrize("manifest_mode", ["production_ema", "has_ema_flag"])
+def test_watch_remote_experiment_ignores_checkpoint_missing_required_ema_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest_mode: str,
+) -> None:
+    from autospire.storage_watch import inspect_remote_experiment, watch_remote_experiment
+    from autospire.training.checkpoint import EMA_WEIGHTS_NAME
+
+    def write_arrays(path: Path, arrays: Mapping[str, object]) -> None:
+        assert not arrays
+        path.write_bytes(path.name.encode())
+
+    monkeypatch.setattr(checkpoint_mod, "_write_arrays", write_arrays)
+
+    fake = FakeS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=fake)
+    exp = f"exp-watch-ema-{manifest_mode}"
+
+    # Complete round-64 without EMA, plus round-128 declaring EMA but missing ema_model.pt.
+    _put_complete_ckpt_with_policy(fake, exp, 64, policy_id="sess:64", tmp_dir=tmp_path)
+    if manifest_mode == "production_ema":
+        ckpt128 = save_checkpoint(
+            tmp_path / f"ckpt128-{manifest_mode}",
+            128,
+            model_configuration={"width": 16},
+            vocabulary={"recipeVocabularyID": "vocab-1", "tableSize": 100},
+            optimizer_configuration={"learningRate": 0.0003},
+            weights={},
+            optimizer_state={},
+            ema_weights={},
+            ema_step=128,
+            optimizer_updates=128,
+            online_policy_id="sess:128",
+            training_configuration={"rounds": 128},
+        )
+        for fname in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
+            fake.objects[("bucket", f"experiments/{exp}/checkpoints/round-128/{fname}")] = (
+                ckpt128.directory / fname
+            ).read_bytes()
+    else:
+        fake.objects[("bucket", f"experiments/{exp}/checkpoints/round-128/{_WEIGHTS}")] = b"w"
+        fake.objects[("bucket", f"experiments/{exp}/checkpoints/round-128/{_OPTIMIZER}")] = b"o"
+        fake.objects[("bucket", f"experiments/{exp}/checkpoints/round-128/{_MANIFEST}")] = json.dumps({
+            "online_policy_id": "sess:128",
+            "trainingConfiguration": {"rounds": 128},
+            "has_ema": True,
+        }).encode("utf-8")
+
+    run_dir = tmp_path / f"run-{manifest_mode}"
+    run_dir.mkdir()
+    (run_dir / "events.jsonl").write_text(
+        "\n".join(json.dumps(e) for e in [
+            {"type": "rloo_started", "run_id": "train-128", "rounds": 128, "completed_rounds": 0, "policy_id": "sess:0"},
+            {"type": "rloo_round_committed", "round": 128, "policy_id": "sess:128"},
+            {"type": "rloo_completed", "run_id": "train-128", "round": 128, "target_rounds": 128, "policy_id": "sess:128"},
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    archive_run_to_remote(backend, exp, "train-128", run_dir)
+
+    snap_incomplete = inspect_remote_experiment(backend, exp)
+    assert snap_incomplete["latest_checkpoint_round"] == 64
+    res_incomplete = watch_remote_experiment(location, exp, target_rounds=128, once=True, backend=backend)
+    assert res_incomplete["status"] == "unknown"
+    assert res_incomplete["exit_code"] == 3
+
+    # Upload ema_model.pt -> round-128 becomes complete and watch confirms completed.
+    fake.objects[("bucket", f"experiments/{exp}/checkpoints/round-128/{EMA_WEIGHTS_NAME}")] = b"ema"
+    snap_complete = inspect_remote_experiment(backend, exp)
+    assert snap_complete["latest_checkpoint_round"] == 128
+    assert snap_complete["checkpoint_policy_id"] == "sess:128"
+    res_complete = watch_remote_experiment(location, exp, target_rounds=128, once=True, backend=backend)
+    assert res_complete["status"] == "completed"
+    assert res_complete["exit_code"] == 0

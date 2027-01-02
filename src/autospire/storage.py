@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from autospire.training.checkpoint import CHECKPOINT_FILES_SET, ROUND_DIR_RE
+from autospire.training.checkpoint import (
+    CHECKPOINT_FILES_SET,
+    EMA_WEIGHTS_NAME,
+    MANIFEST_NAME,
+    ROUND_DIR_RE,
+)
 
 _S3_BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
 _SAFE_RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
@@ -444,9 +449,44 @@ class S3Backend:
         self._delete_keys(keys, operation="S3 purge", target=self.target(relpath))
 
 
-def _latest_complete_checkpoint_round(round_files: Mapping[int, set[str]]) -> int | None:
-    complete = [r for r, files in round_files.items() if CHECKPOINT_FILES_SET.issubset(files)]
-    return max(complete) if complete else None
+_CHECKPOINT_SCAN_FILES = CHECKPOINT_FILES_SET | {EMA_WEIGHTS_NAME}
+
+
+def _parse_manifest_bytes(raw: bytes | None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _manifest_ema_satisfied(manifest: Mapping[str, Any] | None) -> bool:
+    """Return True only when a readable checkpoint manifest confirms ema_model.pt is not required."""
+    if not isinstance(manifest, Mapping):
+        return False
+    if manifest.get("has_ema") is True:
+        return False
+    if "ema" in manifest:
+        return manifest["ema"] is None
+    return True
+
+
+def _latest_complete_checkpoint_round(
+    round_files: Mapping[int, set[str]],
+    *,
+    read_manifest: Callable[[int], Mapping[str, Any] | None] | None = None,
+) -> int | None:
+    for round_number in sorted(round_files, reverse=True):
+        files = round_files[round_number]
+        if not CHECKPOINT_FILES_SET.issubset(files):
+            continue
+        if EMA_WEIGHTS_NAME in files:
+            return round_number
+        if read_manifest is None or _manifest_ema_satisfied(read_manifest(round_number)):
+            return round_number
+    return None
 
 
 def list_storage(location: StorageLocation, *, backend: S3Backend | None = None) -> dict[str, Any]:
@@ -471,12 +511,22 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                     for sub in ckpts.iterdir():
                         m = ROUND_DIR_RE.fullmatch(sub.name)
                         if m and sub.is_dir():
-                            present = {name for name in CHECKPOINT_FILES_SET if (sub / name).is_file()}
+                            present = {name for name in _CHECKPOINT_SCAN_FILES if (sub / name).is_file()}
                             if present:
                                 round_files[int(m.group(1))] = present
+
+                def _read_local_manifest(round_number: int, *, ckpts_dir: Path = ckpts) -> dict[str, Any] | None:
+                    try:
+                        raw = (ckpts_dir / f"round-{round_number}" / MANIFEST_NAME).read_bytes()
+                    except OSError:
+                        return None
+                    return _parse_manifest_bytes(raw)
+
                 experiments.append({
                     "name": entry.name,
-                    "latest_round": _latest_complete_checkpoint_round(round_files),
+                    "latest_round": _latest_complete_checkpoint_round(
+                        round_files, read_manifest=_read_local_manifest,
+                    ),
                 })
         return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": []}
 
@@ -501,8 +551,23 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
                     exp_rounds.setdefault(exp_name, {}).setdefault(int(m.group(1)), set()).add(parts[3])
     except sdk_errors as error:
         raise StorageError(f"S3 list failed for {s3.target('experiments')}: {error}") from error
+
+    def _remote_manifest_reader(exp: str) -> Callable[[int], dict[str, Any] | None]:
+        def _read(round_number: int) -> dict[str, Any] | None:
+            return _parse_manifest_bytes(
+                s3.read_bytes_optional(f"experiments/{exp}/checkpoints/round-{round_number}/{MANIFEST_NAME}"),
+            )
+
+        return _read
+
     experiments = [
-        {"name": exp_name, "latest_round": _latest_complete_checkpoint_round(exp_rounds.get(exp_name, {}))}
+        {
+            "name": exp_name,
+            "latest_round": _latest_complete_checkpoint_round(
+                exp_rounds.get(exp_name, {}),
+                read_manifest=_remote_manifest_reader(exp_name),
+            ),
+        }
         for exp_name in sorted(exp_names)
     ]
     benchmarks = s3.list_prefixes("bench")

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, forwardRef } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 import { fetchFullRunSeries } from "../lib/api";
 import { type EffectiveTheme, resolveCssColor } from "../lib/colors";
 import {
@@ -57,6 +57,7 @@ interface ChartEntry {
   chart: EChartsInstance;
   box: HTMLDivElement;
   card: HTMLDivElement;
+  cleanup: () => void;
   dataSig: string;
   gridTop: number;
   yZoomRange: ZoomRange | null;
@@ -189,7 +190,7 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
   const offscreenTimerRef = useRef<number | null>(null);
   const pendingZoomRef = useRef<{ entry: ChartEntry | null; syncX: boolean; syncY: boolean } | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
-  const widthBucketRef = useRef(0);
+  const [gridWidthBucket, setGridWidthBucket] = useState(0);
 
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -407,19 +408,35 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
   }, [cols, chartHeight, resizeAll]);
 
   useEffect(() => {
+    echarts.connect("autospire");
+    return () => {
+      if (zoomRafRef.current) {
+        cancelAnimationFrame(zoomRafRef.current);
+        zoomRafRef.current = 0;
+      }
+      if (offscreenTimerRef.current != null) {
+        window.clearTimeout(offscreenTimerRef.current);
+        offscreenTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const grid = gridRef.current;
     if (!grid || typeof ResizeObserver === "undefined") return;
     let raf = 0;
     let lastW = 0;
+    let latestBucket = 0;
     const obs = new ResizeObserver(() => {
       const nextW = grid.clientWidth || 0;
       if (nextW <= 0 || Math.abs(nextW - lastW) < 2) return;
       lastW = nextW;
-      widthBucketRef.current = Math.round(nextW / 40);
+      latestBucket = Math.round(nextW / 40);
       if (!raf) {
         raf = requestAnimationFrame(() => {
           raf = 0;
           resizeAll();
+          setGridWidthBucket((prev) => (prev === latestBucket ? prev : latestBucket));
         });
       }
     });
@@ -470,6 +487,7 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
         chart,
         box,
         card,
+        cleanup: () => {},
         dataSig: "",
         gridTop: 24,
         yZoomRange: null,
@@ -480,16 +498,16 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
         isInteracting: false,
         pendingUpdate: null,
       };
-      box.addEventListener("pointermove", (e) => {
+      const onPointerMove = (e: PointerEvent) => {
         const rect = box.getBoundingClientRect();
         entry.isPointerInside = true;
         entry.lastPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      });
-      box.addEventListener("pointerleave", () => {
+      };
+      const onPointerLeave = () => {
         entry.isPointerInside = false;
         entry.lastPointer = null;
-      });
-      box.addEventListener("pointerdown", (e) => {
+      };
+      const onPointerDown = (e: PointerEvent) => {
         entry.isInteracting = true;
         if ((e.button === 0 || e.button === 1) && !entry.boxZoomActive && (xZoomRef.current || entry.yZoomRange)) {
           const plot = getPlotRect(entry);
@@ -509,8 +527,8 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
             };
           }
         }
-      });
-      box.addEventListener("wheel", (e) => {
+      };
+      const onWheel = (e: WheelEvent) => {
         const plot = getPlotRect(entry);
         const intent = resolveWheelZoomIntent(e);
         if (intent) {
@@ -549,7 +567,7 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
           e.preventDefault();
           scheduleAxisZoom(entry, nextX, nextY);
         }
-      }, { passive: false, capture: true });
+      };
 
       let lastGestureScale = 1;
       const onGestureStart = (e: Event) => {
@@ -581,15 +599,31 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
         e.preventDefault();
         lastGestureScale = 1;
       };
-      box.addEventListener("gesturestart", onGestureStart, { passive: false });
-      box.addEventListener("gesturechange", onGestureChange, { passive: false });
-      box.addEventListener("gestureend", onGestureEnd, { passive: false });
-
-      box.addEventListener("dblclick", () => {
+      const onDblClick = () => {
         if (xZoomRef.current || Array.from(entriesRef.current.values()).some((en) => Boolean(en.yZoomRange))) {
           resetAllZoom();
         }
-      });
+      };
+
+      box.addEventListener("pointermove", onPointerMove);
+      box.addEventListener("pointerleave", onPointerLeave);
+      box.addEventListener("pointerdown", onPointerDown);
+      box.addEventListener("wheel", onWheel, { passive: false, capture: true });
+      box.addEventListener("gesturestart", onGestureStart, { passive: false });
+      box.addEventListener("gesturechange", onGestureChange, { passive: false });
+      box.addEventListener("gestureend", onGestureEnd, { passive: false });
+      box.addEventListener("dblclick", onDblClick);
+
+      entry.cleanup = () => {
+        box.removeEventListener("pointermove", onPointerMove);
+        box.removeEventListener("pointerleave", onPointerLeave);
+        box.removeEventListener("pointerdown", onPointerDown);
+        box.removeEventListener("wheel", onWheel, { capture: true });
+        box.removeEventListener("gesturestart", onGestureStart);
+        box.removeEventListener("gesturechange", onGestureChange);
+        box.removeEventListener("gestureend", onGestureEnd);
+        box.removeEventListener("dblclick", onDblClick);
+      };
 
       chart.on("takeGlobalCursor", (ev: unknown) => {
         const e = ev as { key?: string; dataZoomSelectActive?: boolean } | null;
@@ -639,7 +673,6 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
       });
 
       entriesRef.current.set(spec.id, entry);
-      echarts.connect("autospire");
       syncZoomIndicator();
       return entry;
     },
@@ -649,6 +682,13 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
   const handleUnmountEntry = useCallback((specId: string) => {
     const entry = entriesRef.current.get(specId);
     if (!entry) return;
+    entry.cleanup();
+    if (panDragRef.current?.entry === entry) {
+      panDragRef.current = null;
+    }
+    if (pendingZoomRef.current?.entry === entry) {
+      pendingZoomRef.current.entry = null;
+    }
     try { entry.chart.dispose(); } catch { /* ignore */ }
     entriesRef.current.delete(specId);
   }, []);
@@ -757,7 +797,7 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
                     item={item}
                     display={displayOptions}
                     effectiveTheme={effectiveTheme}
-                    gridWidthBucket={widthBucketRef.current}
+                    gridWidthBucket={gridWidthBucket}
                     onMountEntry={handleMountEntry}
                     onUnmountEntry={handleUnmountEntry}
                     onUpdateEntry={handleUpdateEntry}
@@ -774,7 +814,7 @@ export const ChartsGrid = forwardRef<ChartsGridHandle, ChartsGridProps>(function
             item={item}
             display={displayOptions}
             effectiveTheme={effectiveTheme}
-            gridWidthBucket={widthBucketRef.current}
+            gridWidthBucket={gridWidthBucket}
             onMountEntry={handleMountEntry}
             onUnmountEntry={handleUnmountEntry}
             onUpdateEntry={handleUpdateEntry}

@@ -1428,3 +1428,67 @@ def test_experiment_subparsers_disallow_option_abbreviation() -> None:
     ):
         with pytest.raises(SystemExit):
             parser.parse_args(argv)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_ema_checkpoint_completeness_aligned_across_stores_listing_and_watch(tmp_path: Path) -> None:
+    from autospire.storage import S3Backend, list_storage, parse_storage
+    from autospire.storage_watch import inspect_remote_experiment
+    from autospire.training.checkpoint import EMA_WEIGHTS_NAME
+    from autospire.training.checkpoint_store import S3CheckpointStore, restore_remote_checkpoint
+    from tests.autospire.test_storage import FakeS3Client
+
+    local_src = tmp_path / "src"
+    r1 = save_checkpoint(
+        local_src / "checkpoints", 1,
+        model_configuration={"width": 16},
+        vocabulary=_VOCAB,
+        optimizer_configuration=_OPTIMIZER,
+        weights={}, optimizer_state={}, ema_weights={}, ema_step=1,
+        optimizer_updates=1, online_policy_id="sess:1",
+    )
+    r2 = save_checkpoint(
+        local_src / "checkpoints", 2,
+        model_configuration={"width": 16},
+        vocabulary=_VOCAB,
+        optimizer_configuration=_OPTIMIZER,
+        weights={}, optimizer_state={}, ema_weights={}, ema_step=2,
+        optimizer_updates=2, online_policy_id="sess:2",
+    )
+
+    local_storage_root = tmp_path / "local-storage"
+    durable = local_storage_root / "exp-ema" / "checkpoints"
+    local_store = CheckpointStore(durable, local_src, _TRAINING)
+    assert local_store.sync(r1)
+    assert local_store.sync(r2)
+
+    client = FakeS3Client()
+    s3_loc = parse_storage("s3://bucket")
+    assert s3_loc is not None
+    backend = S3Backend(s3_loc, client=client)
+    s3_store = S3CheckpointStore(backend, "exp-ema", _TRAINING)
+    assert s3_store.sync(r1)
+    assert s3_store.sync(r2)
+
+    # Remove ema_model.pt from round-2 in both local and S3 stores -> all completeness checks must fall back to round-1.
+    ema_bytes = (durable / "round-2" / EMA_WEIGHTS_NAME).read_bytes()
+    (durable / "round-2" / EMA_WEIGHTS_NAME).unlink()
+    del client.objects[("bucket", f"experiments/exp-ema/checkpoints/round-2/{EMA_WEIGHTS_NAME}")]
+
+    local_loc = parse_storage(local_storage_root)
+    assert local_loc is not None
+    assert checkpoint_store.latest_complete_checkpoint(durable).completed_rounds == 1
+    assert restore_remote_checkpoint(backend, "exp-ema", tmp_path / "resumed-1").metadata.completed_rounds == 1
+    assert list_storage(local_loc)["experiments"] == [{"name": "exp-ema", "latest_round": 1}]
+    assert list_storage(s3_loc, backend=backend)["experiments"] == [{"name": "exp-ema", "latest_round": 1}]
+    assert inspect_remote_experiment(backend, "exp-ema")["latest_checkpoint_round"] == 1
+
+    # Restore ema_model.pt for round-2 -> all completeness checks must agree on round-2.
+    (durable / "round-2" / EMA_WEIGHTS_NAME).write_bytes(ema_bytes)
+    client.objects[("bucket", f"experiments/exp-ema/checkpoints/round-2/{EMA_WEIGHTS_NAME}")] = ema_bytes
+
+    assert checkpoint_store.latest_complete_checkpoint(durable).completed_rounds == 2
+    assert restore_remote_checkpoint(backend, "exp-ema", tmp_path / "resumed-2").metadata.completed_rounds == 2
+    assert list_storage(local_loc)["experiments"] == [{"name": "exp-ema", "latest_round": 2}]
+    assert list_storage(s3_loc, backend=backend)["experiments"] == [{"name": "exp-ema", "latest_round": 2}]
+    assert inspect_remote_experiment(backend, "exp-ema")["latest_checkpoint_round"] == 2
