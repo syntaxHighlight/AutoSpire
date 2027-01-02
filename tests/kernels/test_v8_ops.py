@@ -86,7 +86,7 @@ def test_token_bag_prefix_break_and_stripe_resolution(monkeypatch: pytest.Monkey
     monkeypatch.delenv("AUTOSPIRE_TOKEN_BAG_BWD_STRIPES", raising=False)
     assert token_bag_prefix_break_enabled() is True
     assert resolve_token_bag_bwd_stripes(1024, 4096, 256) == 1
-    assert resolve_token_bag_bwd_stripes(320_000, 4096, 256) == 32
+    assert resolve_token_bag_bwd_stripes(320_000, 4096, 256) == 12
     assert resolve_token_bag_bwd_stripes(320_000, 65536, 256) == 1
 
     monkeypatch.setenv("AUTOSPIRE_TOKEN_BAG_PREFIX_BREAK", "0")

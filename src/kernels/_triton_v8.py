@@ -332,3 +332,463 @@ def triton_sample_dense_actions(
         BLOCK=min(128, max(32, triton.next_power_of_2(k_max))),
     )
     return ordinals, selected
+
+
+@triton.jit
+def _v8_owner_tag_tail_fwd(
+    X,
+    OwnerTags,
+    OwnerSlots,
+    OwnerPos,
+    SummarySceneKinds,
+    OwnerTagPerm,
+    OwnerTagEmb,
+    OwnerTagW,
+    OwnerRelScale,
+    OwnerRelBias,
+    OwnerPosW,
+    NormW,
+    SceneEmb,
+    Out,
+    Rstd,
+    eps,
+    num_tags,
+    num_slots,
+    num_scenes,
+    K_TAG: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    STORE_RSTD: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < D
+
+    sk = tl.load(SummarySceneKinds + row)
+    if sk >= 0:
+        sk_c = tl.minimum(sk, num_scenes - 1).to(tl.int64)
+        s_vec = tl.load(SceneEmb + sk_c * D + offs_d, mask=d_mask, other=0.0)
+        tl.store(Out + row * D + offs_d, s_vec.to(Out.dtype.element_ty), mask=d_mask)
+        if STORE_RSTD:
+            tl.store(Rstd + row, 0.0)
+    else:
+        y = tl.load(X + row * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        tag_w = tl.load(OwnerTagW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        pos_w = tl.load(OwnerPosW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        row_tag_base = row * K_TAG
+        for s in tl.static_range(K_TAG):
+            tag = tl.load(OwnerTags + row_tag_base + s)
+            if tag >= 0:
+                t_clamped = tl.minimum(tag, num_tags - 1).to(tl.int64)
+                t_idx = tl.load(OwnerTagPerm + t_clamped).to(tl.int64)
+                slot = tl.load(OwnerSlots + row_tag_base + s)
+                s_idx = tl.minimum(tl.maximum(slot, 0), num_slots - 1).to(tl.int64)
+                pos = tl.load(OwnerPos + row_tag_base + s).to(tl.float32)
+                tv = tl.load(OwnerTagEmb + t_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32) * tag_w
+                rs = tl.load(OwnerRelScale + s_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                rb = tl.load(OwnerRelBias + s_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                y += tv * (1.0 + rs) + rb + pos * pos_w
+        mean_sq = tl.sum(tl.where(d_mask, y * y, 0.0), axis=0) / D
+        r = tl.rsqrt(mean_sq + eps)
+        nw = tl.load(NormW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        out_vec = (y * r) * nw
+        tl.store(Out + row * D + offs_d, out_vec.to(Out.dtype.element_ty), mask=d_mask)
+        if STORE_RSTD:
+            tl.store(Rstd + row, r)
+
+
+@triton.jit
+def _v8_owner_tag_tail_bwd(
+    GradOut,
+    X,
+    Rstd,
+    OwnerTags,
+    OwnerSlots,
+    OwnerPos,
+    SummarySceneKinds,
+    OwnerTagPerm,
+    OwnerTagEmb,
+    OwnerTagW,
+    OwnerRelScale,
+    OwnerRelBias,
+    OwnerPosW,
+    NormW,
+    GradX,
+    BufTagEmb,
+    BufRelScale,
+    BufRelBias,
+    BufSceneEmb,
+    BufNormW,
+    BufTagW,
+    BufPosW,
+    rows,
+    num_ctas,
+    num_tags,
+    num_slots,
+    num_scenes,
+    K_TAG: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    cta = tl.program_id(0).to(tl.int64)
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < D
+
+    tag_w = tl.load(OwnerTagW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    pos_w = tl.load(OwnerPosW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    norm_w = tl.load(NormW + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+
+    acc_norm_w = tl.zeros([BLOCK_D], dtype=tl.float32)
+    acc_tag_w = tl.zeros([BLOCK_D], dtype=tl.float32)
+    acc_pos_w = tl.zeros([BLOCK_D], dtype=tl.float32)
+    zero_x = tl.zeros([BLOCK_D], dtype=GradX.dtype.element_ty)
+
+    tag_buf_base = BufTagEmb + cta * num_tags * D
+    rs_buf_base = BufRelScale + cta * num_slots * D
+    rb_buf_base = BufRelBias + cta * num_slots * D
+    sc_buf_base = BufSceneEmb + cta * num_scenes * D
+
+    row = cta
+    while row < rows:
+        g = tl.load(GradOut + row * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        sk = tl.load(SummarySceneKinds + row)
+        if sk >= 0:
+            sk_c = tl.minimum(sk, num_scenes - 1).to(tl.int64)
+            p_sc = sc_buf_base + sk_c * D + offs_d
+            prev = tl.load(p_sc, mask=d_mask, other=0.0)
+            tl.store(p_sc, prev + g, mask=d_mask)
+            tl.store(GradX + row * D + offs_d, zero_x, mask=d_mask)
+        else:
+            y = tl.load(X + row * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+            row_tag_base = row * K_TAG
+            for s in tl.static_range(K_TAG):
+                tag = tl.load(OwnerTags + row_tag_base + s)
+                if tag >= 0:
+                    t_clamped = tl.minimum(tag, num_tags - 1).to(tl.int64)
+                    t_idx = tl.load(OwnerTagPerm + t_clamped).to(tl.int64)
+                    slot = tl.load(OwnerSlots + row_tag_base + s)
+                    s_idx = tl.minimum(tl.maximum(slot, 0), num_slots - 1).to(tl.int64)
+                    pos = tl.load(OwnerPos + row_tag_base + s).to(tl.float32)
+                    tv = tl.load(OwnerTagEmb + t_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32) * tag_w
+                    rs = tl.load(OwnerRelScale + s_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                    rb = tl.load(OwnerRelBias + s_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                    y += tv * (1.0 + rs) + rb + pos * pos_w
+            r = tl.load(Rstd + row)
+            y_hat = y * r
+            acc_norm_w += g * y_hat
+            gw = g * norm_w
+            dot = tl.sum(tl.where(d_mask, gw * y_hat, 0.0), axis=0) / D
+            dy = r * (gw - y_hat * dot)
+            tl.store(GradX + row * D + offs_d, dy.to(GradX.dtype.element_ty), mask=d_mask)
+
+            for s in tl.static_range(K_TAG):
+                tag = tl.load(OwnerTags + row_tag_base + s)
+                if tag >= 0:
+                    t_clamped = tl.minimum(tag, num_tags - 1).to(tl.int64)
+                    t_idx = tl.load(OwnerTagPerm + t_clamped).to(tl.int64)
+                    slot = tl.load(OwnerSlots + row_tag_base + s)
+                    s_idx = tl.minimum(tl.maximum(slot, 0), num_slots - 1).to(tl.int64)
+                    pos = tl.load(OwnerPos + row_tag_base + s).to(tl.float32)
+                    e_t = tl.load(OwnerTagEmb + t_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                    rs = tl.load(OwnerRelScale + s_idx * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                    d_tv = dy * (1.0 + rs)
+
+                    p_te = tag_buf_base + t_idx * D + offs_d
+                    tl.store(p_te, tl.load(p_te, mask=d_mask, other=0.0) + d_tv * tag_w, mask=d_mask)
+                    acc_tag_w += d_tv * e_t
+
+                    p_rs = rs_buf_base + s_idx * D + offs_d
+                    tl.store(p_rs, tl.load(p_rs, mask=d_mask, other=0.0) + dy * (e_t * tag_w), mask=d_mask)
+
+                    p_rb = rb_buf_base + s_idx * D + offs_d
+                    tl.store(p_rb, tl.load(p_rb, mask=d_mask, other=0.0) + dy, mask=d_mask)
+
+                    acc_pos_w += dy * pos
+        row += num_ctas
+
+    tl.store(BufNormW + cta * D + offs_d, acc_norm_w, mask=d_mask)
+    tl.store(BufTagW + cta * D + offs_d, acc_tag_w, mask=d_mask)
+    tl.store(BufPosW + cta * D + offs_d, acc_pos_w, mask=d_mask)
+
+
+class _OwnerTagTailFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        owner_tags: torch.Tensor,
+        owner_slots: torch.Tensor,
+        owner_pos: torch.Tensor,
+        summary_scene_kinds: torch.Tensor,
+        owner_tag_perm: torch.Tensor,
+        owner_tag_emb: torch.Tensor,
+        owner_tag_w: torch.Tensor,
+        owner_rel_scale: torch.Tensor,
+        owner_rel_bias: torch.Tensor,
+        owner_pos_w: torch.Tensor,
+        norm_w: torch.Tensor,
+        scene_emb: torch.Tensor,
+        eps: float,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        rows, width = x.shape
+        k_tag = owner_tags.shape[1]
+        x_c = x.contiguous()
+        tags_c = owner_tags.contiguous()
+        slots_c = owner_slots.contiguous()
+        pos_c = owner_pos.contiguous()
+        sk_c = summary_scene_kinds.contiguous()
+        perm_c = owner_tag_perm.contiguous()
+        te_c = owner_tag_emb.contiguous()
+        tw_c = owner_tag_w.contiguous()
+        rs_c = owner_rel_scale.contiguous()
+        rb_c = owner_rel_bias.contiguous()
+        pw_c = owner_pos_w.contiguous()
+        nw_c = norm_w.contiguous()
+        se_c = scene_emb.contiguous()
+
+        out = x.new_empty((rows, width), dtype=out_dtype)
+        rstd = torch.empty((rows,), dtype=torch.float32, device=x.device)
+        if rows > 0:
+            _v8_owner_tag_tail_fwd[(rows,)](
+                x_c, tags_c, slots_c, pos_c, sk_c,
+                perm_c, te_c, tw_c, rs_c, rb_c, pw_c, nw_c, se_c,
+                out, rstd,
+                eps, te_c.shape[0], rs_c.shape[0], se_c.shape[0],
+                K_TAG=k_tag,
+                D=width,
+                BLOCK_D=triton.next_power_of_2(width),
+                STORE_RSTD=True,
+                num_warps=2 if width == 256 else (1 if width < 256 else 4),
+            )
+        ctx.save_for_backward(
+            x_c, rstd, tags_c, slots_c, pos_c, sk_c,
+            perm_c, te_c, tw_c, rs_c, rb_c, pw_c, nw_c,
+        )
+        ctx.num_scenes = se_c.shape[0]
+        ctx.scene_dtype = scene_emb.dtype
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor | None, ...]:
+        (grad_out,) = grad_outputs
+        (
+            x_c, rstd, tags_c, slots_c, pos_c, sk_c,
+            perm_c, te_c, tw_c, rs_c, rb_c, pw_c, nw_c,
+        ) = ctx.saved_tensors
+        rows, width = x_c.shape
+        k_tag = tags_c.shape[1]
+        num_tags = te_c.shape[0]
+        num_slots = rs_c.shape[0]
+        num_scenes: int = ctx.num_scenes
+
+        if rows == 0:
+            return (
+                torch.zeros_like(x_c),
+                None, None, None, None, None,
+                torch.zeros_like(te_c),
+                torch.zeros_like(tw_c),
+                torch.zeros_like(rs_c),
+                torch.zeros_like(rb_c),
+                torch.zeros_like(pw_c),
+                torch.zeros_like(nw_c),
+                torch.zeros((num_scenes, width), dtype=ctx.scene_dtype, device=x_c.device),
+                None, None,
+            )
+
+        num_ctas = min(rows, 192 if rows >= 32768 else 128)
+        device = x_c.device
+        grad_x = torch.empty_like(x_c)
+        buf_te = torch.zeros((num_ctas, num_tags, width), dtype=torch.float32, device=device)
+        buf_rs = torch.zeros((num_ctas, num_slots, width), dtype=torch.float32, device=device)
+        buf_rb = torch.zeros((num_ctas, num_slots, width), dtype=torch.float32, device=device)
+        buf_se = torch.zeros((num_ctas, num_scenes, width), dtype=torch.float32, device=device)
+        buf_nw = torch.empty((num_ctas, width), dtype=torch.float32, device=device)
+        buf_tw = torch.empty((num_ctas, width), dtype=torch.float32, device=device)
+        buf_pw = torch.empty((num_ctas, width), dtype=torch.float32, device=device)
+
+        _v8_owner_tag_tail_bwd[(num_ctas,)](
+            grad_out.contiguous(), x_c, rstd, tags_c, slots_c, pos_c, sk_c,
+            perm_c, te_c, tw_c, rs_c, rb_c, pw_c, nw_c,
+            grad_x, buf_te, buf_rs, buf_rb, buf_se, buf_nw, buf_tw, buf_pw,
+            rows, num_ctas, num_tags, num_slots, num_scenes,
+            K_TAG=k_tag,
+            D=width,
+            BLOCK_D=triton.next_power_of_2(width),
+            num_warps=4 if width >= 256 else 2,
+        )
+        return (
+            grad_x,
+            None, None, None, None, None,
+            buf_te.sum(dim=0).to(te_c.dtype),
+            buf_tw.sum(dim=0).to(tw_c.dtype),
+            buf_rs.sum(dim=0).to(rs_c.dtype),
+            buf_rb.sum(dim=0).to(rb_c.dtype),
+            buf_pw.sum(dim=0).to(pw_c.dtype),
+            buf_nw.sum(dim=0).to(nw_c.dtype),
+            buf_se.sum(dim=0).to(ctx.scene_dtype),
+            None, None,
+        )
+
+
+def triton_owner_tag_tail(
+    x: torch.Tensor,
+    owner_tags: torch.Tensor,
+    owner_slots: torch.Tensor,
+    owner_pos: torch.Tensor,
+    summary_scene_kinds: torch.Tensor,
+    owner_tag_perm: torch.Tensor,
+    owner_tag_emb: torch.Tensor,
+    owner_tag_w: torch.Tensor,
+    owner_rel_scale: torch.Tensor,
+    owner_rel_bias: torch.Tensor,
+    owner_pos_w: torch.Tensor,
+    norm_w: torch.Tensor,
+    scene_emb: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    if torch.is_grad_enabled() and (
+        x.requires_grad
+        or owner_tag_emb.requires_grad
+        or owner_tag_w.requires_grad
+        or owner_rel_scale.requires_grad
+        or owner_rel_bias.requires_grad
+        or owner_pos_w.requires_grad
+        or norm_w.requires_grad
+        or scene_emb.requires_grad
+    ):
+        out = _OwnerTagTailFn.apply(
+            x, owner_tags, owner_slots, owner_pos, summary_scene_kinds,
+            owner_tag_perm, owner_tag_emb, owner_tag_w, owner_rel_scale, owner_rel_bias,
+            owner_pos_w, norm_w, scene_emb, eps, out_dtype,
+        )
+        assert isinstance(out, torch.Tensor)
+        return out
+    rows, width = x.shape
+    k_tag = owner_tags.shape[1]
+    out = x.new_empty((rows, width), dtype=out_dtype)
+    if rows > 0:
+        _v8_owner_tag_tail_fwd[(rows,)](
+            x.contiguous(),
+            owner_tags.contiguous(),
+            owner_slots.contiguous(),
+            owner_pos.contiguous(),
+            summary_scene_kinds.contiguous(),
+            owner_tag_perm.contiguous(),
+            owner_tag_emb.contiguous(),
+            owner_tag_w.contiguous(),
+            owner_rel_scale.contiguous(),
+            owner_rel_bias.contiguous(),
+            owner_pos_w.contiguous(),
+            norm_w.contiguous(),
+            scene_emb.contiguous(),
+            out,
+            out,
+            eps,
+            owner_tag_emb.shape[0],
+            owner_rel_scale.shape[0],
+            scene_emb.shape[0],
+            K_TAG=k_tag,
+            D=width,
+            BLOCK_D=triton.next_power_of_2(width),
+            STORE_RSTD=False,
+            num_warps=2 if width == 256 else (1 if width < 256 else 4),
+        )
+    return out
+
+
+@triton.jit
+def _v8_action_refs_fwd(
+    CTX,
+    REFS,
+    ROLE,
+    OUT,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < D
+    acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+    r0 = tl.load(REFS + row * 3 + 0)
+    r1 = tl.load(REFS + row * 3 + 1)
+    r2 = tl.load(REFS + row * 3 + 2)
+    if r0 >= 0:
+        acc += tl.load(CTX + r0.to(tl.int64) * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        acc += tl.load(ROLE + 0 * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    if r1 >= 0:
+        acc += tl.load(CTX + r1.to(tl.int64) * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        acc += tl.load(ROLE + 1 * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    if r2 >= 0:
+        acc += tl.load(CTX + r2.to(tl.int64) * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+        acc += tl.load(ROLE + 2 * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    tl.store(OUT + row * D + offs_d, acc, mask=d_mask)
+
+
+@triton.jit
+def _v8_action_refs_bwd_ctx(
+    GRAD_OUT,
+    REFS,
+    GRAD_CTX,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    r0 = tl.load(REFS + row * 3 + 0)
+    r1 = tl.load(REFS + row * 3 + 1)
+    r2 = tl.load(REFS + row * 3 + 2)
+    if (r0 < 0) & (r1 < 0) & (r2 < 0):
+        return
+    offs_d = tl.arange(0, BLOCK_D)
+    d_mask = offs_d < D
+    g = tl.load(GRAD_OUT + row * D + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+    if r0 >= 0:
+        tl.atomic_add(GRAD_CTX + r0.to(tl.int64) * D + offs_d, g, mask=d_mask)
+    if r1 >= 0:
+        tl.atomic_add(GRAD_CTX + r1.to(tl.int64) * D + offs_d, g, mask=d_mask)
+    if r2 >= 0:
+        tl.atomic_add(GRAD_CTX + r2.to(tl.int64) * D + offs_d, g, mask=d_mask)
+
+
+def triton_action_refs_fwd(
+    context: torch.Tensor,
+    action_refs: torch.Tensor,
+    ref_role: torch.Tensor,
+) -> torch.Tensor:
+    bsz, k_max, _ = action_refs.shape
+    width = context.shape[1]
+    out = torch.empty((bsz, k_max, width), dtype=torch.float32, device=context.device)
+    total = bsz * k_max
+    if total > 0:
+        _v8_action_refs_fwd[(total,)](
+            context.contiguous(),
+            action_refs.contiguous(),
+            ref_role.contiguous(),
+            out,
+            D=width,
+            BLOCK_D=triton.next_power_of_2(width),
+            num_warps=4 if width >= 256 else 2,
+        )
+    return out
+
+
+def triton_action_refs_bwd_ctx(
+    grad_out: torch.Tensor,
+    action_refs: torch.Tensor,
+    num_tokens: int,
+) -> torch.Tensor:
+    bsz, k_max, _ = action_refs.shape
+    width = grad_out.shape[-1]
+    grad_ctx = torch.zeros((num_tokens, width), dtype=torch.float32, device=grad_out.device)
+    total = bsz * k_max
+    if total > 0 and num_tokens > 0:
+        _v8_action_refs_bwd_ctx[(total,)](
+            grad_out.contiguous(),
+            action_refs.contiguous(),
+            grad_ctx,
+            D=width,
+            BLOCK_D=triton.next_power_of_2(width),
+            num_warps=4 if width >= 256 else 2,
+        )
+    return grad_ctx

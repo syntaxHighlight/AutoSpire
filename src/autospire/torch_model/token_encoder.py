@@ -14,7 +14,7 @@ from autospire.representation.scene_layout import OWNER_BIND_ORDER
 from autospire.representation.scene_schema import SCENE_KINDS
 from kernels.actor import use_scene_kernels
 from kernels.v4_ops import relu_squared
-from kernels.v8_ops import structured_token_bag
+from kernels.v8_ops import fused_owner_tag_tail, fused_owner_tag_tail_enabled, structured_token_bag
 
 from .frozen_weights import (
     ComputeBinding,
@@ -180,15 +180,33 @@ class StructuredTokenEncoder(nn.Module):
         owner_pos: torch.Tensor,
         summary_scene_kinds: torch.Tensor,
     ) -> torch.Tensor:
-        # Direct 4-slot owner-tag relational binding (no scatter-add, no atomics).
+        if fused_owner_tag_tail_enabled(x.device) and self.output_norm.weight is not None:
+            eps = float(torch.finfo(torch.float32).eps if self.output_norm.eps is None else self.output_norm.eps)
+            return fused_owner_tag_tail(
+                x,
+                owner_tags,
+                owner_slots,
+                owner_pos,
+                summary_scene_kinds,
+                self.owner_tag_perm,
+                self.owner_tag_embedding.weight,
+                self.owner_tag_weight,
+                self.owner_rel_scale.weight,
+                self.owner_rel_bias.weight,
+                self.owner_pos_weight,
+                self.output_norm.weight,
+                self.scene_summary_embed.weight,
+                eps,
+                self.compute_dtype,
+            )
+
+        # Pure-PyTorch fallback (CPU / unit tests / kill-switch):
         valid_tag = owner_tags >= 0
         safe_tags = owner_tags.clamp(0, _OWNER_TAGS - 1).long()
         perm_tags = self.owner_tag_perm[safe_tags]
         max_slot = self.owner_rel_scale.num_embeddings - 1
         safe_slots = owner_slots.clamp(0, max_slot).long()
 
-        # Use nn.Embedding / F.embedding rather than `weight[idx]` so CUDA backward uses
-        # radix-sorted segment reduction instead of atomicAdd contention on padding row 0.
         tag_vec = self.owner_tag_embedding(perm_tags).float() * self.owner_tag_weight.float()
         rel_scale = self.owner_rel_scale(safe_slots).float()
         rel_bias = self.owner_rel_bias(safe_slots).float()

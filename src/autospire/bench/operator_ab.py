@@ -22,26 +22,20 @@ from typing import Any, cast
 import numpy as np
 import torch
 
-from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS, CharacterExpertsConfig, CriticConfig
-from autospire.representation.packing import PackedV8Batch, build_action_bucket_plan
+from autospire.config import CriticConfig
 from autospire.representation.scene_schema import (
-    OPERATIONS,
     SCENE_KINDS,
-    V8_ACTION_REF_SLOTS,
-    V8_ACTION_SCALAR_DIM,
     V8_CAT_SLOTS,
     V8_NUM_SLOTS,
-    V8_TAG_SLOTS,
 )
 from autospire.torch_model.critic import CriticHead, CriticOutput
-from autospire.torch_model.sampling_policy import SamplingPolicy
+from autospire.torch_model.token_encoder import StructuredTokenEncoder
 from autospire.training.rloo_credit import _critic_value_report
 from autospire.training.rloo_math import RLOOOptions, TrainingBatchLosses
 from autospire.training.rloo_update import PolicyReportHost, ProximalBatch, _batch_report, _Reports
 from kernels.torch_device import DeviceColumns
 from kernels.torch_scene_attention import prepare_readout_attention
-from kernels.v4_ops import shared_relu_squared_ffn
-from kernels.v8_ops import structured_token_bag
+from kernels.v8_ops import fused_action_refs, structured_token_bag
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,52 +189,115 @@ def bench_a5_token_bag(device: torch.device, *, quick: bool) -> list[CaseResult]
     return results
 
 
-def bench_a4_ffn_save_pre(device: torch.device, *, quick: bool) -> list[CaseResult]:
-    """A4: Shared ReLU^2 FFN single-activation save (AUTOSPIRE_FFN_SAVE_PRE=0 vs 1)."""
+def bench_owner_tag_tail(device: torch.device, *, quick: bool) -> list[CaseResult]:
+    """Fused Triton _owner_tag_tail (zero-atomic persistent-CTA backward) vs compiled PyTorch."""
     torch.manual_seed(43)
-    rows = 4_096 if quick else 320_000
-    width, hidden = 256, 384
+    rows = 4_096 if quick else 262_144
+    width = 256
     dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
-    warmup, iters = (2, 5) if quick else (5, 15)
+    warmup, iters = (2, 5) if quick else (4, 12)
+
+    enc = StructuredTokenEncoder(128, width, compute_dtype=dtype).to(device)
+    with torch.no_grad():
+        enc.owner_rel_scale.weight.normal_(0.0, 0.1)
+        enc.owner_rel_bias.weight.normal_(0.0, 0.1)
+        enc.owner_pos_weight.normal_(0.0, 0.1)
+    enc.shuffle_owner_tag_perm(torch.Generator().manual_seed(11))
 
     x0 = torch.randn((rows, width), device=device, dtype=dtype)
-    w1_0 = torch.randn((hidden, width), device=device, dtype=dtype) * 0.05
-    w2_0 = torch.randn((width, hidden), device=device, dtype=dtype) * 0.05
-    dy = torch.randn((rows, width), device=device, dtype=dtype)
+    owner_tags = torch.full((rows, 4), -1, device=device, dtype=torch.int32)
+    owner_slots = torch.full((rows, 4), -1, device=device, dtype=torch.int32)
+    owner_pos = torch.zeros((rows, 4), device=device, dtype=torch.float32)
+    owner_tags[:, 0] = torch.randint(0, 12, (rows,), device=device, dtype=torch.int32)
+    owner_slots[:, 0] = torch.randint(0, enc.owner_rel_scale.num_embeddings, (rows,), device=device, dtype=torch.int32)
+    owner_pos[:, 0] = torch.rand((rows,), device=device)
+    summary_sk = torch.full((rows,), -1, device=device, dtype=torch.int32)
+    summary_sk[::32] = torch.randint(0, len(SCENE_KINDS), (rows // 32,), device=device, dtype=torch.int32)
+    go = torch.randn((rows, width), device=device, dtype=dtype)
 
-    variants = [("save_pre=0(default)", "0"), ("save_pre=1(recompute)", "1")]
+    variants = [("fused=0(pytorch)", "0"), ("fused=1(triton)", "1")]
     results: list[CaseResult] = []
-    refs: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+    ref_out: torch.Tensor | None = None
+    ref_gx: torch.Tensor | None = None
     base_ms: float | None = None
-
     for label, flag in variants:
-        with _env_override({"AUTOSPIRE_FFN_SAVE_PRE": flag}):
-            def _run() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        with _env_override({"AUTOSPIRE_FUSED_OWNER_TAG_TAIL": flag}):
+            def _run() -> tuple[torch.Tensor, torch.Tensor]:
+                enc.zero_grad(set_to_none=True)
                 x = x0.detach().clone().requires_grad_(True)
-                w1 = w1_0.detach().clone().requires_grad_(True)
-                w2 = w2_0.detach().clone().requires_grad_(True)
-                y = shared_relu_squared_ffn(x, w1, w2)
-                y.backward(dy)
-                assert x.grad is not None and w1.grad is not None and w2.grad is not None
-                return y.detach(), x.grad.detach(), w1.grad.detach(), w2.grad.detach()
+                y = enc._owner_tag_tail(x, owner_tags, owner_slots, owner_pos, summary_sk)
+                y.backward(go)
+                assert x.grad is not None
+                return y.detach(), x.grad.detach()
 
-            cur = _run()
+            y, gx = _run()
             ms, peak = _time_fn(_run, device=device, warmup=warmup, iters=iters, measure_peak_mib=True)
-        if refs is None:
-            refs, base_ms = cur, ms
+        if ref_out is None:
+            ref_out, ref_gx, base_ms = y, gx, ms
             err = 0.0
         else:
-            err = max(_max_abs_diff(a, b) for a, b in zip(cur, refs, strict=True))
+            assert ref_gx is not None
+            err = max(_max_abs_diff(y, ref_out), _max_abs_diff(gx, ref_gx))
         tol = 5e-2 if dtype == torch.bfloat16 else 1e-4
         results.append(CaseResult(
-            group="A4_ffn_save_pre",
+            group="owner_tag_tail_fb",
             variant=label,
             median_ms=ms,
             speedup_vs_base=(base_ms / ms) if (base_ms is not None and ms > 0) else None,
             peak_mib=peak,
             max_abs_err=err,
             parity_ok=err < tol,
-            note=f"M={rows},D={width},H={hidden}",
+            note=f"T={rows},D={width}",
+        ))
+    return results
+
+
+def bench_action_refs(device: torch.device, *, quick: bool) -> list[CaseResult]:
+    """Masked 3-slot Triton action_refs gather/scatter vs F.embedding."""
+    torch.manual_seed(46)
+    bsz = 256 if quick else 10_000
+    k_max, total_tokens, width = 32, (8_192 if quick else 320_000), 256
+    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    warmup, iters = (2, 5) if quick else (4, 12)
+
+    ctx0 = torch.randn((total_tokens, width), device=device, dtype=dtype)
+    role0 = torch.randn((3, width), device=device, dtype=torch.float32)
+    refs = torch.randint(0, total_tokens, (bsz, k_max, 3), device=device, dtype=torch.int32)
+    refs = torch.where(torch.rand((bsz, k_max, 3), device=device) < 0.25, refs, torch.tensor(-1, device=device, dtype=torch.int32))
+    go = torch.randn((bsz, k_max, width), device=device, dtype=torch.float32)
+
+    variants = [("fused=0(embedding)", "0"), ("fused=1(triton)", "1")]
+    results: list[CaseResult] = []
+    ref_y: torch.Tensor | None = None
+    ref_gc: torch.Tensor | None = None
+    base_ms: float | None = None
+    for label, flag in variants:
+        with _env_override({"AUTOSPIRE_FUSED_ACTION_REFS": flag}):
+            def _run() -> tuple[torch.Tensor, torch.Tensor]:
+                c = ctx0.detach().clone().requires_grad_(True)
+                r = role0.detach().clone().requires_grad_(True)
+                y = fused_action_refs(c, refs, r)
+                y.backward(go)
+                assert c.grad is not None
+                return y.detach(), c.grad.detach()
+
+            y, gc = _run()
+            ms, _ = _time_fn(_run, device=device, warmup=warmup, iters=iters)
+        if ref_y is None:
+            ref_y, ref_gc, base_ms = y, gc, ms
+            err = 0.0
+        else:
+            assert ref_gc is not None
+            err = max(_max_abs_diff(y, ref_y), _max_abs_diff(gc, ref_gc))
+        tol = 5e-2 if dtype == torch.bfloat16 else 1e-4
+        results.append(CaseResult(
+            group="action_refs_fb",
+            variant=label,
+            median_ms=ms,
+            speedup_vs_base=(base_ms / ms) if (base_ms is not None and ms > 0) else None,
+            max_abs_err=err,
+            parity_ok=err < tol,
+            note=f"B={bsz},K={k_max},T={total_tokens}",
         ))
     return results
 
@@ -380,151 +437,6 @@ def bench_a7_q1_readout(device: torch.device, *, quick: bool) -> list[CaseResult
             max_abs_err=err_b,
             parity_ok=err_b < tol,
             note=f"B={num_scenes},avgK={total_k / num_scenes:.1f}",
-        ))
-    return results
-
-
-def _make_proximal_batch(num_scenes: int, tokens_per_scene: int, chars: tuple[str, ...]) -> PackedV8Batch:
-    rng = np.random.default_rng(46)
-    total_tokens = num_scenes * tokens_per_scene
-    token_starts = tuple(i * tokens_per_scene for i in range(num_scenes + 1))
-    output_spans = tuple((token_starts[i] + 1, token_starts[i + 1]) for i in range(num_scenes))
-
-    cat_ids = np.zeros((total_tokens, V8_CAT_SLOTS), dtype=np.int32)
-    num_ids = np.zeros((total_tokens, V8_NUM_SLOTS), dtype=np.int32)
-    num_vals = np.zeros((total_tokens, V8_NUM_SLOTS), dtype=np.float32)
-    owner_tags = np.full((total_tokens, V8_TAG_SLOTS), -1, dtype=np.int32)
-    owner_slots = np.full((total_tokens, V8_TAG_SLOTS), -1, dtype=np.int32)
-    owner_pos = np.zeros((total_tokens, V8_TAG_SLOTS), dtype=np.float32)
-    summary_scene_kinds = np.full((total_tokens,), -1, dtype=np.int32)
-
-    cat_ids[:, :8] = rng.integers(1, 256, size=(total_tokens, 8), dtype=np.int32)
-    num_ids[:, :2] = rng.integers(1, 64, size=(total_tokens, 2), dtype=np.int32)
-    num_vals[:, :2] = rng.normal(0.0, 1.0, size=(total_tokens, 2)).astype(np.float32)
-    starts_arr = np.asarray(token_starts[:-1], dtype=np.int32)
-    summary_scene_kinds[starts_arr] = rng.integers(0, len(SCENE_KINDS), size=num_scenes, dtype=np.int32)
-
-    per_char = num_scenes // len(chars)
-    char_slices: list[tuple[str, int, int]] = []
-    cursor = 0
-    for idx, name in enumerate(chars):
-        cnt = num_scenes - cursor if idx == len(chars) - 1 else per_char
-        char_slices.append((name, token_starts[cursor], token_starts[cursor + cnt]))
-        cursor += cnt
-
-    k_max = 16
-    action_ops = np.full((num_scenes, k_max), -1, dtype=np.int32)
-    action_groups = np.full((num_scenes, k_max), -1, dtype=np.int32)
-    action_refs = np.full((num_scenes, k_max, V8_ACTION_REF_SLOTS), -1, dtype=np.int32)
-    action_scalars = np.zeros((num_scenes, k_max, V8_ACTION_SCALAR_DIM), dtype=np.float32)
-    decision_scene_kinds = summary_scene_kinds[starts_arr].copy()
-    summary_indices = starts_arr.copy()
-    chosen_ordinals = np.zeros((num_scenes,), dtype=np.int64)
-
-    ks = rng.integers(3, 13, size=num_scenes)
-    for i in range(num_scenes):
-        k = int(ks[i])
-        base = token_starts[i]
-        action_ops[i, :k] = rng.integers(0, len(OPERATIONS), size=k, dtype=np.int32)
-        action_groups[i, :k] = rng.integers(0, 6, size=k, dtype=np.int32)
-        # Reference ~30-35% of tokens per scene (matches real combat/card-select density).
-        ref_span = max(2, min(10, tokens_per_scene - 1))
-        action_refs[i, :k, 0] = base + rng.integers(1, ref_span + 1, size=k, dtype=np.int32)
-        action_refs[i, :k, 1] = np.where(
-            rng.random(k) < 0.5,
-            base + rng.integers(1, ref_span + 1, size=k, dtype=np.int32),
-            -1,
-        )
-        action_scalars[i, :k] = rng.normal(0.0, 0.5, size=(k, V8_ACTION_SCALAR_DIM)).astype(np.float32)
-        chosen_ordinals[i] = int(rng.integers(0, k))
-
-    return PackedV8Batch(
-        total_tokens=total_tokens,
-        cat_ids=cat_ids,
-        num_ids=num_ids,
-        num_vals=num_vals,
-        owner_tags=owner_tags,
-        owner_slots=owner_slots,
-        owner_pos=owner_pos,
-        summary_scene_kinds=summary_scene_kinds,
-        token_starts=token_starts,
-        output_spans=output_spans,
-        character_slices=tuple(char_slices),
-        policy_count=num_scenes,
-        k_max=k_max,
-        action_ops=action_ops,
-        action_groups=action_groups,
-        action_refs=action_refs,
-        action_scalars=action_scalars,
-        decision_scene_kinds=decision_scene_kinds,
-        summary_indices=summary_indices,
-        chosen_ordinals=chosen_ordinals,
-        action_buckets=build_action_bucket_plan(action_groups),
-    )
-
-
-def bench_a10_proximal_sparse(device: torch.device, *, quick: bool) -> list[CaseResult]:
-    """A10: ν proximal_batch_log_probs sparse last-layer readout vs full 8L-MoE backbone."""
-    torch.manual_seed(46)
-    chars = DEFAULT_CHARACTER_EXPERT_CHARACTERS
-    schedule = "ABCD" if quick else "ABCDEFGH"
-    width = 64 if quick else 256
-    shared_w = 96 if quick else 384
-    expert_w = 48 if quick else 192
-    num_scenes = 36 if quick else 2_048
-    tokens_per_scene = 24 if quick else 32
-    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
-    warmup, iters = (2, 4) if quick else (4, 12)
-
-    policy = SamplingPolicy(
-        table_size=512,
-        width=width,
-        heads=4,
-        schedule=schedule,
-        compute_dtype=dtype,
-        character_experts=CharacterExpertsConfig(
-            layers=schedule,
-            shared_width=shared_w,
-            expert_width=expert_w,
-            characters=chars,
-        ),
-    ).to(device)
-    policy.enable_frozen_cache()
-    if device.type == "cuda":
-        policy.enable_torch_compile()
-    packed = _make_proximal_batch(num_scenes, tokens_per_scene, chars)
-
-    variants = [("sparse_readout=0(full)", "0"), ("sparse_readout=1(sparse)", "1")]
-    results: list[CaseResult] = []
-    ref_sel: torch.Tensor | None = None
-    ref_all: torch.Tensor | None = None
-    base_ms: float | None = None
-
-    for label, flag in variants:
-        with _env_override({"AUTOSPIRE_PROXIMAL_SPARSE_READOUT": flag}):
-            sel, all_lp = policy.proximal_batch_log_probs(packed)
-            ms, _ = _time_fn(
-                lambda: policy.proximal_batch_log_probs(packed),
-                device=device,
-                warmup=warmup,
-                iters=iters,
-            )
-        assert all_lp is not None
-        if ref_sel is None:
-            ref_sel, ref_all, base_ms = sel, all_lp, ms
-            err = 0.0
-        else:
-            assert ref_all is not None
-            err = max(_max_abs_diff(sel, ref_sel), _max_abs_diff(all_lp, ref_all))
-        tol = 5e-2 if dtype == torch.bfloat16 else 1e-4
-        results.append(CaseResult(
-            group="A10_proximal_sparse",
-            variant=label,
-            median_ms=ms,
-            speedup_vs_base=(base_ms / ms) if (base_ms is not None and ms > 0) else None,
-            max_abs_err=err,
-            parity_ok=err < tol,
-            note=f"B={num_scenes},T={tokens_per_scene},L={len(schedule)},D={width}",
         ))
     return results
 
@@ -679,10 +591,10 @@ def bench_a9_compiled_losses(device: torch.device, *, quick: bool) -> list[CaseR
 
 _BENCHMARKS: dict[str, Callable[..., list[CaseResult]]] = {
     "a5": bench_a5_token_bag,
-    "a4_ffn": bench_a4_ffn_save_pre,
+    "owner_tag": bench_owner_tag_tail,
+    "action_refs": bench_action_refs,
     "a4_tile": bench_a4_grouped_tile_sweep,
     "a7": bench_a7_q1_readout,
-    "a10": bench_a10_proximal_sparse,
     "a9": bench_a9_compiled_losses,
 }
 

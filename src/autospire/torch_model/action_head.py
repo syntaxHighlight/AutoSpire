@@ -22,7 +22,7 @@ from autospire.representation.scene_schema import (
     V8_ACTION_SCALAR_DIM,
 )
 from kernels.v4_ops import relu_squared
-from kernels.v8_ops import sample_dense_actions
+from kernels.v8_ops import fused_action_refs, sample_dense_actions
 
 if TYPE_CHECKING:
     from autospire.representation.packing import ActionBucketPlan
@@ -258,17 +258,18 @@ class ActionHead(nn.Module):
         choice_counts = valid_mask.sum(dim=-1, dtype=torch.int32)
 
         # 1. Action vector encoding in FP32: op + 3 fixed entity refs + 15 dense scalars.
-        # Use nn.Embedding / F.embedding so CUDA backward avoids atomicAdd contention on padding index 0.
-        # Unroll the 3 ref slots so eager/compiled paths never materialize `[B, K_max, 3, D]` in FP32.
-        op_vec = self.operation_embeddings(action_ops.clamp_min(0).long()).float()
+        # Under torch.compile, F.embedding backward triggers Inductor atomic_add storms on padding row 0.
+        # Use a masked one-hot GEMM for the tiny op table and a masked Triton gather/scatter custom_op
+        # for the 3 entity ref slots (zero graph breaks, skips `< 0` slots in both fwd & bwd).
+        op_w = self.operation_embeddings.weight
+        if action_ops.is_cuda and torch.is_grad_enabled() and op_w.requires_grad:
+            op_oh = F.one_hot(action_ops.clamp_min(0).long(), num_classes=op_w.shape[0]).to(proj_dtype)
+            op_oh = op_oh * valid_mask.to(proj_dtype).unsqueeze(-1)
+            op_vec = (op_oh.reshape(-1, op_w.shape[0]) @ op_w.to(proj_dtype)).reshape(bsz, k_max, self.width).float()
+        else:
+            op_vec = self.operation_embeddings(action_ops.clamp_min(0).long()).float()
 
-        ref_role = self.ref_role_embeddings.weight.float()
-        ref_vec = torch.zeros_like(op_vec)
-        for slot in range(V8_ACTION_REF_SLOTS):
-            slot_ref = action_refs[..., slot]
-            slot_valid = (slot_ref >= 0).float().unsqueeze(-1)
-            slot_ctx = F.embedding(slot_ref.clamp_min(0).long(), context).float()
-            ref_vec = ref_vec + (slot_ctx + ref_role[slot]) * slot_valid
+        ref_vec = fused_action_refs(context, action_refs, self.ref_role_embeddings.weight)
 
         scalar_in = action_scalars.to(proj_dtype)
         scalar_vec = policy_linear(self.scalar_proj, scalar_in).float()
