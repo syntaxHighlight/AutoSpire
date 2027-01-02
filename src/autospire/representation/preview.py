@@ -1,6 +1,7 @@
 """Describe the configured model architecture as a structured JSON graph."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,76 @@ def _describe_submodule(mod: Any) -> str:
     return cls
 
 
+def _reflect_subnode_wiring(
+    module_kind: str,
+    sub_names: Sequence[str],
+) -> tuple[set[str], set[str], list[tuple[str, str]]] | None:
+    """Return `(entry_names, exit_names, internal_edges)` for known compound modules with parallel branches."""
+    present = set(sub_names)
+    if module_kind == "StructuredTokenEncoder":
+        entries = {"embedding", "owner_tag_embedding", "owner_rel_scale", "owner_rel_bias", "scene_summary_embed"} & present
+        exits = {"output_norm", "scene_summary_embed"} & present
+        edges = [
+            (a, b)
+            for a, b in (
+                ("embedding", "discrete_norm"),
+                ("embedding", "numeric_norm"),
+                ("discrete_norm", "normalization"),
+                ("numeric_norm", "normalization"),
+                ("normalization", "entity_ffn_in"),
+                ("entity_ffn_in", "entity_ffn_out"),
+                ("entity_ffn_out", "output_norm"),
+                ("owner_tag_embedding", "output_norm"),
+                ("owner_rel_scale", "output_norm"),
+                ("owner_rel_bias", "output_norm"),
+            )
+            if a in present and b in present
+        ]
+        if entries and exits and edges:
+            return entries, exits, edges
+        return None
+
+    if module_kind == "ActionHead":
+        entries = {"operation_embeddings", "ref_role_embeddings", "scalar_proj", "scene_embed"} & present
+        exits = {"group_attn"} & present
+        edges = [
+            (a, b)
+            for a, b in (
+                ("operation_embeddings", "action_norm"),
+                ("ref_role_embeddings", "action_norm"),
+                ("scalar_proj", "action_norm"),
+                ("action_norm", "scorer_in"),
+                ("scene_embed", "scene_film"),
+                ("scorer_in", "cross_attn"),
+                ("scene_film", "cross_attn"),
+                ("cross_attn", "cross_attn2"),
+                ("cross_attn2", "group_attn"),
+            )
+            if a in present and b in present
+        ]
+        if entries and exits and edges:
+            return entries, exits, edges
+        return None
+
+    if module_kind == "CriticHead" and "transformer" in present:
+        head_names = [n for n in ("readout", "macro_readout", "win_head", "hp_head") if n in present]
+        spine = [n for n in ("transformer", "readout_norm", "readout_blocks") if n in present]
+        non_input = set(spine) | set(head_names)
+        entries = {n for n in sub_names if n not in non_input}
+        exits = set(head_names) if head_names else {spine[-1]}
+        edges = [(inp, "transformer") for inp in sub_names if inp in entries]
+        for a, b in zip(spine, spine[1:], strict=False):
+            edges.append((a, b))
+        pre_head = spine[-1]
+        for head in head_names:
+            edges.append((pre_head, head))
+        if entries and exits and edges:
+            return entries, exits, edges
+        return None
+
+    return None
+
+
 def reflect_model_graph(
     module: Any,
     title: str,
@@ -306,17 +377,41 @@ def reflect_model_graph(
         node_out = tuple(out_map.get(name, ()))
         subnodes: list[JSONValue] | None = None
         if len(sub_specs) >= 2:
+            sub_names = [sn for sn, _, _, _ in sub_specs]
+            wiring = _reflect_subnode_wiring(kind, sub_names)
             subnodes = []
-            for idx, (sn, s_kind, s_desc, s_count) in enumerate(sub_specs):
-                s_in = node_in if idx == 0 else (f"{name}:{sub_specs[idx - 1][0]}->{sn}",)
-                s_out = node_out if idx == len(sub_specs) - 1 else (f"{name}:{sn}->{sub_specs[idx + 1][0]}",)
-                s_share = f"{s_count / total_params:.2%}" if total_params > 0 else "0.00%"
-                subnodes.append(_node(
-                    sn, s_kind, s_in, s_out,
-                    shape=s_desc,
-                    parameter_count=f"{s_count:,}",
-                    parameter_share=s_share,
-                ))
+            if wiring is not None:
+                entry_names, exit_names, internal_edges = wiring
+                sub_in_map: dict[str, list[str]] = {sn: [] for sn in sub_names}
+                sub_out_map: dict[str, list[str]] = {sn: [] for sn in sub_names}
+                for sn in sub_names:
+                    if sn in entry_names:
+                        sub_in_map[sn].extend(node_in)
+                    if sn in exit_names:
+                        sub_out_map[sn].extend(node_out)
+                for src_n, dst_n in internal_edges:
+                    tname = f"{name}:{src_n}->{dst_n}"
+                    sub_out_map[src_n].append(tname)
+                    sub_in_map[dst_n].append(tname)
+                for sn, s_kind, s_desc, s_count in sub_specs:
+                    s_share = f"{s_count / total_params:.2%}" if total_params > 0 else "0.00%"
+                    subnodes.append(_node(
+                        sn, s_kind, tuple(sub_in_map[sn]), tuple(sub_out_map[sn]),
+                        shape=s_desc,
+                        parameter_count=f"{s_count:,}",
+                        parameter_share=s_share,
+                    ))
+            else:
+                for idx, (sn, s_kind, s_desc, s_count) in enumerate(sub_specs):
+                    s_in = node_in if idx == 0 else (f"{name}:{sub_specs[idx - 1][0]}->{sn}",)
+                    s_out = node_out if idx == len(sub_specs) - 1 else (f"{name}:{sn}->{sub_specs[idx + 1][0]}",)
+                    s_share = f"{s_count / total_params:.2%}" if total_params > 0 else "0.00%"
+                    subnodes.append(_node(
+                        sn, s_kind, s_in, s_out,
+                        shape=s_desc,
+                        parameter_count=f"{s_count:,}",
+                        parameter_share=s_share,
+                    ))
         nodes.append(_node(
             name, kind,
             node_in,

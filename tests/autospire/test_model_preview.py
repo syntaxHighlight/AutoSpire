@@ -321,3 +321,34 @@ def test_reflect_model_graph_emits_expandable_subnodes_for_compound_modules() ->
         assert isinstance(subnodes, list) and len(subnodes) >= 2, f"{compound} missing subnodes"
         assert subnodes[0]["inputs"] == by_name[compound]["inputs"]
         assert subnodes[-1]["outputs"] == by_name[compound]["outputs"]
+
+    # Parallel embedding/branch wiring: Critic input embeddings all feed `transformer`, and heads fan out in parallel.
+    critic_subs = {s["name"]: s for s in by_name["critic"]["subnodes"]}
+    tr_inputs = {p["name"] for p in critic_subs["transformer"]["inputs"]}
+    assert "critic:character_embedding->transformer" in tr_inputs
+    assert "critic:enemy_move->transformer" in tr_inputs
+    assert "critic:draw_next_turn->transformer" in tr_inputs
+    for head in ("readout", "macro_readout", "win_head", "hp_head"):
+        assert critic_subs[head]["outputs"] == by_name["critic"]["outputs"]
+
+    # ActionHead parallel descriptor encoders + Scene FiLM branch.
+    act_subs = {s["name"]: s for s in by_name["action_head"]["subnodes"]}
+    norm_inputs = {p["name"] for p in act_subs["action_norm"]["inputs"]}
+    assert {
+        "action_head:operation_embeddings->action_norm",
+        "action_head:ref_role_embeddings->action_norm",
+        "action_head:scalar_proj->action_norm",
+    } <= norm_inputs
+    assert "action_head:scene_film->cross_attn" in {p["name"] for p in act_subs["cross_attn"]["inputs"]}
+
+    # StructuredTokenEncoder parallel discrete/numeric norms + owner binding.
+    ent_subs = {s["name"]: s for s in by_name["entities"]["subnodes"]}
+    assert {
+        "entities:discrete_norm->normalization",
+        "entities:numeric_norm->normalization",
+    } <= {p["name"] for p in ent_subs["normalization"]["inputs"]}
+    assert {
+        "entities:owner_tag_embedding->output_norm",
+        "entities:owner_rel_scale->output_norm",
+        "entities:owner_rel_bias->output_norm",
+    } <= {p["name"] for p in ent_subs["output_norm"]["inputs"]}

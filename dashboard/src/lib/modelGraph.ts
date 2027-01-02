@@ -275,14 +275,106 @@ export function buildElkSpec(
   const groupById = new Map(graph.groups.map((grp) => [grp.id, grp]));
   const macroIdOf = (idx: number) => graph.nodes[idx]?.groupId || `n:${idx}`;
   const groupNodes = new Map<string, ElkChildNode>();
+  const bankIdByMember = new Map<number, string>();
   const children: ElkChildNode[] = [];
   const addedGroups = new Set<string>();
+
+  // Pre-collect intra-group edges per group so wide parallel banks (>4 siblings with
+  // identical predecessors/successors, e.g. Critic's 17 parallel input embeddings) wrap
+  // into a compact 4-column grid instead of stretching horizontally.
+  const intraEdgesByGroup = new Map<string, Array<{ idx: number; from: number; to: number }>>();
+  for (let idx = 0; idx < graph.edges.length; idx++) {
+    const e = graph.edges[idx];
+    const fm = macroIdOf(e.from);
+    const tm = macroIdOf(e.to);
+    if (fm === tm && groupById.has(fm)) {
+      const list = intraEdgesByGroup.get(fm) || [];
+      list.push({ idx, from: e.from, to: e.to });
+      intraEdgesByGroup.set(fm, list);
+    }
+  }
 
   for (const node of graph.nodes) {
     if (node.groupId) {
       if (addedGroups.has(node.groupId)) continue;
       addedGroups.add(node.groupId);
       const grp = groupById.get(node.groupId)!;
+      const intra = intraEdgesByGroup.get(grp.id) || [];
+      const inMap = new Map<number, number[]>();
+      const outMap = new Map<number, number[]>();
+      for (const mIdx of grp.memberIndices) {
+        inMap.set(mIdx, []);
+        outMap.set(mIdx, []);
+      }
+      for (const e of intra) {
+        inMap.get(e.to)?.push(e.from);
+        outMap.get(e.from)?.push(e.to);
+      }
+      const sigGroups = new Map<string, number[]>();
+      for (const mIdx of grp.memberIndices) {
+        const ins = (inMap.get(mIdx) || []).slice().sort((a, b) => a - b).join(",");
+        const outs = (outMap.get(mIdx) || []).slice().sort((a, b) => a - b).join(",");
+        const sig = `${ins}|${outs}`;
+        const list = sigGroups.get(sig) || [];
+        list.push(mIdx);
+        sigGroups.set(sig, list);
+      }
+
+      const groupChildren: ElkChildNode[] = [];
+      const placed = new Set<number>();
+      let bankCounter = 0;
+      const bankGapX = 12;
+      const bankGapY = 12;
+      const bankPad = 8;
+
+      for (const mIdx of grp.memberIndices) {
+        if (placed.has(mIdx)) continue;
+        const ins = (inMap.get(mIdx) || []).slice().sort((a, b) => a - b).join(",");
+        const outs = (outMap.get(mIdx) || []).slice().sort((a, b) => a - b).join(",");
+        const peers = sigGroups.get(`${ins}|${outs}`) || [mIdx];
+        if (peers.length > 4) {
+          const bankId = `${grp.id}:bank:${bankCounter++}`;
+          const cols = Math.min(4, Math.ceil(Math.sqrt(peers.length)));
+          const rows = Math.ceil(peers.length / cols);
+          const bankChildren: ElkChildNode[] = peers.map((pIdx, order) => {
+            placed.add(pIdx);
+            bankIdByMember.set(pIdx, bankId);
+            const col = order % cols;
+            const row = Math.floor(order / cols);
+            return {
+              id: `n:${pIdx}`,
+              x: bankPad + col * (subW + bankGapX),
+              y: bankPad + row * (subH + bankGapY),
+              width: subW,
+              height: subH,
+            };
+          });
+          groupChildren.push({
+            id: bankId,
+            width: bankPad * 2 + cols * subW + (cols - 1) * bankGapX,
+            height: bankPad * 2 + rows * subH + (rows - 1) * bankGapY,
+            layoutOptions: { "elk.algorithm": "fixed" },
+            children: bankChildren,
+          });
+        } else {
+          placed.add(mIdx);
+          groupChildren.push({ id: `n:${mIdx}`, width: subW, height: subH });
+        }
+      }
+
+      const groupEdges: ElkEdgeSpec[] = [];
+      const seenGroupEdges = new Set<string>();
+      for (const e of intra) {
+        const srcId = bankIdByMember.get(e.from) || `n:${e.from}`;
+        const dstId = bankIdByMember.get(e.to) || `n:${e.to}`;
+        if (srcId === dstId) continue;
+        const k = `${srcId}->${dstId}`;
+        if (!seenGroupEdges.has(k)) {
+          seenGroupEdges.add(k);
+          groupEdges.push({ id: `e:${e.idx}`, sources: [srcId], targets: [dstId] });
+        }
+      }
+
       const gNode: ElkChildNode = {
         id: grp.id,
         layoutOptions: {
@@ -290,15 +382,11 @@ export function buildElkSpec(
           "elk.direction": "DOWN",
           "elk.edgeRouting": "ORTHOGONAL",
           "elk.spacing.nodeNode": "16",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "20",
+          "elk.layered.spacing.nodeNodeBetweenLayers": "22",
           "elk.padding": "[top=40,left=16,bottom=16,right=16]",
         },
-        children: grp.memberIndices.map((mIdx) => ({
-          id: `n:${mIdx}`,
-          width: subW,
-          height: subH,
-        })),
-        edges: [],
+        children: groupChildren,
+        edges: groupEdges,
       };
       groupNodes.set(grp.id, gNode);
       children.push(gNode);
@@ -313,22 +401,15 @@ export function buildElkSpec(
     const e = graph.edges[idx];
     const fm = macroIdOf(e.from);
     const tm = macroIdOf(e.to);
-    if (fm === tm && groupNodes.has(fm)) {
-      groupNodes.get(fm)!.edges!.push({
+    if (fm === tm && groupNodes.has(fm)) continue;
+    const k = `${fm}->${tm}`;
+    if (!seenMacroEdges.has(k)) {
+      seenMacroEdges.add(k);
+      rootEdges.push({
         id: `e:${idx}`,
-        sources: [`n:${e.from}`],
-        targets: [`n:${e.to}`],
+        sources: [fm],
+        targets: [tm],
       });
-    } else {
-      const k = `${fm}->${tm}`;
-      if (!seenMacroEdges.has(k)) {
-        seenMacroEdges.add(k);
-        rootEdges.push({
-          id: `e:${idx}`,
-          sources: [fm],
-          targets: [tm],
-        });
-      }
     }
   }
 

@@ -404,4 +404,58 @@ describe("ETA, zoom/pan, commands, and model graph", () => {
     expect(localizeModelValue("readout", "SwiGLU MLP: 1 × 768", CFG)).toBe("SwiGLU 多层感知机：1 × 768");
     expect(formatConfigValue(["Ironclad", "Silent"], CFG)).toBe("铁甲战士、静默猎手");
   });
+
+  it("wraps wide parallel embedding banks into a compact multi-column grid in ELK", async () => {
+    const { loadElk } = await import("../../src/lib/modelGraph");
+    const embNames = Array.from({ length: 12 }, (_, i) => `emb_${i}`);
+    const doc = {
+      modules: [{
+        nodes: [{
+          name: "critic",
+          type: { name: "CriticHead" },
+          inputs: [{ name: "actor_residual" }],
+          outputs: [{ name: "win_logit" }],
+          subnodes: [
+            ...embNames.map((n) => ({
+              name: n,
+              type: { name: "Embedding" },
+              inputs: [{ name: "actor_residual" }],
+              outputs: [{ name: `critic:${n}->transformer` }],
+            })),
+            {
+              name: "transformer",
+              type: { name: "TransformerStack" },
+              inputs: embNames.map((n) => ({ name: `critic:${n}->transformer` })),
+              outputs: [{ name: "critic:transformer->readout" }, { name: "critic:transformer->win_head" }],
+            },
+            {
+              name: "readout",
+              type: { name: "Linear" },
+              inputs: [{ name: "critic:transformer->readout" }],
+              outputs: [{ name: "win_logit" }],
+            },
+            {
+              name: "win_head",
+              type: { name: "Linear" },
+              inputs: [{ name: "critic:transformer->win_head" }],
+              outputs: [{ name: "win_logit" }],
+            },
+          ],
+        }],
+      }],
+    };
+    const expanded = layoutModelGraph(doc, new Set(["critic"]));
+    const spec = buildElkSpec(expanded, { nodeW: 196, nodeH: 68, subW: 196, subH: 58 });
+    const grp = spec.children?.[0];
+    expect(grp?.layoutOptions?.["elk.direction"]).toBe("DOWN");
+    const bank = grp?.children?.find((c) => c.id.includes(":bank:"));
+    expect(bank?.children?.length).toBe(12);
+    expect(bank?.layoutOptions?.["elk.algorithm"]).toBe("fixed");
+    const elk = await loadElk();
+    expect(elk).not.toBeNull();
+    const laid = await elk!.layout(spec);
+    // 12 parallel embeddings wrapped into 4 columns must stay compact (< 1000px wide, not 2600px+).
+    expect(laid.width || 0).toBeLessThan(1000);
+    expect(laid.width || 0).toBeGreaterThan(600);
+  });
 });
