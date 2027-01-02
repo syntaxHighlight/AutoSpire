@@ -1,0 +1,545 @@
+"""Tests for general K-way Y-Tree counterfactual RB-RLOO math, gating, and standardization."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+import torch
+
+from autospire.config import ForkingConfig, RewardConfig
+from autospire.representation.critic_inputs import CriticInputs
+from autospire.training.critic_credit import (
+    CreditStepArrays,
+    CriticCreditStep,
+    step_milestone_rewards_numpy,
+)
+from autospire.training.rloo_math import (
+    RLOOError,
+    RLOOOptions,
+    Rollout,
+    build_policy_advantage_arrays,
+    build_policy_and_fork_advantages,
+    prepare_episodes,
+    scale_fork_advantages,
+)
+from autospire.training.ytree_rloo import (
+    ForkBranchTarget,
+    ForkStepSpec,
+    compute_kway_pairwise_weights,
+    compute_kway_rb_rloo_advantages,
+    compute_suffix_macro_return,
+    select_fork_branch_count,
+    wor_subset_probability,
+)
+
+
+@dataclass(frozen=True)
+class _Step:
+    has_choice: bool
+
+
+def _ordered_wor_probability(probs: np.ndarray, seq: tuple[int, ...]) -> float:
+    drawn: set[int] = set()
+    p_seq = 1.0
+    for idx in seq:
+        remaining = math.fsum(float(probs[a]) for a in range(len(probs)) if a not in drawn)
+        p_a = float(probs[idx])
+        p_seq *= p_a / remaining
+        drawn.add(idx)
+    return p_seq
+
+
+def _softmax_entropy(probs: np.ndarray) -> float:
+    pos = probs[probs > 0.0]
+    return float(-np.sum(pos * np.log(pos)))
+
+
+def _make_distribution(a: int, kind: str) -> np.ndarray:
+    if kind == "uniform":
+        return np.full(a, 1.0 / a, dtype=np.float64)
+    if kind == "skewed":
+        raw = np.array([0.45 ** i for i in range(a)], dtype=np.float64)
+        return raw / raw.sum()
+    if kind == "sharp":
+        tail = np.array([1.0 / (i + 1) for i in range(a - 1)], dtype=np.float64)
+        tail = tail / tail.sum() * 1e-5
+        return np.concatenate(([1.0 - 1e-5], tail))
+    raise ValueError(kind)
+
+
+@pytest.mark.parametrize("a", [2, 3, 5, 7])
+@pytest.mark.parametrize("k", [2, 3, 4])
+@pytest.mark.parametrize("dist_kind", ["uniform", "skewed", "sharp"])
+def test_kway_rb_rloo_unbiased_policy_gradient_by_full_permutation_enumeration(
+    a: int, k: int, dist_kind: str,
+) -> None:
+    if k > a:
+        pytest.skip("K must not exceed action count A")
+    probs = _make_distribution(a, dist_kind)
+    q_values = np.array([(-1.0) ** i * (0.37 * (i + 1)) + 1.25 for i in range(a)], dtype=np.float64)
+    v_value = float(np.dot(probs, q_values))
+    true_grad = probs * (q_values - v_value)
+
+    expected_grad_all = np.zeros(a, dtype=np.float64)
+    expected_grad_base = np.zeros(a, dtype=np.float64)
+    total_prob = 0.0
+    per_draw_grads: list[np.ndarray] = []
+
+    for seq in itertools.permutations(range(a), k):
+        p_seq = _ordered_wor_probability(probs, seq)
+        total_prob += p_seq
+        sel_probs = probs[list(seq)]
+        sel_returns = q_values[list(seq)]
+
+        adv_all = compute_kway_rb_rloo_advantages(
+            sel_probs, sel_returns, all_probs=probs, selected_ordinals=seq,
+        )
+        adv_base = compute_kway_rb_rloo_advantages(sel_probs, sel_returns)
+        assert abs(float(adv_all.sum())) < 1e-14
+        assert abs(float(adv_base.sum())) < 1e-14
+
+        # Softmax score grad for action m is e_m - probs; sum_m A_m (e_m - probs).
+        grad_all = np.zeros(a, dtype=np.float64)
+        grad_base = np.zeros(a, dtype=np.float64)
+        for m, act_idx in enumerate(seq):
+            score_vec = -probs.copy()
+            score_vec[act_idx] += 1.0
+            grad_all += adv_all[m] * score_vec
+            grad_base += adv_base[m] * score_vec
+
+        expected_grad_all += p_seq * grad_all
+        expected_grad_base += p_seq * grad_base
+        per_draw_grads.append(grad_all)
+
+    assert total_prob == pytest.approx(1.0, abs=1e-13)
+    np.testing.assert_allclose(expected_grad_all, true_grad, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(expected_grad_base, true_grad, atol=1e-11, rtol=1e-11)
+
+    if k == a:
+        # Full enumeration has exact zero action-sampling variance.
+        stacked = np.stack(per_draw_grads, axis=0)
+        np.testing.assert_allclose(stacked, np.broadcast_to(true_grad, stacked.shape), atol=1e-13)
+        assert float(np.var(stacked, axis=0).max()) < 1e-26
+
+
+@pytest.mark.parametrize("k", [2, 3, 4])
+def test_kway_weights_match_direct_p_wor_formula_and_symmetries(k: int) -> None:
+    probs = _make_distribution(6, "skewed")
+    seq = tuple(range(k))
+    sel = probs[list(seq)]
+    weights = compute_kway_pairwise_weights(sel, all_probs=probs, selected_ordinals=seq)
+    assert weights.shape == (k, k)
+    np.testing.assert_allclose(weights, weights.T, atol=1e-15)
+    np.testing.assert_array_equal(np.diag(weights), np.zeros(k, dtype=np.float64))
+
+    p_s = wor_subset_probability(sel, 1.0)
+    for i in range(k):
+        for j in range(i + 1, k):
+            others = [float(sel[u]) for u in range(k) if u not in (i, j)]
+            m_ij = 1.0 - float(sel[i]) - float(sel[j])
+            expected_c = float(sel[i]) * float(sel[j]) * wor_subset_probability(others, m_ij) / p_s
+            assert weights[i, j] == pytest.approx(expected_c, rel=1e-13, abs=1e-14)
+
+    # Empty set boundary P_WOR(empty; M) == 1 even when M == 0.
+    assert wor_subset_probability([], 0.0) == 1.0
+    assert wor_subset_probability([], 0.37) == 1.0
+
+    # Permutation invariance and constant return shift invariance.
+    returns = np.array([0.4 + 1.3 * i for i in range(k)], dtype=np.float64)
+    adv = compute_kway_rb_rloo_advantages(sel, returns, all_probs=probs, selected_ordinals=seq)
+    adv_shifted = compute_kway_rb_rloo_advantages(sel, returns + 17.5, all_probs=probs, selected_ordinals=seq)
+    np.testing.assert_allclose(adv, adv_shifted, atol=1e-14)
+    for perm in itertools.permutations(range(k)):
+        p_idx = list(perm)
+        perm_seq = tuple(seq[i] for i in p_idx)
+        adv_perm = compute_kway_rb_rloo_advantages(
+            sel[p_idx], returns[p_idx], all_probs=probs, selected_ordinals=perm_seq,
+        )
+        np.testing.assert_allclose(adv_perm, adv[p_idx], atol=1e-14)
+
+    # Identical returns give bitwise exact zeros.
+    tied = compute_kway_rb_rloo_advantages(sel, np.full(k, 3.14, dtype=np.float64))
+    np.testing.assert_array_equal(tied, np.zeros(k, dtype=np.float64))
+
+
+def test_k2_closed_form_and_extreme_sharp_stability() -> None:
+    for p0, p1 in ((0.8, 0.2), (0.6, 0.15), (1.0 - 1e-11, 1e-11), (1.0, 0.0)):
+        r0, r1 = 2.5, -0.75
+        adv = compute_kway_rb_rloo_advantages((p0, p1), (r0, r1))
+        c01 = (1.0 - p0) * (1.0 - p1) / (2.0 - p0 - p1)
+        assert adv[0] == pytest.approx(c01 * (r0 - r1), rel=1e-12, abs=1e-14)
+        assert adv[1] == pytest.approx(-adv[0], abs=1e-15)
+
+    # Extreme log-space fallback regime (remaining_mass = 1e-200, tiny probabilities).
+    tiny_probs = (0.5, 0.5 - 3e-200, 1e-200, 1e-200)
+    weights = compute_kway_pairwise_weights(tiny_probs, remaining_mass=1e-200)
+    assert bool(np.all(np.isfinite(weights)))
+    assert bool(np.all(weights >= 0.0))
+    np.testing.assert_allclose(weights, weights.T, atol=1e-15)
+
+
+def test_p0_2_tied_fork_regression_zero_gradient_and_domain_stat_isolation() -> None:
+    # P0-2 regression: p=(0.8, 0.2), tied returns R0=R1 => A_fork=[0, 0], mixed in the same
+    # (character, domain) with normal strategic steps having strongly nonzero advantages (+3, +5).
+    p = np.array([0.8, 0.2], dtype=np.float64)
+    raw_fork_adv = compute_kway_rb_rloo_advantages(p, (1.0, 1.0))
+    np.testing.assert_array_equal(raw_fork_adv, np.zeros(2, dtype=np.float64))
+
+    priv = CriticInputs("rev", None, None, None, None, None)
+    credit = (
+        CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=1),
+        CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=2),
+    )
+    ep0_run = Rollout(
+        (_Step(True), _Step(True)), 1.0, (-0.2231, -0.6931),
+        critic_inputs=(priv, priv), critic_credit=credit,
+        step_rewards=np.array([0.02, 4.02], dtype=np.float64),
+        character="Ironclad", ascension=10,
+    )
+    ep1_run = Rollout(
+        (_Step(True), _Step(True)), 1.0, (-0.6931, -0.6931),
+        critic_inputs=(priv, priv), critic_credit=credit,
+        step_rewards=np.array([0.02, 4.02], dtype=np.float64),
+        character="Ironclad", ascension=10,
+    )
+    episodes, _, _ = prepare_episodes(((ep0_run, ep1_run),), RLOOOptions(), debug_validation=False)
+
+    # Put a huge dummy value at the forked step (ep 0, step 0) to prove it is excluded from domain stats.
+    raw_advs = {0: (999.0, 3.0), 1: (3.0, 5.0)}
+    fork_spec = ForkStepSpec(
+        step_index=0,
+        ordinals=(0, 1),
+        base_logps=(math.log(0.8), math.log(0.2)),
+        advantages=(float(raw_fork_adv[0]), float(raw_fork_adv[1])),
+        returns=(1.0, 1.0),
+    )
+    step_advs, fork_advs = build_policy_and_fork_advantages(
+        episodes, raw_advs, std_floor=0.1, fork_steps_by_episode={0: {0: fork_spec}},
+    )
+
+    # Normal steps in ("Ironclad", 0) are [3.0, 3.0, 5.0]: mean=11/3, std=sqrt(8/9).
+    normal_vals = np.array([3.0, 3.0, 5.0], dtype=np.float64)
+    expected_mean = float(normal_vals.mean())
+    expected_denom = max(float(normal_vals.std()), 0.1)
+    assert float(step_advs[0][1]) == pytest.approx((3.0 - expected_mean) / expected_denom, abs=1e-6)
+    assert float(step_advs[1][0]) == pytest.approx((3.0 - expected_mean) / expected_denom, abs=1e-6)
+    assert float(step_advs[1][1]) == pytest.approx((5.0 - expected_mean) / expected_denom, abs=1e-6)
+
+    # Tied fork step must remain strictly [0.0, 0.0] with zero gradient on logits!
+    scaled_fork = fork_advs[0][0]
+    np.testing.assert_array_equal(scaled_fork, np.zeros(2, dtype=np.float32))
+    assert float(step_advs[0][0]) == 0.0
+
+    logits = torch.tensor([math.log(0.8), math.log(0.2)], dtype=torch.float32, requires_grad=True)
+    log_probs = torch.log_softmax(logits, dim=-1)
+    fork_loss = -torch.sum(torch.from_numpy(scaled_fork) * log_probs)
+    fork_loss.backward()
+    assert logits.grad is not None
+    torch.testing.assert_close(logits.grad, torch.zeros(2, dtype=torch.float32), atol=0.0, rtol=0.0)
+
+    # Non-tied returns: scaled fork vector preserves strict zero-sum and divides ONLY by expected_denom.
+    nontied_raw = compute_kway_rb_rloo_advantages(p, (2.0, 0.0))
+    scaled_nontied = scale_fork_advantages(
+        episodes, raw_advs, {0: {0: nontied_raw}}, std_floor=0.1,
+    )[0][0]
+    np.testing.assert_allclose(scaled_nontied, (nontied_raw / expected_denom).astype(np.float32), atol=1e-6)
+    assert abs(float(scaled_nontied.sum())) < 1e-6
+
+    # Domain with ONLY fork steps falls back to std_floor.
+    single_ep_run = Rollout(
+        (_Step(True),), 1.0, (-0.2231,),
+        critic_inputs=(priv,),
+        critic_credit=(CriticCreditStep(in_combat=False, battle=0, floor_delta=1, floors_so_far=1),),
+        step_rewards=np.array([4.0], dtype=np.float64),
+        character="Silent", ascension=9,
+    )
+    only_fork_eps, _, _ = prepare_episodes(((single_ep_run,),), RLOOOptions(), debug_validation=False)
+    only_step, only_fork = build_policy_and_fork_advantages(
+        only_fork_eps, {0: (0.0,)}, std_floor=0.25, fork_steps_by_episode={0: {0: nontied_raw}},
+    )
+    np.testing.assert_allclose(only_fork[0][0], (nontied_raw / 0.25).astype(np.float32), atol=1e-6)
+    assert float(only_step[0][0]) == pytest.approx(float(only_fork[0][0][0]), abs=1e-7)
+
+    # Backward compatibility: fork_steps_by_episode=None matches existing behavior.
+    plain = build_policy_advantage_arrays(episodes, {0: (1.0, 3.0), 1: (3.0, 5.0)}, std_floor=0.1)
+    assert plain[0].shape == (2,) and plain[1].shape == (2,)
+
+    # Zero-win root round: root -V(s) normal steps are gated to 0, while a fork where a counterfactual
+    # child wins keeps its unbiased zero-sum signal scaled by std_floor.
+    loss_run = Rollout(
+        (_Step(True), _Step(True)), 0.0, (-0.2231, -0.6931),
+        critic_inputs=(priv, priv), critic_credit=credit,
+        step_rewards=np.zeros(2, dtype=np.float64),
+        character="Defect", ascension=10,
+    )
+    zero_win_eps, _, _ = prepare_episodes(((loss_run,),), RLOOOptions(), debug_validation=False)
+    win_fork_raw = compute_kway_rb_rloo_advantages(p, (0.0, 4.0))
+    zw_step, zw_fork = build_policy_and_fork_advantages(
+        zero_win_eps, {0: (-0.5, -0.8)}, std_floor=0.2, fork_steps_by_episode={0: {0: win_fork_raw}},
+    )
+    assert float(zw_step[0][1]) == 0.0
+    np.testing.assert_allclose(zw_fork[0][0], (win_fork_raw / 0.2).astype(np.float32), atol=1e-6)
+    assert abs(float(zw_fork[0][0].sum())) < 1e-6
+
+
+def test_select_fork_branch_count_enforces_and_gate_and_all_caps() -> None:
+    cfg = ForkingConfig(
+        enabled=True,
+        max_branches=4,
+        min_action_prob=0.05,
+        max_top1_prob=0.85,
+        min_entropy=0.20,
+        min_floor=2,
+        max_act=2,
+        min_win_rate=0.10,
+        max_win_rate=0.90,
+        scene_weights={"card_select": 0.5, "map": 0.25},
+    )
+
+    # Disabled config never forks.
+    assert select_fork_branch_count(
+        probs_or_logps=[0.5, 0.5], top1_prob=0.5, entropy=math.log(2.0),
+        scene_kind="card_select", act=1, floor=3,
+        config=ForkingConfig(enabled=False), recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+
+    # Strict AND gate: (0.94, 0.06) has entropy ~0.227 >= 0.20, but top1_prob = 0.94 > 0.85 -> MUST reject!
+    p_skew = np.array([0.94, 0.06], dtype=np.float64)
+    ent_skew = _softmax_entropy(p_skew)
+    assert ent_skew >= cfg.min_entropy
+    assert select_fork_branch_count(
+        probs_or_logps=p_skew, top1_prob=0.94, entropy=ent_skew,
+        scene_kind="card_select", act=1, floor=3, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+
+    # Strict AND gate other direction: top1_prob <= 0.85 but entropy < min_entropy -> MUST reject!
+    strict_ent_cfg = ForkingConfig(enabled=True, max_top1_prob=0.85, min_entropy=0.60, scene_weights={"card_select": 1.0})
+    p_two = np.array([0.80, 0.20], dtype=np.float64)
+    assert _softmax_entropy(p_two) < 0.60
+    assert select_fork_branch_count(
+        probs_or_logps=p_two, top1_prob=0.80, entropy=_softmax_entropy(p_two),
+        scene_kind="card_select", act=1, floor=3, config=strict_ent_cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+
+    # Sizing K from min_action_prob (0.05) and clamping by max_branches / A / slots / budget.
+    p_five = np.array([0.45, 0.30, 0.20, 0.03, 0.02], dtype=np.float64)  # 3 actions >= 0.05
+    ent_five = _softmax_entropy(p_five)
+    common = dict(
+        probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+        scene_kind="card_select", act=1, floor=3, config=cfg, recent_win_rate=0.5, rng_draw=0.1,
+    )
+    assert select_fork_branch_count(**common, free_fork_slots=4, remaining_round_fork_budget=4) == 3
+    assert select_fork_branch_count(**common, free_fork_slots=1, remaining_round_fork_budget=4) == 2
+    assert select_fork_branch_count(**common, free_fork_slots=4, remaining_round_fork_budget=1) == 2
+    assert select_fork_branch_count(**common, free_fork_slots=0, remaining_round_fork_budget=4) == 0
+    assert select_fork_branch_count(**common, free_fork_slots=4, remaining_round_fork_budget=0) == 0
+
+    # Log-probabilities with -inf padding work identically and infer legal_action_count.
+    logps_padded = np.array([math.log(0.4), math.log(0.3), math.log(0.2), math.log(0.1), -math.inf, -math.inf])
+    assert select_fork_branch_count(
+        probs_or_logps=logps_padded, top1_prob=0.4, entropy=_softmax_entropy(np.array([0.4, 0.3, 0.2, 0.1])),
+        scene_kind=1, act=2, floor=2, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.49,
+    ) == 4
+
+    # Flat tail with only 1 action >= min_action_prob still clips up to K=2 when AND gate passes.
+    p_flat_tail = np.array([0.80, 0.04, 0.04, 0.04, 0.04, 0.04], dtype=np.float64)
+    assert select_fork_branch_count(
+        probs_or_logps=p_flat_tail, top1_prob=0.80, entropy=_softmax_entropy(p_flat_tail),
+        scene_kind="map", act=1, floor=2, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.1,
+    ) == 2
+
+    # Gate rejections: rng_draw >= weight, scene absent, floor < min_floor, act > max_act, win_rate bounds, A < 2.
+    assert select_fork_branch_count(
+        probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+        scene_kind="card_select", act=1, floor=3, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.5,
+    ) == 0
+    assert select_fork_branch_count(
+        probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+        scene_kind="combat", act=1, floor=3, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+    assert select_fork_branch_count(
+        probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+        scene_kind="card_select", act=1, floor=1, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+    assert select_fork_branch_count(
+        probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+        scene_kind="card_select", act=3, floor=3, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+    for wr in (None, 0.05, 0.95):
+        assert select_fork_branch_count(
+            probs_or_logps=p_five, top1_prob=0.45, entropy=ent_five,
+            scene_kind="card_select", act=1, floor=3, config=cfg, recent_win_rate=wr,
+            free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+        ) == 0
+    assert select_fork_branch_count(
+        probs_or_logps=[1.0], top1_prob=0.5, entropy=1.0,
+        scene_kind="card_select", act=1, floor=3, config=cfg, recent_win_rate=0.5,
+        free_fork_slots=4, remaining_round_fork_budget=4, rng_draw=0.0,
+    ) == 0
+
+    # Untightened win-rate range [0.0, 1.0] allows recent_win_rate=None.
+    open_wr_cfg = ForkingConfig(enabled=True, scene_weights={"card_select": 1.0})
+    assert select_fork_branch_count(
+        probs_or_logps=[0.5, 0.5], top1_prob=0.5, entropy=math.log(2.0),
+        scene_kind="card_select", act=1, floor=1, config=open_wr_cfg, recent_win_rate=None,
+        free_fork_slots=2, remaining_round_fork_budget=2, rng_draw=0.0,
+    ) == 2
+
+
+@pytest.mark.parametrize("gamma", [1.0, 0.99])
+@pytest.mark.parametrize("ascension", [9, 10])
+@pytest.mark.parametrize("victory", [False, True])
+@pytest.mark.parametrize("macro_scale", [None, 0.15])
+def test_compute_suffix_macro_return_matches_main_line_step_milestone_rewards(
+    gamma: float, ascension: int, victory: bool, macro_scale: float | None,
+) -> None:
+    # Full episode spanning Act 1, Act 2, and Act 3 (including A10 double boss).
+    cfg = RewardConfig(
+        floor_reward=0.02,
+        act1_boss_reward=0.10,
+        act2_boss_reward=0.50,
+        act3_first_boss_reward=1.50,
+        victory_reward=8.00,
+        progress_scale=0.50,
+        macro_progress_scale=macro_scale,
+    )
+    n = 12
+    floor_delta = np.array([1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0], dtype=np.int32)
+    act1_boss = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.int32)
+    act2_boss = np.array([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], dtype=np.int32)
+    act3_first = np.array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], dtype=np.int32)
+    floors_so_far = np.cumsum(np.concatenate(([0], floor_delta[:-1])), dtype=np.int32)
+
+    full_arrays = CreditStepArrays(
+        in_combat=np.array([i % 2 == 1 for i in range(n)], dtype=np.bool_),
+        battle=np.arange(n, dtype=np.int32) // 2,
+        floor_delta=floor_delta,
+        act1_boss_delta=act1_boss,
+        act2_boss_delta=act2_boss,
+        act3_first_boss_delta=act3_first,
+        floors_so_far=floors_so_far,
+        hp_fraction=np.full(n, 0.75, dtype=np.float32),
+    )
+    main_rewards = step_milestone_rewards_numpy(
+        full_arrays,
+        victory=victory,
+        ascension=ascension,
+        config=cfg,
+        gamma=gamma,
+        progress_scale_override=cfg.macro_progress_scale,
+    )
+
+    for t_star in (0, 2, 5, 9, n - 1):
+        expected = 0.0
+        for k in range(n - 1, t_star - 1, -1):
+            expected = float(main_rewards[k]) + gamma * expected
+        actual = compute_suffix_macro_return(
+            floor_delta[t_star:],
+            act1_boss[t_star:],
+            act2_boss[t_star:],
+            act3_first[t_star:],
+            victory=victory,
+            ascension=ascension,
+            config=cfg,
+            gamma=gamma,
+        )
+        assert actual == pytest.approx(expected, rel=1e-13, abs=1e-14)
+
+
+@pytest.mark.parametrize("gamma", [1.0, 0.99])
+def test_compute_suffix_macro_return_pbrs_pairwise_difference_matches_full_trajectory(gamma: float) -> None:
+    cfg = RewardConfig(progress_scale=0.5, macro_progress_scale=0.15, pbrs_scale=0.25, victory_reward=8.0)
+    prefix_fd = np.array([1, 1, 0], dtype=np.int32)
+    prefix_a1 = np.array([0, 0, 0], dtype=np.int32)
+    prefix_a2 = np.array([0, 0, 0], dtype=np.int32)
+    prefix_a3 = np.array([0, 0, 0], dtype=np.int32)
+
+    suf0 = (
+        np.array([1, 1, 0, 1], dtype=np.int32),
+        np.array([0, 1, 0, 0], dtype=np.int32),
+        np.array([0, 0, 0, 0], dtype=np.int32),
+        np.array([0, 0, 0, 0], dtype=np.int32),
+        False,
+    )
+    suf1 = (
+        np.array([1, 0, 1, 1, 1, 0], dtype=np.int32),
+        np.array([0, 0, 1, 0, 0, 0], dtype=np.int32),
+        np.array([0, 0, 0, 0, 1, 0], dtype=np.int32),
+        np.array([0, 0, 0, 0, 0, 1], dtype=np.int32),
+        True,
+    )
+    t_star = len(prefix_fd)
+    full_returns: list[float] = []
+    suffix_returns: list[float] = []
+    for fd_s, a1_s, a2_s, a3_s, vic in (suf0, suf1):
+        fd = np.concatenate((prefix_fd, fd_s))
+        a1 = np.concatenate((prefix_a1, a1_s))
+        a2 = np.concatenate((prefix_a2, a2_s))
+        a3 = np.concatenate((prefix_a3, a3_s))
+        n = len(fd)
+        arr = CreditStepArrays(
+            in_combat=np.zeros(n, dtype=np.bool_),
+            battle=np.zeros(n, dtype=np.int32),
+            floor_delta=fd,
+            act1_boss_delta=a1,
+            act2_boss_delta=a2,
+            act3_first_boss_delta=a3,
+            floors_so_far=np.cumsum(np.concatenate(([0], fd[:-1])), dtype=np.int32),
+            hp_fraction=np.ones(n, dtype=np.float32),
+        )
+        r_full = step_milestone_rewards_numpy(
+            arr, victory=vic, ascension=10, config=cfg, gamma=gamma,
+            progress_scale_override=cfg.macro_progress_scale,
+        )
+        g = 0.0
+        for k in range(n - 1, t_star - 1, -1):
+            g = float(r_full[k]) + gamma * g
+        full_returns.append(g)
+        suffix_returns.append(
+            compute_suffix_macro_return(
+                fd_s, a1_s, a2_s, a3_s, victory=vic, ascension=10, config=cfg, gamma=gamma,
+            )
+        )
+    # Constant prefix potential cancels identically in R_0 - R_1.
+    assert (suffix_returns[0] - suffix_returns[1]) == pytest.approx(
+        full_returns[0] - full_returns[1], rel=1e-12, abs=1e-13,
+    )
+
+
+def test_fork_branch_target_and_step_spec_validation() -> None:
+    b0 = ForkBranchTarget(ordinal=0, base_logp=math.log(0.6), advantage=0.2, suffix_return=4.0)
+    b1 = ForkBranchTarget(ordinal=2, base_logp=math.log(0.4), advantage=-0.2, suffix_return=2.0)
+    spec = ForkStepSpec.from_branches(step_index=7, branches=(b0, b1))
+    assert spec.num_branches == 2
+    assert spec.branches == (b0, b1)
+    scaled = spec.with_scaled_advantages((1.0, -1.0))
+    assert scaled.advantages == (1.0, -1.0)
+    assert scaled.ordinals == (0, 2)
+
+    with pytest.raises(ValueError, match="distinct"):
+        ForkStepSpec(step_index=0, ordinals=(1, 1), base_logps=(-0.5, -0.5), advantages=(0.0, 0.0), returns=(0.0, 0.0))
+    with pytest.raises(ValueError, match="2..4"):
+        ForkStepSpec(step_index=0, ordinals=(0,), base_logps=(-0.5,), advantages=(0.0,), returns=(0.0,))
+    with pytest.raises(RLOOError, match="choice step"):
+        priv = CriticInputs("rev", None, None, None, None, None)
+        ep_run = Rollout(
+            (_Step(False), _Step(True)), 1.0, (0.0, -0.5),
+            critic_inputs=(priv, priv),
+            critic_credit=(CriticCreditStep(False), CriticCreditStep(False)),
+            step_rewards=np.array([0.0, 1.0], dtype=np.float64),
+        )
+        eps, _, _ = prepare_episodes(((ep_run,),), RLOOOptions(), debug_validation=False)
+        build_policy_advantage_arrays(eps, {0: (0.0, 1.0)}, fork_steps_by_episode={0: {0: (0.1, -0.1)}})

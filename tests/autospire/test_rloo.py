@@ -712,3 +712,59 @@ def test_named_policy_and_critic_stat_helpers() -> None:
     critic_row[CriticStat.HL_LOSS] = 1.5
     critic_row[CRITIC_DOMAIN_WIDTH + CriticStat.HL_LOSS] = 2.25
     assert extract_critic_value_loss_sum(critic_row) == pytest.approx(3.75)
+
+
+def test_fork_step_standardization_preserves_zero_gradient_in_batch_report() -> None:
+    from autospire.training import rloo_update
+    from autospire.training.rloo_math import (
+        TrainingBatchLosses,
+        build_policy_and_fork_advantages,
+        compute_policy_scales,
+    )
+    from autospire.training.rloo_plan import Block
+
+    model = _tiny_model()
+    options = RLOOOptions(
+        combat_entropy_weight=0.0,
+        between_combat_entropy_weight=0.0,
+        tail_barrier_weight=0.0,
+    )
+    group = _make_group(model, (1.0, 0.0), in_combat=(False, False), character="Ironclad")
+    episodes, _, _ = rloo._prepare((group,), options, debug_validation=False)
+    blocks = tuple(Block(episode, (0, 1)) for episode in episodes)
+
+    # Episode 0 step 0 is a tied fork step (A_fork = [0.0, 0.0]); all other strategic steps have +3.0 / +5.0.
+    step_advs, fork_advs = build_policy_and_fork_advantages(
+        episodes,
+        {0: (99.0, 3.0), 1: (3.0, 5.0)},
+        std_floor=0.1,
+        fork_steps_by_episode={0: {0: (0.0, 0.0)}},
+    )
+    np.testing.assert_array_equal(fork_advs[0][0], np.zeros(2, dtype=np.float32))
+    assert float(step_advs[0][0]) == 0.0
+
+    prepared = rloo_update._build_policy_report_host(
+        blocks,
+        advantages_by_episode=step_advs,
+        policy_scales=compute_policy_scales(episodes, options),
+        include_behavior=True,
+    )
+    old = torch.tensor([p for episode in episodes for p in episode.behavior_logs])
+    current = old.clone().requires_grad_()
+    entropies = torch.zeros_like(old)
+    losses = TrainingBatchLosses(current, entropies, choice_counts=torch.tensor([2, 2, 2, 2]))
+    loss, _, _ = rloo_update._batch_report(
+        losses,
+        options,
+        reports=rloo_update._Reports(),
+        debug_validation=True,
+        audit_behavior=False,
+        off_policy=True,
+        prepared=prepared,
+        uploaded=None,
+    )
+    loss.backward()
+    assert current.grad is not None
+    # Tied fork step at index 0 receives exact zero policy gradient despite nonzero domain mean!
+    assert float(current.grad[0].item()) == 0.0
+    assert float(current.grad[1].item()) != 0.0

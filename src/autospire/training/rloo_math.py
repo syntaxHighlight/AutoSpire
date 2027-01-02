@@ -27,6 +27,7 @@ from autospire.training.critic_credit import (
     combat_exit_hp_targets_numpy,
     ensure_credit_step_arrays,
 )
+from autospire.training.ytree_rloo import ForkStepSpec
 
 if TYPE_CHECKING:
     from autospire.torch_model.critic import CriticOutput
@@ -36,6 +37,7 @@ __all__ = [
     "DEFAULT_PPO_CLIP_EPS",
     "CriticEpisodeData",
     "CurriculumObservation",
+    "ForkStepAdvantageInput",
     "PolicyScales",
     "PreparedEpisode",
     "RLOOBehaviorAuditError",
@@ -47,11 +49,13 @@ __all__ = [
     "TrainingBatchLosses",
     "TrainingLossRequest",
     "build_policy_advantage_arrays",
+    "build_policy_and_fork_advantages",
     "checked_objective",
     "compile_losses_enabled",
     "compute_policy_scales",
     "explained_variance_from_moments",
     "prepare_episodes",
+    "scale_fork_advantages",
     "valid_behavior_logs",
     "_compiled_loss_pair",
 ]
@@ -375,18 +379,38 @@ def prepare_episodes[Step: RLOOStep](
 
 
 type AdvantageSequence = Sequence[float] | NDArray[np.floating]
+type ForkStepAdvantageInput = ForkStepSpec | NDArray[np.floating] | Sequence[float]
 
 
-def build_policy_advantage_arrays[Step: RLOOStep](
+def _extract_fork_advantage_vector(entry: ForkStepAdvantageInput) -> NDArray[np.float64]:
+    raw = entry.advantages if isinstance(entry, ForkStepSpec) else entry
+    vec = np.asarray(raw, dtype=np.float64)
+    if vec.ndim != 1 or vec.shape[0] < 2 or not bool(np.all(np.isfinite(vec))):
+        raise RLOOError("Fork step advantages must be a finite 1D sequence with at least 2 branches")
+    return vec
+
+
+def build_policy_and_fork_advantages[Step: RLOOStep](
     episodes: Sequence[PreparedEpisode[Step]],
     raw_advantages: Mapping[int, AdvantageSequence],
     *,
     std_floor: float = 0.1,
-) -> dict[int, NDArray[np.float32]]:
-    """Per-(character, domain) advantage standardization with pure-terminal zero-win Actor safety gate."""
+    fork_steps_by_episode: Mapping[int, Mapping[int, ForkStepAdvantageInput]] | None = None,
+) -> tuple[dict[int, NDArray[np.float32]], dict[int, dict[int, NDArray[np.float32]]]]:
+    """Per-(character, domain) advantage standardization with fork-step mean/stat isolation.
+
+    Fork steps are excluded from per-(character, domain) mean/variance statistics and are
+    never mean-centered; their zero-sum pairwise RB-RLOO vectors are only divided by the
+    domain denominator `max(std_d, std_floor)` (or `std_floor` if the domain has no normal
+    choice steps).
+    """
+    if isinstance(std_floor, bool) or not isfinite(std_floor) or std_floor <= 0.0:
+        raise RLOOError("advantage std_floor must be positive and finite")
+
     base: dict[int, NDArray[np.float64]] = {}
     combat_masks: dict[int, NDArray[np.bool_]] = {}
     char_keys: dict[int, str] = {}
+    fork_vectors: dict[int, dict[int, NDArray[np.float64]]] = {}
     sums: dict[tuple[str, int], float] = {}
     sq_sums: dict[tuple[str, int], float] = {}
     counts: dict[tuple[str, int], int] = {}
@@ -419,7 +443,24 @@ def build_policy_advantage_arrays[Step: RLOOStep](
         else:
             cmask = np.ones(len(episode.steps), dtype=np.bool_)
         combat_masks[episode.index] = cmask
-        for dom_idx, mask in ((0, episode.choice_mask & (~cmask)), (1, episode.choice_mask & cmask)):
+
+        ep_forks = fork_steps_by_episode.get(episode.index) if fork_steps_by_episode is not None else None
+        if ep_forks:
+            fork_mask = np.zeros(len(episode.steps), dtype=np.bool_)
+            ep_vecs: dict[int, NDArray[np.float64]] = {}
+            for step_pos, entry in ep_forks.items():
+                if type(step_pos) is not int or not 0 <= step_pos < len(episode.steps):
+                    raise RLOOError(f"Fork step index {step_pos} out of range for episode {episode.index}")
+                if not episode.choices[step_pos]:
+                    raise RLOOError(f"Fork step {step_pos} in episode {episode.index} must be a choice step")
+                fork_mask[step_pos] = True
+                ep_vecs[step_pos] = _extract_fork_advantage_vector(entry)
+            fork_vectors[episode.index] = ep_vecs
+            normal_choice_mask = episode.choice_mask & (~fork_mask)
+        else:
+            normal_choice_mask = episode.choice_mask
+
+        for dom_idx, mask in ((0, normal_choice_mask & (~cmask)), (1, normal_choice_mask & cmask)):
             chosen = values[mask]
             if chosen.size:
                 key = (ckey, dom_idx)
@@ -437,6 +478,7 @@ def build_policy_advantage_arrays[Step: RLOOStep](
             denoms[key] = max(sqrt(variance), std_floor)
 
     result: dict[int, NDArray[np.float32]] = {}
+    scaled_forks: dict[int, dict[int, NDArray[np.float32]]] = {}
     for index, values in base.items():
         cmask = combat_masks[index]
         ckey = char_keys[index]
@@ -449,8 +491,53 @@ def build_policy_advantage_arrays[Step: RLOOStep](
                 normed[dmask] = ((values[dmask] - means[key]) / denoms[key]).astype(np.float32)
             else:
                 normed[dmask] = values[dmask].astype(np.float32)
+
+        ep_fork_vecs = fork_vectors.get(index)
+        if ep_fork_vecs:
+            ep_scaled: dict[int, NDArray[np.float32]] = {}
+            for step_pos, vec in ep_fork_vecs.items():
+                dom_idx = 1 if bool(cmask[step_pos]) else 0
+                denom = denoms.get((ckey, dom_idx), std_floor)
+                scaled = (vec / denom).astype(np.float32)
+                ep_scaled[step_pos] = scaled
+                normed[step_pos] = scaled[0]
+            scaled_forks[index] = ep_scaled
         result[index] = normed
-    return result
+    return result, scaled_forks
+
+
+def build_policy_advantage_arrays[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]],
+    raw_advantages: Mapping[int, AdvantageSequence],
+    *,
+    std_floor: float = 0.1,
+    fork_steps_by_episode: Mapping[int, Mapping[int, ForkStepAdvantageInput]] | None = None,
+) -> dict[int, NDArray[np.float32]]:
+    """Per-(character, domain) advantage standardization with pure-terminal zero-win Actor safety gate."""
+    step_advantages, _ = build_policy_and_fork_advantages(
+        episodes,
+        raw_advantages,
+        std_floor=std_floor,
+        fork_steps_by_episode=fork_steps_by_episode,
+    )
+    return step_advantages
+
+
+def scale_fork_advantages[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]],
+    raw_advantages: Mapping[int, AdvantageSequence],
+    fork_steps_by_episode: Mapping[int, Mapping[int, ForkStepAdvantageInput]],
+    *,
+    std_floor: float = 0.1,
+) -> dict[int, dict[int, NDArray[np.float32]]]:
+    """Scale K-way fork advantage vectors by per-(character, domain) denominator without mean subtraction."""
+    _, scaled_forks = build_policy_and_fork_advantages(
+        episodes,
+        raw_advantages,
+        std_floor=std_floor,
+        fork_steps_by_episode=fork_steps_by_episode,
+    )
+    return scaled_forks
 
 
 def compute_policy_scales[Step: RLOOStep](

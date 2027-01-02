@@ -740,3 +740,99 @@ def test_optimizer_and_training_event_fields_and_codec_key_derivation() -> None:
     assert "target_kl" not in adaptive_events
     assert "max_grad_norm" in adaptive_events and adaptive_events["max_grad_norm"] is None
     assert OptimizerConfig.from_json(adaptive_cfg.optimizer.to_json()) == adaptive_cfg.optimizer
+
+
+def test_forking_config_defaults_round_trip_and_event_fields() -> None:
+    import subprocess
+    import sys
+
+    from autospire.config import _KNOWN_SCENES, ForkingConfig
+    from autospire.representation.scene_schema import SCENE_KINDS
+
+    assert frozenset(SCENE_KINDS) == _KNOWN_SCENES
+
+    # Pure control-side import of autospire.config keeps zero torch/numpy dependencies.
+    probe = subprocess.run(
+        [sys.executable, "-c", "import sys, autospire.config; assert 'torch' not in sys.modules and 'numpy' not in sys.modules"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0
+
+    default_training = TrainingConfig.from_json(_base_training_fields())
+    assert default_training.forking is None
+    assert default_training.to_event_fields()["forking"] is None
+
+    null_training = TrainingConfig.from_json(_base_training_fields(forking=None))
+    assert null_training.forking is None
+
+    empty_fork = TrainingConfig.from_json(_base_training_fields(forking={})).forking
+    assert empty_fork == ForkingConfig()
+    assert empty_fork is not None
+    assert empty_fork.to_json() == {
+        "enabled": False,
+        "maxBranches": 2,
+        "minActionProb": 0.05,
+        "maxTop1Prob": 0.85,
+        "minEntropy": 0.20,
+        "minFloor": 1,
+        "maxAct": 2,
+        "minWinRate": 0.0,
+        "maxWinRate": 1.0,
+        "sceneWeights": {"card_select": 0.12, "map": 0.06},
+        "maxForkBudgetFraction": 0.25,
+        "maxFamilyLagRounds": 4,
+    }
+    assert ForkingConfig.from_json(empty_fork.to_json()) == empty_fork
+
+    custom_fields: JSONObject = {
+        "enabled": True,
+        "maxBranches": 4,
+        "minActionProb": 0.08,
+        "maxTop1Prob": 0.90,
+        "minEntropy": 0.25,
+        "minFloor": 0,
+        "maxAct": 3,
+        "minWinRate": 0.15,
+        "maxWinRate": 0.85,
+        "sceneWeights": {"card_select": 0.2, "map": 0.1, "combat": 0.0, "meta": 0.05},
+        "maxForkBudgetFraction": 1.5,
+        "maxFamilyLagRounds": 6,
+    }
+    custom_training = TrainingConfig.from_json(_base_training_fields(forking=custom_fields))
+    assert custom_training.forking is not None
+    assert custom_training.forking.to_json() == custom_fields
+    assert ForkingConfig.from_json(custom_training.forking.to_json()) == custom_training.forking
+    assert custom_training.to_event_fields()["forking"] == custom_fields
+
+
+@pytest.mark.parametrize(("settings", "error"), [
+    (True, "forking must be an object"),
+    ({"enabled": "yes"}, "enabled"),
+    ({"maxBranches": 1}, "maxBranches"),
+    ({"maxBranches": 5}, "maxBranches"),
+    ({"maxBranches": True}, "maxBranches"),
+    ({"minActionProb": -0.01}, "minActionProb"),
+    ({"minActionProb": 0.51}, "minActionProb"),
+    ({"maxTop1Prob": 0.0}, "maxTop1Prob"),
+    ({"maxTop1Prob": 1.0}, "maxTop1Prob"),
+    ({"minEntropy": -0.1}, "minEntropy"),
+    ({"minFloor": -1}, "minFloor"),
+    ({"maxAct": 0}, "maxAct"),
+    ({"maxAct": 4}, "maxAct"),
+    ({"minWinRate": -0.1}, "minWinRate"),
+    ({"maxWinRate": 1.1}, "maxWinRate"),
+    ({"minWinRate": 0.6, "maxWinRate": 0.4}, "maxWinRate"),
+    ({"sceneWeights": ["map"]}, "sceneWeights"),
+    ({"sceneWeights": {"unknown_scene": 0.1}}, "unknown scene"),
+    ({"sceneWeights": {"map": 1.1}}, "sceneWeights.map"),
+    ({"sceneWeights": {"map": True}}, "sceneWeights.map"),
+    ({"maxForkBudgetFraction": 0.0}, "maxForkBudgetFraction"),
+    ({"maxForkBudgetFraction": 4.1}, "maxForkBudgetFraction"),
+    ({"maxFamilyLagRounds": 0}, "maxFamilyLagRounds"),
+    ({"unknownForkKnob": 1}, "Unknown forking fields: unknownForkKnob"),
+])
+def test_training_rejects_invalid_forking_parameters(settings: JSONValue, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        TrainingConfig.from_json(_base_training_fields(forking=settings))

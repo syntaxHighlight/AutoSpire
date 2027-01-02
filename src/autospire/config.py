@@ -215,6 +215,7 @@ def _codec_field(
     kind: Literal["int", "real", "str", "bool", "nested", "custom"],
     *,
     default: Any = MISSING,
+    default_factory: Any = MISSING,
     key: str | None = None,
     minimum: float | None = None,
     optional: bool = False,
@@ -228,6 +229,8 @@ def _codec_field(
         kind=kind, key=key, minimum=minimum, optional=optional, omit_default=omit_default,
         event_omit=event_omit, nested_cls=nested_cls, decoder=decoder, encoder=encoder,
     )
+    if default_factory is not MISSING:
+        return field(default_factory=default_factory, metadata={"codec": spec})
     if default is MISSING:
         return field(metadata={"codec": spec})
     return field(default=default, metadata={"codec": spec})
@@ -934,6 +937,142 @@ class CurriculumConfig:
         return _encode_dataclass(self)
 
 
+_DEFAULT_FORK_SCENE_WEIGHTS: tuple[tuple[str, float], ...] = (
+    ("card_select", 0.12),
+    ("map", 0.06),
+)
+
+
+def _default_fork_scene_weights() -> dict[str, float]:
+    return dict(_DEFAULT_FORK_SCENE_WEIGHTS)
+
+
+def _decode_fork_scene_weights(raw: JSONObject, key: str) -> dict[str, float]:
+    value = raw.get(key)
+    if value is None:
+        return _default_fork_scene_weights()
+    if not isinstance(value, dict):
+        raise ValueError("forking.sceneWeights must be a mapping of scene name to probability in [0, 1]")
+    parsed: dict[str, float] = {}
+    for scene, weight in value.items():
+        if not isinstance(scene, str) or scene not in _KNOWN_SCENES:
+            raise ValueError(f"forking.sceneWeights contains unknown scene: {scene!r}")
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not isfinite(weight)
+            or not 0.0 <= weight <= 1.0
+        ):
+            raise ValueError(f"forking.sceneWeights.{scene} must be finite and in [0, 1]")
+        parsed[scene] = float(weight)
+    return parsed
+
+
+@dataclass(frozen=True, slots=True)
+class ForkingConfig:
+    """Configuration for general K-way Y-Tree counterfactual RB-RLOO forking."""
+
+    enabled: bool = _codec_field("bool", default=False)
+    max_branches: int = _codec_field("int", default=2, minimum=2)
+    min_action_prob: float = _codec_field("real", default=0.05, minimum=0.0)
+    max_top1_prob: float = _codec_field("real", default=0.85, minimum=0.0)
+    min_entropy: float = _codec_field("real", default=0.20, minimum=0.0)
+    min_floor: int = _codec_field("int", default=1, minimum=0)
+    max_act: int = _codec_field("int", default=2, minimum=1)
+    min_win_rate: float = _codec_field("real", default=0.0, minimum=0.0)
+    max_win_rate: float = _codec_field("real", default=1.0, minimum=0.0)
+    scene_weights: dict[str, float] = _codec_field(
+        "custom",
+        default_factory=_default_fork_scene_weights,
+        decoder=_decode_fork_scene_weights,
+        encoder=lambda weights: dict(weights),
+    )
+    max_fork_budget_fraction: float = _codec_field("real", default=0.25, minimum=0.0)
+    max_family_lag_rounds: int = _codec_field("int", default=4, minimum=1)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("forking.enabled must be a boolean")
+        if type(self.max_branches) is not int or not 2 <= self.max_branches <= 4:
+            raise ValueError("forking.maxBranches must be an integer in 2..4")
+        if (
+            isinstance(self.min_action_prob, bool)
+            or not isinstance(self.min_action_prob, (int, float))
+            or not isfinite(self.min_action_prob)
+            or not 0.0 <= self.min_action_prob <= 0.5
+        ):
+            raise ValueError("forking.minActionProb must be finite and in [0, 0.5]")
+        if (
+            isinstance(self.max_top1_prob, bool)
+            or not isinstance(self.max_top1_prob, (int, float))
+            or not isfinite(self.max_top1_prob)
+            or not 0.0 < self.max_top1_prob < 1.0
+        ):
+            raise ValueError("forking.maxTop1Prob must be finite and in (0, 1)")
+        if (
+            isinstance(self.min_entropy, bool)
+            or not isinstance(self.min_entropy, (int, float))
+            or not isfinite(self.min_entropy)
+            or self.min_entropy < 0.0
+        ):
+            raise ValueError("forking.minEntropy must be finite and nonnegative")
+        if type(self.min_floor) is not int or self.min_floor < 0:
+            raise ValueError("forking.minFloor must be a nonnegative integer")
+        if type(self.max_act) is not int or not 1 <= self.max_act <= 3:
+            raise ValueError("forking.maxAct must be an integer in 1..3")
+        if (
+            isinstance(self.min_win_rate, bool)
+            or not isinstance(self.min_win_rate, (int, float))
+            or not isfinite(self.min_win_rate)
+            or not 0.0 <= self.min_win_rate <= 1.0
+        ):
+            raise ValueError("forking.minWinRate must be finite and in [0, 1]")
+        if (
+            isinstance(self.max_win_rate, bool)
+            or not isinstance(self.max_win_rate, (int, float))
+            or not isfinite(self.max_win_rate)
+            or not self.min_win_rate <= self.max_win_rate <= 1.0
+        ):
+            raise ValueError("forking.maxWinRate must be finite and in [minWinRate, 1]")
+        if not isinstance(self.scene_weights, dict):
+            raise ValueError("forking.sceneWeights must be a mapping of scene name to probability in [0, 1]")
+        validated_weights: dict[str, float] = {}
+        for scene, weight in self.scene_weights.items():
+            if not isinstance(scene, str) or scene not in _KNOWN_SCENES:
+                raise ValueError(f"forking.sceneWeights contains unknown scene: {scene!r}")
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not isfinite(weight)
+                or not 0.0 <= weight <= 1.0
+            ):
+                raise ValueError(f"forking.sceneWeights.{scene} must be finite and in [0, 1]")
+            validated_weights[scene] = float(weight)
+        if (
+            isinstance(self.max_fork_budget_fraction, bool)
+            or not isinstance(self.max_fork_budget_fraction, (int, float))
+            or not isfinite(self.max_fork_budget_fraction)
+            or not 0.0 < self.max_fork_budget_fraction <= 4.0
+        ):
+            raise ValueError("forking.maxForkBudgetFraction must be finite and in (0, 4]")
+        if type(self.max_family_lag_rounds) is not int or self.max_family_lag_rounds < 1:
+            raise ValueError("forking.maxFamilyLagRounds must be a positive integer")
+        object.__setattr__(self, "min_action_prob", float(self.min_action_prob))
+        object.__setattr__(self, "max_top1_prob", float(self.max_top1_prob))
+        object.__setattr__(self, "min_entropy", float(self.min_entropy))
+        object.__setattr__(self, "min_win_rate", float(self.min_win_rate))
+        object.__setattr__(self, "max_win_rate", float(self.max_win_rate))
+        object.__setattr__(self, "scene_weights", validated_weights)
+        object.__setattr__(self, "max_fork_budget_fraction", float(self.max_fork_budget_fraction))
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> ForkingConfig:
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="forking")
+
+    def to_json(self) -> JSONObject:
+        return _encode_dataclass(self)
+
+
 def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
     if value is None:
         return (default,)
@@ -968,7 +1107,7 @@ def _rollout_ascensions(value: JSONValue, characters: tuple[str, ...]) -> dict[s
 _TRAINING_OWN_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
-    "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards",
+    "rolloutCharacters", "rolloutAscensions", "curriculum", "rewards", "forking",
     "restartFraction", "restartBankSize",
     "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
     "asyncPipelineLag", "trainingMemoryBudgetMiB",
@@ -1087,6 +1226,7 @@ class TrainingConfig:
     rloo_options: RLOOOptions
     rewards: RewardConfig = RewardConfig()
     curriculum: CurriculumConfig | None = None
+    forking: ForkingConfig | None = None
     checkpoint_every_rounds: int | None = None
     checkpoint_archive_every_rounds: int = 1024
     async_pipeline_lag: int = 1
@@ -1160,6 +1300,12 @@ class TrainingConfig:
             if raw_rewards is not None
             else RewardConfig()
         )
+        raw_forking = fields.get("forking")
+        forking = (
+            ForkingConfig.from_json(json_object(raw_forking, "forking"))
+            if raw_forking is not None
+            else None
+        )
         return cls(
             fields=fields,
             rounds=rounds,
@@ -1175,6 +1321,7 @@ class TrainingConfig:
             rollout_ascensions=_rollout_ascensions(fields.get("rolloutAscensions"), characters),
             curriculum=curriculum,
             rewards=rewards,
+            forking=forking,
             rloo_options=rloo_options,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
@@ -1202,6 +1349,7 @@ class TrainingConfig:
             "rollout_ascensions": dict(self.rollout_ascensions),
             "curriculum": self.curriculum.to_json() if self.curriculum is not None else None,
             "rewards": self.rewards.to_json(),
+            "forking": self.forking.to_json() if self.forking is not None else None,
             "rollout_concurrency": self.rollout.concurrency,
             "restart_fraction": self.restart_fraction,
             "async_pipeline_lag": self.async_pipeline_lag,
