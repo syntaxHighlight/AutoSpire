@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from math import sqrt
+from typing import Any
 
 import numpy as np
 import torch
@@ -118,6 +121,104 @@ def _build_critic_report_host(
     return CriticReportHost(metadata)
 
 
+def _compile_critic_losses_enabled(device: torch.device) -> bool:
+    mode = os.environ.get("AUTOSPIRE_COMPILE_LOSSES", "1").strip().lower()
+    if mode == "0":
+        return False
+    if mode == "force":
+        return True
+    return device.type == "cuda" and os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") != "0"
+
+
+def _hl_gauss_loss_tensor(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    bin_edges: torch.Tensor,
+    value_min: float,
+    value_max: float,
+    inv_denom: float,
+) -> torch.Tensor:
+    y = targets.float().clamp(value_min, value_max).unsqueeze(-1)
+    cdf = 0.5 * (1.0 + torch.erf((bin_edges.unsqueeze(0) - y) * inv_denom))
+    probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(0.0)
+    probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    return -(probs * F.log_softmax(logits.float(), dim=-1)).sum(dim=-1)
+
+
+def _critic_value_loss_core(
+    value_logits: torch.Tensor,
+    macro_value_logits: torch.Tensor,
+    win_logit: torch.Tensor,
+    hp_logit: torch.Tensor,
+    metadata: torch.Tensor,
+    bin_edges: torch.Tensor,
+    value_min: float,
+    value_max: float,
+    inv_denom: float,
+    value_loss_weight: float,
+    macro_value_loss_weight: float,
+    win_aux_weight: float,
+    hp_aux_weight: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    micro_targets, macro_targets, win_targets, hp_targets, combat = metadata.unbind(0)
+    between = 1.0 - combat
+    hl_losses = _hl_gauss_loss_tensor(value_logits, micro_targets, bin_edges, value_min, value_max, inv_denom)
+    macro_hl_losses = (
+        _hl_gauss_loss_tensor(macro_value_logits, macro_targets, bin_edges, value_min, value_max, inv_denom) * between
+    )
+    win_logits = win_logit.float()
+    win_losses = F.binary_cross_entropy_with_logits(win_logits, win_targets, reduction="none")
+    hp_losses = F.smooth_l1_loss(hp_logit.float().sigmoid(), hp_targets, reduction="none") * combat
+
+    step_loss = (
+        value_loss_weight * hl_losses
+        + macro_value_loss_weight * macro_hl_losses
+        + win_aux_weight * win_losses
+        + hp_aux_weight * hp_losses
+    )
+    loss_sum = step_loss.sum()
+
+    residual = win_logits.detach().sigmoid() - win_targets
+    ones = torch.ones_like(win_targets)
+    reported_hl = hl_losses.detach() * combat + macro_hl_losses.detach() * between
+    columns = torch.stack((
+        ones,
+        win_targets,
+        reported_hl,
+        win_losses.detach(),
+        residual,
+        residual.square(),
+        hp_losses.detach(),
+    ))
+    stats = torch.cat(((columns * combat).sum(dim=1), (columns * between).sum(dim=1)))
+    return loss_sum, stats.unsqueeze(0)
+
+
+_COMPILED_CRITIC_TRAIN: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
+_COMPILED_CRITIC_EVAL: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
+
+
+def _get_compiled_critic_loss(training: bool) -> Callable[..., tuple[torch.Tensor, torch.Tensor]]:
+    global _COMPILED_CRITIC_TRAIN, _COMPILED_CRITIC_EVAL
+    if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+        cfg = torch._dynamo.config
+        if getattr(cfg, "recompile_limit", 32) < 32:
+            cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
+    if training:
+        if _COMPILED_CRITIC_TRAIN is None:
+            def _critic_train_entry(*args: Any) -> tuple[torch.Tensor, torch.Tensor]:
+                return _critic_value_loss_core(*args)
+
+            _COMPILED_CRITIC_TRAIN = torch.compile(_critic_train_entry, dynamic=True)
+        return _COMPILED_CRITIC_TRAIN
+    if _COMPILED_CRITIC_EVAL is None:
+        def _critic_eval_entry(*args: Any) -> tuple[torch.Tensor, torch.Tensor]:
+            return _critic_value_loss_core(*args)
+
+        _COMPILED_CRITIC_EVAL = torch.compile(_critic_eval_entry, dynamic=True)
+    return _COMPILED_CRITIC_EVAL
+
+
 def _critic_value_report(
     critic: CriticHead,
     output: CriticOutput,
@@ -126,40 +227,37 @@ def _critic_value_report(
     minibatch_step_count: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute equal-weight micro + macro HL-Gauss CE + win & combat-exit HP auxiliary losses."""
-    micro_targets, macro_targets, win_targets, hp_targets, combat = metadata.unbind(0)
-    if output.win_logit.shape != win_targets.shape:
+    if output.win_logit.shape != (metadata.shape[1],):
         raise RLOOError("Expected one Critic output per settled step")
 
-    between = 1.0 - combat
-    hl_losses = critic.hl_gauss_loss(output.value_logits, micro_targets)
-    macro_hl_losses = critic.hl_gauss_loss(output.macro_value_logits, macro_targets) * between
-    win_logits = output.win_logit.float()
-    win_losses = F.binary_cross_entropy_with_logits(win_logits, win_targets, reduction="none")
-    hp_losses = F.smooth_l1_loss(output.hp_logit.float().sigmoid(), hp_targets, reduction="none") * combat
-
-    step_loss = (
-        config.value_loss_weight * hl_losses
-        + config.macro_value_loss_weight * macro_hl_losses
-        + config.win_aux_weight * win_losses
-        + config.hp_aux_weight * hp_losses
+    bin_edges = critic.bin_edges.to(device=metadata.device, dtype=torch.float32)
+    inv_denom = 1.0 / (sqrt(2.0) * critic.hl_gauss_sigma)
+    args = (
+        output.value_logits,
+        output.macro_value_logits,
+        output.win_logit,
+        output.hp_logit,
+        metadata,
+        bin_edges,
+        critic.value_min,
+        critic.value_max,
+        inv_denom,
+        config.value_loss_weight,
+        config.macro_value_loss_weight,
+        config.win_aux_weight,
+        config.hp_aux_weight,
     )
-    total_loss = step_loss.sum() / minibatch_step_count
-
-    with torch.no_grad():
-        residual = win_logits.detach().sigmoid() - win_targets
-        ones = torch.ones_like(win_targets)
-        reported_hl = hl_losses.detach() * combat + macro_hl_losses.detach() * between
-        columns = torch.stack((
-            ones,
-            win_targets,
-            reported_hl,
-            win_losses.detach(),
-            residual,
-            residual.square(),
-            hp_losses.detach(),
-        ))
-        stats = torch.cat(((columns * combat).sum(dim=1), (columns * between).sum(dim=1)))
-    return total_loss, stats.unsqueeze(0)
+    if _compile_critic_losses_enabled(metadata.device):
+        needs_grad = torch.is_grad_enabled() and (
+            output.value_logits.requires_grad
+            or output.macro_value_logits.requires_grad
+            or output.win_logit.requires_grad
+            or output.hp_logit.requires_grad
+        )
+        loss_sum, stats = _get_compiled_critic_loss(needs_grad)(*args)
+    else:
+        loss_sum, stats = _critic_value_loss_core(*args)
+    return loss_sum / minibatch_step_count, stats
 
 
 @dataclass(slots=True)

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isfinite, sqrt
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -143,6 +144,180 @@ def _build_policy_report_host(
     return PolicyReportHost(total_choices, active_count, has_policy_signal, host)
 
 
+def _compile_policy_losses_enabled(device: torch.device) -> bool:
+    mode = os.environ.get("AUTOSPIRE_COMPILE_LOSSES", "1").strip().lower()
+    if mode == "0":
+        return False
+    if mode == "force":
+        return True
+    return device.type == "cuda" and os.environ.get("AUTOSPIRE_TORCH_COMPILE", "1") != "0"
+
+
+def _policy_report_core(
+    current: torch.Tensor,
+    ent: torch.Tensor,
+    metadata: torch.Tensor,
+    choice_counts: torch.Tensor | None,
+    strat_multi_mask: torch.Tensor | None,
+    raw_max_gap: torch.Tensor | None,
+    softcap_sat: torch.Tensor | None,
+    dead_option: torch.Tensor | None,
+    eff_proximal_logp: torch.Tensor | None,
+    prox_all_logps: torch.Tensor | None,
+    cur_all_logps: torch.Tensor | None,
+    tail_barrier: torch.Tensor | None,
+    *,
+    policy_active: bool,
+    off_policy: bool,
+    at_proximal: bool,
+    entropy_enabled: bool,
+    ppo_clip_eps: float,
+    proximal_weight_clip: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    device = current.device
+    zero = torch.zeros((), dtype=torch.float32, device=device)
+    policy_loss = zero
+    combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
+    update_kl_sum = clipped_count = ppo_choice_count = zero
+    lag_kl_sum = lag_choice_count = zero
+    tail_loss_sum = zero
+    raw_max_gap_sum = softcap_sat_sum = dead_option_sum = zero
+    char_dead_sum = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
+    char_dead_cnt = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
+
+    (
+        combat_mask, adv, p_scale, ent_scale,
+        behavior_logp, tail_scale, char_idx,
+    ) = metadata[:7].unbind(0)
+    between_mask = 1.0 - combat_mask
+    probs = current.detach().clamp_max(0.0).exp()
+    combat_choice_count = combat_mask.sum()
+    between_choice_count = between_mask.sum()
+    combat_ent_sum = (ent.detach() * combat_mask).sum()
+    between_ent_sum = (ent.detach() * between_mask).sum()
+    combat_prob_sum = (probs * combat_mask).sum()
+    between_prob_sum = (probs * between_mask).sum()
+
+    if choice_counts is not None:
+        k_counts = choice_counts.to(dtype=torch.float32)
+        multi_mask = (k_counts >= 2.0).float()
+        norm_ent = torch.where(k_counts >= 2.0, ent.detach() / torch.log(k_counts.clamp_min(2.0)), zero)
+        combat_norm_ent_sum = (norm_ent * combat_mask * multi_mask).sum()
+        between_norm_ent_sum = (norm_ent * between_mask * multi_mask).sum()
+        combat_norm_count = (combat_mask * multi_mask).sum()
+        between_norm_count = (between_mask * multi_mask).sum()
+    else:
+        multi_mask = torch.ones_like(combat_mask)
+
+    strat_diag_mask = (
+        strat_multi_mask.detach().float() * between_mask
+        if strat_multi_mask is not None
+        else between_mask * multi_mask
+    )
+    strat_multi_count = strat_diag_mask.sum()
+    if raw_max_gap is not None:
+        raw_max_gap_sum = (raw_max_gap.detach().float() * strat_diag_mask).sum()
+    if softcap_sat is not None:
+        softcap_sat_sum = (softcap_sat.detach().float() * strat_diag_mask).sum()
+    if dead_option is not None:
+        dead_vals = dead_option.detach().float()
+        dead_option_sum = (dead_vals * strat_diag_mask).sum()
+        char_long = char_idx.round().long()
+        valid_char = (char_long >= 0) & (char_long < _NUM_CHARACTERS) & (strat_diag_mask > 0.5)
+        safe_char = char_long.clamp(0, _NUM_CHARACTERS - 1)
+        vc_f = valid_char.float()
+        char_dead_sum = char_dead_sum.index_add(0, safe_char, dead_vals * vc_f)
+        char_dead_cnt = char_dead_cnt.index_add(0, safe_char, vc_f)
+
+    if policy_active:
+        if off_policy:
+            kl_active = (p_scale > 0).float()
+            # Decoupled asynchronous PPO (Hilton et al. 2022):
+            # w_t = clip(nu / mu, 0, c).detach() absorbs sampling lag;
+            # r_t = pi_theta / nu measures intra-round optimization step.
+            # Before the first actor step in the round, pi_theta == nu identically.
+            if at_proximal:
+                prox_lp = current.detach()
+            elif eff_proximal_logp is not None:
+                prox_lp = eff_proximal_logp
+            else:
+                prox_lp = behavior_logp
+            lag_log_ratio = (prox_lp - behavior_logp).clamp(-20.0, 20.0)
+            w_t = lag_log_ratio.exp().clamp(0.0, proximal_weight_clip).detach()
+            update_log_ratio = (current - prox_lp).clamp(-20.0, 20.0)
+            ratio = update_log_ratio.exp()
+            clipped = ratio.clamp(1.0 - ppo_clip_eps, 1.0 + ppo_clip_eps)
+            surr = w_t * torch.minimum(ratio * adv, clipped * adv)
+            policy_loss = -(surr * p_scale).sum()
+            lag_kl_sum = ((lag_log_ratio.detach().expm1() - lag_log_ratio.detach()) * kl_active).sum()
+            lag_choice_count = kl_active.sum()
+            if not at_proximal:
+                if prox_all_logps is not None and cur_all_logps is not None:
+                    # Exact zero-variance D_KL(nu || pi) over all legal actions on each sampled state.
+                    valid_act = torch.isfinite(prox_all_logps) & torch.isfinite(cur_all_logps)
+                    nu_prob = torch.where(valid_act, prox_all_logps.clamp_max(0.0).exp(), zero)
+                    step_kl = (
+                        nu_prob * torch.where(valid_act, prox_all_logps - cur_all_logps, zero)
+                    ).sum(dim=-1).clamp_min(0.0)
+                    update_kl_sum = (step_kl * kl_active).sum()
+                else:
+                    # Unbiased importance-weighted Schulman k3 estimator under a ~ mu:
+                    # E_{a~mu}[(nu(a)/mu(a)) * (r - 1 - log r)] = E_{a~nu}[r - 1 - log r] = D_KL(nu || pi).
+                    w_kl = lag_log_ratio.exp().detach()
+                    update_kl_sum = (
+                        w_kl * (update_log_ratio.detach().expm1() - update_log_ratio.detach()) * kl_active
+                    ).sum()
+                clipped_count = (((ratio.detach() - 1.0).abs() > ppo_clip_eps).float() * kl_active).sum()
+                ppo_choice_count = kl_active.sum()
+        else:
+            # The first on-policy ratio is exactly one, with gradient through the numerator.
+            ratio = (current - current.detach()).exp()
+            policy_loss = -(ratio * adv * p_scale).sum()
+        if entropy_enabled:
+            policy_loss = policy_loss - (ent * ent_scale).sum()
+        if tail_barrier is not None:
+            tail_term = (tail_barrier * tail_scale).sum()
+            tail_loss_sum = tail_term.detach()
+            policy_loss = policy_loss + tail_term
+
+    total = policy_loss
+    core = torch.stack((
+        total.detach(), policy_loss.detach(),
+        combat_ent_sum, between_ent_sum, combat_prob_sum, between_prob_sum,
+        combat_choice_count, between_choice_count,
+        update_kl_sum, clipped_count, ppo_choice_count,
+        combat_norm_ent_sum, between_norm_ent_sum, combat_norm_count, between_norm_count,
+        lag_kl_sum, tail_loss_sum,
+        raw_max_gap_sum, softcap_sat_sum, dead_option_sum, lag_choice_count, strat_multi_count,
+    ))
+    return total, torch.cat((core, char_dead_sum, char_dead_cnt), dim=0).unsqueeze(0)
+
+
+_COMPILED_POLICY_TRAIN: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
+_COMPILED_POLICY_EVAL: Callable[..., tuple[torch.Tensor, torch.Tensor]] | None = None
+
+
+def _get_compiled_policy_report(training: bool) -> Callable[..., tuple[torch.Tensor, torch.Tensor]]:
+    global _COMPILED_POLICY_TRAIN, _COMPILED_POLICY_EVAL
+    if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+        cfg = torch._dynamo.config
+        if getattr(cfg, "recompile_limit", 32) < 32:
+            cfg.recompile_limit = 32  # ty: ignore[invalid-assignment] -- PyTorch stub types recompile_limit as Literal[8]
+    if training:
+        if _COMPILED_POLICY_TRAIN is None:
+            def _policy_train_entry(*args: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+                return _policy_report_core(*args, **kwargs)
+
+            _COMPILED_POLICY_TRAIN = torch.compile(_policy_train_entry, dynamic=True)
+        return _COMPILED_POLICY_TRAIN
+    if _COMPILED_POLICY_EVAL is None:
+        def _policy_eval_entry(*args: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+            return _policy_report_core(*args, **kwargs)
+
+        _COMPILED_POLICY_EVAL = torch.compile(_policy_eval_entry, dynamic=True)
+    return _COMPILED_POLICY_EVAL
+
+
 def _batch_report(
     losses: _ModelLosses, options: RLOOOptions,
     *, reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool,
@@ -159,136 +334,74 @@ def _batch_report(
     ):
         raise RLOOError("RLOO model results must correspond to requested choices")
 
-    zero = torch.zeros((), dtype=torch.float32, device=device)
-    policy_loss = zero
-    combat_ent_sum = between_ent_sum = combat_prob_sum = between_prob_sum = zero
-    combat_choice_count = between_choice_count = zero
-    combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
-    update_kl_sum = clipped_count = ppo_choice_count = zero
-    lag_kl_sum = lag_choice_count = zero
-    tail_loss_sum = zero
-    raw_max_gap_sum = softcap_sat_sum = dead_option_sum = strat_multi_count = zero
-    char_dead_sum = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
-    char_dead_cnt = torch.zeros((_NUM_CHARACTERS,), dtype=torch.float32, device=device)
-    errors = None
-    if metadata is not None:
-        if options.policy_update_enabled:
-            reports.policy_objective_decisions += prepared.active_count
-        (
-            combat_mask, adv, p_scale, ent_scale,
-            behavior_logp, tail_scale, char_idx,
-        ) = metadata[:7].unbind(0)
-        between_mask = 1.0 - combat_mask
-        probs = current.detach().clamp_max(0.0).exp()
-        combat_choice_count = combat_mask.sum()
-        between_choice_count = between_mask.sum()
-        combat_ent_sum = (ent.detach() * combat_mask).sum()
-        between_ent_sum = (ent.detach() * between_mask).sum()
-        combat_prob_sum = (probs * combat_mask).sum()
-        between_prob_sum = (probs * between_mask).sum()
-        multi_mask = torch.ones_like(combat_mask)
-        if losses.choice_counts is not None:
-            k_counts = losses.choice_counts.to(device=device, dtype=torch.float32)
-            multi_mask = (k_counts >= 2.0).float()
-            norm_ent = torch.where(k_counts >= 2.0, ent.detach() / torch.log(k_counts.clamp_min(2.0)), zero)
-            combat_norm_ent_sum = (norm_ent * combat_mask * multi_mask).sum()
-            between_norm_ent_sum = (norm_ent * between_mask * multi_mask).sum()
-            combat_norm_count = (combat_mask * multi_mask).sum()
-            between_norm_count = (between_mask * multi_mask).sum()
+    if metadata is None:
+        zero = torch.zeros((), dtype=torch.float32, device=device)
+        empty_row = torch.zeros((1, POLICY_REPORT_WIDTH), dtype=torch.float32, device=device)
+        return zero, empty_row, None
 
-        strat_diag_mask = (
-            losses.strat_multi_mask.detach().float() * between_mask
-            if losses.strat_multi_mask is not None
-            else between_mask * multi_mask
+    if options.policy_update_enabled:
+        reports.policy_objective_decisions += prepared.active_count
+
+    policy_active = prepared.has_policy_signal and options.policy_update_enabled
+    choice_counts = (
+        None if losses.choice_counts is None else losses.choice_counts.to(device=device, dtype=torch.float32)
+    )
+    eff_proximal_logp: torch.Tensor | None = None
+    prox_all_logps: torch.Tensor | None = None
+    cur_all_logps: torch.Tensor | None = None
+    if policy_active and off_policy and not at_proximal and proximal_batch is not None:
+        eff_proximal_logp = proximal_batch.selected_logps.to(device=device, dtype=torch.float32)
+        if (
+            proximal_batch.all_logps is not None
+            and losses.all_log_probs is not None
+            and proximal_batch.all_logps.shape == losses.all_log_probs.shape
+        ):
+            prox_all_logps = proximal_batch.all_logps.to(device=device, dtype=torch.float32)
+            cur_all_logps = losses.all_log_probs.detach().float()
+    tail_barrier = (
+        losses.tail_barrier.float()
+        if policy_active and losses.tail_barrier is not None and options.tail_barrier_weight > 0.0
+        else None
+    )
+
+    core_args = (
+        current,
+        ent,
+        metadata,
+        choice_counts,
+        losses.strat_multi_mask,
+        losses.raw_max_gap,
+        losses.softcap_sat,
+        losses.dead_option,
+        eff_proximal_logp,
+        prox_all_logps,
+        cur_all_logps,
+        tail_barrier,
+    )
+    core_kwargs = {
+        "policy_active": policy_active,
+        "off_policy": off_policy,
+        "at_proximal": at_proximal,
+        "entropy_enabled": options.entropy_enabled,
+        "ppo_clip_eps": options.ppo_clip_eps,
+        "proximal_weight_clip": options.proximal_weight_clip,
+    }
+    if _compile_policy_losses_enabled(device):
+        needs_grad = torch.is_grad_enabled() and (
+            current.requires_grad
+            or ent.requires_grad
+            or (tail_barrier is not None and tail_barrier.requires_grad)
         )
-        strat_multi_count = strat_diag_mask.sum()
-        if losses.raw_max_gap is not None:
-            raw_max_gap_sum = (losses.raw_max_gap.detach().float() * strat_diag_mask).sum()
-        if losses.softcap_sat is not None:
-            softcap_sat_sum = (losses.softcap_sat.detach().float() * strat_diag_mask).sum()
-        if losses.dead_option is not None:
-            dead_vals = losses.dead_option.detach().float()
-            dead_option_sum = (dead_vals * strat_diag_mask).sum()
-            char_long = char_idx.round().long()
-            valid_char = (char_long >= 0) & (char_long < _NUM_CHARACTERS) & (strat_diag_mask > 0.5)
-            if bool(valid_char.any().item()) if device.type != "cuda" else True:
-                safe_char = char_long.clamp(0, _NUM_CHARACTERS - 1)
-                vc_f = valid_char.float()
-                char_dead_sum.index_add_(0, safe_char, dead_vals * vc_f)
-                char_dead_cnt.index_add_(0, safe_char, vc_f)
+        total, report_row = _get_compiled_policy_report(needs_grad)(*core_args, **core_kwargs)
+    else:
+        total, report_row = _policy_report_core(*core_args, **core_kwargs)
 
-        if prepared.has_policy_signal and options.policy_update_enabled:
-            if off_policy:
-                eps = options.ppo_clip_eps
-                kl_active = (p_scale > 0).float()
-                # Decoupled asynchronous PPO (Hilton et al. 2022):
-                # w_t = clip(nu / mu, 0, c).detach() absorbs sampling lag;
-                # r_t = pi_theta / nu measures intra-round optimization step.
-                # Before the first actor step in the round, pi_theta == nu identically.
-                if at_proximal:
-                    eff_proximal_logp = current.detach()
-                elif proximal_batch is not None:
-                    eff_proximal_logp = proximal_batch.selected_logps.to(device=device, dtype=torch.float32)
-                else:
-                    eff_proximal_logp = behavior_logp
-                lag_log_ratio = (eff_proximal_logp - behavior_logp).clamp(-20.0, 20.0)
-                w_t = lag_log_ratio.exp().clamp(0.0, options.proximal_weight_clip).detach()
-                update_log_ratio = (current - eff_proximal_logp).clamp(-20.0, 20.0)
-                ratio = update_log_ratio.exp()
-                clipped = ratio.clamp(1.0 - eps, 1.0 + eps)
-                surr = w_t * torch.minimum(ratio * adv, clipped * adv)
-                policy_loss = -(surr * p_scale).sum()
-                lag_kl_sum = ((lag_log_ratio.detach().expm1() - lag_log_ratio.detach()) * kl_active).sum()
-                lag_choice_count = kl_active.sum()
-                if not at_proximal:
-                    proximal_all_logps = None if proximal_batch is None else proximal_batch.all_logps
-                    if (
-                        proximal_all_logps is not None
-                        and losses.all_log_probs is not None
-                        and proximal_all_logps.shape == losses.all_log_probs.shape
-                    ):
-                        # Exact zero-variance D_KL(nu || pi) over all legal actions on each sampled state.
-                        nu_lp = proximal_all_logps.to(device=device, dtype=torch.float32)
-                        cur_lp = losses.all_log_probs.detach().float()
-                        valid_act = torch.isfinite(nu_lp) & torch.isfinite(cur_lp)
-                        nu_prob = torch.where(valid_act, nu_lp.clamp_max(0.0).exp(), zero)
-                        step_kl = (nu_prob * torch.where(valid_act, nu_lp - cur_lp, zero)).sum(dim=-1).clamp_min(0.0)
-                        update_kl_sum = (step_kl * kl_active).sum()
-                    else:
-                        # Unbiased importance-weighted Schulman k3 estimator under a ~ mu:
-                        # E_{a~mu}[(nu(a)/mu(a)) * (r - 1 - log r)] = E_{a~nu}[r - 1 - log r] = D_KL(nu || pi).
-                        w_kl = lag_log_ratio.exp().detach()
-                        update_kl_sum = (
-                            w_kl * (update_log_ratio.detach().expm1() - update_log_ratio.detach()) * kl_active
-                        ).sum()
-                    clipped_count = (((ratio.detach() - 1.0).abs() > eps).float() * kl_active).sum()
-                    ppo_choice_count = kl_active.sum()
-            else:
-                # The first on-policy ratio is exactly one, with gradient through the numerator.
-                ratio = (current - current.detach()).exp()
-                policy_loss = -(ratio * adv * p_scale).sum()
-            if options.entropy_enabled:
-                policy_loss = policy_loss - (ent * ent_scale).sum()
-            if losses.tail_barrier is not None and options.tail_barrier_weight > 0.0:
-                tail_term = (losses.tail_barrier.float() * tail_scale).sum()
-                tail_loss_sum = tail_term.detach()
-                policy_loss = policy_loss + tail_term
-
-        if audit_behavior and not off_policy:
-            errors = (current.detach() - behavior_logp).abs()
-            errors = torch.where(torch.isfinite(errors), errors, float("inf"))
-
-    total = policy_loss
-    core = torch.stack((
-        total.detach(), policy_loss.detach(),
-        combat_ent_sum, between_ent_sum, combat_prob_sum, between_prob_sum,
-        combat_choice_count, between_choice_count,
-        update_kl_sum, clipped_count, ppo_choice_count,
-        combat_norm_ent_sum, between_norm_ent_sum, combat_norm_count, between_norm_count,
-        lag_kl_sum, tail_loss_sum,
-        raw_max_gap_sum, softcap_sat_sum, dead_option_sum, lag_choice_count, strat_multi_count,
-    ))
-    return total, torch.cat((core, char_dead_sum, char_dead_cnt), dim=0).unsqueeze(0), errors
+    errors: torch.Tensor | None = None
+    if audit_behavior and not off_policy:
+        behavior_logp = metadata[4]
+        errors = (current.detach() - behavior_logp).abs()
+        errors = torch.where(torch.isfinite(errors), errors, float("inf"))
+    return total, report_row, errors
 
 
 def _differentiate_device_batch(

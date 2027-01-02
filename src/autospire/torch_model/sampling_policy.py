@@ -34,7 +34,7 @@ from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.scene_schema import OPERATIONS, ROLES, validate_symbols
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
-from kernels.torch_scene_attention import PackedSceneAttention
+from kernels.torch_scene_attention import PackedSceneAttention, prepare_readout_attention
 
 from .action_head import (
     ActionHead,
@@ -50,7 +50,7 @@ from .frozen_weights import (
     publish_compute_weights,
     refresh_training_weights,
 )
-from .layers import TransformerStack
+from .layers import PackedReadout, TransformerStack
 from .token_encoder import StructuredTokenEncoder
 
 __all__ = [
@@ -86,6 +86,57 @@ def active_parameter_numel(name: str, param: torch.Tensor) -> int:
 
 def _is_training_only_weight_key(name: str) -> bool:
     return name.startswith(_TRAINING_ONLY_PREFIXES)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ProximalReadoutPlan:
+    """Sparse last-layer readout plan for frozen proximal ν evaluation (summaries + referenced entities only)."""
+
+    rows: NDArray[np.int32]
+    query_starts: tuple[int, ...]
+    readout_character_slices: tuple[tuple[str, int, int], ...]
+    summary_indices: NDArray[np.int32]
+    action_refs: NDArray[np.int32]
+
+
+def _build_proximal_readout_plan(
+    packed: PackedV8Batch,
+    *,
+    has_character_experts: bool,
+    force: bool = False,
+) -> _ProximalReadoutPlan | None:
+    total_tokens = packed.token_starts[-1] if packed.token_starts else 0
+    if total_tokens <= 0 or packed.policy_count <= 0:
+        return None
+    valid_refs = packed.action_refs[packed.action_refs >= 0]
+    if valid_refs.size:
+        all_ids = np.concatenate((packed.summary_indices.reshape(-1), valid_refs))
+    else:
+        all_ids = packed.summary_indices.reshape(-1)
+    rows = np.unique(all_ids).astype(np.int32, copy=False)
+    if rows.size == 0 or (not force and rows.size >= (total_tokens * 85) // 100):
+        return None
+    token_starts_arr = np.asarray(packed.token_starts, dtype=np.int32)
+    query_starts = tuple(int(x) for x in np.searchsorted(rows, token_starts_arr, side="left"))
+    r_slices: list[tuple[str, int, int]] = []
+    if has_character_experts and packed.character_slices:
+        for name, start, stop in packed.character_slices:
+            r_start = int(np.searchsorted(rows, start, side="left"))
+            r_stop = int(np.searchsorted(rows, stop, side="left"))
+            if r_stop > r_start:
+                r_slices.append((name, r_start, r_stop))
+    remapped_summary = np.searchsorted(rows, packed.summary_indices).astype(np.int32, copy=False)
+    remapped_refs = packed.action_refs.copy()
+    ref_mask = remapped_refs >= 0
+    if ref_mask.any():
+        remapped_refs[ref_mask] = np.searchsorted(rows, remapped_refs[ref_mask]).astype(np.int32, copy=False)
+    return _ProximalReadoutPlan(
+        rows=rows,
+        query_starts=query_starts,
+        readout_character_slices=tuple(r_slices),
+        summary_indices=remapped_summary,
+        action_refs=remapped_refs,
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -461,9 +512,6 @@ class SamplingPolicy(nn.Module):
             empty = torch.empty(0, dtype=torch.float32, device=device)
             return empty, None
         dev = bind_v8_batch(packed, device, uploaded)
-        context = self._forward_v8_backbone(
-            dev, packed.token_starts, packed.character_slices, attention=attention, online=False, normalize=True,
-        )
         assert (
             dev.action_ops is not None
             and dev.action_groups is not None
@@ -473,14 +521,48 @@ class SamplingPolicy(nn.Module):
             and dev.summary_indices is not None
             and dev.chosen_ordinals is not None
         )
+        sparse_mode = os.environ.get("AUTOSPIRE_PROXIMAL_SPARSE_READOUT", "1").strip().lower()
+        readout: PackedReadout | None = None
+        readout_char_slices: tuple[tuple[str, int, int], ...] | None = None
+        summary_indices = dev.summary_indices
+        action_refs = dev.action_refs
+        if sparse_mode != "0" and len(self._actor_order) >= 2:
+            plan = _build_proximal_readout_plan(
+                packed,
+                has_character_experts=self.has_character_experts,
+                force=(sparse_mode == "force"),
+            )
+            if plan is not None:
+                rows_i32, summary_dev, refs_dev = pack_indices_to_device(
+                    (plan.rows, plan.summary_indices.reshape(-1), plan.action_refs.reshape(-1)),
+                    device,
+                    dtype=torch.int32,
+                )
+                readout_attn = prepare_readout_attention(
+                    packed.token_starts, plan.query_starts, device=device,
+                )()
+                readout = PackedReadout(rows_i32.long(), readout_attn)
+                readout_char_slices = plan.readout_character_slices if self.has_character_experts else None
+                summary_indices = summary_dev.view(plan.summary_indices.shape)
+                action_refs = refs_dev.view(plan.action_refs.shape)
+        context = self._forward_v8_backbone(
+            dev,
+            packed.token_starts,
+            packed.character_slices,
+            attention=attention,
+            online=False,
+            normalize=True,
+            readout=readout,
+            readout_character_slices=readout_char_slices,
+        )
         scores = self.action_head.score_dense_bucketed(
             context,
             action_ops=dev.action_ops,
             action_groups=dev.action_groups,
-            action_refs=dev.action_refs,
+            action_refs=action_refs,
             action_scalars=dev.action_scalars,
             decision_scene_kinds=dev.decision_scene_kinds,
-            summary_indices=dev.summary_indices,
+            summary_indices=summary_indices,
             compute_dtype=self.entities.compute_dtype,
             bucket_plan=packed.action_buckets,
             bucket_order=dev.action_bucket_order,
@@ -583,6 +665,8 @@ class SamplingPolicy(nn.Module):
         attention: PackedSceneAttention | None = None,
         online: bool = False,
         normalize: bool = True,
+        readout: PackedReadout | None = None,
+        readout_character_slices: Sequence[tuple[str, int, int]] | None = None,
     ) -> torch.Tensor:
         tokens = self.entities(
             dev.cat_ids,
@@ -611,8 +695,10 @@ class SamplingPolicy(nn.Module):
             compute_dtype=compute_dtype,
             normalize=normalize,
             layer_order=self._actor_order,
+            readout=readout,
             character=character,
             character_slices=char_slices,
+            readout_character_slices=readout_character_slices,
         )
 
     def decisions(
