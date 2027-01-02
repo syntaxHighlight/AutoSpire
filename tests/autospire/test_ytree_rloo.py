@@ -1235,3 +1235,209 @@ def test_completed_streaming_run_resume_with_forking_does_not_hit_batch_adapter(
 
     asyncio.run(trainer.run())
     assert events and events[-1]["type"] == "rloo_completed"
+
+
+def test_b2_strict_k_admission_and_config_wiring() -> None:
+    """Strict-K prevents free_fork_slots=1 from downgrading a desired K=3 fork to K=2."""
+    from pathlib import Path
+
+    from autospire.config import ModelConfig, TrainingConfig, read_config, validate_rl_training_config
+
+    cfg_strict = ForkingConfig(
+        enabled=True,
+        max_branches=3,
+        min_action_prob=0.05,
+        max_top1_prob=0.85,
+        min_entropy=0.20,
+        min_floor=1,
+        max_act=3,
+        scene_weights={"card_select": 1.0, "meta": 1.0},
+        fork_loss_weight=12.0,
+        max_forks_per_root=3,
+        require_full_branches=True,
+    )
+    p3 = np.array([0.45, 0.35, 0.20], dtype=np.float64)
+    ent3 = _softmax_entropy(p3)
+    # desired_k=3 with only 1 free slot -> skip (0) instead of starving K=3 into K=2!
+    assert select_fork_branch_count(
+        probs_or_logps=p3, top1_prob=0.45, entropy=ent3,
+        scene_kind="card_select", act=3, floor=35, config=cfg_strict, recent_win_rate=0.4,
+        free_fork_slots=1, remaining_round_fork_budget=10, rng_draw=0.0,
+    ) == 0
+    # With 2 free slots -> triggers full K=3.
+    assert select_fork_branch_count(
+        probs_or_logps=p3, top1_prob=0.45, entropy=ent3,
+        scene_kind="card_select", act=3, floor=35, config=cfg_strict, recent_win_rate=0.4,
+        free_fork_slots=2, remaining_round_fork_budget=10, rng_draw=0.0,
+    ) == 3
+    # A 2-action state (desired_k=2) still triggers cleanly with 1 free slot.
+    p2 = np.array([0.60, 0.40], dtype=np.float64)
+    assert select_fork_branch_count(
+        probs_or_logps=p2, top1_prob=0.60, entropy=_softmax_entropy(p2),
+        scene_kind="meta", act=3, floor=35, config=cfg_strict, recent_win_rate=0.4,
+        free_fork_slots=1, remaining_round_fork_budget=10, rng_draw=0.0,
+    ) == 2
+
+    # Preset YAML validates and wires forkLossWeight into rloo_options.
+    repo = Path(__file__).resolve().parents[2]
+    m_cfg = ModelConfig.from_json(read_config(repo / "configs/models/scene-l8-d256-moe-v8.yaml"))
+    t_cfg = TrainingConfig.from_json(read_config(repo / "configs/training/ppo-384x1-g4-v8-ytree.yaml"))
+    validate_rl_training_config(m_cfg, t_cfg)
+    assert t_cfg.forking is not None and t_cfg.forking.enabled
+    assert t_cfg.forking.require_full_branches is True
+    assert t_cfg.forking.max_forks_per_root == 3
+    assert t_cfg.forking.fork_loss_weight == pytest.approx(12.0)
+    assert t_cfg.rloo_options.fork_loss_weight == pytest.approx(12.0)
+
+
+def test_b2_family_buffer_multi_forks_per_root_and_partial_degradation() -> None:
+    """One root can hold multiple K-way families; partial failure degrades only the failed family."""
+    from types import SimpleNamespace
+
+    from autospire.config import RewardConfig
+    from autospire.engine import EffectiveStart
+    from autospire.rollouts.native_steps import RecipeEpisode, _Attempt
+    from autospire.rollouts.qualification import GroupPlan
+    from autospire.rollouts.trajectory import ArchiveOutcome
+    from autospire.rollouts.ytree_families import FamilyBuffer
+    from autospire.training.critic_credit import CreditStepArrays
+
+    cfg = ForkingConfig(
+        enabled=True,
+        max_branches=3,
+        min_action_prob=0.05,
+        max_top1_prob=0.85,
+        min_entropy=0.20,
+        min_floor=1,
+        max_act=3,
+        scene_weights={"card_select": 1.0, "map": 1.0},
+        max_fork_budget_fraction=1.0,
+        max_forks_per_root=3,
+        require_full_branches=True,
+    )
+    buf = FamilyBuffer(
+        root_capacity=4, config=cfg, reward_config=RewardConfig(), gamma=1.0, training_seed=77,
+    )
+    # Round budget is decoupled (4x fork_reserve) so short suffixes do not hit mid-round cliffs.
+    assert buf.fork_reserve == 4
+    assert buf.remaining_round_fork_budget == 16
+
+    plan = GroupPlan.create(
+        EffectiveStart(seed="SEED-M", character="Ironclad", ascension=10),
+        policy_id="p:0", group_size=1, policy_seed=1001,
+    )
+    r0 = plan.slots[0].run_id
+    buf.register_roots([plan])
+
+    lp3 = [math.log(0.45), math.log(0.35), math.log(0.20)]
+    ent3 = _softmax_entropy(np.exp(lp3))
+    # Fork 1 at step_index=1 (visible_key=101, K=3 -> 2 children)
+    p1 = buf.plan_batch_forks(
+        slots=[0], run_ids=[r0], characters=["Ironclad"], scene_kinds=[1], acts=[1], floors=[2],
+        positions=[1], policy_seeds=[1001], visible_keys=[101], action_counts=[3], reset_flags=[False],
+        main_ordinals=[0], kway_ordinals=[[0, 1, 2]], kway_base_logps=[lp3],
+        kway_top1_probs=[0.45], kway_entropies=[ent3], kway_eligible_counts=[3],
+    )
+    assert len(p1) == 1 and len(p1[0].requests) == 2
+    buf.commit_batch_forks(p1, [4, 5], current_epoch=0, current_round=0, dispatched_at=0.0)
+
+    # Fork 2 on the SAME root at step_index=3 (visible_key=103, K=3 -> 2 children)
+    p2 = buf.plan_batch_forks(
+        slots=[0], run_ids=[r0], characters=["Ironclad"], scene_kinds=[2], acts=[2], floors=[18],
+        positions=[3], policy_seeds=[1001], visible_keys=[103], action_counts=[3], reset_flags=[False],
+        main_ordinals=[0], kway_ordinals=[[0, 2, 1]], kway_base_logps=[[lp3[0], lp3[2], lp3[1]]],
+        kway_top1_probs=[0.45], kway_entropies=[ent3], kway_eligible_counts=[3],
+    )
+    assert len(p2) == 1 and len(p2[0].requests) == 2
+    buf.commit_batch_forks(p2, [6, 7], current_epoch=0, current_round=0, dispatched_at=0.0)
+    assert buf.free_fork_slots == 0
+
+    # Family 1's children both complete cleanly BEFORE parent ends.
+    for req, ret in zip(p1[0].requests, (4.0, 0.0), strict=True):
+        ch = buf.pop_ended_child(req.child_run_id)
+        assert ch is not None
+        assert buf.on_child_completed(
+            ch, suffix_return=ret, failure_reason=None, wall_ms=1.0, now=1.0, current_epoch=0,
+        ) is None
+
+    # Parent finishes while Family 2's children are still running -> held cleanly.
+    steps = tuple(SimpleNamespace(visible_key=100 + i, has_choice=True) for i in range(5))
+    arrays = CreditStepArrays(
+        in_combat=np.zeros(5, dtype=np.bool_),
+        battle=np.zeros(5, dtype=np.int32),
+        floor_delta=np.ones(5, dtype=np.int32),
+        act1_boss_delta=np.zeros(5, dtype=np.int32),
+        act2_boss_delta=np.zeros(5, dtype=np.int32),
+        act3_first_boss_delta=np.zeros(5, dtype=np.int32),
+        floors_so_far=np.arange(1, 6, dtype=np.int32),
+        hp_fraction=np.ones(5, dtype=np.float32),
+    )
+    ep = RecipeEpisode(
+        run_id=r0, steps=steps, behavior_logps=tuple([lp3[0]] * 5),  # type: ignore[arg-type]
+        outcome=ArchiveOutcome(result="victory", source="mock"), progress=None, ascension=10,
+        policy_id="p:0", critic_inputs=None, critic_credit=arrays,
+    )
+    assert buf.on_parent_materialized(
+        plan, _Attempt({}, run=ep), None, parent_attempt=0, current_epoch=0,
+    ) is None
+
+    # Family 2 child 1 fails -> Family 2 degrades AND parent releases immediately with Family 1 preserved!
+    ch2a = buf.pop_ended_child(p2[0].requests[0].child_run_id)
+    assert ch2a is not None
+    released = buf.on_child_completed(
+        ch2a, suffix_return=None, failure_reason="child_budget", wall_ms=1.0, now=1.0, current_epoch=0,
+    )
+    assert released is not None and released[1].run is not None
+    assert len(released[1].run.fork_steps) == 1
+    assert released[1].run.fork_steps[0].step_index == 1
+
+    # Family 2 child 2 arriving late is ignored harmlessly.
+    ch2b = buf.pop_ended_child(p2[0].requests[1].child_run_id)
+    assert ch2b is not None
+    assert buf.on_child_completed(
+        ch2b, suffix_return=1.0, failure_reason=None, wall_ms=1.0, now=1.0, current_epoch=0,
+    ) is None
+    assert buf.pending_family_count == 0
+
+
+def test_b2_fork_loss_weight_scales_only_fork_gradient() -> None:
+    """fork_loss_weight scales only the forked step's actor loss/gradient, leaving normal steps & KL 1x."""
+    from autospire.training.rloo_update import PolicyStat, _policy_report_core_fork
+
+    for off_policy in (False, True):
+        grads: dict[float, tuple[torch.Tensor, torch.Tensor, float]] = {}
+        for weight in (1.0, 12.0):
+            cur = torch.tensor([-0.5, -0.8], dtype=torch.float32, requires_grad=True)
+            ent = torch.tensor([0.6, 0.7], dtype=torch.float32)
+            # Row 0: normal step; Row 1: forked K=3 step.
+            # Metadata rows: (combat_mask, adv, p_scale, ent_scale, behavior_logp, tail_scale, char_idx)
+            metadata = torch.tensor([
+                [0.0, 0.0],     # combat_mask
+                [1.0, 0.0],     # adv (unused on fork row)
+                [0.5, 0.5],     # p_scale
+                [0.0, 0.0],     # ent_scale
+                [-0.5, -0.8],   # behavior_logp
+                [0.0, 0.0],     # tail_scale
+                [0.0, 0.0],     # char_idx
+            ], dtype=torch.float32)
+            fork_lp = torch.tensor([[-0.5, 0.0, 0.0], [-0.8, -1.1, -1.5]], dtype=torch.float32, requires_grad=True)
+            fork_beh = fork_lp.detach().clone()
+            fork_adv = torch.tensor([[0.0, 0.0, 0.0], [0.4, -0.3, -0.1]], dtype=torch.float32)
+            fork_mask = torch.tensor([[False, False, False], [True, True, True]], dtype=torch.bool)
+            is_fork = torch.tensor([False, True], dtype=torch.bool)
+
+            total, row = _policy_report_core_fork(
+                cur, ent, metadata, None, None, None, None, None, None, None, None, None,
+                fork_lp, fork_beh, fork_adv, None, fork_mask, is_fork,
+                policy_active=True, off_policy=off_policy, at_proximal=True,
+                entropy_enabled=False, ppo_clip_eps=0.2, proximal_weight_clip=2.0,
+                fork_loss_weight=weight,
+            )
+            total.backward()
+            assert cur.grad is not None and fork_lp.grad is not None
+            grads[weight] = (cur.grad.clone(), fork_lp.grad.clone(), float(row[0, PolicyStat.FORK_STEPS].item()))
+
+        # Normal step gradient unchanged; fork step gradient scaled by exact 12.0x; FORK_STEPS unchanged (1.0).
+        torch.testing.assert_close(grads[12.0][0], grads[1.0][0], atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(grads[12.0][1], grads[1.0][1] * 12.0, atol=1e-6, rtol=1e-6)
+        assert grads[1.0][2] == 1.0 and grads[12.0][2] == 1.0

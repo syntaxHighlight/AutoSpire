@@ -247,16 +247,25 @@ def select_fork_branch_count(
         legal = legal_action_count
         support_count = eligible_action_count
 
+    desired_upper = min(config.max_branches, legal)
+    if desired_upper < 2:
+        return 0
+    desired_k = min(desired_upper, max(2, support_count))
+
+    if config.require_full_branches:
+        if free_fork_slots < desired_k - 1 or remaining_round_fork_budget < desired_k - 1:
+            return 0
+        return desired_k
+
     upper = min(
-        config.max_branches,
-        legal,
+        desired_upper,
         1 + free_fork_slots,
         1 + remaining_round_fork_budget,
     )
     if upper < 2:
         return 0
 
-    return min(upper, max(2, support_count))
+    return min(upper, desired_k)
 
 
 def wor_subset_probability(

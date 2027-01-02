@@ -331,6 +331,7 @@ def _policy_report_core_impl(
     entropy_enabled: bool,
     ppo_clip_eps: float,
     proximal_weight_clip: float,
+    fork_loss_weight: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     device = current.device
     zero = torch.zeros((), dtype=torch.float32, device=device)
@@ -430,6 +431,8 @@ def _policy_report_core_impl(
                     fork_clipped * fork_advantages,
                 )
                 fork_surr = torch.where(fork_mask, fork_term, zero).sum(dim=-1)
+                if fork_loss_weight != 1.0:
+                    fork_surr = fork_surr * fork_loss_weight
                 surr = torch.where(is_fork_step, fork_surr, surr)
                 fork_steps_count = (is_fork_step.float() * kl_active).sum()
             policy_loss = -(surr * p_scale).sum()
@@ -466,6 +469,8 @@ def _policy_report_core_impl(
                 fork_ratio = (fork_log_probs - fork_log_probs.detach()).exp()
                 fork_term = fork_ratio * fork_advantages
                 fork_surr = torch.where(fork_mask, fork_term, zero).sum(dim=-1)
+                if fork_loss_weight != 1.0:
+                    fork_surr = fork_surr * fork_loss_weight
                 surr = torch.where(is_fork_step, fork_surr, surr)
                 fork_steps_count = (is_fork_step.float() * (p_scale > 0).float()).sum()
             policy_loss = -(surr * p_scale).sum()
@@ -510,6 +515,7 @@ def _policy_report_core(
     entropy_enabled: bool,
     ppo_clip_eps: float,
     proximal_weight_clip: float,
+    fork_loss_weight: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     return _policy_report_core_impl(
         current,
@@ -536,6 +542,7 @@ def _policy_report_core(
         entropy_enabled=entropy_enabled,
         ppo_clip_eps=ppo_clip_eps,
         proximal_weight_clip=proximal_weight_clip,
+        fork_loss_weight=fork_loss_weight,
     )
 
 
@@ -565,6 +572,7 @@ def _policy_report_core_fork(
     entropy_enabled: bool,
     ppo_clip_eps: float,
     proximal_weight_clip: float,
+    fork_loss_weight: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     return _policy_report_core_impl(
         current,
@@ -591,6 +599,7 @@ def _policy_report_core_fork(
         entropy_enabled=entropy_enabled,
         ppo_clip_eps=ppo_clip_eps,
         proximal_weight_clip=proximal_weight_clip,
+        fork_loss_weight=fork_loss_weight,
     )
 
 
@@ -665,6 +674,7 @@ def _batch_report(
         "entropy_enabled": options.entropy_enabled,
         "ppo_clip_eps": options.ppo_clip_eps,
         "proximal_weight_clip": options.proximal_weight_clip,
+        "fork_loss_weight": options.fork_loss_weight,
     }
     use_fork = policy_active and prepared.has_fork_steps
     if use_fork:

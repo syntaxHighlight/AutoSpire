@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -113,6 +114,15 @@ class _PlannedFamily:
 
 
 @dataclass(slots=True)
+class _PendingParent:
+    plan: GroupPlan
+    attempt: _Attempt
+    retry_reason: str | None
+    parent_epoch: int
+    paired_specs: list[ForkStepSpec] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class _PendingFamily:
     family_id: FamilyId
     parent_run_id: str
@@ -130,7 +140,6 @@ class _PendingFamily:
     child_suffix_meta: dict[int, tuple[bool, int]] = field(default_factory=dict)
     max_observed_epoch: int = 0
     failed_reason: str | None = None
-    parent_entry: tuple[GroupPlan, _Attempt, str | None, int] | None = None
 
 
 def compute_child_suffix_return(
@@ -254,7 +263,9 @@ class FamilyBuffer:
 
         self.fork_reserve = compute_fork_reserve(root_capacity, config)
         self.native_capacity = root_capacity + self.fork_reserve
-        self._round_fork_budget_limit = self.fork_reserve
+        # Decouple per-round child budget from concurrent fork slots so short suffixes (e.g. Act 2/3)
+        # can reuse freed slots cleanly without an artificial mid-round budget cliff.
+        self._round_fork_budget_limit = self.fork_reserve * 4
         self.remaining_round_fork_budget = self._round_fork_budget_limit
 
         # Capacity ledger
@@ -268,14 +279,15 @@ class FamilyBuffer:
         self._episode_kinds: dict[str, EpisodeKind] = {}
         self._seen_roots: set[str] = set()
         self._root_attempts: dict[str, int] = {}
-        self._forked_roots: set[tuple[str, int]] = set()
+        self._forked_roots: Counter[tuple[str, int]] = Counter()
         self._fork_child_slots: set[int] = set()
         self._active_children_by_run_id: dict[str, _ActiveForkChild] = {}
         self._active_children_by_slot: dict[int, _ActiveForkChild] = {}
 
-        # Active families awaiting pairing
+        # Active families awaiting pairing (supports multiple forks per root)
         self._families: dict[FamilyId, _PendingFamily] = {}
-        self._families_by_parent: dict[str, FamilyId] = {}
+        self._families_by_parent: dict[str, list[FamilyId]] = {}
+        self._pending_parents: dict[str, _PendingParent] = {}
 
         # Per-round diagnostic accumulators
         self._reset_round_diagnostics()
@@ -336,7 +348,7 @@ class FamilyBuffer:
         self._seen_roots.discard(run_id)
         attempt = self._root_attempts.pop(run_id, 0)
         for att in range(attempt + 1):
-            self._forked_roots.discard((run_id, att))
+            self._forked_roots.pop((run_id, att), None)
         return kind
 
     def is_fork_child_slot(self, slot_id: int) -> bool:
@@ -348,8 +360,8 @@ class FamilyBuffer:
     def refresh_round_budget(self, target_groups: int | None = None) -> None:
         if target_groups is not None and target_groups > 0:
             self._round_fork_budget_limit = max(
-                self.fork_reserve,
-                int(math.ceil(target_groups * self.config.max_fork_budget_fraction)),
+                self.fork_reserve * 4,
+                int(math.ceil(target_groups * self.config.max_fork_budget_fraction * 4)),
             )
         self.remaining_round_fork_budget = self._round_fork_budget_limit
 
@@ -408,7 +420,7 @@ class FamilyBuffer:
                 continue
 
             parent_attempt = self._root_attempts.get(run_id, 0)
-            if (run_id, parent_attempt) in self._forked_roots or run_id in self._families_by_parent:
+            if self._forked_roots.get((run_id, parent_attempt), 0) >= cfg.max_forks_per_root:
                 continue
 
             self._root_steps_evaluated += 1
@@ -464,6 +476,18 @@ class FamilyBuffer:
                 eligible_action_count=int(kway_eligible_counts[idx]),
             )
             if k < 2:
+                if cfg.require_full_branches and is_candidate:
+                    desired_upper = min(cfg.max_branches, action_count)
+                    desired_k = min(desired_upper, max(2, int(kway_eligible_counts[idx])))
+                    if (
+                        rng_draw < weight
+                        and float(kway_top1_probs[idx]) <= cfg.max_top1_prob
+                        and float(kway_entropies[idx]) >= cfg.min_entropy
+                    ):
+                        if free_now < desired_k - 1:
+                            self._capacity_skips += 1
+                        elif budget_now < desired_k - 1:
+                            self._budget_skips += 1
                 continue
 
             raw_ords = kway_ordinals[idx]
@@ -559,8 +583,8 @@ class FamilyBuffer:
                 max_observed_epoch=current_epoch,
             )
             self._families[pf.family_id] = fam
-            self._families_by_parent[pf.parent_run_id] = pf.family_id
-            self._forked_roots.add((pf.parent_run_id, pf.parent_attempt))
+            self._families_by_parent.setdefault(pf.parent_run_id, []).append(pf.family_id)
+            self._forked_roots[(pf.parent_run_id, pf.parent_attempt)] += 1
             self._triggered_families += 1
             self._triggered_branch_sum += len(pf.ordinals)
 
@@ -603,8 +627,12 @@ class FamilyBuffer:
 
     def _remove_family(self, family: _PendingFamily) -> None:
         self._families.pop(family.family_id, None)
-        if self._families_by_parent.get(family.parent_run_id) == family.family_id:
-            self._families_by_parent.pop(family.parent_run_id, None)
+        fam_list = self._families_by_parent.get(family.parent_run_id)
+        if fam_list is not None:
+            with suppress(ValueError):
+                fam_list.remove(family.family_id)
+            if not fam_list:
+                self._families_by_parent.pop(family.parent_run_id, None)
 
     def _compute_parent_suffix_and_prefix(
         self, episode: RecipeEpisode, step_index: int,
@@ -638,10 +666,8 @@ class FamilyBuffer:
             )
         return parent_ret, phi_start, prefix_progress
 
-    def _pair_family(self, family: _PendingFamily) -> ReleasedEpisode:
-        assert family.parent_entry is not None
-        plan, attempt, retry_reason, parent_epoch = family.parent_entry
-        episode = attempt.run
+    def _pair_family_into_parent(self, family: _PendingFamily, pending: _PendingParent) -> None:
+        episode = pending.attempt.run
         assert episode is not None
         k = len(family.ordinals)
         parent_return, phi_start, prefix_progress = self._compute_parent_suffix_and_prefix(
@@ -665,22 +691,31 @@ class FamilyBuffer:
             advantages=tuple(float(a) for a in advs),
             returns=tuple(float(r) for r in returns),
         )
-        attempt.run = replace(episode, fork_steps=(spec,))
-        span = max(0, max(family.max_observed_epoch, parent_epoch) - family.created_epoch)
+        pending.paired_specs.append(spec)
+        span = max(0, max(family.max_observed_epoch, pending.parent_epoch) - family.created_epoch)
         self._epoch_spans.append(span)
         self._paired_families += 1
         self._remove_family(family)
-        return (plan, attempt, retry_reason)
+
+    def _try_release_parent(self, run_id: str) -> ReleasedEpisode | None:
+        if self._families_by_parent.get(run_id):
+            return None
+        pending = self._pending_parents.pop(run_id, None)
+        self._families_by_parent.pop(run_id, None)
+        if pending is None:
+            return None
+        if pending.attempt.run is not None:
+            if pending.paired_specs:
+                ordered = tuple(sorted(pending.paired_specs, key=lambda s: s.step_index))
+                pending.attempt.run = replace(pending.attempt.run, fork_steps=ordered)
+            elif pending.attempt.run.fork_steps:
+                pending.attempt.run = replace(pending.attempt.run, fork_steps=())
+        return (pending.plan, pending.attempt, pending.retry_reason)
 
     def _degrade_family(self, family: _PendingFamily, reason: str) -> ReleasedEpisode | None:
         self._record_fallback(family, reason)
         self._remove_family(family)
-        if family.parent_entry is None:
-            return None
-        plan, attempt, retry_reason, _ = family.parent_entry
-        if attempt.run is not None and attempt.run.fork_steps:
-            attempt.run = replace(attempt.run, fork_steps=())
-        return (plan, attempt, retry_reason)
+        return self._try_release_parent(family.parent_run_id)
 
     def on_child_completed(
         self,
@@ -704,10 +739,11 @@ class FamilyBuffer:
             return None
 
         family.max_observed_epoch = max(family.max_observed_epoch, current_epoch)
+        pending = self._pending_parents.get(family.parent_run_id)
 
         if failure_reason is not None or suffix_return is None:
             reason = failure_reason or "child_failure"
-            if family.parent_entry is not None:
+            if pending is not None:
                 return self._degrade_family(family, reason)
             if family.failed_reason is None:
                 family.failed_reason = reason
@@ -717,10 +753,11 @@ class FamilyBuffer:
         family.child_suffix_meta[child.branch_idx] = (child_victory, child_suffix_len)
         if (
             family.failed_reason is None
-            and family.parent_entry is not None
+            and pending is not None
             and len(family.child_returns) == family.expected_children
         ):
-            return self._pair_family(family)
+            self._pair_family_into_parent(family, pending)
+            return self._try_release_parent(family.parent_run_id)
         return None
 
     def on_parent_materialized(
@@ -733,42 +770,50 @@ class FamilyBuffer:
         current_epoch: int,
     ) -> ReleasedEpisode | None:
         run_id = plan.slots[0].run_id
-        family_id = self._families_by_parent.get(run_id)
-        if family_id is None:
-            return (plan, attempt, retry_reason)
-
-        family = self._families.get(family_id)
-        if family is None:
+        fam_ids = self._families_by_parent.get(run_id)
+        if not fam_ids:
             self._families_by_parent.pop(run_id, None)
             return (plan, attempt, retry_reason)
 
         episode = attempt.run
         if episode is None:
-            # Parent episode failed or hit budget; discard family cleanly without pairing.
-            self._remove_family(family)
+            # Parent episode failed or hit budget; discard all its families cleanly without pairing.
+            for fid in list(fam_ids):
+                fam = self._families.get(fid)
+                if fam is not None:
+                    self._remove_family(fam)
+            self._families_by_parent.pop(run_id, None)
+            self._pending_parents.pop(run_id, None)
             return (plan, attempt, retry_reason)
 
-        if family.failed_reason is not None:
-            family.parent_entry = (plan, attempt, retry_reason, current_epoch)
-            return self._degrade_family(family, family.failed_reason)
-
-        # Verify fork step identity via monotonically unique `visible_key` (survives Reset retries cleanly
-        # while still catching post-fork parent retries, which receive fresh visible_keys).
+        pending = _PendingParent(plan, attempt, retry_reason, current_epoch)
+        self._pending_parents[run_id] = pending
         _ = parent_attempt
-        step_valid = (
-            0 <= family.step_index < len(episode.steps)
-            and getattr(episode.steps[family.step_index], "visible_key", None) == family.fork_visible_key
-            and bool(getattr(episode.steps[family.step_index], "has_choice", False))
-        )
-        if not step_valid:
-            family.parent_entry = (plan, attempt, retry_reason, current_epoch)
-            return self._degrade_family(family, "parent_mismatch")
 
-        family.max_observed_epoch = max(family.max_observed_epoch, current_epoch)
-        family.parent_entry = (plan, attempt, retry_reason, current_epoch)
-        if len(family.child_returns) == family.expected_children:
-            return self._pair_family(family)
-        return None
+        for fid in list(fam_ids):
+            family = self._families.get(fid)
+            if family is None:
+                continue
+            if family.failed_reason is not None:
+                self._record_fallback(family, family.failed_reason)
+                self._remove_family(family)
+                continue
+            # Verify fork step identity via monotonically unique `visible_key` (survives Reset retries cleanly
+            # while still catching post-fork parent retries, which receive fresh visible_keys).
+            step_valid = (
+                0 <= family.step_index < len(episode.steps)
+                and getattr(episode.steps[family.step_index], "visible_key", None) == family.fork_visible_key
+                and bool(getattr(episode.steps[family.step_index], "has_choice", False))
+            )
+            if not step_valid:
+                self._record_fallback(family, "parent_mismatch")
+                self._remove_family(family)
+                continue
+            family.max_observed_epoch = max(family.max_observed_epoch, current_epoch)
+            if len(family.child_returns) == family.expected_children:
+                self._pair_family_into_parent(family, pending)
+
+        return self._try_release_parent(run_id)
 
     def scan_timeouts(self, current_round: int) -> list[ReleasedEpisode]:
         if not self._families:
@@ -781,7 +826,7 @@ class FamilyBuffer:
             if current_round - fam.created_round > max_lag
         ]
         for fam in expired:
-            if fam.parent_entry is not None:
+            if fam.parent_run_id in self._pending_parents:
                 item = self._degrade_family(fam, "timeout")
                 if item is not None:
                     released.append(item)
@@ -792,14 +837,20 @@ class FamilyBuffer:
     def drain_on_shutdown(self) -> list[ReleasedEpisode]:
         released: list[ReleasedEpisode] = []
         for fam in list(self._families.values()):
-            if fam.parent_entry is not None:
+            if fam.parent_run_id in self._pending_parents:
                 item = self._degrade_family(fam, "shutdown")
                 if item is not None:
                     released.append(item)
             else:
                 self._remove_family(fam)
+        # Release any pending parent that had no remaining families left (defensive).
+        for run_id in list(self._pending_parents):
+            item = self._try_release_parent(run_id)
+            if item is not None:
+                released.append(item)
         self._families.clear()
         self._families_by_parent.clear()
+        self._pending_parents.clear()
         self._fork_child_slots.clear()
         self._active_children_by_run_id.clear()
         self._active_children_by_slot.clear()

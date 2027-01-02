@@ -989,6 +989,9 @@ class ForkingConfig:
     )
     max_fork_budget_fraction: float = _codec_field("real", default=0.25, minimum=0.0)
     max_family_lag_rounds: int = _codec_field("int", default=4, minimum=1)
+    fork_loss_weight: float = _codec_field("real", default=1.0, omit_default=True)
+    max_forks_per_root: int = _codec_field("int", default=1, minimum=1, omit_default=True)
+    require_full_branches: bool = _codec_field("bool", default=False, omit_default=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -1057,6 +1060,17 @@ class ForkingConfig:
             raise ValueError("forking.maxForkBudgetFraction must be finite and in (0, 4]")
         if type(self.max_family_lag_rounds) is not int or self.max_family_lag_rounds < 1:
             raise ValueError("forking.maxFamilyLagRounds must be a positive integer")
+        if (
+            isinstance(self.fork_loss_weight, bool)
+            or not isinstance(self.fork_loss_weight, (int, float))
+            or not isfinite(self.fork_loss_weight)
+            or not 0.0 < self.fork_loss_weight <= 64.0
+        ):
+            raise ValueError("forking.forkLossWeight must be finite and in (0, 64]")
+        if type(self.max_forks_per_root) is not int or not 1 <= self.max_forks_per_root <= 16:
+            raise ValueError("forking.maxForksPerRoot must be an integer in 1..16")
+        if not isinstance(self.require_full_branches, bool):
+            raise ValueError("forking.requireFullBranches must be a boolean")
         object.__setattr__(self, "min_action_prob", float(self.min_action_prob))
         object.__setattr__(self, "max_top1_prob", float(self.max_top1_prob))
         object.__setattr__(self, "min_entropy", float(self.min_entropy))
@@ -1064,6 +1078,7 @@ class ForkingConfig:
         object.__setattr__(self, "max_win_rate", float(self.max_win_rate))
         object.__setattr__(self, "scene_weights", validated_weights)
         object.__setattr__(self, "max_fork_budget_fraction", float(self.max_fork_budget_fraction))
+        object.__setattr__(self, "fork_loss_weight", float(self.fork_loss_weight))
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ForkingConfig:
@@ -1142,6 +1157,7 @@ class RLOOOptions:
     ema_decay: float = _codec_field("real", default=0.999)
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
     ppo_clip_eps: float = _codec_field("real", default=DEFAULT_PPO_CLIP_EPS)
+    fork_loss_weight: float = 1.0
 
     def __post_init__(self) -> None:
         for key, value in (
@@ -1178,6 +1194,12 @@ class RLOOOptions:
             raise RLOOError("policy_update_enabled must be a boolean")
         if not isfinite(self.ppo_clip_eps) or self.ppo_clip_eps <= 0:
             raise RLOOError("ppoClipEps must be positive and finite")
+        if (
+            isinstance(self.fork_loss_weight, bool)
+            or not isfinite(self.fork_loss_weight)
+            or self.fork_loss_weight <= 0.0
+        ):
+            raise RLOOError("forkLossWeight must be positive and finite")
         if type(self.ppo_epochs) is not int or self.ppo_epochs < 1:
             raise RLOOError("ppoEpochs must be an integer >= 1")
         if type(self.update_minibatches) is not int or self.update_minibatches < 1:
@@ -1306,6 +1328,10 @@ class TrainingConfig:
             if raw_forking is not None
             else None
         )
+        if forking is not None and forking.enabled and forking.fork_loss_weight != 1.0:
+            from dataclasses import replace as _replace_dc
+
+            rloo_options = _replace_dc(rloo_options, fork_loss_weight=forking.fork_loss_weight)
         return cls(
             fields=fields,
             rounds=rounds,

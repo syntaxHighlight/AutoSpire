@@ -1,6 +1,6 @@
-# V8 高并发解耦异步 PPO（512×1 / 8 minibatch）+ 连续流式采集（Lag<=6）+ 通用 K=3 路 Y-Tree 无放回反事实 RB-RLOO。
+# V8 高密度 Y-Tree 1:1 槽位配比（384 根 + 384 分叉子路 = 768 槽，6 minibatch 维持 64 局/步）+ 全 3 幕通用 K=3 路反事实 RB-RLOO。
 rounds: 8192
-groupsPerRound: 512
+groupsPerRound: 384
 groupSize: 1
 asyncPipelineLag: 6
 trainingSeed: 20261231
@@ -35,7 +35,7 @@ rewards:
   pbrsScale: 0.0
   withholdProgressUntilWin: false
 
-# 通用 K=3 路 Y-Tree 反事实 RB-RLOO（均衡档）：覆盖选牌/选路/局外战略节点。
+# 通用 K=3 路 Y-Tree 反事实 RB-RLOO（B2 高密度 1:1 配比档）：全 3 幕、严格满分支准入、单根局最多 3 次分叉、12x 策略损失权重。
 forking:
   enabled: true
   maxBranches: 3
@@ -43,15 +43,18 @@ forking:
   maxTop1Prob: 0.85
   minEntropy: 0.20
   minFloor: 1
-  maxAct: 2
+  maxAct: 3
   minWinRate: 0.0
   maxWinRate: 1.0
   sceneWeights:
-    card_select: 0.12
-    map: 0.06
-    meta: 0.06
-  maxForkBudgetFraction: 0.25
+    card_select: 0.045
+    map: 0.025
+    meta: 0.025
+  maxForkBudgetFraction: 1.0
   maxFamilyLagRounds: 4
+  forkLossWeight: 12.0
+  maxForksPerRoot: 3
+  requireFullBranches: true
 
 # 关闭课程（curriculum: null）时的训练难度，也用于独立评测。
 rolloutAscensions:
@@ -62,12 +65,12 @@ rolloutAscensions:
   Necrobinder: 10
   Fool: 10
 
-rolloutConcurrency: 512
+rolloutConcurrency: 384
 rolloutBatchSize: 256
 rolloutBatchWorkLimit: 524288
 restartFraction: 0.25
 
-# 解耦优化：512 局 ÷ 8 minibatch = 64 局/步。
+# 解耦优化：384 局 ÷ 6 minibatch = 64 局/步，与 512×1 / 8 minibatch 单步优化粒度完全一致。
 criticWarmupRounds: 0
 learningRate: 0.00010
 criticLearningRate: 0.00006
@@ -77,7 +80,7 @@ decayUpdates: 7300
 minLearningRateRatio: 0.2
 
 ppoEpochs: 1
-updateMinibatches: 8
+updateMinibatches: 6
 ppoClipEps: 0.2
 targetKl: 0.015
 proximalWeightClip: 2.0
