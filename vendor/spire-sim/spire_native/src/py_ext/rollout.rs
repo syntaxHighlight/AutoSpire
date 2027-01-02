@@ -6,7 +6,7 @@ use crate::training::rollout::{
     canonical_character_index, root_uniform_f32, BatchedStart, CompletedSlot,
     Config as RolloutConfig, ForkSpec, NativeActorBatch, NativeActorBatchItem, Rollout,
 };
-use numpy::PyReadwriteArray1;
+use numpy::{IntoPyArray, PyReadwriteArray1, PyReadwriteArrayDyn, PyUntypedArrayMethods};
 use parking_lot::Mutex;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -170,39 +170,16 @@ impl PyRollout {
         self.inner.rollout_id()
     }
 
-    #[pyo3(signature = (rollout_id, forks))]
-    #[allow(clippy::type_complexity)]
+    #[pyo3(signature = (rollout_id, forks, immediate_only = false))]
     fn fork_batch(
         &self,
         rollout_id: u64,
-        forks: Vec<(usize, u64, String, usize, u64, i32, f64, f64)>,
+        forks: Vec<ForkTupleArg>,
+        immediate_only: bool,
     ) -> PyResult<Vec<usize>> {
-        let specs: Vec<ForkSpec> = forks
-            .into_iter()
-            .map(
-                |(
-                    parent_slot,
-                    parent_visible_key,
-                    child_run_id,
-                    child_group_slot,
-                    child_policy_seed,
-                    alt_ordinal,
-                    alt_logp,
-                    fork_p0,
-                )| ForkSpec {
-                    parent_slot,
-                    parent_visible_key,
-                    child_run_id,
-                    child_group_slot,
-                    child_policy_seed,
-                    alt_ordinal,
-                    alt_logp,
-                    fork_p0,
-                },
-            )
-            .collect();
+        let specs: Vec<ForkSpec> = forks.into_iter().map(ForkTupleArg::into_spec).collect();
         self.inner
-            .fork_batch(rollout_id, &specs)
+            .fork_batch(rollout_id, &specs, immediate_only)
             .map_err(PyRuntimeError::new_err)
     }
 
@@ -227,6 +204,87 @@ impl PyRollout {
                 &err_refs,
             )
             .map_err(PyRuntimeError::new_err)
+    }
+}
+
+#[derive(FromPyObject)]
+#[allow(clippy::type_complexity)]
+enum ForkTupleArg {
+    Full((usize, u64, String, usize, u64, i32, f64, f64, bool, Option<i32>)),
+    WithRecord((usize, u64, String, usize, u64, i32, f64, f64, bool)),
+    Legacy((usize, u64, String, usize, u64, i32, f64, f64)),
+}
+
+impl ForkTupleArg {
+    fn into_spec(self) -> ForkSpec {
+        match self {
+            Self::Full((
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+                record_steps,
+                main_ordinal,
+            )) => ForkSpec {
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+                record_steps,
+                main_ordinal,
+            },
+            Self::WithRecord((
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+                record_steps,
+            )) => ForkSpec {
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+                record_steps,
+                main_ordinal: None,
+            },
+            Self::Legacy((
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+            )) => ForkSpec {
+                parent_slot,
+                parent_visible_key,
+                child_run_id,
+                child_group_slot,
+                child_policy_seed,
+                alt_ordinal,
+                alt_logp,
+                fork_p0,
+                record_steps: true,
+                main_ordinal: None,
+            },
+        }
     }
 }
 
@@ -488,7 +546,18 @@ impl PyActorBatch {
             views[action_off + 4].extract::<PyReadwriteArray1<'py, i32>>()?;
         let mut out_summary_indices =
             views[action_off + 5].extract::<PyReadwriteArray1<'py, i32>>()?;
-        let mut out_draws = views[action_off + 6].extract::<PyReadwriteArray1<'py, f32>>()?;
+        let mut out_draws = views[action_off + 6].extract::<PyReadwriteArrayDyn<'py, f32>>()?;
+        let draws_ndim = out_draws.ndim();
+        if draws_ndim == 0 || draws_ndim > 2 {
+            return Err(PyValueError::new_err(
+                "V8 draws_u view must be 1D or 2D",
+            ));
+        }
+        if draws_ndim == 2 && out_draws.shape()[0] != batch {
+            return Err(PyValueError::new_err(
+                "2D V8 draws_u view first dimension must equal batch",
+            ));
+        }
 
         let v8_items: Vec<crate::training::v8_pack::V8Item<'_>> = items
             .iter()
@@ -505,6 +574,7 @@ impl PyActorBatch {
                 },
             })
             .collect();
+        let draw_keys: Vec<u64> = items.iter().map(|it| it.draw_key).collect();
 
         let (cg_slice, ce_slice) = match char_views.as_mut() {
             Some((cg, ce)) => (Some(cg.as_slice_mut()?), Some(ce.as_slice_mut()?)),
@@ -517,6 +587,7 @@ impl PyActorBatch {
             backbone_cap,
             k_max,
             resolved_char_ids.as_deref(),
+            Some(&draw_keys),
             out_cat_ids.as_slice_mut()?,
             out_num_ids.as_slice_mut()?,
             out_num_vals.as_slice_mut()?,
@@ -813,6 +884,38 @@ impl PyCompletedSlot {
             .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?
             .steps
             .len())
+    }
+
+    #[getter]
+    #[allow(clippy::type_complexity)]
+    fn suffix_credit_deltas<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>)>> {
+        let guard = self.inner.lock();
+        let slot = guard
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?;
+        let Some(rows) = slot.suffix_credit_deltas.as_ref() else {
+            return Ok(None);
+        };
+        let n = rows.len();
+        let mut floor_delta = Vec::with_capacity(n);
+        let mut act1_boss_delta = Vec::with_capacity(n);
+        let mut act2_boss_delta = Vec::with_capacity(n);
+        let mut act3_first_boss_delta = Vec::with_capacity(n);
+        for &[f, b1, b2, b3] in rows {
+            floor_delta.push(f);
+            act1_boss_delta.push(b1);
+            act2_boss_delta.push(b2);
+            act3_first_boss_delta.push(b3);
+        }
+        Ok(Some((
+            floor_delta.into_pyarray(py).into_any().unbind(),
+            act1_boss_delta.into_pyarray(py).into_any().unbind(),
+            act2_boss_delta.into_pyarray(py).into_any().unbind(),
+            act3_first_boss_delta.into_pyarray(py).into_any().unbind(),
+        )))
     }
 
     /// Materialize the episode's settled steps ONCE at episode end.

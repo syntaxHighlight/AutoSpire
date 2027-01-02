@@ -45,6 +45,16 @@ pub(crate) fn draw_key(seed: u64) -> u64 {
 
 #[inline]
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
+pub(crate) fn branch_draw_key(key: u64, branch: u64) -> u64 {
+    if branch == 0 {
+        key
+    } else {
+        mix64(key ^ branch.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+}
+
+#[inline]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn uniform_from_key(key: u64) -> f64 {
     ((mix64(key) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
@@ -125,6 +135,8 @@ pub struct ForkSpec {
     pub alt_ordinal: i32,
     pub alt_logp: f64,
     pub fork_p0: f64,
+    pub(crate) record_steps: bool,
+    pub(crate) main_ordinal: Option<i32>,
 }
 
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -150,6 +162,7 @@ pub struct CompletedSlot {
     pub trajectory: Option<Arc<Trajectory>>,
     pub steps: Vec<RustStepRecord>,
     pub fork_metadata: Option<(String, usize, f64)>,
+    pub suffix_credit_deltas: Option<Vec<[i32; 4]>>,
 }
 
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
@@ -372,6 +385,9 @@ struct Slot {
     fork_parent_run_id: Option<String>,
     fork_step: Option<usize>,
     fork_p0: Option<f64>,
+    fork_alt_ordinal: Option<i32>,
+    fork_visible_key: Option<u64>,
+    suffix_credit_deltas: Vec<[i32; 4]>,
 }
 
 impl Slot {
@@ -389,6 +405,7 @@ impl Slot {
         self.reset_history = true;
         self.last_visible_key = 0;
         self.steps.clear();
+        self.suffix_credit_deltas.clear();
         self.current_layout = None;
         self.last_settled = None;
         self.current_frame = None;
@@ -423,6 +440,8 @@ impl Slot {
         self.fork_parent_run_id = None;
         self.fork_step = None;
         self.fork_p0 = None;
+        self.fork_alt_ordinal = None;
+        self.fork_visible_key = None;
     }
 
     fn job(&mut self, slot_id: usize, vocab: &Arc<Vocabulary>, cfg: &Config) -> Job {
@@ -527,13 +546,29 @@ impl Slot {
         if !self.record_steps {
             // The worker is done with the previous publication. Any outstanding
             // batch or PyFrame has its own Arc, so this slot needs no history.
-            let prev_in_combat = self
-                .current_frame
-                .as_ref()
-                .is_some_and(|(_, v)| v.in_combat != 0);
-            self.was_in_combat_before_current = self.flight.before.is_some() && prev_in_combat;
-            self.position += usize::from(self.flight.before.is_some());
-            self.substantive = self.position;
+            if let Some((_, before_view)) = self.flight.before.as_ref() {
+                self.was_in_combat_before_current = before_view.in_combat != 0;
+                if self.is_fork_start {
+                    self.is_fork_start = false;
+                    self.fork_prefix_actions.clear();
+                }
+                let floor_delta = (next.floors[0] + next.floors[1] + next.floors[2]) as i32;
+                let act1_boss_delta = next.bosses[0] as i32;
+                let act2_boss_delta = next.bosses[1] as i32;
+                let act3_first_boss_delta = i32::from(
+                    next.cleared_act3_first_boss && !before_view.cleared_act3_first_boss,
+                );
+                self.suffix_credit_deltas.push([
+                    floor_delta,
+                    act1_boss_delta,
+                    act2_boss_delta,
+                    act3_first_boss_delta,
+                ]);
+                self.position += 1;
+                self.substantive += 1;
+            } else {
+                self.was_in_combat_before_current = false;
+            }
             self.current_layout = opening;
             self.current_frame = Some((Arc::clone(&publication), next));
             self.update_episode_accumulators(&next);
@@ -1001,6 +1036,9 @@ impl Rollout {
             fork_parent_run_id: None,
             fork_step: None,
             fork_p0: None,
+            fork_alt_ordinal: None,
+            fork_visible_key: None,
+            suffix_credit_deltas: Vec::new(),
         }
     }
 
@@ -1202,6 +1240,12 @@ impl Rollout {
                     } else {
                         Some(Arc::clone(&s.arena.paths[id]))
                     };
+                    let suffix_credit_deltas = if !slot.record_steps && slot.failure.is_none() {
+                        Some(std::mem::take(&mut slot.suffix_credit_deltas))
+                    } else {
+                        slot.suffix_credit_deltas.clear();
+                        None
+                    };
                     ended.push(CompletedSlot {
                         slot: id,
                         run_id: slot.run_id.clone(),
@@ -1224,6 +1268,7 @@ impl Rollout {
                         trajectory,
                         steps: std::mem::take(&mut slot.steps),
                         fork_metadata,
+                        suffix_credit_deltas,
                     });
                     if s.streaming {
                         slot.clear_for_reuse();
@@ -1429,6 +1474,7 @@ impl Rollout {
         &self,
         rollout_id: u64,
         specs: &[ForkSpec],
+        immediate_only: bool,
     ) -> Result<Vec<usize>, String> {
         if rollout_id != self.rollout_id {
             return Err("Foreign rollout batch".into());
@@ -1438,13 +1484,20 @@ impl Rollout {
         }
         let mut state = self.state.lock();
         state.ensure_running()?;
+        if immediate_only
+            && state.live_slots() + state.pending_forks.len() + specs.len() > state.config.capacity
+        {
+            return Err("Insufficient native rollout capacity for immediate fork".into());
+        }
         // Validate every fork request atomically before creating any child slot.
         for (idx, spec) in specs.iter().enumerate() {
-            if specs[..idx]
-                .iter()
-                .any(|prev| prev.parent_slot == spec.parent_slot)
-            {
-                return Err("Duplicate fork parent slot".into());
+            if specs[..idx].iter().any(|prev| {
+                prev.parent_slot == spec.parent_slot && prev.alt_ordinal == spec.alt_ordinal
+            }) {
+                return Err("Duplicate fork action for parent slot".into());
+            }
+            if spec.main_ordinal == Some(spec.alt_ordinal) {
+                return Err("Fork alt_ordinal must differ from main_ordinal".into());
             }
             let parent = state
                 .slots
@@ -1470,6 +1523,17 @@ impl Rollout {
             }
             if !spec.fork_p0.is_finite() || spec.fork_p0 <= 0.0 || spec.fork_p0 >= 1.0 {
                 return Err("Invalid fork trunk probability p0".into());
+            }
+            let parent_run_id = parent.run_id.as_str();
+            let parent_attempt = parent.attempt;
+            if state.slots.iter().any(|existing| {
+                existing.fork_parent_slot == Some(spec.parent_slot)
+                    && existing.fork_parent_run_id.as_deref() == Some(parent_run_id)
+                    && existing.fork_parent_attempt == parent_attempt
+                    && existing.fork_visible_key == Some(spec.parent_visible_key)
+                    && existing.fork_alt_ordinal == Some(spec.alt_ordinal)
+            }) {
+                return Err("Duplicate fork action for parent slot".into());
             }
         }
         let mut child_ids = Vec::with_capacity(specs.len());
@@ -1510,17 +1574,35 @@ impl Rollout {
                     p.run_id.clone(),
                     p.attempt,
                     p.steps.iter().map(|s| s.action_ordinal).collect::<Vec<_>>(),
-                    p.current_frame.clone(),
-                    p.current_layout.clone(),
-                    p.last_settled.clone(),
+                    if spec.record_steps {
+                        p.current_frame.clone()
+                    } else {
+                        None
+                    },
+                    if spec.record_steps {
+                        p.current_layout.clone()
+                    } else {
+                        None
+                    },
+                    if spec.record_steps {
+                        p.last_settled.clone()
+                    } else {
+                        None
+                    },
                     p.flight.before.clone(),
-                    p.flight.before_layout.clone(),
+                    if spec.record_steps {
+                        p.flight.before_layout.clone()
+                    } else {
+                        None
+                    },
                     p.last_visible_key,
                 )
             };
             let mut traj = Trajectory::default();
-            if let Some((frame_arc, _)) = current_frame.as_ref() {
-                traj.boundary = Some(Arc::clone(frame_arc));
+            if spec.record_steps {
+                if let Some((frame_arc, _)) = current_frame.as_ref() {
+                    traj.boundary = Some(Arc::clone(frame_arc));
+                }
             }
             let child_slot = Slot {
                 handle: Some(OwnedSimHandle::new(true)),
@@ -1543,7 +1625,7 @@ impl Rollout {
                 run_id: spec.child_run_id.clone(),
                 group_slot: spec.child_group_slot,
                 policy_seed: spec.child_policy_seed,
-                record_steps: true,
+                record_steps: spec.record_steps,
                 floors,
                 bosses,
                 battles,
@@ -1572,6 +1654,9 @@ impl Rollout {
                 fork_parent_run_id: Some(parent_run_id),
                 fork_step: Some(position),
                 fork_p0: Some(spec.fork_p0),
+                fork_alt_ordinal: Some(spec.alt_ordinal),
+                fork_visible_key: Some(spec.parent_visible_key),
+                suffix_credit_deltas: Vec::new(),
             };
             let child_id = state.alloc_slot(child_slot, Arc::new(traj));
             state.pending_forks.push_back(child_id);
@@ -2087,6 +2172,8 @@ mod tests {
                             alt_ordinal: 1,
                             alt_logp: -0.7,
                             fork_p0: 0.6,
+                            record_steps: true,
+                            main_ordinal: Some(0),
                         });
                     }
                     slots.push(it.slot);
@@ -2096,7 +2183,7 @@ mod tests {
                     errs.push(None);
                 }
                 if !forks.is_empty() {
-                    let ids = run.fork_batch(batch.rollout_id, &forks).unwrap();
+                    let ids = run.fork_batch(batch.rollout_id, &forks, false).unwrap();
                     assert_eq!(ids.len(), 1);
                 }
                 run.submit_batch(
@@ -2639,6 +2726,9 @@ mod tests {
                         assert!(slot.fork_parent_run_id.is_none());
                         assert!(slot.fork_step.is_none());
                         assert!(slot.fork_p0.is_none());
+                        assert!(slot.fork_alt_ordinal.is_none());
+                        assert!(slot.fork_visible_key.is_none());
+                        assert!(slot.suffix_credit_deltas.is_empty());
                         assert!(!slot.is_fork_start);
                         assert!(slot.fork_prefix_actions.is_empty());
                     }
@@ -2683,6 +2773,8 @@ mod tests {
                             alt_ordinal: 1,
                             alt_logp: -0.7,
                             fork_p0: 0.6,
+                            record_steps: true,
+                            main_ordinal: Some(0),
                         });
                     }
                     slots.push(it.slot);
@@ -2692,7 +2784,7 @@ mod tests {
                     errs.push(None);
                 }
                 if !forks.is_empty() {
-                    let child_ids = run.fork_batch(batch.rollout_id, &forks).unwrap();
+                    let child_ids = run.fork_batch(batch.rollout_id, &forks, false).unwrap();
                     assert_eq!(child_ids.len(), 1);
                     assert!(
                         child_ids[0] < 2,
@@ -2720,5 +2812,282 @@ mod tests {
         let after_stop = run.take_batch(2, 1, 1 << 20, 10).unwrap();
         assert!(after_stop.done);
         run.close();
+    }
+
+    #[test]
+    fn fork_batch_multiway_validates_duplicates_main_ordinal_nested_and_immediate_capacity() {
+        let vocab = default_test_vocab();
+        let starts = vec![BatchedStart {
+            character: "CHARACTER.IRONCLAD".into(),
+            seed: "FORK-MULTI-01".into(),
+            ascension: 0,
+            run_id: "parent-multi".into(),
+            group_slot: 0,
+            policy_seed: 404,
+            record_steps: true,
+            prefix: Vec::new(),
+        }];
+        let cfg = Config {
+            workers: 2,
+            capacity: 3,
+            budget: 128 << 20,
+            timeout_ms: 15_000,
+            max_steps: 40,
+            retries: 0,
+            privileged: true,
+            scene_depth: 5,
+        };
+        let run = Rollout::new_batched(vocab, &starts, cfg).unwrap();
+        let mut completed = Vec::new();
+        let mut did_multi_fork = false;
+        let mut checked_nested_reject = false;
+        loop {
+            let out = run.take_batch(3, 1, 1 << 20, 5000).unwrap();
+            completed.extend(out.ended);
+            if out.done {
+                break;
+            }
+            if let Some(batch) = out.batch {
+                let mut slots = Vec::new();
+                let mut keys = Vec::new();
+                let mut ords = Vec::new();
+                let mut logps = Vec::new();
+                let mut errs = Vec::new();
+                for it in &batch.items {
+                    if !did_multi_fork && it.run_id == "parent-multi" && it.action_count >= 3 {
+                        did_multi_fork = true;
+                        let make_spec = |rid: &str, alt: i32, main: Option<i32>| ForkSpec {
+                            parent_slot: it.slot,
+                            parent_visible_key: it.visible_key,
+                            child_run_id: rid.into(),
+                            child_group_slot: 1,
+                            child_policy_seed: 500 + alt as u64,
+                            alt_ordinal: alt,
+                            alt_logp: -0.9,
+                            fork_p0: 0.4,
+                            record_steps: false,
+                            main_ordinal: main,
+                        };
+                        // 1. main_ordinal == alt_ordinal rejected
+                        assert!(run
+                            .fork_batch(batch.rollout_id, &[make_spec("bad-main", 0, Some(0))], true)
+                            .is_err());
+                        // 2. same-batch duplicate (parent_slot, alt_ordinal) rejected
+                        assert!(run
+                            .fork_batch(
+                                batch.rollout_id,
+                                &[
+                                    make_spec("dup-a", 1, Some(0)),
+                                    make_spec("dup-b", 1, Some(0)),
+                                ],
+                                true,
+                            )
+                            .is_err());
+                        // 3. immediate_only rejects atomically when live_slots(1) + 3 > capacity(3)
+                        let cap_err = run
+                            .fork_batch(
+                                batch.rollout_id,
+                                &[
+                                    make_spec("cap-1", 1, Some(0)),
+                                    make_spec("cap-2", 2, Some(0)),
+                                    make_spec("cap-3", 0, None),
+                                ],
+                                true,
+                            )
+                            .unwrap_err();
+                        assert!(
+                            cap_err.contains("Insufficient native rollout capacity for immediate fork"),
+                            "unexpected capacity error: {cap_err}"
+                        );
+                        {
+                            let st = run.state.lock();
+                            assert!(st.pending_forks.is_empty());
+                            assert_eq!(st.slots.len(), 1);
+                        }
+                        // 4. Multi-way immediate fork with 2 distinct alt_ordinals succeeds (1 + 2 <= 3)
+                        let child_ids = run
+                            .fork_batch(
+                                batch.rollout_id,
+                                &[
+                                    make_spec("child-a", 1, Some(0)),
+                                    make_spec("child-b", 2, Some(0)),
+                                ],
+                                true,
+                            )
+                            .unwrap();
+                        assert_eq!(child_ids.len(), 2);
+                        assert!(run.state.lock().pending_forks.is_empty());
+                        // 5. Cross-call duplicate (parent_slot, visible_key, alt_ordinal) rejected
+                        assert!(run
+                            .fork_batch(batch.rollout_id, &[make_spec("dup-cross", 1, Some(0))], false)
+                            .is_err());
+                    } else if did_multi_fork
+                        && !checked_nested_reject
+                        && it.run_id != "parent-multi"
+                        && it.action_count >= 2
+                    {
+                        checked_nested_reject = true;
+                        let nested = ForkSpec {
+                            parent_slot: it.slot,
+                            parent_visible_key: it.visible_key,
+                            child_run_id: "grandchild".into(),
+                            child_group_slot: 3,
+                            child_policy_seed: 999,
+                            alt_ordinal: 1,
+                            alt_logp: -0.7,
+                            fork_p0: 0.5,
+                            record_steps: false,
+                            main_ordinal: Some(0),
+                        };
+                        assert!(run.fork_batch(batch.rollout_id, &[nested], false).is_err());
+                    }
+                    slots.push(it.slot);
+                    keys.push(it.visible_key);
+                    ords.push(0);
+                    logps.push(-0.5);
+                    errs.push(None);
+                }
+                run.submit_batch(batch.rollout_id, &slots, &keys, &ords, Some(&logps), &errs)
+                    .unwrap();
+            }
+        }
+        run.close();
+        assert!(did_multi_fork, "parent must reach a >=3 action state");
+        assert!(checked_nested_reject, "child must reach a >=2 action state");
+        assert_eq!(completed.len(), 3);
+    }
+
+    #[test]
+    fn fork_batch_return_only_retains_zero_frames_and_matches_recorded_credit_deltas() {
+        let vocab = default_test_vocab();
+        let run_once = |record_child: bool| -> CompletedSlot {
+            let starts = vec![BatchedStart {
+                character: "CHARACTER.IRONCLAD".into(),
+                seed: "FORK-UNIT-01".into(),
+                ascension: 0,
+                run_id: "parent".into(),
+                group_slot: 0,
+                policy_seed: 123,
+                record_steps: true,
+                prefix: Vec::new(),
+            }];
+            let cfg = Config {
+                workers: 2,
+                capacity: 2,
+                budget: 256 << 20,
+                timeout_ms: 15_000,
+                max_steps: 1500,
+                retries: 0,
+                privileged: true,
+                scene_depth: 5,
+            };
+            let run = Rollout::new_batched(vocab.clone(), &starts, cfg).unwrap();
+            let mut completed = Vec::new();
+            let mut forked = false;
+            let mut child_slot_id: Option<usize> = None;
+            loop {
+                let out = run.take_batch(2, 1, 1 << 20, 5000).unwrap();
+                completed.extend(out.ended);
+                if out.done {
+                    break;
+                }
+                if let Some(batch) = out.batch {
+                    let mut slots = Vec::new();
+                    let mut keys = Vec::new();
+                    let mut ords = Vec::new();
+                    let mut logps = Vec::new();
+                    let mut errs = Vec::new();
+                    let mut forks = Vec::new();
+                    for it in &batch.items {
+                        if !forked
+                            && it.run_id == "parent"
+                            && it.position >= 1
+                            && it.action_count >= 2
+                        {
+                            forked = true;
+                            forks.push(ForkSpec {
+                                parent_slot: it.slot,
+                                parent_visible_key: it.visible_key,
+                                child_run_id: "child".into(),
+                                child_group_slot: 2,
+                                child_policy_seed: 999,
+                                alt_ordinal: 1,
+                                alt_logp: -0.7,
+                                fork_p0: 0.6,
+                                record_steps: record_child,
+                                main_ordinal: Some(0),
+                            });
+                        }
+                        slots.push(it.slot);
+                        keys.push(it.visible_key);
+                        ords.push(0);
+                        logps.push(-0.5);
+                        errs.push(None);
+                    }
+                    if !forks.is_empty() {
+                        let ids = run.fork_batch(batch.rollout_id, &forks, true).unwrap();
+                        child_slot_id = Some(ids[0]);
+                    }
+                    run.submit_batch(batch.rollout_id, &slots, &keys, &ords, Some(&logps), &errs)
+                        .unwrap();
+                }
+            }
+            if !record_child {
+                let cid = child_slot_id.expect("child should have been forked");
+                let st = run.state.lock();
+                let path = &st.arena.paths[cid];
+                assert!(path.boundary.is_none(), "return-only child must not set traj.boundary");
+                assert_eq!(
+                    path.logps(&[]),
+                    Some(Vec::new()),
+                    "return-only child must not record trajectory actions"
+                );
+            }
+            run.close();
+            completed
+                .into_iter()
+                .find(|c| c.run_id == "child")
+                .expect("child must complete")
+        };
+
+        let recorded = run_once(true);
+        let return_only = run_once(false);
+
+        assert!(recorded.failure.is_none() && return_only.failure.is_none());
+        assert!(recorded.trajectory.is_some());
+        assert!(recorded.suffix_credit_deltas.is_none());
+        assert!(!recorded.steps.is_empty());
+
+        assert!(return_only.trajectory.is_none());
+        assert!(return_only.steps.is_empty());
+        assert_eq!(return_only.substantive, recorded.substantive);
+        assert_eq!(return_only.floors, recorded.floors);
+        assert_eq!(return_only.bosses, recorded.bosses);
+        assert_eq!(return_only.victory, recorded.victory);
+        assert_eq!(return_only.cleared_act3_first_boss, recorded.cleared_act3_first_boss);
+
+        let expected: Vec<[i32; 4]> = {
+            let mut out = Vec::with_capacity(recorded.steps.len());
+            let mut prev_cleared = recorded.steps[0]
+                .before_frame
+                .as_ref()
+                .unwrap()
+                .1
+                .cleared_act3_first_boss;
+            for step in &recorded.steps {
+                let a = step.after_view;
+                let fd = (a.floors[0] + a.floors[1] + a.floors[2]) as i32;
+                let b1 = a.bosses[0] as i32;
+                let b2 = a.bosses[1] as i32;
+                let b3 = i32::from(a.cleared_act3_first_boss && !prev_cleared);
+                out.push([fd, b1, b2, b3]);
+                prev_cleared = a.cleared_act3_first_boss;
+            }
+            out
+        };
+        let actual = return_only
+            .suffix_credit_deltas
+            .expect("return-only child must emit suffix_credit_deltas");
+        assert_eq!(actual, expected);
     }
 }

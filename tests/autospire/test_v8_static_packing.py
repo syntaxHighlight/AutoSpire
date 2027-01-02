@@ -269,3 +269,86 @@ def test_v8_rows_stay_within_32_slots_across_all_characters() -> None:
                     break
         finally:
             eng.close()
+
+
+@pytest.mark.parametrize("greedy", [False, True])
+@pytest.mark.parametrize("as_2d", [False, True])
+def test_pack_static_v8_multi_branch_draws_parity_and_independence(greedy: bool, as_2d: bool) -> None:
+    vocab = _require_native()
+    cfg = ModelConfig(width=32, heads=4, scene_schedule="AB", precision="float32")
+    model = recipe_policy(
+        vocab.table_size,
+        cfg,
+        critic_move_count=len(vocab.moves),
+        device="cpu",
+        numeric_symbol_ids=numeric_symbol_ids(vocab),
+    ).eval()
+
+    starts = [
+        ("Ironclad", "v8-draw-0", 0, "r0", 0, 101, True, False),
+        ("Silent", "v8-draw-1", 0, "r1", 1, 202, True, False),
+        ("Defect", "v8-draw-2", 0, "r2", 2, 303, True, False),
+    ]
+    run = NativeRollout.new_batched(
+        vocab, starts, workers=1, capacity=3, privileged=False, max_steps=8, timeout_ms=5000, scene_depth=5,
+    )
+    with closing(run):
+        batch_obj, _, _ = run.take_batch(3, 3, 65536, 5000)
+        assert batch_obj is not None and len(batch_obj) == 3
+
+        spec = StaticActorBucketSpec(batch=8, backbone_cap=512, action_k_cap=32)
+        layout = _v8_bucket_layout(model, spec)
+        assert layout is not None
+
+        # 1) Single-column reference packing.
+        _, views_1, named_1 = _alloc_views(layout)
+        named_1.draws_u.fill(99.0)
+        ok_1 = bool(batch_obj.pack_static_v8_into(
+            spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy, list(views_1),
+        ))
+        assert ok_1
+        assert np.all(named_1.draws_u[3:] == 0.0)
+
+        # 2) Multi-branch packing (max_branches = 4), testing both flat 1D and 2D draws views.
+        max_branches = 4
+        _, views_k_base, _ = _alloc_views(layout)
+        draws_k = np.full(
+            (spec.batch, max_branches) if as_2d else (spec.batch * max_branches,),
+            99.0,
+            dtype=np.float32,
+        )
+        views_k = list(views_k_base[:-1]) + [draws_k]
+        ok_k = bool(batch_obj.pack_static_v8_into(
+            spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy, views_k,
+        ))
+        assert ok_k
+
+        mat = draws_k.reshape(spec.batch, max_branches)
+        # Column 0 must match single-column draws bit-for-bit.
+        assert np.array_equal(mat[:3, 0].view(np.uint32), named_1.draws_u[:3].view(np.uint32))
+        # Trailing dummy slots [n..batch) must be 0.0.
+        assert np.all(mat[3:, :] == 0.0)
+
+        if greedy:
+            assert np.all(mat[:3, :] == -1.0)
+        else:
+            # All active draws in [-0.5, 0.5] and all 4 branches strictly distinct per item.
+            assert np.all((mat[:3, :] >= -0.5) & (mat[:3, :] <= 0.5))
+            for row in range(3):
+                bits = [int(x) for x in mat[row].view(np.uint32)]
+                assert len(set(bits)) == max_branches
+            # Deterministic repeat call produces identical bits.
+            draws_k2 = np.empty_like(draws_k)
+            views_k2 = list(views_k_base[:-1]) + [draws_k2]
+            assert bool(batch_obj.pack_static_v8_into(
+                spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy, views_k2,
+            ))
+            assert np.array_equal(draws_k.view(np.uint32), draws_k2.view(np.uint32))
+
+        # 3) Non-divisible draws length raises ValueError.
+        bad_draws = np.zeros(spec.batch * max_branches + 1, dtype=np.float32)
+        with pytest.raises(ValueError, match="draws"):
+            batch_obj.pack_static_v8_into(
+                spec.batch, spec.backbone_cap, spec.action_k_cap, None, greedy,
+                list(views_k_base[:-1]) + [bad_draws],
+            )

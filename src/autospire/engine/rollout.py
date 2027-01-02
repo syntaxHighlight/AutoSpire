@@ -234,10 +234,11 @@ class NativeRollout:
         self,
         batch: ActorBatch | LeasedBatchSlots,
         forks: Sequence[Any],
+        immediate_only: bool = False,
     ) -> list[int]:
         """Clone leased parent slots at their current decision and launch counterfactual suffixes.
 
-        Accepts ``ForkRequest`` objects (or matching 7-tuples for low-level tests).
+        Accepts ``ForkRequest`` objects (or matching 7/8/9-tuples for low-level tests).
         """
         if not forks:
             return []
@@ -247,8 +248,8 @@ class NativeRollout:
         if tuple(bound) != bound._bound_slots:
             raise EngineError("Tampered rollout batch slots")
         batch_len = len(bound._bound_slots)
-        seen_parents: set[int] = set()
-        raw_specs: list[tuple[int, int, str, int, int, int, float, float]] = []
+        seen_pairs: set[tuple[int, int]] = set()
+        raw_specs: list[tuple[int, int, str, int, int, int, float, float, bool, int | None]] = []
         for req in forks:
             if hasattr(req, "batch_index"):
                 idx = int(req.batch_index)
@@ -258,24 +259,55 @@ class NativeRollout:
                 alt_ordinal = int(req.alt_ordinal)
                 alt_logp = float(req.alt_logp)
                 fork_p0 = float(req.parent_probability)
+                record_steps = bool(getattr(req, "record_steps", True))
+                raw_main = getattr(req, "main_ordinal", None)
+                main_ordinal = None if raw_main is None else int(raw_main)
             else:
-                idx, child_run_id, child_group_slot, child_policy_seed, alt_ordinal, alt_logp, fork_p0 = req
+                req_len = len(req)
+                if req_len == 7:
+                    idx, child_run_id, child_group_slot, child_policy_seed, alt_ordinal, alt_logp, fork_p0 = req
+                    record_steps = True
+                    main_ordinal = None
+                elif req_len == 8:
+                    (
+                        idx, child_run_id, child_group_slot, child_policy_seed,
+                        alt_ordinal, alt_logp, fork_p0, raw_record_steps,
+                    ) = req
+                    record_steps = bool(raw_record_steps)
+                    main_ordinal = None
+                elif req_len == 9:
+                    (
+                        idx, child_run_id, child_group_slot, child_policy_seed,
+                        alt_ordinal, alt_logp, fork_p0, raw_record_steps, raw_main,
+                    ) = req
+                    record_steps = bool(raw_record_steps)
+                    main_ordinal = None if raw_main is None else int(raw_main)
+                else:
+                    raise EngineError(f"Fork tuple must have 7, 8, or 9 elements, got {req_len}")
                 idx = int(idx)
+                alt_ordinal = int(alt_ordinal)
             if not (0 <= idx < batch_len):
                 raise EngineError(f"Fork batch_index out of range: {idx} (batch size {batch_len})")
             parent_slot = bound._bound_slots[idx]
-            if parent_slot in seen_parents:
-                raise EngineError(f"Duplicate fork request for parent slot {parent_slot}")
-            seen_parents.add(parent_slot)
+            if main_ordinal is not None and alt_ordinal == main_ordinal:
+                raise EngineError(
+                    f"Fork alt_ordinal ({alt_ordinal}) must differ from main_ordinal ({main_ordinal})",
+                )
+            pair = (parent_slot, alt_ordinal)
+            if pair in seen_pairs:
+                raise EngineError(f"Duplicate fork request for parent slot {parent_slot} action {alt_ordinal}")
+            seen_pairs.add(pair)
             raw_specs.append((
                 parent_slot,
                 bound._visible_keys[idx],
-                child_run_id,
+                str(child_run_id),
                 int(child_group_slot),
                 int(child_policy_seed),
-                int(alt_ordinal),
+                alt_ordinal,
                 float(alt_logp),
                 float(fork_p0),
+                record_steps,
+                main_ordinal,
             ))
         with self._lifetime:
             if self._closed:
@@ -283,7 +315,7 @@ class NativeRollout:
             self._active += 1
         try:
             try:
-                child_ids = list(self._raw.fork_batch(bound._rollout_id, raw_specs))
+                child_ids = list(self._raw.fork_batch(bound._rollout_id, raw_specs, bool(immediate_only)))
             except RuntimeError as exc:
                 raise EngineError(str(exc)) from exc
             with self._lifetime:

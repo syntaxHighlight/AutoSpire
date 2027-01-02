@@ -438,10 +438,12 @@ pub(crate) fn pack_decision_actions_into(
 
 /// Fill unused trailing batch slots `[n..batch)` with one harmless dummy action at `k = 0`
 /// so `[batch, K_max]` softmax / argmax / CDF sampling never encounters an all-masked row.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_dummy_action_slots(
     n: usize,
     batch: usize,
     k_max: usize,
+    max_branches: usize,
     action_ops: &mut [i32],
     action_groups: &mut [i32],
     action_refs: &mut [i32],
@@ -461,7 +463,9 @@ pub(crate) fn fill_dummy_action_slots(
         action_scalars[s_base..s_base + k_max * V8_ACTION_SCALAR_DIM].fill(0.0);
         decision_scene_kinds[d] = 0;
         summary_indices[d] = 0;
-        draws[d] = -1.0;
+    }
+    if n < batch {
+        draws[n * max_branches..batch * max_branches].fill(0.0f32);
     }
 }
 
@@ -484,6 +488,7 @@ pub(crate) fn pack_static_v8_into(
     backbone_cap: usize,
     k_max: usize,
     char_ids: Option<&[i32]>,
+    draw_keys: Option<&[u64]>,
     cat_ids: &mut [i32],
     num_ids: &mut [i32],
     num_vals: &mut [f32],
@@ -507,6 +512,19 @@ pub(crate) fn pack_static_v8_into(
     if n > batch || n == 0 {
         return Ok(false);
     }
+    if draws.is_empty() || draws.len() % batch != 0 {
+        return Err("Invalid draws buffer length for static V8 batch");
+    }
+    let max_branches = draws.len() / batch;
+    let multi_draw_keys = if max_branches > 1 {
+        let keys = draw_keys.ok_or("Missing draw_keys for multi-branch V8 draws")?;
+        if keys.len() < n {
+            return Err("Mismatched draw_keys length for multi-branch V8 draws");
+        }
+        Some(keys)
+    } else {
+        None
+    };
 
     // 1. O(N) upfront capacity precheck BEFORE writing any output buffer.
     let mut total_tokens = 0usize;
@@ -610,12 +628,25 @@ pub(crate) fn pack_static_v8_into(
         )?;
         decision_scene_kinds[i] = it.scene_kind;
         summary_indices[i] = out_start;
-        draws[i] = it.draw_uniform;
+        let d_base = i * max_branches;
+        draws[d_base] = it.draw_uniform;
+        if let Some(keys) = multi_draw_keys {
+            if it.draw_uniform < -0.5 {
+                draws[d_base + 1..d_base + max_branches].fill(-1.0f32);
+            } else {
+                let base_key = keys[i];
+                for m in 1..max_branches {
+                    let bkey = super::rollout::branch_draw_key(base_key, m as u64);
+                    draws[d_base + m] = super::rollout::root_uniform_f32(bkey);
+                }
+            }
+        }
     }
     fill_dummy_action_slots(
         n,
         batch,
         k_max,
+        max_branches,
         action_ops,
         action_groups,
         action_refs,
@@ -890,5 +921,144 @@ mod tests {
         write_static_expert_routing(&order, &output_spans, &scene_experts, &mut out_groups, &mut out_experts);
         assert_eq!(out_groups, vec![0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
         assert_eq!(out_experts, vec![1, 3, 0, 0]);
+    }
+
+    #[test]
+    fn pack_static_v8_multi_branch_draws_matches_col0_and_generates_independent_branches() {
+        let mut frame = Frame::default();
+        frame.rows = Rows {
+            offsets: vec![0, 1],
+            indices: vec![1],
+            weights: vec![1.0],
+        };
+        let policy = ScenePolicy::default();
+        let layout = Layout {
+            positions: vec![0],
+            actor_inputs: None,
+            retained: Some(vec![0]),
+            actions: Vec::new(),
+            graph: Graph::default(),
+            fold_ids: Vec::new(),
+        };
+        let routes = ActionRoutesData {
+            operations: vec![1, 2, 3],
+            group_ids: vec![0, 0, 0],
+            groups: [
+                OperandColumns::default(),
+                OperandColumns::default(),
+                OperandColumns::default(),
+                OperandColumns::default(),
+            ],
+        };
+        let key0 = crate::training::rollout::draw_key(111);
+        let key1 = crate::training::rollout::draw_key(222);
+        let u0 = crate::training::rollout::root_uniform_f32(key0);
+        let u1 = crate::training::rollout::root_uniform_f32(key1);
+        let items = vec![
+            V8Item {
+                frame: &frame,
+                layout: &layout,
+                policy: &policy,
+                routes: Some(&routes),
+                scene_kind: 0,
+                draw_uniform: u0,
+            },
+            V8Item {
+                frame: &frame,
+                layout: &layout,
+                policy: &policy,
+                routes: Some(&routes),
+                scene_kind: 1,
+                draw_uniform: u1,
+            },
+        ];
+        let draw_keys = [key0, key1];
+
+        let batch = 4usize;
+        let cap = 16usize;
+        let k_max = 4usize;
+        let pack_with_branches = |items_slice: &[V8Item<'_>], keys: Option<&[u64]>, draws: &mut [f32]| {
+            let mut cat_ids = vec![0i32; cap * V8_CAT_SLOTS];
+            let mut num_ids = vec![0i32; cap * V8_NUM_SLOTS];
+            let mut num_vals = vec![0.0f32; cap * V8_NUM_SLOTS];
+            let mut owner_tags = vec![-1i32; cap * V8_TAG_SLOTS];
+            let mut owner_slots = vec![-1i32; cap * V8_TAG_SLOTS];
+            let mut owner_pos = vec![0.0f32; cap * V8_TAG_SLOTS];
+            let mut summary_scene_kinds = vec![-1i32; cap];
+            let mut visible = vec![0i32; cap];
+            let mut cu_seq = vec![0i32; batch + 1];
+            let mut action_ops = vec![0i32; batch * k_max];
+            let mut action_groups = vec![-1i32; batch * k_max];
+            let mut action_refs = vec![-1i32; batch * k_max * V8_ACTION_REF_SLOTS];
+            let mut action_scalars = vec![0.0f32; batch * k_max * V8_ACTION_SCALAR_DIM];
+            let mut decision_scene_kinds = vec![0i32; batch];
+            let mut summary_indices = vec![0i32; batch];
+            pack_static_v8_into(
+                items_slice,
+                batch,
+                cap,
+                k_max,
+                None,
+                keys,
+                &mut cat_ids,
+                &mut num_ids,
+                &mut num_vals,
+                &mut owner_tags,
+                &mut owner_slots,
+                &mut owner_pos,
+                &mut summary_scene_kinds,
+                &mut visible,
+                &mut cu_seq,
+                None,
+                None,
+                &mut action_ops,
+                &mut action_groups,
+                &mut action_refs,
+                &mut action_scalars,
+                &mut decision_scene_kinds,
+                &mut summary_indices,
+                draws,
+            )
+        };
+
+        // 1. Single column mode
+        let mut draws_1 = vec![99.0f32; batch];
+        assert_eq!(pack_with_branches(&items, Some(&draw_keys), &mut draws_1), Ok(true));
+        assert_eq!(draws_1[0].to_bits(), u0.to_bits());
+        assert_eq!(draws_1[1].to_bits(), u1.to_bits());
+        assert_eq!(&draws_1[2..4], &[0.0f32, 0.0f32]);
+
+        // 2. Multi-branch mode (max_branches = 4)
+        let mut draws_4 = vec![99.0f32; batch * 4];
+        assert_eq!(pack_with_branches(&items, Some(&draw_keys), &mut draws_4), Ok(true));
+        assert_eq!(draws_4[0].to_bits(), draws_1[0].to_bits());
+        assert_eq!(draws_4[4].to_bits(), draws_1[1].to_bits());
+        for row in 0..2 {
+            let slice = &draws_4[row * 4..(row + 1) * 4];
+            for &v in slice {
+                assert!((-0.5..=0.5).contains(&v), "unexpected non-greedy draw {v}");
+            }
+            // All 4 branches must be distinct
+            for a in 0..4 {
+                for b in (a + 1)..4 {
+                    assert_ne!(slice[a].to_bits(), slice[b].to_bits());
+                }
+            }
+        }
+        assert_eq!(&draws_4[8..16], &[0.0f32; 8]);
+
+        // 3. Greedy mode fills -1.0 across all branches for active rows, 0.0 for dummy rows
+        let greedy_items = vec![
+            V8Item { draw_uniform: -1.0f32, ..items[0] },
+            V8Item { draw_uniform: -1.0f32, ..items[1] },
+        ];
+        let mut draws_greedy = vec![99.0f32; batch * 4];
+        assert_eq!(pack_with_branches(&greedy_items, Some(&draw_keys), &mut draws_greedy), Ok(true));
+        assert_eq!(&draws_greedy[0..8], &[-1.0f32; 8]);
+        assert_eq!(&draws_greedy[8..16], &[0.0f32; 8]);
+
+        // 4. Invalid draws buffer length returns Err
+        let mut bad_draws = vec![0.0f32; batch * 4 + 1];
+        assert!(pack_with_branches(&items, Some(&draw_keys), &mut bad_draws).is_err());
     }
 }
