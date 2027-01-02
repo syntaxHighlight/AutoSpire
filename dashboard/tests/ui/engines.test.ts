@@ -393,12 +393,13 @@ describe("ETA, zoom/pan, commands, and model graph", () => {
     const expanded = layoutModelGraph(doc, new Set(["entities"]));
     expect(expanded.groups).toHaveLength(1);
     expect(expanded.groups[0].memberIndices).toHaveLength(2);
-    const elkSpec = buildElkSpec(expanded, { nodeW: 196, nodeH: 68, subW: 168, subH: 58 });
+    const elkSpec = buildElkSpec(expanded, { nodeW: 196, nodeH: 68, subW: 196, subH: 58 });
     expect(elkSpec.children?.length).toBe(2);
+    expect(elkSpec.children?.[0]?.layoutOptions?.["elk.direction"]).toBe("DOWN");
     expect(roundedOrthoPath([{ x: 0, y: 0 }, { x: 0, y: 20 }, { x: 20, y: 20 }], 6)).toContain("Q");
 
     expect(modelNodeTitle("entities", CFG)).toBe("实体编码器");
-    expect(modelTypeTitle("EntityRecipeEncoder", CFG)).toBe("实体配方编码器");
+    expect(modelTypeTitle("StructuredTokenEncoder", CFG)).toBe("结构化定宽编码器");
     expect(modelPortLabel("entities->scene_encoder:entity_tokens", CFG)).toBe("实体嵌入");
     expect(localizeModelValue("readout", "SwiGLU MLP: 1 × 768", CFG)).toBe("SwiGLU 多层感知机：1 × 768");
     expect(formatConfigValue(["Ironclad", "Silent"], CFG)).toBe("铁甲战士、静默猎手");

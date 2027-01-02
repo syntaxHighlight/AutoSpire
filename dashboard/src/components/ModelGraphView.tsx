@@ -71,7 +71,7 @@ function nodeCategory(kind: string): string {
 async function computeLaidOutGraph(graph: ModelGraphLayout): Promise<LaidOutGraph> {
   const nodeW = 196;
   const nodeH = 68;
-  const subW = 168;
+  const subW = 196;
   const subH = 58;
   const gapX = 24;
   const gapY = 40;
@@ -260,8 +260,11 @@ export function ModelGraphView({ primaryRun, cfg, platformKeys }: ModelGraphView
     const s = clampScale(Math.max(minScale, rawFit));
     viewRef.current.scale = s;
     const selPos = laidOut.pos.get(selectedIdx);
+    const fitsHorizontally = laidOut.canvasW * s <= vw - pad;
     if (s > rawFit + 0.01 && selPos) {
-      viewRef.current.x = vw / 2 - (selPos.x + selPos.w / 2) * s;
+      viewRef.current.x = fitsHorizontally
+        ? (vw - laidOut.canvasW * s) / 2
+        : vw / 2 - (selPos.x + selPos.w / 2) * s;
       viewRef.current.y = Math.min(18, vh / 2 - (selPos.y + selPos.h / 2) * s);
     } else {
       viewRef.current.x = (vw - laidOut.canvasW * s) / 2;

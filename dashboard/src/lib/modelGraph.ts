@@ -287,11 +287,11 @@ export function buildElkSpec(
         id: grp.id,
         layoutOptions: {
           "elk.algorithm": "layered",
-          "elk.direction": "RIGHT",
+          "elk.direction": "DOWN",
           "elk.edgeRouting": "ORTHOGONAL",
           "elk.spacing.nodeNode": "16",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "22",
-          "elk.padding": "[top=38,left=14,bottom=14,right=14]",
+          "elk.layered.spacing.nodeNodeBetweenLayers": "20",
+          "elk.padding": "[top=40,left=16,bottom=16,right=16]",
         },
         children: grp.memberIndices.map((mIdx) => ({
           id: `n:${mIdx}`,
