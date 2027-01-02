@@ -229,8 +229,8 @@ def _reflect_subnode_wiring(
     """Return `(entry_names, exit_names, internal_edges)` for known compound modules with parallel branches."""
     present = set(sub_names)
     if module_kind == "StructuredTokenEncoder":
-        entries = {"embedding", "owner_tag_embedding", "owner_rel_scale", "owner_rel_bias", "scene_summary_embed"} & present
-        exits = {"output_norm", "scene_summary_embed"} & present
+        entries = {"embedding", "owner_tag_embedding", "owner_rel_scale", "owner_rel_bias"} & present
+        exits = ({"scene_summary_embed"} & present) or ({"output_norm"} & present)
         edges = [
             (a, b)
             for a, b in (
@@ -244,6 +244,7 @@ def _reflect_subnode_wiring(
                 ("owner_tag_embedding", "output_norm"),
                 ("owner_rel_scale", "output_norm"),
                 ("owner_rel_bias", "output_norm"),
+                ("output_norm", "scene_summary_embed"),
             )
             if a in present and b in present
         ]
