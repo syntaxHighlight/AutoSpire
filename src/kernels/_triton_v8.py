@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .v8_ops import resolve_token_bag_bwd_stripes, token_bag_prefix_break_enabled
+
 
 @triton.jit
 def _v8_structured_bag_fwd(
@@ -21,6 +23,7 @@ def _v8_structured_bag_fwd(
     K_NUM: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
+    PREFIX_BREAK: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
@@ -28,18 +31,39 @@ def _v8_structured_bag_fwd(
 
     acc_disc = tl.full((BLOCK,), 0.0, tl.float32)
     cat_base = row * K_CAT
-    for k in range(0, K_CAT):
-        idx = tl.load(CatIds + cat_base + k).to(tl.int64)
-        if idx > 0:
-            acc_disc += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32)
+    if PREFIX_BREAK:
+        k = 0
+        while k < K_CAT:
+            idx = tl.load(CatIds + cat_base + k).to(tl.int64)
+            if idx <= 0:
+                k = K_CAT
+            else:
+                acc_disc += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32)
+                k += 1
+    else:
+        for k in range(0, K_CAT):
+            idx = tl.load(CatIds + cat_base + k).to(tl.int64)
+            if idx > 0:
+                acc_disc += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32)
 
     acc_num = tl.full((BLOCK,), 0.0, tl.float32)
     num_base = row * K_NUM
-    for k in range(0, K_NUM):
-        idx = tl.load(NumIds + num_base + k).to(tl.int64)
-        if idx > 0:
-            scale = tl.load(NumVals + num_base + k).to(tl.float32)
-            acc_num += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32) * scale
+    if PREFIX_BREAK:
+        k = 0
+        while k < K_NUM:
+            idx = tl.load(NumIds + num_base + k).to(tl.int64)
+            if idx <= 0:
+                k = K_NUM
+            else:
+                scale = tl.load(NumVals + num_base + k).to(tl.float32)
+                acc_num += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32) * scale
+                k += 1
+    else:
+        for k in range(0, K_NUM):
+            idx = tl.load(NumIds + num_base + k).to(tl.int64)
+            if idx > 0:
+                scale = tl.load(NumVals + num_base + k).to(tl.float32)
+                acc_num += tl.load(Weight + idx * D + d, mask, 0.0).to(tl.float32) * scale
 
     dst = row * D + d
     tl.store(OutDisc + dst, acc_disc, mask)
@@ -54,29 +78,60 @@ def _v8_structured_bag_bwd(
     GradDisc,
     GradNum,
     DWeight,
+    VOCAB,
     K_CAT: tl.constexpr,
     K_NUM: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
+    STRIPES: tl.constexpr,
+    PREFIX_BREAK: tl.constexpr,
 ):
-    row = tl.program_id(0).to(tl.int64)
+    pid = tl.program_id(0)
+    row = pid.to(tl.int64)
     d = tl.arange(0, BLOCK)
     mask = d < D
     g_disc = tl.load(GradDisc + row * D + d, mask, 0.0).to(tl.float32)
     g_num = tl.load(GradNum + row * D + d, mask, 0.0).to(tl.float32)
 
+    if STRIPES > 1:
+        stripe = (pid % STRIPES).to(tl.int64)
+        dw_base = DWeight + stripe * (VOCAB.to(tl.int64) * D)
+    else:
+        dw_base = DWeight
+
     cat_base = row * K_CAT
-    for k in range(0, K_CAT):
-        idx = tl.load(CatIds + cat_base + k).to(tl.int64)
-        if idx > 0:
-            tl.atomic_add(DWeight + idx * D + d, g_disc, mask=mask, sem="relaxed")
+    if PREFIX_BREAK:
+        k = 0
+        while k < K_CAT:
+            idx = tl.load(CatIds + cat_base + k).to(tl.int64)
+            if idx <= 0:
+                k = K_CAT
+            else:
+                tl.atomic_add(dw_base + idx * D + d, g_disc, mask=mask, sem="relaxed")
+                k += 1
+    else:
+        for k in range(0, K_CAT):
+            idx = tl.load(CatIds + cat_base + k).to(tl.int64)
+            if idx > 0:
+                tl.atomic_add(dw_base + idx * D + d, g_disc, mask=mask, sem="relaxed")
 
     num_base = row * K_NUM
-    for k in range(0, K_NUM):
-        idx = tl.load(NumIds + num_base + k).to(tl.int64)
-        if idx > 0:
-            scale = tl.load(NumVals + num_base + k).to(tl.float32)
-            tl.atomic_add(DWeight + idx * D + d, g_num * scale, mask=mask, sem="relaxed")
+    if PREFIX_BREAK:
+        k = 0
+        while k < K_NUM:
+            idx = tl.load(NumIds + num_base + k).to(tl.int64)
+            if idx <= 0:
+                k = K_NUM
+            else:
+                scale = tl.load(NumVals + num_base + k).to(tl.float32)
+                tl.atomic_add(dw_base + idx * D + d, g_num * scale, mask=mask, sem="relaxed")
+                k += 1
+    else:
+        for k in range(0, K_NUM):
+            idx = tl.load(NumIds + num_base + k).to(tl.int64)
+            if idx > 0:
+                scale = tl.load(NumVals + num_base + k).to(tl.float32)
+                tl.atomic_add(dw_base + idx * D + d, g_num * scale, mask=mask, sem="relaxed")
 
 
 @triton.jit
@@ -172,7 +227,8 @@ class _StructuredTokenBagFn(torch.autograd.Function):
                 K_NUM=k_num,
                 D=width,
                 BLOCK=triton.next_power_of_2(width),
-                num_warps=1 if width <= 256 else 4,
+                PREFIX_BREAK=token_bag_prefix_break_enabled(),
+                num_warps=2 if width == 256 else (1 if width < 256 else 4),
             )
         ctx.save_for_backward(cat_c, num_c, val_c)
         ctx.weight_shape = weight.shape
@@ -189,8 +245,13 @@ class _StructuredTokenBagFn(torch.autograd.Function):
         rows, k_cat = cat_c.shape
         k_num = num_c.shape[1]
         vocab_size, width = ctx.weight_shape
-        dweight = torch.zeros((vocab_size, width), dtype=torch.float32, device=cat_c.device)
+        stripes = resolve_token_bag_bwd_stripes(rows, vocab_size, width)
         if rows > 0:
+            dweight_buf = torch.zeros(
+                (stripes, vocab_size, width) if stripes > 1 else (vocab_size, width),
+                dtype=torch.float32,
+                device=cat_c.device,
+            )
             gd = (
                 torch.zeros((rows, width), dtype=torch.float32, device=cat_c.device)
                 if grad_disc is None
@@ -207,13 +268,19 @@ class _StructuredTokenBagFn(torch.autograd.Function):
                 val_c,
                 gd,
                 gn,
-                dweight,
+                dweight_buf,
+                vocab_size,
                 K_CAT=k_cat,
                 K_NUM=k_num,
                 D=width,
                 BLOCK=triton.next_power_of_2(width),
-                num_warps=1 if width <= 256 else 4,
+                STRIPES=stripes,
+                PREFIX_BREAK=token_bag_prefix_break_enabled(),
+                num_warps=2 if width == 256 else (1 if width < 256 else 4),
             )
+            dweight = dweight_buf.sum(dim=0) if stripes > 1 else dweight_buf
+        else:
+            dweight = torch.zeros((vocab_size, width), dtype=torch.float32, device=cat_c.device)
         return None, None, None, dweight.to(ctx.weight_dtype), None
 
 
@@ -243,7 +310,8 @@ def triton_structured_token_bag(
             K_NUM=k_num,
             D=width,
             BLOCK=triton.next_power_of_2(width),
-            num_warps=1 if width <= 256 else 4,
+            PREFIX_BREAK=token_bag_prefix_break_enabled(),
+            num_warps=2 if width == 256 else (1 if width < 256 else 4),
         )
     return out_disc, out_num
 

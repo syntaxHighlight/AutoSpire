@@ -7,7 +7,12 @@ import math
 import pytest
 import torch
 
-from kernels.v8_ops import sample_dense_actions, structured_token_bag
+from kernels.v8_ops import (
+    resolve_token_bag_bwd_stripes,
+    sample_dense_actions,
+    structured_token_bag,
+    token_bag_prefix_break_enabled,
+)
 
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -74,3 +79,17 @@ def test_sample_dense_actions_greedy_ties_fp64_cdf_and_padding_mask(device: str,
     assert ordinals.tolist() == [1, 0, 1, 2]
     expected_sel = log_probs[torch.arange(4, device=device), ordinals]
     torch.testing.assert_close(selected, expected_sel, atol=0, rtol=0)
+
+
+def test_token_bag_prefix_break_and_stripe_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTOSPIRE_TOKEN_BAG_PREFIX_BREAK", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_TOKEN_BAG_BWD_STRIPES", raising=False)
+    assert token_bag_prefix_break_enabled() is True
+    assert resolve_token_bag_bwd_stripes(1024, 4096, 256) == 1
+    assert resolve_token_bag_bwd_stripes(320_000, 4096, 256) == 32
+    assert resolve_token_bag_bwd_stripes(320_000, 65536, 256) == 1
+
+    monkeypatch.setenv("AUTOSPIRE_TOKEN_BAG_PREFIX_BREAK", "0")
+    assert token_bag_prefix_break_enabled() is False
+    monkeypatch.setenv("AUTOSPIRE_TOKEN_BAG_BWD_STRIPES", "16")
+    assert resolve_token_bag_bwd_stripes(128, 4096, 256) == 16

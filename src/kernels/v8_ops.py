@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+import os
+
 import torch
 
 from .actor import use_scene_kernels
+
+
+def token_bag_prefix_break_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_TOKEN_BAG_PREFIX_BREAK", "1") != "0"
+
+
+def resolve_token_bag_bwd_stripes(rows: int, vocab_size: int, width: int) -> int:
+    raw = os.environ.get("AUTOSPIRE_TOKEN_BAG_BWD_STRIPES")
+    if raw is not None:
+        return max(1, int(raw))
+    # 32 stripes (~128 MiB at vocab<=4096, D=256) cuts L2 atomicAdd serialization on hot IDs by 32x.
+    if rows >= 4096 and vocab_size > 0 and vocab_size * width <= 8_388_608:
+        return 32
+    return 1
 
 
 def structured_token_bag(
